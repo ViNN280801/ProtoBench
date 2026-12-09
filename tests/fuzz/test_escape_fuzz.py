@@ -28,6 +28,7 @@ def schemes(draw: st.DrawFn) -> EscapeScheme:
 
 @given(st.one_of(schemes(), st.sampled_from(list(PRESETS.values()))), DATA)
 @example(PRESETS["SLIP"], b"\xc0\xdb\xdc\xdd")
+@example(PRESETS["DLE"], b"\x10\x10\x03")
 def test_escaping_round_trips_and_leaves_no_escaped_byte_alone(
     scheme: EscapeScheme, data: bytes
 ) -> None:
@@ -36,6 +37,10 @@ def test_escaping_round_trips_and_leaves_no_escaped_byte_alone(
     i = 0
     while i < len(wire):
         if wire[i] == scheme.escape:
+            # The substitute after the escape: never an escaped byte, except the escape
+            # byte standing for itself.
+            after = wire[i + 1]
+            assert after not in scheme.escaped or after == scheme.escape
             i += 2
             continue
         assert wire[i] not in scheme.escaped

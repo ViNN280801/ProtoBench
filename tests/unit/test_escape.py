@@ -116,6 +116,43 @@ def test_make_escape_scheme_refusals() -> None:
     assert scheme(xor_scheme(0x00, set(), 0xFF)).table == ((0x00, 0xFF),)
 
 
+def test_a_substitute_is_never_an_escaped_byte() -> None:
+    # 5E -> 5E XOR 20 = 7E would send the HDLC flag, and 7E -> 5E the escaped 5E.
+    got = xor_scheme(0x7D, {0x7E, 0x5E}, 0x20)
+    assert codes(got) == [
+        ("escape.error.substitute_escaped", "table"),
+        ("escape.error.substitute_escaped", "table"),
+    ]
+    assert isinstance(got, Rejected)
+    assert [i.arguments() for i in got.issues] == [{"value": "0x7E"}, {"value": "0x5E"}]
+    # Mask 0: every byte stands for itself; only the escape byte may.
+    got = xor_scheme(0x7D, {0x7E}, 0)
+    assert codes(got) == [("escape.error.substitute_escaped", "table")]
+    assert isinstance(got, Rejected) and got.issues[0].arguments() == {"value": "0x7E"}
+    # SLIP with C0 as its own substitute would leave the delimiter on the wire.
+    got = make_escape_scheme(0xDB, {0xC0: 0xC0, 0xDB: 0xDD})
+    assert codes(got) == [("escape.error.substitute_escaped", "table")]
+    assert isinstance(got, Rejected) and got.issues[0].arguments() == {"value": "0xC0"}
+    # DLE doubling plus 03 -> 03 would send DLE ETX inside the data.
+    got = make_escape_scheme(0x10, {0x10: 0x10, 0x03: 0x03})
+    assert codes(got) == [("escape.error.substitute_escaped", "table")]
+    # The escape byte standing for another escaped byte is refused too.
+    got = make_escape_scheme(0x10, {0x10: 0x20, 0x20: 0x10})
+    assert codes(got) == [
+        ("escape.error.substitute_escaped", "table"),
+        ("escape.error.substitute_escaped", "table"),
+    ]
+
+
+def test_dle_doubling_is_the_one_self_substitute() -> None:
+    assert scheme(make_escape_scheme(0x10, {0x10: 0x10})) == DLE
+    assert scheme(xor_scheme(0x10, set(), 0)) == DLE
+    assert scheme(make_escape_scheme(0x10, {0x10: 0x10, 0x03: 0x83})).table == (
+        (0x03, 0x83),
+        (0x10, 0x10),
+    )
+
+
 WRONG_TYPES = [16.0, None, "16", True]
 
 
@@ -145,7 +182,12 @@ def test_values_of_the_wrong_type_are_refused(bad: object) -> None:
 
 @pytest.mark.parametrize(
     ("escape", "table"),
-    [(0x10, ((0x02, 0x02),)), (0x10, ((0x10, 0x01), (0x02, 0x01)))],
+    [
+        (0x10, ((0x02, 0x02),)),
+        (0x10, ((0x10, 0x01), (0x02, 0x01))),
+        (0xDB, ((0xC0, 0xC0), (0xDB, 0xDD))),
+        (0x10, ((0x03, 0x03), (0x10, 0x10))),
+    ],
 )
 def test_constructor_guards_its_invariants(escape: int, table: tuple[tuple[int, int], ...]) -> None:
     with pytest.raises(ValueError, match="invariants"):
