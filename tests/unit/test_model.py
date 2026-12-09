@@ -114,7 +114,7 @@ def test_sessions_add_close_select_step_move() -> None:
     sessions.close(1)
     assert sessions.current() is c
     sessions.close(0)
-    assert len(sessions.sessions) == 1 and sessions.names() == ("Session 3",)
+    assert len(sessions.sessions) == 1 and sessions.names() == ("Session 1",)
     with pytest.raises(IndexError):
         sessions.close(5)
     with pytest.raises(IndexError):
@@ -126,6 +126,63 @@ def test_sessions_add_close_select_step_move() -> None:
     unsubscribe()
     sessions.add()
     assert len(events) == count
+
+
+def test_closing_the_only_session_gives_the_lowest_free_number() -> None:
+    sessions = manager()
+    for _ in range(5):
+        sessions.add()
+    for _ in range(4):
+        sessions.close(0)
+    assert sessions.names() == ("Session 5",)
+    sessions.close(0)
+    assert sessions.names() == ("Session 1",)
+
+
+def test_a_new_session_fills_the_gap_below_the_open_numbers() -> None:
+    sessions = manager()
+    for _ in range(3):
+        sessions.add()
+    sessions.close(1)
+    assert sessions.names() == ("Session 1", "Session 3")
+    sessions.add()
+    assert sessions.names() == ("Session 1", "Session 3", "Session 2")
+    sessions.add()
+    assert sessions.names()[-1] == "Session 4"
+
+
+def test_a_renamed_session_does_not_reserve_its_number() -> None:
+    sessions = manager()
+    first = sessions.add()
+    second = sessions.add()
+    assert first is not None and second is not None
+    command = first.rename_command("Boiler")
+    assert command is not None
+    command.redo()
+    assert sessions.add() is not None
+    assert sessions.names() == ("Boiler", "Session 2", "Session 1")
+    command.undo()  # the name is given back as it was (not a new default name)
+    assert first.name == "Session 1"
+
+
+def test_restore_keeps_the_given_names_and_numbers_the_empty_ones_from_one() -> None:
+    sessions = manager()
+    for _ in range(4):
+        sessions.add()
+    sessions.restore(("Session 3", "x", "", "Session 4"), 0)
+    assert sessions.names() == ("Session 3", "x", "Session 1", "Session 4")
+    sessions.restore((), 0)
+    assert sessions.names() == ("Session 1",)
+    sessions.restore(("Session 1", "  "), 0)
+    assert sessions.names() == ("Session 1", "Session 2")
+
+
+def test_the_number_comes_from_the_translated_default_name() -> None:
+    sessions = SessionManager(lambda n: f"Sessiya {n}")
+    sessions.add()
+    sessions.add("Session 2")  # the name of another language does not reserve a number
+    sessions.add()
+    assert sessions.names() == ("Sessiya 1", "Session 2", "Sessiya 2")
 
 
 def test_session_limit_and_restore() -> None:

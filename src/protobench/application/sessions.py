@@ -61,7 +61,6 @@ class SessionManager:
         self._sessions: list[Session] = []
         self._current = -1
         self._ids = itertools.count(1)
-        self._numbers = itertools.count(1)
         self._listeners: list[Listener] = []
 
     @property
@@ -79,15 +78,25 @@ class SessionManager:
         return self._sessions[self._current] if self._current >= 0 else None
 
     def add(self, name: str | None = None) -> Session | None:
-        """Add a session after the last one and make it current; ``None`` at the limit."""
+        """Add a session after the last one and make it current; ``None`` at the limit. Without
+        a name it gets the lowest free default name ("Session 1", "Session 2", ...)."""
         if len(self._sessions) >= MAX_SESSIONS:
             return None
         clean = clean_name(name) if name is not None else ""
-        session = Session(f"s{next(self._ids)}", clean or self._default_name(next(self._numbers)))
+        session = Session(f"s{next(self._ids)}", clean or self._free_default_name())
         self._sessions.append(session)
         self._current = len(self._sessions) - 1
         self._notify()
         return session
+
+    def _free_default_name(self) -> str:
+        """The default name with the lowest number no open session carries as its name (a
+        renamed session does not reserve its number; a rename to a default name does)."""
+        taken = {s.name for s in self._sessions}
+        number = 1
+        while self._default_name(number) in taken:
+            number += 1
+        return self._default_name(number)
 
     def close(self, index: int) -> None:
         """Close the session at ``index``; closing the last one opens a new empty one (UX6)."""

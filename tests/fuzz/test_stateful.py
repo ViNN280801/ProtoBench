@@ -4,6 +4,7 @@ restarts through the start-up check."""
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 
@@ -34,6 +35,22 @@ APP = QApplication.instance() or QApplication([])
 NAMES = st.text(max_size=12)
 
 
+def number_of(name: str) -> int | None:
+    """n of a default name ``S<n>`` (what ``SessionManager(lambda n: f"S{n}")`` gives)."""
+    return int(name[1:]) if re.fullmatch(r"S[1-9][0-9]*", name) else None
+
+
+PLAIN_NAMES = NAMES.filter(lambda t: clean_name(t) != "" and number_of(clean_name(t)) is None)
+
+
+def lowest_free(names: list[str]) -> str:
+    """``S<n>`` with the lowest n that no name of ``names`` has."""
+    n = 1
+    while f"S{n}" in names:
+        n += 1
+    return f"S{n}"
+
+
 class SessionMachine(RuleBasedStateMachine):
     """SessionManager against a list model; renames go through an undo list."""
 
@@ -42,12 +59,11 @@ class SessionMachine(RuleBasedStateMachine):
         self.sessions = SessionManager(lambda n: f"S{n}")
         self.model: list[str] = []
         self.current = -1
-        self.numbers = 0
         self.done: list[tuple[int, str, str]] = []
 
     def default(self) -> str:
-        self.numbers += 1
-        return f"S{self.numbers}"
+        """The lowest free default name among the open sessions."""
+        return lowest_free(self.model)
 
     @initialize()
     def first(self) -> None:
@@ -127,6 +143,65 @@ class SessionMachine(RuleBasedStateMachine):
         assert list(self.sessions.names()) == self.model
         assert self.sessions.current_index == self.current
         assert 1 <= len(self.model) <= MAX_SESSIONS
+
+
+class DefaultNamesMachine(RuleBasedStateMachine):
+    """Every new default-named session gets the lowest number not used by an open session with
+    a default name; no two open sessions share a default name; renamed ones reserve nothing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sessions = SessionManager(lambda n: f"S{n}")
+        self.sessions.add()
+
+    def default_numbers(self) -> list[int]:
+        found = (number_of(name) for name in self.sessions.names())
+        return [n for n in found if n is not None]
+
+    @precondition(lambda self: len(self.sessions.sessions) < MAX_SESSIONS)
+    @rule()
+    def open_default(self) -> None:
+        used = set(self.default_numbers())
+        expected = min(n for n in range(1, MAX_SESSIONS + 2) if n not in used)
+        session = self.sessions.add()
+        assert session is not None and session.name == f"S{expected}"
+
+    @precondition(lambda self: len(self.sessions.sessions) < MAX_SESSIONS)
+    @rule(name=PLAIN_NAMES)
+    def open_named(self, name: str) -> None:
+        session = self.sessions.add(name)
+        assert session is not None and session.name == clean_name(name)
+
+    @rule(data=st.data())
+    def close(self, data: st.DataObject) -> None:
+        count = len(self.sessions.sessions)
+        index = data.draw(st.integers(0, count - 1))
+        used = set(self.default_numbers())
+        closed = number_of(self.sessions.sessions[index].name)
+        self.sessions.close(index)
+        if count == 1:  # UX6: the only tab closed, a new empty one has the lowest number
+            assert self.sessions.names() == ("S1",)
+        else:
+            assert len(self.sessions.sessions) == count - 1
+            assert set(self.default_numbers()) == used - {closed}
+
+    @rule(name=PLAIN_NAMES)
+    def rename(self, name: str) -> None:
+        session = self.sessions.current()
+        assert session is not None
+        command = session.rename_command(name)
+        if command is not None:
+            command.redo()
+
+    @rule(data=st.data())
+    def select(self, data: st.DataObject) -> None:
+        self.sessions.select(data.draw(st.integers(0, len(self.sessions.sessions) - 1)))
+
+    @invariant()
+    def no_default_name_twice(self) -> None:
+        numbers = self.default_numbers()
+        assert len(numbers) == len(set(numbers))
+        assert 1 <= len(self.sessions.sessions) <= MAX_SESSIONS
 
 
 class UndoMachine(RuleBasedStateMachine):
@@ -314,6 +389,7 @@ class SettingsMachine(RuleBasedStateMachine):
 
 
 TestSessions = SessionMachine.TestCase
+TestDefaultNames = DefaultNamesMachine.TestCase
 TestUndo = UndoMachine.TestCase
 TestShortcuts = ShortcutMachine.TestCase
 TestSettings = SettingsMachine.TestCase
