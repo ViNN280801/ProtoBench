@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPaintEvent
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from protobench.application.themes import Theme
 from protobench.presentation.icons import IconProvider
@@ -39,9 +39,12 @@ class Splash(QWidget):
         return QSize(metrics.horizontalAdvance("M") * 34, metrics.height() * 14)
 
     def start(self) -> None:
-        """Show and animate."""
+        """Show, paint at once (the main window is built next, without an event loop) and
+        animate."""
         self.show()
         self.timer.start()
+        QApplication.processEvents()
+        self.repaint()
 
     def finish(self) -> None:
         """Stop and close (first paint of the main window)."""

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 from pytestqt.qtbot import QtBot
 
@@ -147,7 +148,8 @@ def test_theme_list_shows_and_sets_theme(window: SettingsWindow, ui_ctx: UiConte
     assert tuple(theme_ids) == keys.THEME_ORDER if hasattr(keys, "THEME_ORDER") else True
     assert window.theme_list.currentItem().data(Qt.ItemDataRole.UserRole) == "light"
     assert window.theme_list.item(2).text() == ui_ctx.t("theme.dark")
-    window.theme_list.itemClicked.emit(window.theme_list.item(2))
+    rect = window.theme_list.visualItemRect(window.theme_list.item(2))
+    QTest.mouseClick(window.theme_list.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
     assert ui_ctx.settings.get(keys.THEME) == "dark"
 
 
@@ -419,3 +421,38 @@ def test_reset_closed_dialog_does_nothing(
     dialogs.answers = [-1]
     assert actions.reset_profile() is False
     assert ui_ctx.settings.get(keys.THEME) == "dark"
+
+
+def test_theme_list_keyboard_changes_the_theme(window: SettingsWindow, ui_ctx: UiContext) -> None:
+    window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("view"))
+    window.theme_list.setFocus()
+    assert ui_ctx.settings.get(keys.THEME) == "light"
+    row = window.theme_list.currentRow()
+    QTest.keyClick(window.theme_list, Qt.Key.Key_Down)
+    assert window.theme_list.currentRow() == row + 1
+    expected = window.theme_list.item(row + 1).data(Qt.ItemDataRole.UserRole)
+    assert ui_ctx.settings.get(keys.THEME) == expected != "light"
+    QTest.keyClick(window.theme_list, Qt.Key.Key_Up)
+    assert ui_ctx.settings.get(keys.THEME) == "light"
+
+
+def test_theme_list_follows_the_setting_without_writing_it_back(
+    window: SettingsWindow, ui_ctx: UiContext
+) -> None:
+    writes: list[str] = []
+    ui_ctx.settings.subscribe(writes.append)
+    ui_ctx.settings.set(keys.THEME, "nord")
+    assert window.theme_list.currentItem().data(Qt.ItemDataRole.UserRole) == "nord"
+    assert writes == [keys.THEME.name]  # the list did not write the theme again
+    window.retranslate()  # refills the texts and syncs the list
+    assert writes == [keys.THEME.name]
+
+
+def test_theme_list_filling_writes_nothing(qtbot: QtBot, ui_ctx: UiContext) -> None:
+    ui_ctx.settings.set(keys.THEME, "nord")
+    writes: list[str] = []
+    ui_ctx.settings.subscribe(writes.append)
+    win = SettingsWindow(ui_ctx)
+    qtbot.addWidget(win)
+    assert ui_ctx.settings.get(keys.THEME) == "nord"
+    assert keys.THEME.name not in writes

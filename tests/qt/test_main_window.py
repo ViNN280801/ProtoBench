@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QByteArray, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QByteArray, QCoreApplication, QEvent, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QUndoStack
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QWidget
 from pytestqt.qtbot import QtBot
 
@@ -479,3 +480,68 @@ def test_restore_sessions_off_starts_with_one_tab(
     qtbot.addWidget(other)
     assert names(other) == ["A", "B", "C"]
     assert other.tabs.currentIndex() == 2
+
+
+def run_deferred_deletes() -> None:
+    """Process what ``deleteLater`` queued (the test is not inside an event loop)."""
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QCoreApplication.processEvents()
+
+
+def test_closed_tabs_leave_no_undo_stacks(window: MainWindow) -> None:
+    before = len(window.findChildren(QUndoStack))
+    for _ in range(5):
+        window.new_session()
+    for _ in range(5):
+        window.close_session(1)
+    run_deferred_deletes()
+    assert window.tabs.count() == 1
+    assert len(window.findChildren(QUndoStack)) == before
+    assert len(window.undo_group.stacks()) == 1
+
+
+def test_dialogs_of_the_window_are_deleted_after_exec(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SettingsWindow, "exec", lambda self: self.done(0))
+    monkeypatch.setattr(LicencesWindow, "exec", lambda self: self.done(0))
+    monkeypatch.setattr(QInputDialog, "exec", lambda self: self.done(0))
+    for _ in range(3):
+        window.open_settings()
+        window.open_licences()
+        window.rename_current_session()
+    run_deferred_deletes()
+    assert not window.findChildren(SettingsWindow)
+    assert not window.findChildren(LicencesWindow)
+    assert not window.findChildren(QInputDialog)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@pytest.mark.parametrize("group", ["theme", "language"])
+def test_unwritable_settings_file_is_shown_in_the_status_bar(
+    window: MainWindow, ui_ctx: UiContext, group: str
+) -> None:
+    folder = ui_ctx.settings_path.parent
+    ui_ctx.settings_path.chmod(0o444)
+    folder.chmod(0o555)
+    try:
+        action = group_action(window, group, "dark" if group == "theme" else "ru")
+        action.trigger()
+        assert window.statusBar().currentMessage() == ui_ctx.t("settings.save_failed")
+    finally:
+        folder.chmod(0o755)
+        ui_ctx.settings_path.chmod(0o644)
+
+
+def test_saving_the_window_state_reports_a_failed_flush(
+    window: MainWindow, ui_ctx: UiContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_ctx.settings, "sync", lambda: issue("settings.save_failed"))
+    window.save_window_state()
+    assert window.statusBar().currentMessage() == ui_ctx.t("settings.save_failed")
+    assert window._status.code == "settings.save_failed"
+
+
+def test_a_good_flush_leaves_the_status_alone(window: MainWindow, ui_ctx: UiContext) -> None:
+    window.save_window_state()
+    assert window.statusBar().currentMessage() == ui_ctx.t("status.ready")

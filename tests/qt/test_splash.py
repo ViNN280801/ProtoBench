@@ -71,3 +71,19 @@ def test_finish_stops_and_closes(splash: Splash) -> None:
     splash.finish()
     assert not timer.isActive()
     assert not splash.isVisible()
+
+
+def test_start_paints_before_returning(splash: Splash, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The main window is built right after start() without an event loop: start() paints
+    at once instead of waiting for an expose event (UX74; offscreen paints on show anyway,
+    xcb and Windows do not)."""
+    repainted: list[int] = []
+    original = Splash.repaint
+
+    def counting(self: Splash) -> None:
+        repainted.append(1)
+        original(self)
+
+    monkeypatch.setattr(Splash, "repaint", counting)
+    splash.start()
+    assert repainted

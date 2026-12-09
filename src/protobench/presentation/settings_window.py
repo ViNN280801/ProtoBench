@@ -231,7 +231,8 @@ class SettingsWindow(QDialog):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, theme_id)
             self.theme_list.addItem(item)
-        self.theme_list.itemClicked.connect(self._on_theme)
+        # Not itemClicked: the arrow keys move the current row without a click.
+        self.theme_list.currentRowChanged.connect(self._on_theme_row)
         layout.addWidget(self.theme_list)
 
     def _build_language_page(self) -> None:
@@ -335,10 +336,12 @@ class SettingsWindow(QDialog):
         """Show the stored values."""
         settings = self._ctx.settings
         theme = settings.get(keys.THEME)
+        self.theme_list.blockSignals(True)  # showing the theme must not write it back
         for row in range(self.theme_list.count()):
             item = self.theme_list.item(row)
             if item.data(Qt.ItemDataRole.UserRole) == theme:
                 self.theme_list.setCurrentRow(row)
+        self.theme_list.blockSignals(False)
         button = self.language_buttons.get(self._ctx.translator.language)
         if button is not None and not button.isChecked():
             button.blockSignals(True)
@@ -353,8 +356,10 @@ class SettingsWindow(QDialog):
         if on:
             self._ctx.settings.set(keys.language_key(code), code)
 
-    def _on_theme(self, item: QListWidgetItem) -> None:
-        self._ctx.settings.set(keys.THEME, str(item.data(Qt.ItemDataRole.UserRole)))
+    def _on_theme_row(self, row: int) -> None:
+        item = self.theme_list.item(row) if row >= 0 else None
+        if item is not None:
+            self._ctx.settings.set(keys.THEME, str(item.data(Qt.ItemDataRole.UserRole)))
 
     def _on_page(self, row: int) -> None:
         if 0 <= row < len(keys.SETTINGS_PAGES):

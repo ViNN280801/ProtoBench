@@ -49,7 +49,9 @@ def ask(
     box, made = build_box(parent, title, text, buttons, default, details=details)
     box.exec()
     clicked = box.clickedButton()
-    return next((i for i, button in enumerate(made) if button is clicked), -1)
+    answer = next((i for i, button in enumerate(made) if button is clicked), -1)
+    box.deleteLater()
+    return answer
 
 
 def inform(
@@ -57,4 +59,6 @@ def inform(
 ) -> None:
     """Show a modal message with one button."""
     icon = QMessageBox.Icon.Warning if error else QMessageBox.Icon.Information
-    build_box(parent, title, text, [(ok, "accept")], icon=icon, details=details)[0].exec()
+    box = build_box(parent, title, text, [(ok, "accept")], icon=icon, details=details)[0]
+    box.exec()
+    box.deleteLater()

@@ -206,8 +206,11 @@ class MainWindow(QMainWindow):
         dialog.setTextValue(session.name)
         dialog.setOkButtonText(self.ctx.t("common.ok"))
         dialog.setCancelButtonText(self.ctx.t("common.cancel"))
-        if dialog.exec():
-            self.rename_session(session, dialog.textValue())
+        accepted = dialog.exec()
+        name = dialog.textValue()
+        dialog.deleteLater()
+        if accepted:
+            self.rename_session(session, name)
 
     def rename_session(self, session: Session, name: str) -> None:
         """Push the undoable rename of ``session``."""
@@ -225,6 +228,7 @@ class MainWindow(QMainWindow):
         for sid in [sid for sid in self._tab_of if sid not in ids]:
             tab = self._tab_of.pop(sid)
             self.undo_group.removeStack(tab.history.stack)
+            tab.history.stack.deleteLater()
             self.tabs.removeTab(self.tabs.indexOf(tab))
             tab.deleteLater()
         self.tabs.blockSignals(True)
@@ -337,9 +341,11 @@ class MainWindow(QMainWindow):
 
     def _on_theme_action(self, action: QAction) -> None:
         self.ctx.settings.set(keys.THEME, str(action.data()))
+        self.flush_settings()
 
     def _on_language_action(self, action: QAction) -> None:
         self._set_language(str(action.data()))
+        self.flush_settings()
 
     def _on_undo_signal(self, _value: object) -> None:
         self._refresh_undo()
@@ -371,6 +377,7 @@ class MainWindow(QMainWindow):
 
         dialog = SettingsWindow(self.ctx, self, page)
         dialog.exec()
+        dialog.deleteLater()
 
     def _profile_page(self) -> ProfileActions:
         from protobench.presentation.settings_window import ProfileActions
@@ -381,7 +388,9 @@ class MainWindow(QMainWindow):
         """Open Help, Licences."""
         from protobench.presentation.licences_window import LicencesWindow
 
-        LicencesWindow(self.ctx, self).exec()
+        dialog = LicencesWindow(self.ctx, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def show_about(self) -> None:
         """Help, About: name, version, licence."""
@@ -416,7 +425,14 @@ class MainWindow(QMainWindow):
         settings.set(keys.MAIN_GEOMETRY, bytes(self.saveGeometry().data()))
         settings.set(keys.MAIN_STATE, bytes(self.saveState().data()))
         self._persist_sessions()
-        settings.sync()
+        self.flush_settings()
+
+    def flush_settings(self) -> bool:
+        """Write the settings file now; when that fails, say so in the status bar."""
+        found = self.ctx.settings.sync()
+        if found is not None:
+            self.show_status(found)
+        return found is None
 
     def confirm_exit(self) -> bool:
         """Ask before quitting when the user wants it (UX8: default is Cancel)."""
