@@ -3,7 +3,7 @@
 
 ``python deploy.py`` builds the PyInstaller folder, packs it the way this OS expects,
 runs ``--check-start`` and prints the post-deploy report. ``--no-package`` keeps only the
-folder.
+folder. An AppImage comes with the source bundle of its runtime (``package.runtime_sources``).
 """
 
 from __future__ import annotations
@@ -44,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_package:
         if sys.platform.startswith("linux"):
             image = package.appimage(folder, target)
+            # The runtime inside the AppImage contains LGPL libfuse: its sources go with it.
+            packages.append(package.runtime_sources(target))
             print(check_appimage(image))
             packages.append(image)
         else:

@@ -39,7 +39,10 @@
 #         include:
 #           - name: linux-glibc-2.28
 #             os: ubuntu-latest
-#             container: quay.io/pypa/manylinux_2_28_x86_64
+#             # The image by digest, so a build does not change with the weekly image: this is
+#             # the tag latest of 2026-12-09. Move it on purpose (look the digest up with
+#             # docker manifest inspect -v quay.io/pypa/manylinux_2_28_x86_64:latest).
+#             container: quay.io/pypa/manylinux_2_28_x86_64@sha256:0f9ea13290d1f6b5c77cffbade29e127b0b1905a240afa4d79a18f5276c1a08d
 #           - name: windows
 #             os: windows-latest
 #           - name: macos
@@ -54,17 +57,21 @@
 #           python-version: "3.12"
 #           cache: pip
 #           cache-dependency-path: pyproject.toml
-#       # The manylinux interpreters are static; PyInstaller needs a shared libpython, so the
-#       # Linux job takes the standalone Python 3.12 of uv (shared, glibc 2.17 or newer).
-#       # UNVERIFIED (the workflow has not run yet): check the package names and this step on
-#       # a fork. A library missing for the Qt platform plugin fails the build in
-#       # buildtools.package.check_platform_plugin, not at the user.
+#       # The manylinux interpreters are static (Py_ENABLE_SHARED=0) and uv prefers a
+#       # system interpreter it finds (/opt/python/cp312-cp312), which PyInstaller refuses
+#       # ("Python was built without a shared library"). --python-preference only-managed makes
+#       # uv download its own standalone Python 3.12 (shared libpython, built for glibc 2.17).
+#       # The image already has uv (/usr/local/bin/uv) and most of the Qt libraries; dnf
+#       # installs only what is missing (the xcb-util-* ones, libxkbcommon-x11), and
+#       # buildtools.package.check_platform_plugin fails the build when one is absent.
+#       # Checked 2026-12-09 in quay.io/pypa/manylinux_2_28_x86_64.
 #       - name: Python 3.12 and Qt system libraries (glibc 2.28 container)
 #         if: runner.os == 'Linux'
 #         run: |
 #           dnf install -y mesa-libGL mesa-libEGL libxkbcommon libxkbcommon-x11 dbus-libs fontconfig glib2 libxcb xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm xcb-util-cursor
-#           curl -LsSf https://astral.sh/uv/install.sh | sh
-#           "$HOME/.local/bin/uv" venv --seed --python 3.12 /opt/ci-venv
+#           uv --version
+#           uv venv --seed --python-preference only-managed --python 3.12 /opt/ci-venv
+#           /opt/ci-venv/bin/python -c "import sysconfig, sys; sys.exit(0 if sysconfig.get_config_var('Py_ENABLE_SHARED') else 'Python has no shared libpython')"
 #           echo "/opt/ci-venv/bin" >> "$GITHUB_PATH"
 #       - run: python -m pip install --upgrade pip
 #       - name: CI preset release
@@ -74,10 +81,12 @@
 #       - uses: actions/upload-artifact@v4
 #         with:
 #           name: release-${{ runner.os }}
-#           # The archives only: the unpacked release folder is not a release file.
+#           # The archives only: the unpacked release folder is not a release file. The
+#           # sources bundle of the AppImage runtime (LGPL libfuse) goes with the AppImage.
 #           path: |
 #             build/release/*.AppImage
 #             build/release/*.zip
+#             build/release/*-sources.tar.xz
 #           if-no-files-found: error
 #           retention-days: 7
 #
@@ -99,4 +108,5 @@
 #           files: |
 #             dist/*/*.AppImage
 #             dist/*/*.zip
+#             dist/*/*-sources.tar.xz
 #           fail_on_unmatched_files: true

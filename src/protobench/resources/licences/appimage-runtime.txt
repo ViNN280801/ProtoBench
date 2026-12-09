@@ -9,12 +9,38 @@ scripts/docker/Dockerfile, built on Alpine Linux 3.21).
   type2-runtime   MIT              Copyright (c) 2004-23 probonopd; src/runtime/runtime.c:
                                    Copyright (c) 2004-24 Simon Peter, Portions Copyright (c) 2007
                                    Alexander Larsson, MD5 portions from WjCryptLib_Md5 (public domain)
-  libfuse 3.15.0  LGPL-2.1-or-later  Copyright (C) 2001-2007 Miklos Szeredi and others
+  libfuse 3.15.0  LGPL-2.1-only    Copyright (C) 2001-2007 Miklos Szeredi and others
   squashfuse 0.5.2  BSD-2-Clause   Copyright (c) 2012 Dave Vasilevsky, Phillip Lougher
   zstd 1.5.6      BSD-3-Clause     Copyright (c) Meta Platforms, Inc. and affiliates
   zlib 1.3.1      Zlib             Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
   musl 1.2.5      MIT              Copyright (c) 2005-2020 Rich Felker, et al.
   mimalloc 2.1.7  MIT              Copyright (c) 2018-2021 Microsoft Corporation, Daan Leijen
+
+==============================================================================
+Source of the LGPL-2.1 library (libfuse 3.15.0)
+
+The runtime contains libfuse 3.15.0, statically linked, under the GNU Lesser General Public
+License version 2.1 (the text is below). The library is modified by one patch of the runtime,
+patches/libfuse/mount.c.diff (the name of the fusermount program is read from the environment).
+
+The complete corresponding source is offered from the place the AppImage comes from. Every
+release of ProtoBench that carries an AppImage carries, next to it, the file
+
+  ProtoBench-<version>-appimage-runtime-20251108-sources.tar.xz
+
+on the release page https://github.com/ViNN280801/ProtoBench/releases/tag/v<version>. It holds
+the source of the runtime at the tag 20251108 (commit dd6cebedcbddde9c82f89b011e8e1d40b6e43868,
+with the patch and the build scripts), fuse-3.15.0.tar.xz, squashfuse-0.5.2.tar.gz and a README
+with the build command. The runtime source is also at
+https://github.com/AppImage/type2-runtime/tree/20251108
+
+Written offer: this offer is valid for at least three years from the release date. On request
+from https://github.com/ViNN280801/ProtoBench/issues the same materials are sent to anyone who
+has the AppImage, for no more than the cost of distribution.
+
+You may modify the library and the runtime, rebuild the runtime and put it into an AppImage
+again (appimagetool --runtime-file <your runtime>, the README tells how), and reverse engineer
+the program to debug such modifications. The licence of the runtime and the LGPL permit this.
 
 ==============================================================================
 type2-runtime: LICENSE of the tag 20251108 (https://github.com/AppImage/type2-runtime/blob/20251108/LICENSE)

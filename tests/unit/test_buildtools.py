@@ -4,12 +4,12 @@ of its numbers."""
 
 from __future__ import annotations
 
-import subprocess
 import argparse
 import json
 import platform
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -136,6 +136,7 @@ def test_platform_plugin_check_passes_and_demands_the_plugin(
 ) -> None:
     folder = make_plugin(tmp_path)
     monkeypatch.setattr(package, "run_ldd", lambda plugin, dirs: LDD_OK)
+    monkeypatch.setattr(package, "needed_libraries", lambda path: [])
     package.check_platform_plugin(folder)
     (folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms" / "libqxcb.so").unlink()
     with pytest.raises(RuntimeError, match="libqxcb"):
@@ -143,12 +144,21 @@ def test_platform_plugin_check_passes_and_demands_the_plugin(
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="ldd")
-def test_run_ldd_reports_a_real_missing_library(tmp_path: Path) -> None:
-    """The real ``ldd`` on the interpreter lists the C library."""
-    if shutil.which("ldd") is None:
-        pytest.skip("no ldd")
-    out = package.run_ldd(Path(sys.executable).resolve(), [tmp_path])
-    assert "libc.so" in out
+def test_run_ldd_reports_a_library_that_is_really_missing(tmp_path: Path) -> None:
+    """A shared library linked against another one, which is then deleted: the real ``ldd``
+    lists it as ``not found`` and ``missing_libraries`` names it."""
+    if shutil.which("ldd") is None or shutil.which("gcc") is None:
+        pytest.skip("no ldd or gcc")
+    (tmp_path / "dep.c").write_text("int dep(void) { return 1; }\n", "utf-8")
+    (tmp_path / "a.c").write_text("int dep(void);\nint a(void) { return dep(); }\n", "utf-8")
+    shared = ["gcc", "-shared", "-fPIC"]
+    subprocess.run([*shared, "-o", "libmissingdep.so", "dep.c"], cwd=tmp_path, check=True)
+    subprocess.run(
+        [*shared, "-o", "liba.so", "a.c", "-L.", "-lmissingdep"], cwd=tmp_path, check=True
+    )
+    (tmp_path / "libmissingdep.so").unlink()
+    out = package.run_ldd(tmp_path / "liba.so", [tmp_path])
+    assert package.missing_libraries(out) == ["libmissingdep.so"]
 
 
 def test_lazy_problems_are_strict() -> None:
@@ -238,7 +248,14 @@ def test_mutation_counts_no_tests_as_survived() -> None:
 def report_of(files: dict[str, tuple[int, int]]) -> dict[str, object]:
     return {
         "files": {
-            path: {"summary": {"num_statements": n, "covered_lines": hit}}
+            path: {
+                "summary": {
+                    "num_statements": n,
+                    "covered_lines": hit,
+                    "num_branches": 10,
+                    "covered_branches": 10,
+                }
+            }
             for path, (n, hit) in files.items()
         }
     }
@@ -658,3 +675,350 @@ def test_the_commit_is_empty_when_git_fails(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(subprocess, "run", failing)
     assert bench.provenance()["commit"] == ""
+# ----- R15: a library of the folder must not lean on the build computer --------------------
+def ldd_text(folder: Path, inside: dict[str, str], outside: dict[str, str]) -> str:
+    """``ldd`` output: ``inside`` names to files below ``folder``, ``outside`` names to paths."""
+    lines = [f"\t{name} => {folder / rel} (0x1)" for name, rel in inside.items()]
+    lines += [f"\t{name} => {path} (0x2)" for name, path in outside.items()]
+    return "\n".join(lines) + "\n"
+
+
+def folder_with_libraries(root: Path) -> Path:
+    folder = root / "release"
+    (folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms").mkdir(parents=True)
+    for rel in ("PySide6/Qt/plugins/platforms/libqxcb.so", "libA.so.1", "libB.so.2"):
+        (folder / "_internal" / rel).write_bytes(b"x")
+    return folder
+
+
+NEEDS = {
+    "libqxcb.so": ["libA.so.1", "libc.so.6"],
+    "libA.so.1": ["libB.so.2", "libhost-only.so.3"],
+    "libB.so.2": ["libxcb.so.1"],
+}
+
+
+def test_ldd_paths_reads_libraries_the_loader_and_not_found() -> None:
+    out = (
+        "\tlinux-vdso.so.1 (0x1)\n\tlibA.so.1 => /x/libA.so.1 (0x2)\n"
+        "\tlibgone.so.4 => not found\n\t/lib64/ld-linux-x86-64.so.2 (0x3)\n"
+    )
+    assert package.ldd_paths(out) == {
+        "libA.so.1": "/x/libA.so.1",
+        "libgone.so.4": None,
+        "ld-linux-x86-64.so.2": "/lib64/ld-linux-x86-64.so.2",
+    }
+
+
+def test_host_libraries_needed_names_a_host_library_a_folder_library_needs(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with_libraries(tmp_path)
+    plugin = folder / "_internal/PySide6/Qt/plugins/platforms/libqxcb.so"
+    out = ldd_text(
+        folder,
+        {"libA.so.1": "_internal/libA.so.1", "libB.so.2": "_internal/libB.so.2"},
+        {
+            "libc.so.6": "/lib/libc.so.6",
+            "libxcb.so.1": "/usr/lib/libxcb.so.1",
+            "libhost-only.so.3": "/usr/lib/libhost-only.so.3",
+        },
+    )
+    inside: list[str] = []
+
+    def needed(path: Path) -> list[str]:
+        inside.append(path.name)
+        return NEEDS[path.name]
+
+    problems = package.host_libraries_needed(folder, plugin, out, needed, package.is_host_library)
+    assert len(problems) == 1
+    assert "libhost-only.so.3" in problems[0] and "libA.so.1" in problems[0]
+    assert sorted(inside) == ["libA.so.1", "libB.so.2", "libqxcb.so"]  # the walk is deep
+
+
+def test_host_libraries_needed_follows_nothing_outside_and_ignores_not_found(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with_libraries(tmp_path)
+    plugin = folder / "_internal/PySide6/Qt/plugins/platforms/libqxcb.so"
+    out = ldd_text(
+        folder,
+        {"libA.so.1": "_internal/libA.so.1", "libB.so.2": "_internal/libB.so.2"},
+        {"libc.so.6": "/lib/libc.so.6", "libxcb.so.1": "/usr/lib/libxcb.so.1"},
+    )
+    out += "\tlibhost-only.so.3 => not found\n"
+
+    def needed(path: Path) -> list[str]:
+        assert folder.resolve() in path.parents, f"{path} is outside the folder"
+        return NEEDS[path.name]
+
+    allowed = {"libc.so.6", "libxcb.so.1"}
+    assert package.host_libraries_needed(folder, plugin, out, needed, allowed.__contains__) == []
+
+
+def test_is_host_library_takes_pyinstallers_list_the_loader_and_the_host_prefixes() -> None:
+    pytest.importorskip("PyInstaller")
+    for name in ("libc.so.6", "libxcb.so.1", "libGL.so.1", "ld-linux-x86-64.so.2"):
+        assert package.is_host_library(name), name
+    for name in ("libdbus-1.so.3", "libsystemd.so.0", "libXau.so.6", "libgnutls.so.30"):
+        assert package.is_host_library(name), name
+    for name in ("libfoo.so.1", "libxkbcommon.so.0", "libz.so.1"):
+        assert not package.is_host_library(name), name
+
+
+def test_platform_plugin_check_fails_on_a_host_library_a_folder_library_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PyInstaller")
+    folder = folder_with_libraries(tmp_path)
+    plugin = folder / "_internal/PySide6/Qt/plugins/platforms/libqxcb.so"
+    out = ldd_text(
+        folder,
+        {"libA.so.1": "_internal/libA.so.1", "libB.so.2": "_internal/libB.so.2"},
+        {
+            "libc.so.6": "/lib/libc.so.6",
+            "libxcb.so.1": "/usr/lib/libxcb.so.1",
+            "libhost-only.so.3": "/usr/lib/libhost-only.so.3",
+        },
+    )
+    monkeypatch.setattr(package, "run_ldd", lambda path, dirs: out)
+    monkeypatch.setattr(package, "needed_libraries", lambda path: NEEDS[path.name])
+    with pytest.raises(RuntimeError, match=r"libhost-only\.so\.3.*libA\.so\.1"):
+        package.check_platform_plugin(folder)
+    needs_ok = dict(NEEDS, **{"libA.so.1": ["libB.so.2"]})
+    monkeypatch.setattr(package, "needed_libraries", lambda path: needs_ok[path.name])
+    package.check_platform_plugin(folder)
+    assert plugin.is_file()
+
+
+def test_platform_plugin_check_covers_the_wayland_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PyInstaller")
+    folder = folder_with_libraries(tmp_path)
+    platforms = folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms"
+    (platforms / "libqwayland-egl.so").write_bytes(b"x")
+    (platforms / "libqoffscreen.so").write_bytes(b"x")  # not checked
+    ran: list[str] = []
+
+    def fake_ldd(path: Path, dirs: list[Path]) -> str:
+        ran.append(path.name)
+        inside = {"libA.so.1": "_internal/libA.so.1"}
+        return ldd_text(folder, inside, {"libc.so.6": "/lib/libc.so.6"})
+
+    needs = {"libqxcb.so": ["libA.so.1"], "libA.so.1": [], "libqwayland-egl.so": ["libA.so.1"]}
+    monkeypatch.setattr(package, "run_ldd", fake_ldd)
+    monkeypatch.setattr(package, "needed_libraries", lambda path: needs[path.name])
+    package.check_platform_plugin(folder)
+    assert ran == ["libqxcb.so", "libqwayland-egl.so"]
+    # the Wayland plugin alone leans on the build computer
+    needs["libqwayland-egl.so"] = ["libA.so.1", "libwayland-extra.so.0"]
+    outside = "\tlibwayland-extra.so.0 => /usr/lib/libwayland-extra.so.0 (0x1)\n"
+
+    def wayland_ldd(path: Path, dirs: list[Path]) -> str:
+        text = fake_ldd(path, dirs)
+        return text + outside if path.name == "libqwayland-egl.so" else text
+
+    monkeypatch.setattr(package, "run_ldd", wayland_ldd)
+    with pytest.raises(RuntimeError, match=r"libqwayland-egl\.so.*libwayland-extra\.so\.0"):
+        package.check_platform_plugin(folder)
+
+
+def test_check_platform_plugin_passes_on_the_real_build_when_there_is_one() -> None:
+    """The release folder of this machine (when it was built) leans on no unexpected host
+    library; the host libraries it takes (libXau, libdbus, libsystemd) come in only through
+    allowed ones."""
+    pytest.importorskip("PyInstaller")
+    folders = sorted((package.RELEASE).glob("*-linux-*")) if sys.platform == "linux" else []
+    folders = [f for f in folders if (f / "_internal").is_dir()]
+    if not folders or shutil.which("ldd") is None or shutil.which("readelf") is None:
+        pytest.skip("no Linux release folder built here")
+    package.check_platform_plugin(folders[-1])
+
+
+# ----- F10: HOST_LIBRARIES of the el8 build image and their .hmac files ---------------------
+EL8_LIBRARIES = (
+    "libXau.so.6", "libbz2.so.1", "libgmp.so.10", "libgnutls.so.30", "libhogweed.so.4",
+    "libidn2.so.0", "libnettle.so.6", "libp11-kit.so.0", "libpcre2-8.so.0", "libtasn1.so.6",
+    "libunistring.so.2",
+)  # fmt: skip
+
+
+def test_el8_libraries_are_host_libraries() -> None:
+    for name in EL8_LIBRARIES:
+        assert name.startswith(package.HOST_LIBRARIES), name
+
+
+def test_prune_drops_the_el8_libraries_and_their_hmac_files_in_subfolders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = synthetic_tree(tmp_path, {package.NAME: ["libNeeded.so.1"]}, monkeypatch)
+    internal = folder / "_internal"
+    for name in EL8_LIBRARIES:
+        (internal / name).write_bytes(b"\x7fELF")
+    (internal / "fipscheck").mkdir()
+    (internal / "fipscheck" / "libgmp.so.10.hmac").write_bytes(b"h")
+    (internal / "deep" / "er").mkdir(parents=True)
+    (internal / "deep" / "er" / "libnettle.so.6.hmac").write_bytes(b"h")
+    (internal / "keep").mkdir()
+    (internal / "keep" / "libgmp.so.10.hmac").write_bytes(b"h")
+    (internal / "keep" / "other.hmac").write_bytes(b"h")
+    (internal / "other.hmac").write_bytes(b"h")
+    removed = package.prune_linux(folder)
+    for name in (*EL8_LIBRARIES, "fipscheck/libgmp.so.10.hmac", "deep/er/libnettle.so.6.hmac"):
+        assert name in removed, removed
+    assert not (internal / "fipscheck").exists()  # empty after the file went
+    assert not (internal / "deep").exists()  # the whole empty chain
+    assert (internal / "keep").is_dir() and (internal / "keep" / "other.hmac").exists()
+    assert not (internal / "keep" / "libgmp.so.10.hmac").exists()
+    assert (internal / "other.hmac").exists()  # a file of no host library stays
+
+
+# ----- F10: the build checks are plugged in ------------------------------------------------
+def test_check_build_runs_the_lazy_modules_and_on_linux_the_platform_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def lazy(folder: Path) -> list[str]:
+        calls.append("lazy")
+        return ["numpy: in the program"]
+
+    monkeypatch.setattr(package, "check_lazy_modules", lazy)
+    monkeypatch.setattr(package, "check_platform_plugin", lambda folder: calls.append("plugin"))
+    monkeypatch.setattr(sys, "platform", "linux")
+    notes = package.check_build(tmp_path)
+    assert calls == ["lazy", "plugin"]
+    assert notes[0] == "numpy: in the program" and "libqxcb.so" in notes[-1]
+    calls.clear()
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert package.check_build(tmp_path) == ["numpy: in the program"]
+    assert calls == ["lazy"]
+    calls.clear()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert "skipped" in package.check_build(tmp_path)[0]
+    assert calls == []
+
+
+def test_check_build_fails_when_the_platform_plugin_check_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package, "check_lazy_modules", lambda folder: [])
+
+    def failing(folder: Path) -> None:
+        raise RuntimeError("libqxcb.so needs libraries that are not found: libx.so.1")
+
+    monkeypatch.setattr(package, "check_platform_plugin", failing)
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(RuntimeError, match="libx.so.1"):
+        package.check_build(tmp_path)
+
+
+class DeployCalls:
+    """``deploy.main`` with the package functions replaced; ``calls`` is the order they ran."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+        self.calls: list[str] = []
+        self.target = package.Target("1.2.3.4", "6.22.3", "3.12", "linux", "x86_64")
+        self.folder = tmp_path / "release" / self.target.folder
+        self.image = tmp_path / "release" / f"{self.target.folder}.AppImage"
+        self.sources = tmp_path / "release" / "sources.tar.xz"
+        self.reported: list[list[Path]] = []
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(package, "current_target", lambda: self.target)
+        monkeypatch.setattr(package, "pyinstaller", self.pyinstaller)
+        monkeypatch.setattr(package, "exe_name", lambda: "ProtoBench")
+        monkeypatch.setattr(package, "check_build", self.check_build)
+        monkeypatch.setattr(package, "check_start", self.check_start)
+        monkeypatch.setattr(package, "appimage", self.appimage)
+        monkeypatch.setattr(package, "runtime_sources", self.runtime_sources)
+        monkeypatch.setattr(package, "zip_folder", lambda folder: Path("x.zip"))
+        monkeypatch.setattr(
+            package, "report", lambda folder, packages: self.reported.append(packages)
+        )
+        monkeypatch.setattr(deploy, "check_appimage", lambda image: "CHECK-START OK appimage")
+
+    def pyinstaller(self, target: package.Target) -> Path:
+        self.calls.append("pyinstaller")
+        return self.folder
+
+    def check_build(self, folder: Path) -> list[str]:
+        assert folder == self.folder
+        self.calls.append("check_build")
+        return ["a build note"]
+
+    def check_start(self, command: list[str], env_extra: dict[str, str] | None = None) -> str:
+        self.calls.append("check_start")
+        return "CHECK-START OK"
+
+    def appimage(self, folder: Path, target: package.Target) -> Path:
+        self.calls.append("appimage")
+        return self.image
+
+    def runtime_sources(self, target: package.Target) -> Path:
+        assert target is self.target
+        self.calls.append("runtime_sources")
+        return self.sources
+
+
+def test_deploy_checks_the_build_before_the_start_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = DeployCalls(tmp_path, monkeypatch, "linux")
+    assert deploy.main([]) == 0
+    assert run.calls[:3] == ["pyinstaller", "check_build", "check_start"]
+    assert "a build note" in capsys.readouterr().out
+
+
+def test_deploy_makes_the_runtime_sources_with_every_appimage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = DeployCalls(tmp_path, monkeypatch, "linux")
+    assert deploy.main([]) == 0
+    assert run.calls.count("runtime_sources") == 1
+    assert run.calls.index("appimage") < run.calls.index("runtime_sources")
+    assert run.reported == [[run.sources, run.image]]
+
+
+def test_deploy_without_packing_makes_no_sources_and_no_sources_off_linux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = DeployCalls(tmp_path, monkeypatch, "linux")
+    assert deploy.main(["--no-package"]) == 0
+    assert "appimage" not in run.calls and "runtime_sources" not in run.calls
+    windows = DeployCalls(tmp_path, monkeypatch, "win32")
+    assert deploy.main([]) == 0
+    assert "runtime_sources" not in windows.calls and windows.reported == [[Path("x.zip")]]
+
+
+def test_appimagetool_runs_with_its_own_tmpdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """appimagetool is an AppImage: with extract-and-run it leaves 160 MiB in ``TMPDIR``."""
+    monkeypatch.setattr(package, "BUILD", tmp_path / "build")
+    monkeypatch.setattr(package, "WORK", tmp_path / "work")
+    monkeypatch.setattr(package, "RELEASE", tmp_path / "release")
+    (tmp_path / "release").mkdir()
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (folder / "ProtoBench").write_bytes(b"x")
+    monkeypatch.setattr(package, "appimagetool", lambda: Path("/tool/appimagetool"))
+    monkeypatch.setattr(package, "appimage_runtime", lambda: Path("/tool/runtime"))
+    monkeypatch.setattr(package, "write_icon", lambda path: path.write_bytes(b"png"))
+    seen: list[tuple[list[str], dict[str, str], bool]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> object:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        seen.append((command, env, Path(env["TMPDIR"]).is_dir()))
+        return None
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    target = package.Target("1.2.3.4", "6.22.3", "3.12", "linux", "x86_64")
+    image = package.appimage(folder, target)
+    ((command, env, existed),) = seen
+    assert command[:3] == ["/tool/appimagetool", "--runtime-file", "/tool/runtime"]
+    assert env["APPIMAGE_EXTRACT_AND_RUN"] == "1"
+    assert Path(env["TMPDIR"]).parent == tmp_path / "build" and existed
+    assert not Path(env["TMPDIR"]).exists()  # removed afterwards
+    assert image == tmp_path / "release" / f"{target.folder}.AppImage"

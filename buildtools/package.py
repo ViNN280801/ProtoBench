@@ -19,15 +19,17 @@ import contextlib
 import fnmatch
 import hashlib
 import importlib
+import io
 import os
 import platform
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
@@ -69,6 +71,21 @@ RUNTIME_SHA256 = {
 """AppImage type2 runtime release and the SHA-256 of the file per architecture (the digests
 GitHub publishes; for x86_64 the release's detached signature also verifies). The runtime is
 embedded in every AppImage; its licences are the record ``appimage-runtime``."""
+RUNTIME_GIT_URL = "https://github.com/AppImage/type2-runtime.git"
+RUNTIME_COMMIT = "dd6cebedcbddde9c82f89b011e8e1d40b6e43868"
+"""The commit the tag ``RUNTIME_VERSION`` of the runtime's repository must point to."""
+LIBFUSE_VERSION = "3.15.0"
+LIBFUSE_URL = (
+    "https://github.com/libfuse/libfuse/releases/download/"
+    f"fuse-{LIBFUSE_VERSION}/fuse-{LIBFUSE_VERSION}.tar.xz"
+)
+LIBFUSE_SHA256 = "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"
+SQUASHFUSE_VERSION = "0.5.2"
+SQUASHFUSE_URL = f"https://github.com/vasi/squashfuse/archive/{SQUASHFUSE_VERSION}.tar.gz"
+SQUASHFUSE_SHA256 = "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3"
+"""Sources of what the runtime is built from, pinned like the runtime: its repository at the
+commit of the tag, libfuse (statically linked, LGPL-2.1) and squashfuse. They go next to every
+AppImage as a source bundle (``runtime_sources``); the licence text offers it."""
 CHECK_OK = "CHECK-START OK"
 #: Libraries the program imports through ``protobench.lazy`` (``importlib``), which PyInstaller
 #: does not see: device discovery on every OS, plus USB and HID outside Linux.
@@ -86,9 +103,18 @@ HOST_LIBRARIES = (
     "libdbus-1.so.", "libsystemd.so.", "libpam.so.", "libaudit.so.", "libcap-ng.so.",
     "libgssapi_krb5.so.", "libkrb5.so.", "libk5crypto.so.", "libkrb5support.so.",
     "libcom_err.so.", "libkeyutils.so.",
+    # AlmaLinux 8 (manylinux_2_28, the release build image): glib2 links gnutls and its chain
+    # (gmp, hogweed, idn2, nettle, p11-kit, tasn1, unistring), freetype links bz2, selinux
+    # links pcre2, the xcb libraries link Xau. Not shipped, so they need no licence record.
+    "libXau.so.", "libbz2.so.", "libgmp.so.", "libgnutls.so.", "libhogweed.so.", "libidn2.so.",
+    "libnettle.so.", "libp11-kit.so.", "libpcre2-8.so.", "libtasn1.so.", "libunistring.so.",
 )  # fmt: skip
-"""Top-level ``_internal`` libraries never shipped on Linux (name prefixes): the host's copy
-is used. Everything they alone needed is dropped by the reachability walk."""
+"""Libraries never shipped on Linux (name prefixes): the host's copy is used. Top-level
+``_internal`` files, and the ``.hmac`` files of these libraries in subfolders, are dropped.
+Everything they alone needed is dropped by the reachability walk."""
+GLIBC_LOADERS = ("ld-linux", "ld64.so.")
+"""Name prefixes of glibc's dynamic loader (``ld-linux-x86-64.so.2``, ``ld-linux-aarch64.so.1``,
+``ld64.so.2``): libstdc++ lists it as needed; PyInstaller's own exclude list does not know it."""
 OWN_LIBRARIES = ("libQt6", "libpyside6", "libshiboken6", "libpython")
 """Top-level ``_internal`` libraries that are always kept (the rest must be needed)."""
 EXTENSION_MODULES = ("*.cpython-*.so", "*.abi3.so")
@@ -207,9 +233,30 @@ def is_loaded_by_name(name: str) -> bool:
     )
 
 
+def drop_host_libraries(internal: Path) -> list[str]:
+    """Remove the top-level ``HOST_LIBRARIES`` of ``internal`` and their ``.hmac`` files in
+    subfolders (``fipscheck/libgmp.so.10.hmac``), then the subfolders left empty. Returns the
+    removed names, relative to ``internal``."""
+    removed: list[str] = []
+    for path in sorted(internal.iterdir()):
+        if path.name.startswith(HOST_LIBRARIES):
+            path.unlink()
+            removed.append(path.name)
+    for path in sorted(internal.rglob("*.hmac")):
+        if path.parent != internal and path.name.startswith(HOST_LIBRARIES):
+            path.unlink()
+            removed.append(path.relative_to(internal).as_posix())
+            for parent in path.parents:
+                if parent == internal or any(parent.iterdir()):
+                    break
+                parent.rmdir()
+    return removed
+
+
 def prune_linux(folder: Path) -> list[str]:
-    """Drop ``DROPPED_PLUGINS``, ``HOST_LIBRARIES`` and every top-level ``_internal`` library
-    nothing else needs.
+    """Drop ``DROPPED_PLUGINS``, ``HOST_LIBRARIES`` (with their ``.hmac`` files in subfolders,
+    and the folders that stay empty) and every top-level ``_internal`` library nothing else
+    needs.
 
     Roots are the program, every ELF file below ``_internal``'s subfolders, the libraries
     named by ``OWN_LIBRARIES``, the top-level extension modules (``EXTENSION_MODULES``) and
@@ -223,10 +270,7 @@ def prune_linux(folder: Path) -> list[str]:
         if plugin.exists():
             plugin.unlink()
             removed.append(rel)
-    for path in sorted(internal.iterdir()):
-        if path.name.startswith(HOST_LIBRARIES):
-            path.unlink()
-            removed.append(path.name)
+    removed += drop_host_libraries(internal)
     candidates = {
         p.name: p
         for p in internal.iterdir()
@@ -283,16 +327,93 @@ def library_dirs(folder: Path) -> list[Path]:
     return [internal, *below]
 
 
+def is_host_library(name: str) -> bool:
+    """True for a library the program may take from the computer it runs on: what PyInstaller
+    itself leaves to the system (glibc, libGL, libxcb.so.1, the Wayland libraries and so on),
+    glibc's loader (``GLIBC_LOADERS``) and ``HOST_LIBRARIES``."""
+    exclude_list = importlib.import_module("PyInstaller.depend.dylib").exclude_list
+    return name.startswith((*HOST_LIBRARIES, *GLIBC_LOADERS)) or bool(
+        exclude_list.check_library(name)
+    )
+
+
+def ldd_paths(ldd_output: str) -> dict[str, str | None]:
+    """Library name to the path ``ldd`` resolved it to (``None``: ``not found``)."""
+    paths: dict[str, str | None] = {}
+    for line in ldd_output.splitlines():
+        if "=>" in line:
+            name, _, rest = line.partition("=>")
+            found = rest.strip().rsplit(" (", 1)[0].strip()
+            paths[name.strip()] = None if found == "not found" else found
+        elif line.strip().startswith("/"):  # the dynamic loader: no "=>"
+            path = line.strip().rsplit(" (", 1)[0]
+            paths[Path(path).name] = path
+    return paths
+
+
+def host_libraries_needed(
+    folder: Path,
+    plugin: Path,
+    ldd_output: str,
+    needed: Callable[[Path], list[str]] | None = None,
+    allowed: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """Libraries that a library inside ``folder`` needs, that ``ldd_output`` (of ``plugin``)
+    resolves outside ``folder`` and that ``allowed`` does not accept; one text per library.
+    The defaults are ``needed_libraries`` and ``is_host_library``.
+
+    The walk starts at ``plugin`` and follows the needed libraries (``needed``: DT_NEEDED names
+    of a file) that resolve inside the folder. A library outside the folder is not followed:
+    what only an allowed host library needs is the host's concern."""
+    needed = needed or needed_libraries
+    allowed = allowed or is_host_library
+    root = folder.resolve()
+    paths = ldd_paths(ldd_output)
+    problems: dict[str, str] = {}
+    seen = {plugin.resolve()}
+    queue = [plugin]
+    while queue:
+        current = queue.pop()
+        for name in needed(current.resolve()):
+            found = paths.get(name)
+            if found is None:  # not found (reported on its own) or not listed
+                continue
+            real = Path(found).resolve()
+            if real.is_relative_to(root):
+                if real not in seen:
+                    seen.add(real)
+                    queue.append(real)
+            elif not allowed(name):
+                problems.setdefault(name, f"{name} ({found}) needed by {current.name}")
+    return sorted(problems.values())
+
+
 def check_platform_plugin(folder: Path) -> None:
-    """Fail when the xcb platform plugin needs a library found neither in the folder nor on
-    the system (``ldd`` with the folder's library folders as ``LD_LIBRARY_PATH``): the prune
-    must not have removed it, and a bundled library must not need a missing one."""
-    plugin = folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms" / "libqxcb.so"
-    if not plugin.is_file():
-        raise RuntimeError(f"the platform plugin is not in the build: {plugin}")
-    missing = missing_libraries(run_ldd(plugin, library_dirs(folder)))
-    if missing:
-        raise RuntimeError(f"{plugin.name} needs libraries that are not found: {' '.join(missing)}")
+    """Fail when a Qt platform plugin (the xcb plugin, and the Wayland plugins that the build
+    has) needs a library found neither in the folder nor on the system (``ldd`` with the
+    folder's library folders as ``LD_LIBRARY_PATH``), or when a library inside the folder
+    needs one from the build computer that is not an allowed host library
+    (``host_libraries_needed``): the prune must not have removed it, and a bundled library
+    must not need a missing one."""
+    platforms = folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms"
+    xcb = platforms / "libqxcb.so"
+    if not xcb.is_file():
+        raise RuntimeError(f"the platform plugin is not in the build: {xcb}")
+    dirs = library_dirs(folder)
+    for plugin in (xcb, *sorted(platforms.glob("libqwayland*.so"))):
+        output = run_ldd(plugin, dirs)
+        missing = missing_libraries(output)
+        if missing:
+            raise RuntimeError(
+                f"{plugin.name} needs libraries that are not found: {' '.join(missing)}"
+            )
+        outside = host_libraries_needed(folder, plugin, output)
+        if outside:
+            raise RuntimeError(
+                f"{plugin.name}: libraries of the build computer that a library of the folder"
+                f" needs (the folder lacks them, and they are not allowed host libraries):"
+                f" {'; '.join(outside)}"
+            )
 
 
 def pyz_names(pyz: Path) -> set[str]:
@@ -411,11 +532,14 @@ def check_start(command: list[str], env_extra: dict[str, str] | None = None) -> 
 
 
 def appimagetool() -> Path:
-    """appimagetool from PATH, the tools cache, or downloaded once into it."""
+    """appimagetool from PATH when its SHA-256 is the pin of this architecture, otherwise the
+    pinned download from the tools cache (fetched once into it)."""
+    arch = _pinned_arch(APPIMAGETOOL_SHA256)
     found = shutil.which("appimagetool")
     if found:
-        return Path(found)
-    arch = _pinned_arch(APPIMAGETOOL_SHA256)
+        if _sha256(Path(found)) == APPIMAGETOOL_SHA256[arch]:
+            return Path(found)
+        print(f"{found}: not the pinned appimagetool {APPIMAGETOOL_VERSION}, using the pinned one")
     return _download(
         APPIMAGETOOL_URL.format(arch=arch),
         TOOLS / f"appimagetool-{arch}.AppImage",
@@ -465,6 +589,117 @@ def appimage_runtime() -> Path:
     appimagetool downloads it on every build)."""
     arch = _pinned_arch(RUNTIME_SHA256)
     return _download(RUNTIME_URL.format(arch=arch), TOOLS / f"runtime-{arch}", RUNTIME_SHA256[arch])
+
+
+def _runtime_checkout() -> Path:
+    """A bare cache of the runtime's repository in the tools cache with the pinned commit in it
+    (the tag ``RUNTIME_VERSION`` is fetched unless the commit is there already). The tag must
+    point to ``RUNTIME_COMMIT``, otherwise it is refused."""
+    repo = TOOLS / "type2-runtime.git"
+    git = ["git", "-C", str(repo)]
+    if not repo.is_dir():
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "--bare", "--quiet", str(repo)], check=True)
+    have = subprocess.run(
+        [*git, "cat-file", "-e", f"{RUNTIME_COMMIT}^{{commit}}"], capture_output=True, check=False
+    )
+    if have.returncode != 0:
+        print(f"fetching {RUNTIME_GIT_URL} tag {RUNTIME_VERSION}")
+        subprocess.run(
+            [*git, "fetch", "--quiet", "--depth", "1", RUNTIME_GIT_URL, "tag", RUNTIME_VERSION],
+            check=True,
+        )
+        fetched = subprocess.run(
+            [*git, "rev-parse", "FETCH_HEAD^{commit}"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if fetched != RUNTIME_COMMIT:
+            raise RuntimeError(
+                f"{RUNTIME_GIT_URL}: tag {RUNTIME_VERSION} is commit {fetched}, not the pinned"
+                f" {RUNTIME_COMMIT}"
+            )
+    return repo
+
+
+def _sources_readme(target: Target) -> str:
+    """The README of the source bundle: what is in it and how to rebuild the runtime."""
+    return f"""Sources of the AppImage runtime in {NAME} {target.version}
+=============================================================
+
+The AppImage of {NAME} {target.version} starts with the AppImage type2 runtime {RUNTIME_VERSION}.
+The runtime is one static program that contains libfuse {LIBFUSE_VERSION} (LGPL-2.1, modified by
+patches/libfuse/mount.c.diff), squashfuse {SQUASHFUSE_VERSION} and other libraries. This file is the
+source offered with it. The licences and the written offer are in appimage-runtime.txt
+(the licence list of {NAME}).
+
+Files
+-----
+type2-runtime-{RUNTIME_VERSION}.tar.gz
+    git archive of https://github.com/AppImage/type2-runtime at commit {RUNTIME_COMMIT}
+    (tag {RUNTIME_VERSION}): runtime.c, Makefile, build scripts, patches/libfuse/mount.c.diff,
+    BUILD.md, LICENSE
+fuse-{LIBFUSE_VERSION}.tar.xz
+    libfuse {LIBFUSE_VERSION}, SHA-256 {LIBFUSE_SHA256}
+squashfuse-{SQUASHFUSE_VERSION}.tar.gz
+    squashfuse {SQUASHFUSE_VERSION}, SHA-256 {SQUASHFUSE_SHA256}
+
+Build the runtime
+-----------------
+Unpack type2-runtime-{RUNTIME_VERSION}.tar.gz and follow its BUILD.md. With Docker:
+
+    ARCH=x86_64 scripts/docker/build-with-docker.sh
+
+or build in a chroot with the script named in BUILD.md. The build downloads libfuse and
+squashfuse itself (scripts/common/install-dependencies.sh); the two archives here are the
+same files. The musl, zstd, zlib and mimalloc sources come from the Alpine Linux packages named
+in scripts/docker/Dockerfile.
+
+Use a modified runtime
+----------------------
+    appimagetool --runtime-file <your runtime> <AppDir> <new.AppImage>
+
+repacks an AppImage with a runtime of your own. ./{NAME}-<version>.AppImage --appimage-extract
+unpacks the payload (the AppDir) of an AppImage to squashfs-root/.
+"""
+
+
+def runtime_sources(target: Target) -> Path:
+    """Write ``<NAME>-<version>-appimage-runtime-<runtime version>-sources.tar.xz`` into the
+    release folder: the source of the runtime inside every AppImage (LGPL-2.1 libfuse,
+    ``appimage-runtime`` in the licence record). The runtime repository at the pinned commit,
+    libfuse and squashfuse (downloads checked against their pins) and a README with the build
+    command. Returns the file."""
+    repo = _runtime_checkout()
+    libfuse = _download(LIBFUSE_URL, TOOLS / f"fuse-{LIBFUSE_VERSION}.tar.xz", LIBFUSE_SHA256)
+    squashfuse = _download(
+        SQUASHFUSE_URL, TOOLS / f"squashfuse-{SQUASHFUSE_VERSION}.tar.gz", SQUASHFUSE_SHA256
+    )
+    base = f"{NAME}-{target.version}-appimage-runtime-{RUNTIME_VERSION}-sources"
+    RELEASE.mkdir(parents=True, exist_ok=True)
+    output = RELEASE / f"{base}.tar.xz"
+    output.unlink(missing_ok=True)
+    runtime = TOOLS / f"type2-runtime-{RUNTIME_VERSION}.tar.gz"
+    subprocess.run(
+        ["git", "-C", str(repo), "archive", "--format=tar.gz", f"--output={runtime}",
+         f"--prefix=type2-runtime-{RUNTIME_VERSION}/", RUNTIME_COMMIT],
+        check=True,
+    )  # fmt: skip
+    readme = _sources_readme(target).encode("utf-8")
+
+    def plain(info: tarfile.TarInfo) -> tarfile.TarInfo:
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = 0
+        info.mode = 0o644
+        return info
+
+    with tarfile.open(output, "w:xz") as bundle:
+        info = tarfile.TarInfo(f"{base}/README")
+        info.size = len(readme)
+        bundle.addfile(plain(info), io.BytesIO(readme))
+        for path in (runtime, libfuse, squashfuse):
+            bundle.add(path, f"{base}/{path.name}", filter=plain)
+    runtime.unlink()
+    return output
 
 
 def write_icon(path: Path) -> None:
