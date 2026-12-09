@@ -262,6 +262,10 @@ text_view = "Текст лицензии"
 copy = "Копировать"
 copied = "Скопировано"
 
+[licences.ref]
+# Подписи лицензий LicenseRef-, у которых нет идентификатора SPDX.
+facts = "Факты, без лицензии"
+
 [licences.group]
 program = "Программа"
 qt = "Qt и PySide6"

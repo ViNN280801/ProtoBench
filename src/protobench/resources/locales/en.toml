@@ -257,6 +257,10 @@ text_view = "Licence text"
 copy = "Copy"
 copied = "Copied"
 
+[licences.ref]
+# Labels of LicenseRef- licences that are not SPDX identifiers.
+facts = "Facts, no licence"
+
 [licences.group]
 program = "Program"
 qt = "Qt and PySide6"

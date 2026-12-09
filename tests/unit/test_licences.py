@@ -129,6 +129,8 @@ def test_shipped_text_resources_have_lf_line_ends() -> None:
 def test_the_crc_catalogue_data_has_a_provenance_record() -> None:
     record = {c.id: c for c in shipped()}["reveng-crc-catalogue"]
     assert record.group == "program"
-    assert record.source == "https://reveng.sourceforge.io/crc-catalogue/all.htm"
+    assert record.licence == "LicenseRef-Facts"
+    assert "madler/crcany/blob/20aa3c3" in record.source
+    assert "akhilles/crc-catalog/blob/6838390" in record.source
     text = (_RESOURCES / "licences" / record.text).read_text(encoding="utf-8")
     assert "Greg Cook" in text and "113 entries" in text

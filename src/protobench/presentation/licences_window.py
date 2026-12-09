@@ -24,6 +24,7 @@ from protobench.application.settings import app_keys as keys
 from protobench.presentation.context import UiContext
 
 _FIELDS = ("licence", "version", "copyright", "source", "used")
+_LICENSE_REF = "LicenseRef-"
 _COMPONENT_ROLE = Qt.ItemDataRole.UserRole
 
 
@@ -142,7 +143,7 @@ class LicencesWindow(QDialog):
         for component in self._ctx.licences:
             item = QTreeWidgetItem(self._groups[component.group])
             item.setText(0, component.name)
-            item.setText(1, component.licence)
+            item.setText(1, self._licence_label(component.licence))
             item.setData(0, _COMPONENT_ROLE, component)
 
     # ----- behaviour ------------------------------------------------------------------------
@@ -168,6 +169,18 @@ class LicencesWindow(QDialog):
         self.close_button.setText(t("common.close"))
         if self.copied_label.text():
             self.copied_label.setText(t("licences.copied"))
+        for item in self._components():
+            data = item.data(0, _COMPONENT_ROLE)
+            if isinstance(data, Component):
+                item.setText(1, self._licence_label(data.licence))
+        if (component := self.selected()) is not None:
+            self.values["licence"].setText(self._licence_label(component.licence))
+
+    def _licence_label(self, licence: str) -> str:
+        """An SPDX expression as it is; a ``LicenseRef-`` licence by its translated label."""
+        if licence.startswith(_LICENSE_REF):
+            return self._ctx.t(f"licences.ref.{licence.removeprefix(_LICENSE_REF).lower()}")
+        return licence
 
     def selected(self) -> Component | None:
         """The component whose card is shown."""
@@ -222,7 +235,7 @@ class LicencesWindow(QDialog):
             return
         self.name_label.setText(component.name)
         shown = {
-            "licence": component.licence,
+            "licence": self._licence_label(component.licence),
             "version": self._ctx.version if component.version == "build" else component.version,
             "copyright": component.copyright,
             "source": component.source,

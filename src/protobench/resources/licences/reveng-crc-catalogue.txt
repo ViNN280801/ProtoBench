@@ -6,6 +6,12 @@ and residue values of every CRC algorithm listed in
   Greg Cook, "Catalogue of parametrised CRC algorithms"
   https://reveng.sourceforge.io/crc-catalogue/all.htm
 
-as retrieved on 2026-12-09 (113 entries). These are facts about published algorithms; no
-code of the catalogue or of the CRC RevEng program is included. The CRC engine that computes
-them is ProtoBench's own (MIT).
+(113 entries). They were read on 2026-12-09 from two copies of the catalogue, identical in
+every field, because the page itself did not answer:
+
+  https://github.com/madler/crcany/blob/20aa3c34eb0b1af7ec9a7edfdc34c796956c2054/allcrcs.txt
+  https://github.com/akhilles/crc-catalog/blob/68383903c9ed3441b436b8b32395774fadf6d14f/src/algorithm.rs
+
+These are facts about published algorithms; no code of the catalogue, of these copies or of
+the CRC RevEng program is included. The CRC engine that computes them is ProtoBench's own
+(MIT).
