@@ -2,6 +2,11 @@
 program runs, and a U+FEFF that hides a leading ``@`` from the pre-parser.
 
 Each step runs in its own process: PySide looks ``pickle.loads`` up once and keeps it.
+
+On Windows the tests that open the Qt file dialog write the user's
+``HKEY_CURRENT_USER\\Software\\QtProject\\OrganizationDefaults\\FileDialog`` (``lastVisited``,
+``history``): Qt cannot move that store. They start at the home folder, so the values stay as
+they were. The registry tests write only their own key, ``Software\\ProtoBench-tests``.
 """
 
 from __future__ import annotations
@@ -178,8 +183,11 @@ def test_private_qt_folder_scan_removes_a_payload(home: Path) -> None:
     write_payload(private / "QtProject.conf", marker, "FileDialog/evil")
     done = run(FILE_DIALOG, str(private), "folder", home=home)
     assert "DIALOG CLOSED" in done.stdout, done.stderr[-2000:]
-    assert not marker.exists()
     assert list(private.glob("QtProject.conf.rejected-*"))
+    if sys.platform == "linux":
+        # Off Linux the dialog keeps its settings in the native store and never reads the
+        # private folder, so there only the scan is checked.
+        assert not marker.exists()
 
 
 def test_pickle_guard_stops_a_payload_read_again_at_run_time(home: Path) -> None:
