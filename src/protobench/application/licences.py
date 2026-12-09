@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _FIELDS = ("id", "name", "group", "version", "licence", "copyright", "source", "used", "text")
-GROUPS = ("program", "qt", "runtime", "icons", "build")
+GROUPS = ("program", "qt", "runtime", "system", "icons", "build")
 
 
 class LicencesError(ValueError):
@@ -17,8 +17,9 @@ class LicencesError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Component:
-    """One component: ``packages`` are the Python distributions it covers, ``text`` the
-    licence text file under ``resources/licences``."""
+    """One component: ``packages`` are the Python distributions it covers, ``files`` the
+    files of a Linux release folder (fnmatch patterns), ``text`` the licence text file under
+    ``resources/licences``."""
 
     id: str
     name: str
@@ -30,6 +31,7 @@ class Component:
     used: str
     text: str
     packages: tuple[str, ...]
+    files: tuple[str, ...] = ()
 
 
 def load_licences(data: bytes) -> tuple[Component, ...]:
@@ -49,7 +51,13 @@ def load_licences(data: bytes) -> tuple[Component, ...]:
         table: dict[str, object] = entry  # pyright: ignore[reportUnknownVariableType]
         values = [table.get(f) for f in _FIELDS]
         packages = table.get("packages", [])
-        if not all(isinstance(v, str) and v for v in values) or not isinstance(packages, list):
+        files = table.get("files", [])
+        if (
+            not all(isinstance(v, str) and v for v in values)
+            or not isinstance(packages, list)
+            or not isinstance(files, list)
+            or not all(isinstance(f, str) and f for f in files)  # pyright: ignore[reportUnknownVariableType]
+        ):
             raise LicencesError(str(table.get("id", "?")))
         texts = [str(v) for v in values]
         if not _ID_RE.fullmatch(texts[0]) or texts[2] not in GROUPS or texts[0] in seen:
@@ -59,7 +67,12 @@ def load_licences(data: bytes) -> tuple[Component, ...]:
         seen.add(texts[0])
         names = tuple(str(p).lower() for p in packages)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         cid, name, group, version, licence, holder, source, used, text = texts
-        out.append(Component(cid, name, group, version, licence, holder, source, used, text, names))
+        patterns = tuple(str(f) for f in files)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        out.append(
+            Component(
+                cid, name, group, version, licence, holder, source, used, text, names, patterns
+            )
+        )
     return tuple(out)
 
 

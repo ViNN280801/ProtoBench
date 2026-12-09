@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from protobench.application.settings.keys import NAME_RE
+from protobench.application.settings.keys import NAME_RE, QT_GENERAL_GROUP
 from protobench.application.settings.profile import ProfileFormatError, ProfileImportError
 from protobench.domain.validation import Issue, issue
 
@@ -43,7 +43,6 @@ _BAD_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
 _WRITE_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _HEADER = "; ProtoBench settings profile\n"
-_QT_GENERAL = "general"  # QSettings maps [General] (any case) to keys without a group
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +166,7 @@ def parse_ini(data: bytes) -> ParsedIni:
             match = _SECTION_RE.match(line)
             if match is None:
                 raise ProfileFormatError(issue("profile.error.bad_section", line=line_no))
-            if match.group(1) == _QT_GENERAL:
+            if match.group(1) == QT_GENERAL_GROUP:
                 raise ProfileFormatError(issue("profile.error.bad_section", line=line_no))
             section = match.group(1)
             continue
@@ -208,7 +207,7 @@ def render_ini(entries: Mapping[str, str]) -> str:
         if value.startswith("@"):
             raise ValueError("setting value starts with @")
         group, _, rest = name.partition("/")
-        if group == _QT_GENERAL:
+        if group == QT_GENERAL_GROUP:
             raise ValueError("the group general is read by QSettings without its name")
         sections.setdefault(group, []).append((rest.replace("/", "\\"), value))
     parts = [_HEADER]

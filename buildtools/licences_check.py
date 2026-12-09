@@ -2,13 +2,16 @@
 
 Checks the record itself (loads, texts exist), the runtime dependency closure of the
 installed ``protobench`` package and, when a build exists, every distribution and every
-top-level Python package found in its ``_internal`` folder.
+top-level Python package found in its ``_internal`` folder. A Linux release folder must have a
+record for every file in it (the records' ``files`` patterns); Windows and macOS builds are
+checked by distribution only until their file lists are known.
 """
 
 from __future__ import annotations
 
 import sys
 from collections.abc import Iterable
+from fnmatch import fnmatchcase
 from importlib import metadata
 from pathlib import Path
 
@@ -61,6 +64,19 @@ def built_distributions(internal: Path) -> set[str]:
     return names
 
 
+def uncovered_files(folder: Path, components: Iterable[Component]) -> list[str]:
+    """Files (and links) of a release folder that no record's ``files`` pattern matches."""
+    patterns = [p for c in components for p in c.files]
+    out: list[str] = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        rel = path.relative_to(folder).as_posix()
+        if not any(fnmatchcase(rel, p) for p in patterns):
+            out.append(rel)
+    return out
+
+
 def check(components: Iterable[Component], needed: set[str]) -> list[str]:
     """Problems: missing texts and packages without a record."""
     comps = tuple(components)
@@ -84,6 +100,12 @@ def main() -> int:
         print(f"build {internal.parent.name}: {len(found)} distributions")
         needed |= found
     problems = check(components, needed)
+    for internal in builds:
+        if "-linux-" in internal.parent.name:
+            missing = uncovered_files(internal.parent, components)
+            problems.extend(f"{internal.parent.name}: no record for {m}" for m in missing)
+            if not missing:
+                print(f"build {internal.parent.name}: every file has a record")
     for line in problems:
         print(line)
     if problems:

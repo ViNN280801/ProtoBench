@@ -1,5 +1,7 @@
 # Licences record (product spec 14.6): every shipped component.
 # "packages" lists the Python distributions a record covers (checked against pyproject.toml).
+# "files" lists the files of a Linux release folder a record covers (fnmatch patterns relative
+# to the folder; "*" also matches "/"): the licences stage requires a record for every file.
 [[component]]
 id = "protobench"
 name = "ProtoBench"
@@ -11,6 +13,7 @@ source = "https://github.com/ViNN280801/ProtoBench"
 used = "the program"
 text = "MIT.txt"
 packages = ["protobench"]
+files = ["_internal/protobench/*", "_internal/protobench-*.dist-info/*"]
 
 [[component]]
 id = "pyside6"
@@ -23,6 +26,7 @@ source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
 used = "QtCore, QtGui, QtWidgets, QtSvg"
 text = "LGPL-3.0.txt"
 packages = ["pyside6-essentials", "pyside6"]
+files = ["_internal/PySide6/*.abi3.so", "_internal/PySide6/libpyside6*", "_internal/libpyside6*"]
 
 [[component]]
 id = "shiboken6"
@@ -35,6 +39,7 @@ source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
 used = "the Python to C++ binding runtime"
 text = "LGPL-3.0.txt"
 packages = ["shiboken6"]
+files = ["_internal/shiboken6/*", "_internal/libshiboken6*"]
 
 [[component]]
 id = "qt6"
@@ -47,6 +52,7 @@ source = "https://code.qt.io/cgit/qt/"
 used = "the Qt libraries bundled in the PySide6 wheel"
 text = "LGPL-3.0.txt"
 packages = []
+files = ["_internal/PySide6/Qt/lib/libQt6*", "_internal/PySide6/Qt/plugins/*", "_internal/PySide6/Qt/translations/*", "_internal/libQt6*"]
 
 [[component]]
 id = "python"
@@ -59,6 +65,7 @@ source = "https://www.python.org"
 used = "the interpreter and the standard library"
 text = "PSF-2.0.txt"
 packages = []
+files = ["_internal/libpython3*", "_internal/base_library.zip", "_internal/lib-dynload/*"]
 
 [[component]]
 id = "icons"
@@ -83,3 +90,242 @@ source = "https://github.com/pyinstaller/pyinstaller"
 used = "starts the program in the standalone build"
 text = "GPL-2.0-bootloader.txt"
 packages = []
+files = ["ProtoBench", "ProtoBench.exe"]
+
+# Native libraries copied from the build machine into a Linux build (buildtools/package.py
+# drops the Astra-only ones and those every desktop provides). Texts: the Debian copyright
+# files of the packages, with the full GPL/LGPL texts they refer to.
+
+[[component]]
+id = "icu"
+name = "ICU"
+group = "qt"
+version = "73"
+licence = "Unicode-DFS-2016"
+copyright = "Copyright (c) 2016 and later Unicode, Inc. and others"
+source = "https://github.com/unicode-org/icu"
+used = "Unicode text handling of Qt, bundled in the PySide6 wheel"
+text = "icu.txt"
+packages = []
+files = ["_internal/PySide6/Qt/lib/libicu*", "_internal/libicu*"]
+
+[[component]]
+id = "system-glib"
+name = "GLib"
+group = "system"
+version = "from the build system"
+licence = "LGPL-2.1-or-later"
+copyright = "Copyright (C) the GLib authors"
+source = "https://gitlab.gnome.org/GNOME/glib"
+used = "the event loop integration of Qt on Linux"
+text = "system-glib.txt"
+packages = []
+files = ["_internal/libglib-2.0.so*", "_internal/libgio-2.0.so*", "_internal/libgmodule-2.0.so*", "_internal/libgobject-2.0.so*", "_internal/libgthread-2.0.so*"]
+
+[[component]]
+id = "system-util-linux"
+name = "util-linux libraries (libmount, libblkid, libuuid)"
+group = "system"
+version = "from the build system"
+licence = "LGPL-2.1-or-later AND BSD-3-Clause"
+copyright = "Copyright (C) the util-linux authors"
+source = "https://github.com/util-linux/util-linux"
+used = "needed by GIO"
+text = "system-util-linux.txt"
+packages = []
+files = ["_internal/libmount.so*", "_internal/libblkid.so*", "_internal/libuuid.so*"]
+
+[[component]]
+id = "system-gcc-runtime"
+name = "GCC runtime libraries (libstdc++, libgcc_s)"
+group = "system"
+version = "from the build system"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+copyright = "Copyright (C) Free Software Foundation, Inc."
+source = "https://gcc.gnu.org"
+used = "the C++ runtime of Qt"
+text = "system-gcc-runtime.txt"
+packages = []
+files = ["_internal/libstdc++.so*", "_internal/libgcc_s.so*"]
+
+[[component]]
+id = "system-libffi"
+name = "libffi"
+group = "system"
+version = "from the build system"
+licence = "MIT"
+copyright = "Copyright (c) Anthony Green, Red Hat, Inc. and others"
+source = "https://github.com/libffi/libffi"
+used = "needed by GObject"
+text = "system-libffi.txt"
+packages = []
+files = ["_internal/libffi.so*"]
+
+[[component]]
+id = "system-pcre"
+name = "PCRE"
+group = "system"
+version = "from the build system"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) University of Cambridge"
+source = "https://www.pcre.org"
+used = "needed by GLib"
+text = "system-pcre.txt"
+packages = []
+files = ["_internal/libpcre.so*"]
+
+[[component]]
+id = "system-selinux"
+name = "libselinux"
+group = "system"
+version = "from the build system"
+licence = "LicenseRef-public-domain"
+copyright = "Public domain (United States National Security Agency)"
+source = "https://github.com/SELinuxProject/selinux"
+used = "needed by GIO and libmount"
+text = "system-selinux.txt"
+packages = []
+files = ["_internal/libselinux.so*"]
+
+[[component]]
+id = "system-fontconfig"
+name = "Fontconfig"
+group = "system"
+version = "from the build system"
+licence = "HPND-sell-variant"
+copyright = "Copyright (C) Keith Packard and others"
+source = "https://gitlab.freedesktop.org/fontconfig/fontconfig"
+used = "font discovery of Qt"
+text = "system-fontconfig.txt"
+packages = []
+files = ["_internal/libfontconfig.so*"]
+
+[[component]]
+id = "system-freetype"
+name = "FreeType"
+group = "system"
+version = "from the build system"
+licence = "FTL"
+copyright = "Copyright (C) The FreeType Project"
+source = "https://freetype.org"
+used = "font rendering of Qt"
+text = "system-freetype.txt"
+packages = []
+files = ["_internal/libfreetype.so*"]
+
+[[component]]
+id = "system-libpng"
+name = "libpng"
+group = "system"
+version = "from the build system"
+licence = "Libpng"
+copyright = "Copyright (c) Cosmin Truta, Glenn Randers-Pehrson and others"
+source = "http://www.libpng.org/pub/png/libpng.html"
+used = "needed by FreeType"
+text = "system-libpng.txt"
+packages = []
+files = ["_internal/libpng16.so*"]
+
+[[component]]
+id = "system-brotli"
+name = "Brotli"
+group = "system"
+version = "from the build system"
+licence = "MIT"
+copyright = "Copyright (c) Google Inc."
+source = "https://github.com/google/brotli"
+used = "needed by FreeType"
+text = "system-brotli.txt"
+packages = []
+files = ["_internal/libbrotlicommon.so*", "_internal/libbrotlidec.so*"]
+
+[[component]]
+id = "system-expat"
+name = "Expat"
+group = "system"
+version = "from the build system"
+licence = "MIT"
+copyright = "Copyright (c) Thai Open Source Software Center Ltd and Clark Cooper"
+source = "https://libexpat.github.io"
+used = "needed by Fontconfig"
+text = "system-expat.txt"
+packages = []
+files = ["_internal/libexpat.so*"]
+
+[[component]]
+id = "system-zlib"
+name = "zlib"
+group = "system"
+version = "from the build system"
+licence = "Zlib"
+copyright = "Copyright (C) Jean-loup Gailly and Mark Adler"
+source = "https://zlib.net"
+used = "compression used by Qt and FreeType"
+text = "system-zlib.txt"
+packages = []
+files = ["_internal/libz.so*"]
+
+[[component]]
+id = "system-zstd"
+name = "Zstandard"
+group = "system"
+version = "from the build system"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) Meta Platforms, Inc. and affiliates"
+source = "https://github.com/facebook/zstd"
+used = "compression used by Qt"
+text = "system-zstd.txt"
+packages = []
+files = ["_internal/libzstd.so*"]
+
+[[component]]
+id = "system-libx11"
+name = "libX11"
+group = "system"
+version = "from the build system"
+licence = "X11"
+copyright = "Copyright The X.Org Foundation and others"
+source = "https://gitlab.freedesktop.org/xorg/lib/libx11"
+used = "the X11 platform plugin"
+text = "system-libx11.txt"
+packages = []
+files = ["_internal/libX11.so*", "_internal/libX11-xcb.so*"]
+
+[[component]]
+id = "system-libxcb"
+name = "libxcb"
+group = "system"
+version = "from the build system"
+licence = "X11"
+copyright = "Copyright (C) Bart Massey, Jamey Sharp and others"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxcb"
+used = "the X11 platform plugin"
+text = "system-libxcb.txt"
+packages = []
+files = ["_internal/libxcb-glx.so*", "_internal/libxcb-randr.so*", "_internal/libxcb-render.so*", "_internal/libxcb-shape.so*", "_internal/libxcb-shm.so*", "_internal/libxcb-sync.so*", "_internal/libxcb-xfixes.so*", "_internal/libxcb-xkb.so*"]
+
+[[component]]
+id = "system-xcb-util"
+name = "xcb-util libraries"
+group = "system"
+version = "from the build system"
+licence = "X11"
+copyright = "Copyright (C) the xcb-util authors"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxcb-util"
+used = "the X11 platform plugin"
+text = "system-xcb-util.txt"
+packages = []
+files = ["_internal/libxcb-cursor.so*", "_internal/libxcb-icccm.so*", "_internal/libxcb-image.so*", "_internal/libxcb-keysyms.so*", "_internal/libxcb-render-util.so*", "_internal/libxcb-util.so*"]
+
+[[component]]
+id = "system-xkbcommon"
+name = "libxkbcommon"
+group = "system"
+version = "from the build system"
+licence = "MIT"
+copyright = "Copyright (C) the xkbcommon authors"
+source = "https://xkbcommon.org"
+used = "keyboard handling of Qt"
+text = "system-xkbcommon.txt"
+packages = []
+files = ["_internal/libxkbcommon.so*", "_internal/libxkbcommon-x11.so*"]

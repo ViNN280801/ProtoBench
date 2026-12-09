@@ -236,6 +236,7 @@ copied = "Copied"
 program = "Program"
 qt = "Qt and PySide6"
 runtime = "Runtime"
+system = "System libraries"
 icons = "Icons"
 build = "Build environment"
 

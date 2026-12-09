@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)+$")
+QT_GENERAL_GROUP = "general"
+"""``QSettings`` reads the INI section ``[General]`` (any case) as keys without a group."""
 MAX_TEXT = 65536
 _FORBIDDEN_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -218,6 +220,8 @@ class SettingKey[T]:
     def __post_init__(self) -> None:
         if not NAME_RE.match(self.name):
             raise ValueError(f"bad setting name {self.name!r}")
+        if self.name.split("/", 1)[0].casefold() == QT_GENERAL_GROUP:
+            raise ValueError(f"setting {self.name!r} in the group QSettings reads without name")
         self.encode(self.default)
 
     def encode(self, value: T) -> str:

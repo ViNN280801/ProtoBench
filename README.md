@@ -1,1 +1,113 @@
 # ProtoBench
+
+A desktop workbench for devices that speak a byte protocol over a serial port, USB or the
+network. You describe the protocol once, then send frames, watch the exchange, run small
+programs and plot the values. It is written in Python with PySide6 (Qt 6).
+
+**Status:** milestone M0, the skeleton. The window has session tabs, settings, languages,
+themes, editable shortcuts, undo and the licences window. There is no connection, protocol
+editor, terminal, program or plot yet; those come with the next milestones. The version is
+`0.1.0.0` and nothing has been released.
+
+## Requirements
+
+- Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
+- Linux: PySide6 6.9.x (pinned in `pyproject.toml`, architecture A62). Windows and macOS:
+  PySide6 6.12 or later.
+- For the AppImage: `readelf` (binutils); appimagetool and its runtime are fetched into
+  `build/tools` once.
+
+## Quick start
+
+```bash
+python3 ci.py --preset quick      # creates venv312 with uv, installs from uv.lock, checks
+venv312/bin/python -m protobench  # starts the program
+```
+
+`python ci.py` (no arguments) runs the full gate. `venv312/bin/python -m protobench
+--version` prints the version; `--check-start` paints the main window, prints
+`CHECK-START OK first_paint_ms=...` and exits (used by the build check); `--settings-file
+PATH` uses another settings file.
+
+## Settings
+
+The settings live in one INI file: `~/.config/ProtoBench/ProtoBench.ini` on Linux and macOS
+(or under `$XDG_CONFIG_HOME`), `%APPDATA%\ProtoBench\ProtoBench.ini` on Windows. Every value is
+stored as text, lists as JSON.
+
+PySide6 `QSettings` unpickles `@Variant(...)` values when it opens an INI file (A59), so the
+program reads the file with its own strict parser first
+(`src/protobench/infrastructure/profile_ini.py`). At start a refused file is moved aside as
+`<name>.rejected-<UTC time>` and rewritten without the refused or unknown entries; the status
+bar says so. A profile import (Settings, page Profile) is refused whole when any entry is
+refused. `tests/security/test_a59_pickle.py` proves the attack and the protection.
+
+## Checks: `ci.py`
+
+One script runs every check, locally and in the (disabled) GitHub workflows. The stages are
+env, format, lint, types, i18n, test, coverage, fuzz, mutation, security, bench, exe and
+licences; it stops at the first failure and ends with `CI OK`.
+
+| Preset | What it runs |
+| --- | --- |
+| `quick` | format, lint, types, i18n, test: the check before a commit |
+| `gate` (default) | every stage except mutation |
+| `full` | every stage, mutation included |
+| `release` | `full` with the full fuzz profile |
+| `deep` | long fuzzing and mutation, no build |
+| `gh-*` | the GitHub workflows (`--no-venv`) |
+
+`python ci.py --preset list` prints them; `--stages a,b` and `--skip-<stage>` pick stages by
+hand. The quality gates:
+
+- `ruff format`, `ruff check`, import-linter layer contracts;
+- mypy and pyright, both strict;
+- i18n: both dictionaries have the same keys, kinds and placeholders, no missing or unused
+  key, no letters in widget calls, no Cyrillic outside `resources/locales`;
+- coverage: core (domain, application, infrastructure) 95 % of lines and 90 % of branches,
+  presentation 85 % and 75 %;
+- fuzz (hypothesis): profile `quick` (fixed seed, 200 examples) or `full` (2000), including
+  stateful machines and a differential test of the INI parser against `QSettings`;
+- mutation (mutmut, Linux and macOS): at least 60 % of the mutants of the i18n engine and the
+  INI parser killed;
+- bench: start-up time against a bare `import PySide6.QtWidgets`;
+- exe: the release build starts (`--check-start`), the folder and the AppImage;
+- licences: a record for every shipped package and, in a Linux build, for every file.
+
+Tests live in `tests/unit` (no Qt), `tests/qt` (pytest-qt, offscreen), `tests/fuzz` and
+`tests/security`; the folder sets the pytest marker.
+
+## Build
+
+```bash
+venv312/bin/python deploy.py              # folder, check-start, AppImage (Linux) or zip
+venv312/bin/python deploy.py --no-package # folder only
+```
+
+The PyInstaller one-folder build goes to
+`build/release/ProtoBench-<version>-pyinstaller-<version>-python<version>-<os>-<arch>`, with the
+program's files in `_internal`. On Linux the GTK platform theme, the libraries every desktop
+provides (D-Bus, systemd, Kerberos, PAM) and the Astra Linux only libraries are left out; the
+AppImage is `<folder name>.AppImage`.
+
+## Architecture
+
+Clean Architecture, checked by import-linter and `tests/unit/test_layers.py`:
+
+- `domain`: plain data and validation issues (keys, never text);
+- `application`: use cases, the settings facade, the i18n engine, the undo model; standard
+  library only, no Qt;
+- `infrastructure`: files and `QSettings` (QtCore only);
+- `presentation`: PySide6 windows; `app.py` builds everything.
+
+User-visible text comes only from `src/protobench/resources/locales/{en,ru}.toml`; colours only
+from the theme files in `resources/themes`.
+
+## Versioning and changes
+
+See [VERSIONING.md](VERSIONING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The licences of the bundled components are listed in the
+program (Help, Licences) and in `src/protobench/resources/licences.toml`.

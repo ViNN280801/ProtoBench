@@ -53,7 +53,7 @@ def test_search_filters(window: LicencesWindow, ctx: UiContext) -> None:
     assert window.selected() is None
     assert not window.card.isVisible()
     assert all(g.isHidden() for g in groups(window))
-    window.search.setText("lgpl")
+    window.search.setText("lgpl-3")
     shown = groups(window)
     visible = [g for g in shown if not g.isHidden()]
     assert len(visible) == 1

@@ -144,7 +144,9 @@ def test_bytes_codec() -> None:
 
 
 # ----- keys and registry -------------------------------------------------------------------
-@pytest.mark.parametrize("name", ["ui", "UI/theme", "ui/", "/ui", "ui//x", "ui/the-me", "1a/b"])
+@pytest.mark.parametrize(
+    "name", ["ui", "UI/theme", "ui/", "/ui", "ui//x", "ui/the-me", "1a/b", "general/x"]
+)
 def test_bad_key_names(name: str) -> None:
     with pytest.raises(ValueError):
         SettingKey(name, "", StrCodec())
@@ -339,3 +341,8 @@ def test_import_of_unchanged_values_has_no_changes(
     path = tmp_path / "p.ini"
     path.write_text(render_ini({"ui/theme": "system", "meta/format": "1"}), encoding="utf-8")
     assert ProfileService(settings, IniProfileFile()).plan_import(path).changes == ()
+
+
+def test_general_is_allowed_below_the_top_group() -> None:
+    assert SettingKey("ui/general", "", StrCodec()).name == "ui/general"
+    assert SettingKey("generalities/x", "", StrCodec()).name == "generalities/x"

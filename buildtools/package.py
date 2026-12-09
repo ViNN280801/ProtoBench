@@ -36,9 +36,23 @@ RESOURCES = ROOT / "src" / "protobench" / "resources"
 APPIMAGETOOL_URL = "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{arch}.AppImage"
 #: Never in the build: test and development packages.
 EXCLUDES = ("tkinter", "pytest", "hypothesis", "mutmut", "_pytest", "pytestqt", "xdist", "coverage")
+RUNTIME_URL = (
+    "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-{arch}"
+)
 CHECK_OK = "CHECK-START OK"
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
 """Plugins removed from a Linux build (paths inside ``_internal``)."""
+HOST_LIBRARIES = (
+    # Astra Linux only (mandatory access control, GOST crypto); Astra's builds of D-Bus,
+    # systemd and Kerberos link them, so those come from the host as well.
+    "libparsec-aux.so.", "libparsec-base.so.", "libpdp.so.", "libgost.so.", "libflygetexe.so.",
+    # Part of every desktop's ABI; a bundled copy may not match the host's daemons and PAM.
+    "libdbus-1.so.", "libsystemd.so.", "libpam.so.", "libaudit.so.", "libcap-ng.so.",
+    "libgssapi_krb5.so.", "libkrb5.so.", "libk5crypto.so.", "libkrb5support.so.",
+    "libcom_err.so.", "libkeyutils.so.",
+)  # fmt: skip
+"""Top-level ``_internal`` libraries never shipped on Linux (name prefixes): the host's copy
+is used. Everything they alone needed is dropped by the reachability walk."""
 OWN_LIBRARIES = ("libQt6", "libpyside6", "libshiboken6", "libpython")
 """Top-level ``_internal`` libraries that are always kept (the rest must be needed)."""
 
@@ -134,7 +148,8 @@ def needed_libraries(path: Path) -> list[str]:
 
 
 def prune_linux(folder: Path) -> list[str]:
-    """Drop ``DROPPED_PLUGINS`` and every top-level ``_internal`` library nothing else needs.
+    """Drop ``DROPPED_PLUGINS``, ``HOST_LIBRARIES`` and every top-level ``_internal`` library
+    nothing else needs.
 
     Roots are the program, every ELF file below ``_internal``'s subfolders and the libraries
     named by ``OWN_LIBRARIES``; a top-level library stays when a root needs it, directly or
@@ -146,6 +161,10 @@ def prune_linux(folder: Path) -> list[str]:
         if plugin.exists():
             plugin.unlink()
             removed.append(rel)
+    for path in sorted(internal.iterdir()):
+        if path.name.startswith(HOST_LIBRARIES):
+            path.unlink()
+            removed.append(path.name)
     candidates = {
         p.name: p
         for p in internal.iterdir()
@@ -198,15 +217,27 @@ def appimagetool() -> Path:
     if found:
         return Path(found)
     arch = platform.machine()
-    cached = TOOLS / f"appimagetool-{arch}.AppImage"
-    if not cached.exists():
+    return _download(APPIMAGETOOL_URL.format(arch=arch), TOOLS / f"appimagetool-{arch}.AppImage")
+
+
+def _download(url: str, target: Path) -> Path:
+    """Fetch ``url`` into ``target`` (made executable) unless it is already there."""
+    if not target.exists():
         TOOLS.mkdir(parents=True, exist_ok=True)
-        url = APPIMAGETOOL_URL.format(arch=arch)
         print(f"downloading {url}")
+        partial = target.with_name(target.name + ".part")
         with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - fixed https URL
-            cached.write_bytes(response.read())
-        cached.chmod(cached.stat().st_mode | stat.S_IXUSR)
-    return cached
+            partial.write_bytes(response.read())
+        partial.replace(target)
+        target.chmod(target.stat().st_mode | stat.S_IXUSR)
+    return target
+
+
+def appimage_runtime() -> Path:
+    """The AppImage type2 runtime from the tools cache, downloaded once into it (otherwise
+    appimagetool downloads it on every build)."""
+    arch = platform.machine()
+    return _download(RUNTIME_URL.format(arch=arch), TOOLS / f"runtime-{arch}")
 
 
 def write_icon(path: Path) -> None:
@@ -256,7 +287,8 @@ def appimage(folder: Path, target: Target) -> Path:
     output = RELEASE / f"{target.folder}.AppImage"
     output.unlink(missing_ok=True)
     env = dict(os.environ, APPIMAGE_EXTRACT_AND_RUN="1", ARCH=platform.machine())
-    subprocess.run([str(appimagetool()), str(appdir), str(output)], env=env, check=True)
+    command = [str(appimagetool()), "--runtime-file", str(appimage_runtime())]
+    subprocess.run([*command, str(appdir), str(output)], env=env, check=True)
     return output
 
 

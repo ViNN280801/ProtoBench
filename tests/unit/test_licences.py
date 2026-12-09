@@ -96,3 +96,18 @@ def test_loader_accepts_one_entry() -> None:
     (c,) = load_licences(b"[[component]]\n" + _ENTRY.encode() + b'packages = ["Some_Pkg"]\n')
     assert c.packages == ("some_pkg",)
     assert covered_packages((c,)) == {"some-pkg"}
+
+
+def test_files_patterns_are_parsed_and_checked() -> None:
+    from protobench.application.licences import LicencesError, load_licences
+
+    base = (
+        '[[component]]\nid = "x"\nname = "X"\ngroup = "system"\nversion = "1"\n'
+        'licence = "MIT"\ncopyright = "c"\nsource = "s"\nused = "u"\ntext = "MIT.txt"\n'
+    )
+    (component,) = load_licences((base + 'files = ["_internal/libx.so*"]\n').encode())
+    assert component.files == ("_internal/libx.so*",)
+    assert load_licences(base.encode())[0].files == ()
+    for bad in ('files = "x"\n', "files = [1]\n", 'files = [""]\n'):
+        with pytest.raises(LicencesError):
+            load_licences((base + bad).encode())

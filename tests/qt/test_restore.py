@@ -1,9 +1,8 @@
 """M0 exit criterion: a restart restores the window geometry, the language and the theme.
 
 Two real processes share one settings file. The offscreen platform gets a 1920x1080 screen
-(its default 800x600 screen would clamp the restored geometry) without window frame margins:
-with the offscreen frame margins on, the restored window moves by the 2 px margin; a real
-desktop is checked by hand.
+(its default 800x600 screen would clamp the restored geometry) and window frame margins, so
+the frame and the client area differ as on a desktop: both must come back unchanged.
 """
 
 from __future__ import annotations
@@ -39,6 +38,7 @@ SCRIPT = textwrap.dedent(
         ctx.settings.set(app_keys.language_key("en"), "ru")
         ctx.settings.set(app_keys.THEME, "dark")
         window.setGeometry(QRect(40, 50, 1010, 640))
+        app.processEvents()
         window.new_session()
         window.rename_session(window.sessions.sessions[1], "second")
         window.sessions.select(1)
@@ -49,7 +49,8 @@ SCRIPT = textwrap.dedent(
         "applied": ctx.themes.theme.id,
         "title": window.windowTitle(),
         "title_key": ctx.t("app.name"),
-        "geometry": [window.x(), window.y(), window.width(), window.height()],
+        "geometry": [window.geometry().getRect()],
+        "frame": [window.frameGeometry().getRect()],
         "sessions": list(window.sessions.names()),
         "current": window.sessions.current_index,
     }
@@ -64,7 +65,7 @@ def run(mode: str, settings: Path, tmp_path: Path) -> dict[str, object]:
     config.write_text(
         json.dumps(
             {
-                "windowFrameMargins": False,
+                "windowFrameMargins": True,
                 "screens": [{"name": "s", "x": 0, "y": 0, "width": 1920, "height": 1080, "dpr": 1}],
             }
         ),
@@ -100,6 +101,9 @@ def test_restart_restores_geometry_language_theme_and_sessions(
     assert second["theme"] == "dark"
     assert second["applied"] == "dark"
     assert second["title"] == second["title_key"]
-    assert second["geometry"] == first["geometry"] == [40, 50, 1010, 640]
+    assert second["geometry"] == first["geometry"] == [[40, 50, 1010, 640]]
+    assert second["frame"] == first["frame"]
+    frame = first["frame"]
+    assert isinstance(frame, list) and frame != first["geometry"]
     assert second["sessions"] == first["sessions"]
     assert second["current"] == 1
