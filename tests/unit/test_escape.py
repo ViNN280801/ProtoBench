@@ -93,7 +93,7 @@ def test_refused_bytes_are_shown_in_hex() -> None:
 
 
 def test_make_escape_scheme_refusals() -> None:
-    assert codes(make_escape_scheme(0x10, {0x02: 0x02})) == [
+    assert codes(make_escape_scheme(0x10, {0x02: 0x82})) == [
         ("escape.error.escape_not_escaped", "table")
     ]
     assert codes(make_escape_scheme(0x10, {0x10: 0x01, 0x02: 0x01})) == [
@@ -107,7 +107,7 @@ def test_make_escape_scheme_refusals() -> None:
     assert codes(make_escape_scheme(0x10, {0x10: -1})) == [("escape.error.byte", "table")]
     assert codes(xor_scheme(0x7D, {0x7E}, 0x100)) == [("escape.error.byte", "mask")]
     assert codes(xor_scheme(0x7D, {0x7E}, -1)) == [("escape.error.byte", "mask")]
-    got = make_escape_scheme(0x10, {0x02: 0x02})
+    got = make_escape_scheme(0x10, {0x02: 0x82})
     assert isinstance(got, Rejected) and got.issues[0].arguments() == {"value": "0x10"}
     assert scheme(make_escape_scheme(0x10, {0x10: 0x10, 0x02: 0x82})).table == (
         (0x02, 0x82),

@@ -16,8 +16,12 @@ def schemes(draw: st.DrawFn) -> EscapeScheme:
     escape = draw(st.integers(0, 255))
     others = draw(st.sets(st.integers(0, 255), max_size=8))
     originals = sorted({escape, *others})
-    substitutes = draw(st.permutations(range(256)))[: len(originals)]
-    got = make_escape_scheme(escape, dict(zip(originals, substitutes, strict=True)))
+    # A substitute is never an escaped byte, except the escape byte standing for itself.
+    pool = [b for b in draw(st.permutations(range(256))) if b not in originals]
+    table = dict(zip(originals, pool[: len(originals)], strict=True))
+    if draw(st.booleans()):
+        table[escape] = escape
+    got = make_escape_scheme(escape, table)
     assert isinstance(got, EscapeScheme)
     return got
 

@@ -9,7 +9,7 @@ set. Presets with their sources:
 
 from __future__ import annotations
 
-from collections.abc import Buffer, Iterable, Mapping
+from collections.abc import Buffer, Container, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -21,8 +21,10 @@ from protobench.domain.validation import issue
 class EscapeScheme:
     """``escape`` and the map from each escaped byte to the substitute sent after it.
 
-    Invariants (checked by :func:`make_escape_scheme`): the escape byte is itself escaped and
-    no two bytes share a substitute, so unescaping is unambiguous."""
+    Invariants (checked by :func:`make_escape_scheme`): the escape byte is itself escaped, no
+    two bytes share a substitute, so unescaping is unambiguous, and no substitute is an
+    escaped byte except the escape byte standing for itself (DLE doubling), so no escaped
+    byte reaches the wire alone."""
 
     escape: int
     table: tuple[tuple[int, int], ...]
@@ -32,7 +34,11 @@ class EscapeScheme:
     def __post_init__(self) -> None:
         originals = {o for o, _ in self.table}
         substitutes = {s for _, s in self.table}
-        if self.escape not in originals or len(substitutes) != len(self.table):
+        if (
+            self.escape not in originals
+            or len(substitutes) != len(self.table)
+            or any(_escaped_substitute(o, s, self.escape, originals) for o, s in self.table)
+        ):
             raise ValueError("escape scheme breaks its invariants: use make_escape_scheme")
         out = [bytes((b,)) for b in range(256)]
         for original, substitute in self.table:
@@ -42,7 +48,9 @@ class EscapeScheme:
 
     @property
     def escaped(self) -> frozenset[int]:
-        """The bytes that are never sent as they are."""
+        """The bytes that never go on the wire alone: each is sent as the escape byte and its
+        substitute. A substitute is never one of them, except the escape byte standing for
+        itself (DLE doubling: 10 is sent as 10 10)."""
         return frozenset(o for o, _ in self.table)
 
     def apply(self, data: Buffer) -> bytes:
@@ -79,9 +87,18 @@ class EscapeScheme:
         return bytes(out)
 
 
+def _escaped_substitute(
+    original: int, substitute: int, escape: int, escaped: Container[int]
+) -> bool:
+    """True when ``substitute`` would put an escaped byte on the wire: it is one of
+    ``escaped`` and not the escape byte standing for itself."""
+    return substitute in escaped and not original == substitute == escape
+
+
 def make_escape_scheme(escape: int, table: Mapping[int, int]) -> EscapeScheme | Rejected:
     """A scheme from outside data, or why it is refused: bytes out of 0..255, the escape
-    byte not in the escaped set, or two bytes with one substitute. A value that is no
+    byte not in the escaped set, two bytes with one substitute, or a substitute that is an
+    escaped byte (only the escape byte may stand for itself). A value that is no
     ``int`` (``True`` included) is refused first."""
     wrong = [
         issue("escape.error.type", path)
@@ -99,6 +116,12 @@ def make_escape_scheme(escape: int, table: Mapping[int, int]) -> EscapeScheme | 
     ]
     if 0 <= escape <= 0xFF and escape not in table:
         found.append(issue("escape.error.escape_not_escaped", "table", value=format_hex(escape)))
+    if 0 <= escape <= 0xFF:
+        found.extend(
+            issue("escape.error.substitute_escaped", "table", value=format_hex(s))
+            for o, s in sorted(table.items())
+            if _escaped_substitute(o, s, escape, table)
+        )
     if len(set(table.values())) != len(table):
         found.append(issue("escape.error.shared_substitute", "table"))
     if found:
