@@ -318,8 +318,9 @@ class _Evaluator:
         # Float power (a negative int exponent gives a float, as in Python).
         if base == 0 and exponent < 0:
             raise ExprError(Code.DIVISION_BY_ZERO, node.start, node.end)
-        if base < 0 and float(exponent) != math.floor(exponent):
-            # Python would return a complex number here.
+        if base < 0 and isinstance(exponent, float) and not exponent.is_integer():
+            # Python would return a complex number here. An int exponent is integral even
+            # above 2 ** 53, where float() would round it.
             raise ExprError(Code.MATH_DOMAIN, node.start, node.end, name="**")
         try:
             return float(math.pow(base, exponent))
