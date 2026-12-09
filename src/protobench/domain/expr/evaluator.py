@@ -5,7 +5,7 @@ before a bytes or str value is built. Recursion is bounded by the tree depth lim
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import cast
 
 from protobench.domain.expr.errors import INTERNAL_FAILURES, Code, ExprError
@@ -64,26 +64,61 @@ def evaluate(
         raise ExprError(Code.INTERNAL, 0, len(expression.source)) from exc
 
 
-def nearest(name: str, candidates: list[str]) -> str | None:
-    """The closest candidate within two edits, ties broken alphabetically (GCC
-    ``spellcheck.cc`` cut-off scaled down for short names)."""
+HINT_NAME_CHARS = 64
+"""Names and candidates longer than this get no spelling hint."""
+HINT_CANDIDATES = 256
+"""At most this many candidates of a close length are compared with an unknown name."""
+
+
+def nearest(name: str, candidates: Iterable[str]) -> str | None:
+    """The closest candidate, ties broken alphabetically, or ``None``.
+
+    The cut-off grows with the length of ``name`` (GCC ``spellcheck.cc``): one edit up to 3
+    characters, two up to 10, three above. The work is bounded whatever the scope: names
+    over :data:`HINT_NAME_CHARS` are skipped, a candidate whose length alone puts it past
+    the cut-off costs one comparison, at most :data:`HINT_CANDIDATES` others are compared,
+    and each comparison fills only a band of the edit-distance table."""
+    if len(name) > HINT_NAME_CHARS:
+        return None
+    limit = 1 if len(name) <= 3 else 2 if len(name) <= 10 else 3
     best: tuple[int, str] | None = None
-    limit = 1 if len(name) <= 3 else 2
+    examined = 0
     for candidate in candidates:
-        if abs(len(candidate) - len(name)) > limit:
+        if abs(len(candidate) - len(name)) > limit or len(candidate) > HINT_NAME_CHARS:
             continue
-        distance = _edits(name, candidate)
+        if examined == HINT_CANDIDATES:
+            break
+        examined += 1
+        distance = _distance(name, candidate, limit)
         if distance <= limit and (best is None or (distance, candidate) < best):
             best = (distance, candidate)
     return best[1] if best is not None else None
 
 
-def _edits(a: str, b: str) -> int:
-    previous = list(range(len(b) + 1))
-    for i, ca in enumerate(a, start=1):
-        current = [i]
-        for j, cb in enumerate(b, start=1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+def _distance(a: str, b: str, limit: int) -> int:
+    """Levenshtein distance of ``a`` and ``b`` when it is at most ``limit``, else
+    ``limit + 1``. Only the cells with ``|i - j| <= limit`` are filled, and the walk stops
+    when a whole row is past the limit (Ukkonen's cut-off): O(len(a) * limit)."""
+    over = limit + 1
+    if abs(len(a) - len(b)) > limit:
+        return over
+    previous = [min(j, over) for j in range(len(b) + 1)]
+    for i in range(1, len(a) + 1):
+        current = [over] * (len(b) + 1)
+        current[0] = min(i, over)
+        row_best = current[0]
+        ca = a[i - 1]
+        for j in range(max(1, i - limit), min(len(b), i + limit) + 1):
+            cell = min(
+                previous[j - 1] + (ca != b[j - 1]),
+                previous[j] + 1,
+                current[j - 1] + 1,
+                over,
+            )
+            current[j] = cell
+            row_best = min(row_best, cell)
+        if row_best > limit:
+            return over
         previous = current
     return previous[-1]
 
