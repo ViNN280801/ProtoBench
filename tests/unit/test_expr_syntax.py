@@ -204,6 +204,47 @@ def test_limits_follow_the_int_digit_limit_of_python() -> None:
     assert code_of("9" * 4300, limits)[0] is Code.INT_RANGE
 
 
+@pytest.mark.parametrize(
+    ("source", "code", "start", "args"),
+    [
+        ("x = 2", Code.USE_EQUALS, 2, {}),
+        ("x=2", Code.USE_EQUALS, 1, {}),
+        ("1 $ 2", Code.UNEXPECTED_CHAR, 2, {"char": "$"}),
+        ("a ? b", Code.UNEXPECTED_CHAR, 2, {"char": "?"}),
+        # Look-alikes: a Cyrillic letter, a full-width digit.
+        ("\u0441 + 1", Code.UNEXPECTED_CHAR_CODE, 0, {"char": "\u0441", "code": "0441"}),
+        ("1 + \uff11", Code.UNEXPECTED_CHAR_CODE, 4, {"char": "\uff11", "code": "FF11"}),
+        # Invisible: controls, spaces, zero-width and format characters, combining marks.
+        ("1\u00a0+ 2", Code.INVISIBLE_CHAR, 1, {"code": "00A0"}),
+        ("\x00", Code.INVISIBLE_CHAR, 0, {"code": "0000"}),
+        ("1\x0b", Code.INVISIBLE_CHAR, 1, {"code": "000B"}),
+        ("\x7f", Code.INVISIBLE_CHAR, 0, {"code": "007F"}),
+        ("a\u200b", Code.INVISIBLE_CHAR, 1, {"code": "200B"}),
+        ("\ufeff1", Code.INVISIBLE_CHAR, 0, {"code": "FEFF"}),
+        ("a\u0301", Code.INVISIBLE_CHAR, 1, {"code": "0301"}),
+        ("1\u2028", Code.INVISIBLE_CHAR, 1, {"code": "2028"}),
+    ],
+)
+def test_refused_characters_are_named_safely(
+    source: str, code: Code, start: int, args: dict[str, str]
+) -> None:
+    """An invisible character is shown by its code point only, a non-ASCII one with it, so a
+    message never carries a control character or a letter that looks like a Latin one."""
+    with pytest.raises(ExprError) as info:
+        parse(source)
+    error = info.value
+    assert (error.code, error.start, error.end, error.arguments()) == (
+        code,
+        start,
+        start + 1,
+        args,
+    )
+
+
+def test_inside_a_string_any_visible_or_invisible_character_is_text() -> None:
+    assert tokenize("'\u00a0\u0441\u200b='")[0].value == "\u00a0\u0441\u200b="
+
+
 def test_length_limit_is_inclusive() -> None:
     parse("1" + " " * 999)
     assert code_of("1" + " " * 1000)[0] is Code.TOO_LONG
