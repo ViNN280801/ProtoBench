@@ -605,3 +605,18 @@ def test_allow_os_skip_goes_with_a_preset(argv: list[str]) -> None:
 def test_only_mutation_depends_on_the_os() -> None:
     assert [s for s in ci.STAGES if ci.unavailable_reason(s, "win32")] == ["mutation"]
     assert not [s for s in ci.STAGES if ci.unavailable_reason(s, "linux")]
+
+# ----- checksum throughput is recorded beside the start time ------------------------------
+def test_checksum_throughput_is_measured_and_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rates = bench.measure_checksums(size=4096)
+    assert set(rates) == {*bench.CHECKSUM_CASES, "escape/HDLC"}
+    assert all(rate > 0 for rate in rates.values())
+    monkeypatch.setattr(bench, "HISTORY_DIR", tmp_path)
+    path = bench.record_checksums({"CRC-16/MODBUS": 1.5}, host="pc/1")
+    assert path == tmp_path / "pc_1-checksums.jsonl"
+    bench.record_checksums({"CRC-16/MODBUS": 2.5}, host="pc/1")
+    lines = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+    assert [x["CRC-16/MODBUS"] for x in lines] == [1.5, 2.5]
+    assert all("when" in x for x in lines)

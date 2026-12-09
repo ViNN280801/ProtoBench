@@ -5,6 +5,10 @@ program with ``--check-start``; the program's own time to the first paint and th
 over the reference are recorded. A regression is believed only when a repeated measurement
 confirms it: the median over :data:`ROUNDS` must exceed the history median by
 :data:`REGRESSION_FACTOR` twice in a row. History: ``build/bench/<host>.jsonl``.
+
+Checksum throughput (MB/s of the table engine, the stdlib fast paths, two sums and byte
+stuffing) is recorded beside it in ``build/bench/<host>-checksums.jsonl``; it has no
+threshold yet.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import platform
+import random
 import re
 import statistics
 import subprocess
@@ -20,6 +25,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -159,8 +165,57 @@ def _summary(sample: Sample) -> str:
     )
 
 
+CHECKSUM_CASES = (
+    "CRC-8/SMBUS",
+    "CRC-16/MODBUS",
+    "CRC-32/BZIP2",
+    "CRC-64/XZ",
+    "CRC-16/XMODEM",
+    "CRC-32/ISO-HDLC",
+    "SUM8",
+    "FLETCHER-16",
+)
+"""Table engine (normal and reflected, 8 to 64 bits), fast paths, sums."""
+
+
+def measure_checksums(size: int = 1 << 20) -> dict[str, float]:
+    """MB/s (10^6 bytes per second) of each case over ``size`` pseudo-random bytes, best of
+    three runs; ``escape/HDLC`` is the byte stuffing of the same bytes."""
+    from protobench.domain.checksums import Rejected, algorithm
+    from protobench.domain.frame.escape import HDLC
+
+    data = random.Random(1).randbytes(size)
+    jobs: dict[str, Callable[[], object]] = {}
+    for name in CHECKSUM_CASES:
+        found = algorithm(name)
+        assert not isinstance(found, Rejected), name
+        jobs[name] = partial(found.compute, data)
+    jobs["escape/HDLC"] = partial(HDLC.apply, data)
+    out: dict[str, float] = {}
+    for name, job in jobs.items():
+        best = math.inf
+        for _ in range(3):
+            started = time.perf_counter()
+            job()
+            best = min(best, time.perf_counter() - started)
+        out[name] = round(size / max(best, 1e-9) / 1e6, 2)
+    return out
+
+
+def record_checksums(rates: dict[str, float], host: str | None = None) -> Path:
+    """Append ``rates`` to this computer's checksum history; return the file."""
+    path = history_file(host).with_name(history_file(host).stem + "-checksums.jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), **rates}) + "\n")
+    return path
+
+
 def main() -> int:
     """``python -m buildtools.bench``."""
+    rates = measure_checksums()
+    print("checksums MB/s: " + ", ".join(f"{k} {v}" for k, v in rates.items()))
+    print(f"checksum history: {record_checksums(rates)}")
     path = history_file()
     history = load_history(path)
     sample = measure()
