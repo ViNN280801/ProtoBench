@@ -233,7 +233,7 @@ def prune_linux(folder: Path) -> list[str]:
         if (p.is_file() or p.is_symlink()) and ".so" in p.name
         and not p.name.startswith(OWN_LIBRARIES) and not is_loaded_by_name(p.name)
     }  # fmt: skip
-    roots = [folder / exe_name()]
+    roots = [folder / NAME]  # a Linux program has no suffix, whatever OS runs this
     roots += [p for p in internal.iterdir() if p.name.startswith(OWN_LIBRARIES) and is_elf(p)]
     roots += [p for p in internal.iterdir() if is_loaded_by_name(p.name) and is_elf(p)]
     roots += [p for p in internal.rglob("*") if p.parent != internal and is_elf(p)]
