@@ -1,0 +1,11 @@
+CRC RevEng catalogue: parameters and check values
+
+ProtoBench carries the parameters (width, poly, init, refin, refout, xorout) and the check
+and residue values of every CRC algorithm listed in
+
+  Greg Cook, "Catalogue of parametrised CRC algorithms"
+  https://reveng.sourceforge.io/crc-catalogue/all.htm
+
+as retrieved on 2026-12-09 (113 entries). These are facts about published algorithms; no
+code of the catalogue or of the CRC RevEng program is included. The CRC engine that computes
+them is ProtoBench's own (MIT).

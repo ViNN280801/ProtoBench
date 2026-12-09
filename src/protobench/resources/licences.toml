@@ -16,6 +16,18 @@ packages = ["protobench"]
 files = ["_internal/protobench/*", "_internal/protobench-*.dist-info/*"]
 
 [[component]]
+id = "reveng-crc-catalogue"
+name = "CRC RevEng catalogue (data)"
+group = "program"
+version = "2026-12-09"
+licence = "Facts, no licence"
+copyright = "Greg Cook, Catalogue of parametrised CRC algorithms"
+source = "https://reveng.sourceforge.io/crc-catalogue/all.htm"
+used = "CRC parameters and check values of the checksum catalogue"
+text = "reveng-crc-catalogue.txt"
+packages = []
+
+[[component]]
 id = "pyside6"
 name = "PySide6-Essentials"
 group = "qt"

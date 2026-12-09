@@ -125,3 +125,10 @@ def test_shipped_text_resources_have_lf_line_ends() -> None:
         if p.is_file() and p.suffix in {".toml", ".txt"} and b"\r\n" in p.read_bytes()
     )
     assert crlf == []
+
+def test_the_crc_catalogue_data_has_a_provenance_record() -> None:
+    record = {c.id: c for c in shipped()}["reveng-crc-catalogue"]
+    assert record.group == "program"
+    assert record.source == "https://reveng.sourceforge.io/crc-catalogue/all.htm"
+    text = (_RESOURCES / "licences" / record.text).read_text(encoding="utf-8")
+    assert "Greg Cook" in text and "113 entries" in text
