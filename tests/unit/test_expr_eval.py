@@ -32,6 +32,10 @@ from protobench.domain.expr import (
 )
 from protobench.domain.expr import evaluator
 from protobench.domain.expr.evaluator import HINT_CANDIDATES, HINT_NAME_CHARS, nearest
+from protobench.application.i18n.catalogue import Catalogue
+from protobench.application.i18n.format import format_text
+from protobench.application.i18n.plural import category
+from protobench.application.i18n.translator import Translator
 from protobench.domain.validation import Issue, Level
 
 SCOPE: dict[str, Value] = {
@@ -685,6 +689,63 @@ def test_function_results_are_checked() -> None:
 
     env = Environment(functions=BUILTINS.extended(Function("huge", 0, 0, huge)))
     assert fails("huge()", env).code is Code.VALUE_TOO_LARGE
+
+
+def _message(translator: Translator, error: ExprError) -> str:
+    return translator.t(error.code.value, **error.arguments())
+
+
+@pytest.mark.parametrize(
+    ("source", "limits", "en"),
+    [
+        ('u8(x"01 02")', Limits(), "u8() takes exactly 1 byte, got 2."),
+        ('u16(x"01")', Limits(), "u16() takes exactly 2 bytes, got 1."),
+        ("be(256, 1)", Limits(), "The value 256 does not fit in 1 byte."),
+        ("be(70000, 2)", Limits(), "The value 70000 does not fit in 2 bytes."),
+        ("'a' + 'b'", Limits(max_value_bytes=1), "The value is larger than 1 byte."),
+        ("'ab' + 'c'", Limits(max_value_bytes=2), "The value is larger than 2 bytes."),
+        ("1", Limits(max_steps=1, max_chars=1), ""),
+        ("1 + 2", Limits(max_steps=1), "The expression takes more than 1 step."),
+        ("1 + 2", Limits(max_steps=2), "The expression takes more than 2 steps."),
+        ("12", Limits(max_chars=1), "The expression is longer than 1 character."),
+        ("123", Limits(max_chars=2), "The expression is longer than 2 characters."),
+        ("-1", Limits(max_nodes=1), "The expression has more than 1 element."),
+        ("-1", Limits(max_depth=1), "The expression is nested deeper than 1 level."),
+        ("--1", Limits(max_depth=2), "The expression is nested deeper than 2 levels."),
+    ],
+)
+def test_messages_with_a_number_take_its_plural_form(
+    catalogues: dict[str, Catalogue], source: str, limits: Limits, en: str
+) -> None:
+    """The number of a message is its ``count`` argument, so the translator picks the CLDR
+    form of every language (en: one, other; ru: one, few, many, other)."""
+    env = Environment(limits=limits)
+    try:
+        evaluate(parse(source, limits), {}, env)
+    except ExprError as error:
+        assert _message(Translator(catalogues, "en"), error) == en
+        ru = catalogues["ru"]
+        forms = ru.messages[error.code.value]
+        assert not isinstance(forms, str)
+        count = int(error.arguments()["count"])
+        form = forms[category("ru", count)]
+        assert _message(Translator(catalogues, "ru"), error) == format_text(form, error.arguments())
+    else:
+        assert en == ""
+
+
+@pytest.mark.parametrize(
+    ("count", "form"), [(1, "one"), (2, "few"), (4, "few"), (5, "many"), (11, "many"), (21, "one")]
+)
+def test_russian_byte_counts_agree_with_the_number(
+    catalogues: dict[str, Catalogue], count: int, form: str
+) -> None:
+    error = ExprError(Code.DECODE_SIZE, 0, 1, name="f", count=count, actual=0)
+    forms = catalogues["ru"].messages[error.code.value]
+    assert not isinstance(forms, str)
+    assert _message(Translator(catalogues, "ru"), error) == format_text(
+        forms[form], error.arguments()
+    )
 
 
 def test_every_code_is_in_both_dictionaries() -> None:
