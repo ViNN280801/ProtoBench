@@ -38,6 +38,15 @@ tag, published builds). The version lives only in `pyproject.toml`.
 - Release build with PyInstaller (one folder, program files in `_internal`) and an AppImage
   on Linux, both checked with `--check-start`.
 
+### Changed
+
+- PySide6 6.9.x on every OS, not only on Linux: the pickle guard is proven on that line.
+  Python 3.12 or 3.13, as PySide6 6.9 does not install on 3.14.
+- `ci.py` runs on Windows. A stage that the OS cannot run (mutation on Windows: mutmut needs
+  `os.fork`) is skipped with its reason. A run that skipped a selected stage ends with
+  `CI INCOMPLETE` and a non-zero exit code; `--allow-os-skip` accepts the skip, and the run
+  still names what was not checked.
+
 ### Security
 
 - The settings file and imported profiles are read by a strict parser before `QSettings`
