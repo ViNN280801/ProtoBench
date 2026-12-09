@@ -247,9 +247,27 @@ def test_coverage_gate_fails_a_layer_without_statements() -> None:
     lines = coverage_gate.check(only_core)
     assert any(ln.startswith("FAIL presentation") and "no statements" in ln for ln in lines)
     assert any(ln.startswith("ok") and "core" in ln for ln in lines)
-    assert coverage_gate.check(report_of({})) != [] and all(
-        ln.startswith("FAIL") for ln in coverage_gate.check(report_of({}))
+    empty = coverage_gate.check(report_of({}), "linux")
+    assert empty != [] and all(ln.startswith("FAIL") for ln in empty)
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_coverage_gate_measures_os_only_modules_on_their_own_os(platform: str) -> None:
+    """The Linux sysfs readers are measured on Linux: elsewhere they are left out of the
+    tally (their fake trees cannot exist there) and the gate says so."""
+    report = report_of(
+        {
+            "src/protobench/domain/x.py": (100, 100),
+            "src/protobench/infrastructure/discovery/usb_linux.py": (100, 0),
+            "src/protobench/presentation/y.py": (10, 10),
+        }
     )
+    lines = coverage_gate.check(report, platform)
+    on_linux = platform == "linux"
+    assert any(ln.startswith("FAIL core") for ln in lines) is on_linux
+    noted = [ln for ln in lines if ln.startswith(f"not measured on {platform}")]
+    assert (noted == []) is on_linux
+    assert on_linux or any(ln.endswith("discovery/usb_linux.py") for ln in noted)
 
 
 def test_coverage_gate_passes_both_layers_with_statements() -> None:
