@@ -6,6 +6,7 @@ import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import IntEnum, StrEnum
 
 import pytest
 
@@ -241,6 +242,34 @@ def test_scope_values_are_checked() -> None:
         assert info.value.code is code
     with pytest.raises(TypeError):
         run("v", scope={"v": [1]})  # type: ignore[dict-item]
+
+
+class _Kind(StrEnum):
+    SEND = "send"
+
+
+class _Number(IntEnum):
+    ONE = 1
+
+
+class _Text(str):
+    pass
+
+
+class _Data(bytes):
+    pass
+
+
+class _Real(float):
+    pass
+
+
+@pytest.mark.parametrize("value", [_Kind.SEND, _Number.ONE, _Text("a"), _Data(b"a"), _Real(1.5)])
+def test_scope_values_of_a_subclass_are_refused(value: object) -> None:
+    """``kind == 'send'`` would be false for a StrEnum member, and ``+`` would refuse two
+    strs: a subclass is a caller bug like any other foreign type."""
+    with pytest.raises(TypeError, match="scope value 'v' is"):
+        run("v", scope={"v": value})  # type: ignore[dict-item]
 
 
 def test_constants_win_over_scope() -> None:
