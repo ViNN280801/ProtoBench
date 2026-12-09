@@ -123,11 +123,34 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
+#: The file dialog reads ``QSettings(UserScope, "QtProject")`` in the native format: an INI
+#: file under ``XDG_CONFIG_HOME`` on Linux, the registry on Windows and CFPreferences on
+#: macOS, where ``QSettings.setPath`` of the native format has no effect (Qt docs).
+qt_project_file = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="QtProject.conf and the private Qt folder exist on Linux only (Windows: the "
+    "registry, macOS: CFPreferences)",
+)
+
+
+@qt_project_file
 def test_qtproject_conf_payload_fires_without_the_guards(home: Path) -> None:
     marker = home / "PWNED"
     write_payload(home / "config" / "QtProject.conf", marker, "FileDialog/evil")
     run(FILE_DIALOG, str(home / "private"), "none", home=home)
     assert marker.exists(), "the file dialog no longer reads QtProject.conf: review S1"
+
+
+@pytest.mark.skipif(sys.platform == "linux", reason="Linux reads QtProject.conf (tests above)")
+def test_qtproject_conf_is_not_read_off_linux(home: Path) -> None:
+    """Off Linux the dialog keeps its state elsewhere: a payload in QtProject.conf under
+    XDG_CONFIG_HOME does not fire even without the guards (the pickle guard alone covers
+    the native store)."""
+    marker = home / "PWNED"
+    write_payload(home / "config" / "QtProject.conf", marker, "FileDialog/evil")
+    done = run(FILE_DIALOG, str(home / "private"), "none", home=home)
+    assert "DIALOG CLOSED" in done.stdout, done.stderr[-2000:]
+    assert not marker.exists()
 
 
 def test_pickle_guard_stops_a_qtproject_conf_payload(home: Path) -> None:
@@ -138,6 +161,7 @@ def test_pickle_guard_stops_a_qtproject_conf_payload(home: Path) -> None:
     assert not marker.exists()
 
 
+@qt_project_file
 def test_private_qt_folder_ignores_the_user_qtproject_conf(home: Path) -> None:
     marker = home / "PWNED"
     write_payload(home / "config" / "QtProject.conf", marker, "FileDialog/evil")
