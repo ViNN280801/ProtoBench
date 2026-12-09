@@ -55,8 +55,18 @@ tag, published builds). The version lives only in `pyproject.toml`.
   substitute that is itself an escaped byte are refused; a refusal names the CRC field and
   shows the value in hex. The licences window lists the catalogue data as facts, in the
   language of the program.
+- Safe expression language for computed fields, conditions and series
+  (`protobench.domain.expr`): Python-like syntax with `**` power and `^` xor, exact integers
+  in [-2^63, 2^64) with `u8()`..`u64()` / `i8()`..`i64()` wraps and decodes, floats, bytes and
+  strings, a whitelist of functions; `counter()` and `now_ms()` stay frozen in the preview.
+  Errors are message keys with arguments in both dictionaries.
 
 ### Security
+
+- Expressions are read by an own lexer and Pratt parser and run by an own evaluator, never
+  by `eval`, `exec` or Python's `ast`. There is no attribute access, names starting with `_`
+  are refused, and every evaluation is bounded: 1000 characters, 256 nodes, depth 32, 64 KiB
+  values, 10000 steps, int exponents up to 64 and shifts up to 64.
 
 - The settings file and imported profiles are read by a strict parser before `QSettings`
   sees them: PySide6 `QSettings` unpickles `@Variant(...)` values when it opens an INI file
