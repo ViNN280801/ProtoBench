@@ -88,3 +88,12 @@ def test_error_arguments_are_cut_short() -> None:
     with pytest.raises(ExprError) as info:
         evaluate(parse('u16(x"01 02", \'' + "y" * 900 + "')"), SCOPE)
     assert len(info.value.arguments()["order"]) <= 20
+
+
+def test_an_empty_value_times_a_huge_count_is_empty() -> None:
+    """CPython converts the count of ``seq * count`` to an index before it looks at the
+    length, so an empty value times 2 ** 63 must not reach that multiplication."""
+    started = time.perf_counter()
+    assert evaluate(parse("'' * 0xFFFFFFFFFFFFFFFF"), SCOPE) == ""
+    assert evaluate(parse('x"" * 0x8000000000000000'), SCOPE) == b""
+    assert time.perf_counter() - started < 0.5
