@@ -8,7 +8,9 @@ import hashlib
 import platform
 import re
 import shutil
+import subprocess
 import sys
+import tarfile
 import urllib.request
 from importlib import resources
 from pathlib import Path
@@ -169,6 +171,43 @@ def test_other_architectures_are_refused(monkeypatch: pytest.MonkeyPatch) -> Non
         package.appimage_runtime()
 
 
+def test_appimagetool_on_path_is_used_when_it_is_the_pinned_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tool = tmp_path / "appimagetool"
+    tool.write_bytes(_PAYLOAD)
+    monkeypatch.setattr(shutil, "which", lambda _name: str(tool))
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(package, "APPIMAGETOOL_SHA256", {"x86_64": _GOOD, "aarch64": "0" * 64})
+
+    def no_download(url: str, target: Path, sha256: str) -> Path:
+        raise AssertionError("the tool on PATH is the pinned one")
+
+    monkeypatch.setattr(package, "_download", no_download)
+    assert package.appimagetool() == tool
+
+
+def test_appimagetool_on_path_with_another_hash_is_not_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tool = tmp_path / "appimagetool"
+    tool.write_bytes(b"another build of appimagetool")
+    monkeypatch.setattr(shutil, "which", lambda _name: str(tool))
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(package, "APPIMAGETOOL_SHA256", {"x86_64": _GOOD, "aarch64": "0" * 64})
+    monkeypatch.setattr(package, "TOOLS", tmp_path / "tools")
+    seen: list[tuple[str, str]] = []
+
+    def download(url: str, target: Path, sha256: str) -> Path:
+        seen.append((url, sha256))
+        return target
+
+    monkeypatch.setattr(package, "_download", download)
+    assert package.appimagetool() == tmp_path / "tools" / "appimagetool-x86_64.AppImage"
+    assert seen == [(package.APPIMAGETOOL_URL.format(arch="x86_64"), _GOOD)]
+    assert "not the pinned appimagetool" in capsys.readouterr().out
+
+
 def test_licence_record_of_the_appimage_runtime() -> None:
     (runtime,) = (c for c in shipped() if c.id == "appimage-runtime")
     assert runtime.group == "build"
@@ -179,6 +218,186 @@ def test_licence_record_of_the_appimage_runtime() -> None:
         assert part in runtime.used
         assert part.lower() in text.lower()
     assert "GNU LESSER GENERAL PUBLIC LICENSE" in text
+    # libfuse 3.15.0 is LGPL-2.1 only and modified; its source is offered in writing
+    assert "LGPL-2.1-only" in runtime.licence and "or-later" not in runtime.licence
+    assert "libfuse 3.15.0 modified by patches/libfuse/mount.c.diff" in runtime.used
+    assert runtime.source == f"https://github.com/AppImage/type2-runtime/tree/{runtime.version}"
+    assert "LGPL-2.1-only" in text and "LGPL-2.1-or-later" not in text
+    # the offer is ours, not the LGPL text that also speaks of a written offer
+    offer = text.split("Source of the LGPL-2.1 library (libfuse 3.15.0)")[1].split("=====")[0]
+    assert "written offer" in offer.lower()
+    name = f"ProtoBench-<version>-appimage-runtime-{package.RUNTIME_VERSION}-sources.tar.xz"
+    assert name in offer
+    assert package.RUNTIME_COMMIT in offer and runtime.source in offer
+    assert "https://github.com/ViNN280801/ProtoBench/releases/tag/v<version>" in offer
+    assert "valid for at least three years from the release date" in offer
+    assert "no more than the cost of distribution" in offer
+    assert "/ProtoBench/issues" in offer
+
+
+def test_licence_text_of_libjpeg_turbo_explains_the_version_string() -> None:
+    (jpeg,) = (c for c in shipped() if c.id == "qt-libjpeg-turbo")
+    assert jpeg.version == "3.1.2"
+    text = (_RESOURCES / "licences" / jpeg.text).read_text(encoding="utf-8")
+    assert "libjpeg-turbo version 3.0.3" in text and "jconfigint.h" in text
+    assert "libjpeg-turbo 3.1.2 (qtbase v6.9.3, src/3rdparty/libjpeg)" in text
+
+
+# ----- the source bundle of the runtime (LGPL libfuse) ----------------------------------------
+_FUSE = b"fuse tarball"
+_SQUASHFUSE = b"squashfuse tarball"
+
+
+def test_runtime_sources_are_pinned() -> None:
+    assert package.RUNTIME_COMMIT == "dd6cebedcbddde9c82f89b011e8e1d40b6e43868"
+    assert package.LIBFUSE_URL == (
+        "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz"
+    )
+    assert package.LIBFUSE_SHA256 == (
+        "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"
+    )
+    assert package.SQUASHFUSE_URL == "https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz"
+    assert package.SQUASHFUSE_SHA256 == (
+        "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3"
+    )
+    assert package.RUNTIME_GIT_URL == "https://github.com/AppImage/type2-runtime.git"
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+class SourceWorld:
+    """A local stand-in for GitHub: a git repository with the tag of the runtime and the two
+    archives served by a replaced ``urlopen``."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.repo = tmp_path / "upstream"
+        (self.repo / "patches" / "libfuse").mkdir(parents=True)
+        (self.repo / "runtime.c").write_text("int main(void) { return 0; }\n", "utf-8")
+        (self.repo / "patches" / "libfuse" / "mount.c.diff").write_text("--- a\n+++ b\n", "utf-8")
+        git(self.repo, "init", "--quiet")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "--quiet", "-m", "runtime")
+        git(self.repo, "tag", package.RUNTIME_VERSION)
+        self.commit = git(self.repo, "rev-parse", "HEAD")
+        self.served = {package.LIBFUSE_URL: _FUSE, package.SQUASHFUSE_URL: _SQUASHFUSE}
+        self.requested: list[str] = []
+        monkeypatch.setattr(package, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(package, "RELEASE", tmp_path / "release")
+        monkeypatch.setattr(package, "RUNTIME_GIT_URL", self.repo.as_uri())
+        monkeypatch.setattr(package, "RUNTIME_COMMIT", self.commit)
+        monkeypatch.setattr(package, "LIBFUSE_SHA256", hashlib.sha256(_FUSE).hexdigest())
+        monkeypatch.setattr(package, "SQUASHFUSE_SHA256", hashlib.sha256(_SQUASHFUSE).hexdigest())
+        monkeypatch.setattr(urllib.request, "urlopen", self.urlopen)
+
+    def urlopen(self, url: str, timeout: float = 0) -> FakeResponse:
+        self.requested.append(url)
+        return FakeResponse(self.served[url])
+
+
+TARGET = package.Target("1.2.3.4", "6.22.3", "3.12", "linux", "x86_64")
+
+
+def test_runtime_sources_bundle_has_the_sources_the_readme_and_the_pinned_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = SourceWorld(tmp_path, monkeypatch)
+    bundle = package.runtime_sources(TARGET)
+    base = "ProtoBench-1.2.3.4-appimage-runtime-20251108-sources"
+    assert bundle == tmp_path / "release" / f"{base}.tar.xz"
+    assert world.requested == [package.LIBFUSE_URL, package.SQUASHFUSE_URL]
+    with tarfile.open(bundle) as tar:
+        names = sorted(tar.getnames())
+        assert names == sorted(
+            f"{base}/{n}"
+            for n in (
+                "README",
+                "type2-runtime-20251108.tar.gz",
+                "fuse-3.15.0.tar.xz",
+                "squashfuse-0.5.2.tar.gz",
+            )
+        )
+        member = tar.extractfile(f"{base}/fuse-3.15.0.tar.xz")
+        assert member is not None and member.read() == _FUSE
+        member = tar.extractfile(f"{base}/squashfuse-0.5.2.tar.gz")
+        assert member is not None and member.read() == _SQUASHFUSE
+        member = tar.extractfile(f"{base}/README")
+        assert member is not None
+        readme = member.read().decode("ascii")
+        inner = tar.extractfile(f"{base}/type2-runtime-20251108.tar.gz")
+        assert inner is not None
+        with tarfile.open(fileobj=inner) as runtime:
+            assert sorted(runtime.getnames()) == [
+                "type2-runtime-20251108",
+                "type2-runtime-20251108/patches",
+                "type2-runtime-20251108/patches/libfuse",
+                "type2-runtime-20251108/patches/libfuse/mount.c.diff",
+                "type2-runtime-20251108/runtime.c",
+            ]
+    for text in (
+        "ARCH=x86_64 scripts/docker/build-with-docker.sh",
+        "appimagetool --runtime-file <your runtime>",
+        "--appimage-extract",
+        package.RUNTIME_COMMIT,
+        package.LIBFUSE_SHA256,
+        package.SQUASHFUSE_SHA256,
+    ):
+        assert text in readme, text
+    assert not (tmp_path / "tools" / "type2-runtime-20251108.tar.gz").exists()  # temporary
+
+
+def test_runtime_sources_name_is_the_one_the_licence_text_offers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    SourceWorld(tmp_path, monkeypatch)
+    (runtime,) = (c for c in shipped() if c.id == "appimage-runtime")
+    text = (_RESOURCES / "licences" / runtime.text).read_text(encoding="utf-8")
+    offered = f"{package.NAME}-<version>-appimage-runtime-{runtime.version}-sources.tar.xz"
+    assert offered in text
+    assert package.runtime_sources(TARGET).name == offered.replace("<version>", TARGET.version)
+
+
+def test_runtime_sources_refuse_a_download_with_the_wrong_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = SourceWorld(tmp_path, monkeypatch)
+    world.served[package.LIBFUSE_URL] = b"a tarball somebody changed"
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        package.runtime_sources(TARGET)
+    assert not list((tmp_path / "release").glob("*sources*"))
+    world.served[package.LIBFUSE_URL] = _FUSE
+    world.served[package.SQUASHFUSE_URL] = b"another one"
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        package.runtime_sources(TARGET)
+    assert not list((tmp_path / "release").glob("*sources*"))
+
+
+def test_runtime_sources_refuse_a_tag_that_points_to_another_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    SourceWorld(tmp_path, monkeypatch)
+    monkeypatch.setattr(package, "RUNTIME_COMMIT", "0123456789abcdef0123456789abcdef01234567")
+    with pytest.raises(RuntimeError, match="not the pinned"):
+        package.runtime_sources(TARGET)
+    assert not list((tmp_path / "release").glob("*sources*"))
+
+
+def test_runtime_sources_use_the_cache_of_the_tools_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The second bundle needs neither the network nor the runtime's repository."""
+    world = SourceWorld(tmp_path, monkeypatch)
+    first = package.runtime_sources(TARGET).read_bytes()
+    monkeypatch.setattr(package, "RUNTIME_GIT_URL", (tmp_path / "gone").as_uri())
+    world.served.clear()  # a download would fail
+    assert package.runtime_sources(TARGET).read_bytes() == first
 
 
 # ----- M22: the per-distribution check finds the files of a macOS .app ---------------------

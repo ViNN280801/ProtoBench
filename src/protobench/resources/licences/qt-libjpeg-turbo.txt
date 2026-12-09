@@ -4,6 +4,10 @@ Licence: IJG AND BSD-3-Clause
 Source: http://libjpeg-turbo.virtualgl.org/
 Copy in Qt 6.9.3: https://github.com/qt/qtbase/tree/v6.9.3/src/3rdparty/libjpeg
 
+Note on the version: the qjpeg plugin prints "libjpeg-turbo version 3.0.3". That string comes
+from Qt's own jconfigint.h (VERSION "3.0.3"), which Qt did not update when it updated the code.
+The code in the plugin is libjpeg-turbo 3.1.2 (qtbase v6.9.3, src/3rdparty/libjpeg).
+
 Copyright:
   Copyright (C) 1991-2025 The libjpeg-turbo Project and many others
   Copyright (C) 1991-2020 Thomas G. Lane, Guido Vollbeding (Independent JPEG Group)
