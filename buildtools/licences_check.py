@@ -5,7 +5,7 @@ installed ``protobench`` package and, when a build exists, every distribution an
 top-level Python package found in its ``_internal`` folder (in a macOS ``.app``: its
 ``Contents/Frameworks`` folder). A Linux release folder must have a
 record for every file in it (the records' ``files`` patterns); Windows and macOS builds are
-checked by distribution only until their file lists are known.
+checked by distribution only until their file lists are known, and the stage says so.
 """
 
 from __future__ import annotations
@@ -121,6 +121,11 @@ def main() -> int:
             problems.extend(f"{folder.name}: no record for {m}" for m in missing)
             if not missing:
                 print(f"build {folder.name}: every file has a record")
+        else:
+            print(
+                f"build {folder.name}: per-file records skipped, they are kept for Linux "
+                "builds only (checked by distribution)"
+            )
     for line in problems:
         print(line)
     if problems:
