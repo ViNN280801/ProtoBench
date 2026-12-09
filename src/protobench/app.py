@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from protobench.application.devices.aliases import DEVICE_KEYS, AliasBook
 from protobench.application.i18n.catalogue import Catalogue, load_catalogue
-from protobench.application.i18n.translator import Translator, pick_language
+from protobench.application.i18n.translator import FALLBACK_LANGUAGE, Translator, pick_language
 from protobench.application.licences import load_licences
 from protobench.application.settings.app_keys import LANGUAGES, THEME, build_registry
 from protobench.application.ports import SettingsStore
@@ -23,13 +23,26 @@ from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, S
 from protobench.application.settings.memory_store import MemorySettingsStore
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import load_actions
-from protobench.application.themes import THEME_ORDER, SYSTEM, load_base_tokens, load_theme
+from protobench.application.settings.profile import ProfileFormatError
+from protobench.application.themes import (
+    SYSTEM,
+    THEME_ORDER,
+    load_base_tokens,
+    load_theme,
+    resolve,
+)
 from protobench import lazy
 from protobench.domain.validation import Issue, issue
 from protobench.infrastructure.discovery.factory import build_discoveries
 from protobench.infrastructure.discovery.poller import DiscoveryPoller
 from protobench.infrastructure.paths import config_dir, settings_path
-from protobench.infrastructure.profile_ini import IniProfileFile, StartupCheck, check_settings_file
+from protobench.infrastructure.profile_ini import (
+    IniProfileFile,
+    StartupCheck,
+    check_settings_file,
+    parse_ini,
+    read_limited,
+)
 from protobench.infrastructure.qt_guard import (
     QT_FOLDER,
     install_pickle_guard,
@@ -40,7 +53,7 @@ from protobench.presentation.context import UiContext
 from protobench.presentation.icons import IconProvider
 from protobench.presentation.main_window import MainWindow
 from protobench.presentation.splash import Splash
-from protobench.presentation.theme_qt import ThemeManager
+from protobench.presentation.theme_qt import ThemeManager, os_prefers_dark
 from protobench.resource_files import read_resource, resources_dir
 from protobench.version import version
 
@@ -96,7 +109,45 @@ def _libusb_backend() -> object | None:
     return backend
 
 
-def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
+def splash_choices(path: Path) -> tuple[str | None, str | None]:
+    """The language and the theme stored in ``path`` for the splash, read with the
+    pre-parser only (``QSettings`` never sees an unchecked file); ``None`` for a value that is
+    absent, not valid or not readable. Anything but a regular file is not opened."""
+    try:
+        if not path.is_file():
+            return None, None
+        entries = parse_ini(read_limited(path)).entries
+    except (OSError, ProfileFormatError):
+        return None, None
+    language = entries.get("ui/language")
+    theme = entries.get("ui/theme")
+    return (
+        language if language in LANGUAGES else None,
+        theme if theme in THEME_ORDER else None,
+    )
+
+
+def make_splash(path: Path) -> Splash:
+    """The splash, made before :func:`build` loads the dictionaries, the settings and the
+    themes (UX74): one dictionary and one theme, chosen as the settings in ``path`` say."""
+    stored_language, stored_theme = splash_choices(path)
+    language = stored_language or pick_language(QLocale.system().name(), frozenset(LANGUAGES))
+    catalogues = {
+        lang: load_catalogue(read_resource("locales", f"{lang}.toml"))
+        for lang in {language, FALLBACK_LANGUAGE}
+    }
+    translator = Translator(catalogues, language)
+    theme_id = resolve(stored_theme or SYSTEM, os_prefers_dark())
+    theme = load_theme(read_resource("themes", f"{theme_id}.toml"), theme_id)
+    return Splash(
+        translator.t("app.name"),
+        translator.t("splash.version", version=version()),
+        theme,
+        IconProvider(resources_dir() / "icons", theme),
+    )
+
+
+def build(app: QApplication, path: Path) -> UiContext:
     """Load resources and settings and build the presentation context."""
     del app
     catalogues = load_catalogues()
@@ -121,12 +172,6 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
     manager = ThemeManager(themes, load_base_tokens(read_resource("themes", "tokens.base.toml")))
     manager.apply(settings.get(THEME))
     icons = IconProvider(resources_dir() / "icons", manager.theme)
-    splash = Splash(
-        translator.t("app.name"),
-        translator.t("splash.version", version=version()),
-        manager.theme,
-        icons,
-    )
     aliases = AliasBook(settings)
     discovery = DiscoveryPoller(
         build_discoveries(
@@ -139,7 +184,7 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
             usb_backend=_libusb_backend,
         )
     )
-    ctx = UiContext(
+    return UiContext(
         translator=translator,
         settings=settings,
         profiles=ProfileService(settings, IniProfileFile()),
@@ -154,7 +199,6 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
         discovery=discovery,
         aliases=aliases,
     )
-    return ctx, splash
 
 
 def run(args: argparse.Namespace, started: float) -> int:
@@ -170,8 +214,9 @@ def run(args: argparse.Namespace, started: float) -> int:
             Path(scratch) / "check.ini" if args.check_start else settings_path()
         )
         use_private_qt_folder((Path(scratch) if args.check_start else config_dir()) / QT_FOLDER)
-        ctx, splash = build(app, path)
+        splash = make_splash(path)
         splash.start()
+        ctx = build(app, path)
         window = MainWindow(ctx)
         window.first_painted.connect(splash.finish)
         if args.check_start:

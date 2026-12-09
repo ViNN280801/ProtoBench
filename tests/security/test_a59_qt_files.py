@@ -1,5 +1,6 @@
 """A59 beyond the program's own file: Qt's own settings files, a file changed while the
-program runs, and a U+FEFF that hides a leading ``@`` from the pre-parser.
+program runs, and a U+FEFF that hides a leading ``@`` from the pre-parser. The guard installed
+too late is in ``test_a59_guard.py``, the same checks through ``main`` in ``test_a59_main.py``.
 
 Each step runs in its own process: PySide looks ``pickle.loads`` up once and keeps it.
 
@@ -75,8 +76,7 @@ RUNTIME_REREAD = textwrap.dedent(
 
     install_pickle_guard()
     app = QApplication(sys.argv[:1])
-    ctx, splash = build(app, Path(sys.argv[1]))
-    splash.close()
+    ctx = build(app, Path(sys.argv[1]))
     assert ctx.startup_issues == (), ctx.startup_issues
     shutil.copyfile(sys.argv[2], sys.argv[1])  # the file changes on disk while running
     ctx.settings.set(app_keys.CONFIRM_EXIT, False)
@@ -94,8 +94,7 @@ BOM_START = textwrap.dedent(
     from protobench.application.settings import app_keys
 
     app = QApplication(sys.argv[:1])
-    ctx, splash = build(app, Path(sys.argv[1]))
-    splash.close()
+    ctx = build(app, Path(sys.argv[1]))
     print("ISSUES", [i.code for i in ctx.startup_issues])
     print("THEME", ctx.settings.get(app_keys.THEME))
     """
@@ -214,29 +213,6 @@ def test_a_bom_before_at_is_refused_at_start(home: Path) -> None:
     assert "ISSUES ['settings.startup.reset']" in done.stdout
     assert "THEME system" in done.stdout
     assert not ini.exists() or b"@" not in ini.read_bytes()
-
-
-LATE_GUARD = textwrap.dedent(
-    """
-    import sys
-    from PySide6.QtCore import QSettings
-    from protobench.infrastructure.qt_guard import PickleGuardError, install_pickle_guard
-
-    QSettings(sys.argv[1], QSettings.Format.IniFormat).value("ui/theme")
-    try:
-        install_pickle_guard()
-    except PickleGuardError:
-        print("REFUSED")
-    """
-)
-
-
-def test_a_guard_installed_too_late_says_so(home: Path) -> None:
-    marker = home / "PWNED"
-    evil = home / "evil.ini"
-    write_payload(evil, marker, "ui/theme")
-    done = run(LATE_GUARD, str(evil), home=home)
-    assert "REFUSED" in done.stdout, done.stderr[-2000:]
 
 
 # ----- the native store of Windows ---------------------------------------------------------

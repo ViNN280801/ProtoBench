@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -301,16 +303,187 @@ def test_qt_folder_scan_drops_refused_entries_of_qt_files(tmp_path: Path) -> Non
     conf.write_text(QT_FILE, encoding="utf-8")
     (tmp_path / "notes.txt").write_text("x=@y\n", encoding="utf-8")
     assert profile_ini.check_qt_folder(tmp_path) == [conf]
-    assert parse_ini(conf.read_bytes(), qt_names=True).entries == {
+    # The kept lines are the original ones, unchanged: Qt reads them as before.
+    assert conf.read_text(encoding="utf-8") == QT_FILE.replace(
+        "treeViewHeader=@ByteArray(\\0\\0\\x1)\n", ""
+    )
+    again = parse_ini(conf.read_bytes(), qt_names=True)
+    assert again.entries == {
         "FileDialog/history": "file:///home/u",
         "FileDialog/lastVisited": "file:///home/u",
         "FileDialog/qtVersion": "6.9.3",
         "FileDialog/sidebarWidth": "94",
         "FileDialog/viewMode": "Detail",
     }
+    assert again.qt_values == {"FileDialog/shortcuts": ("file:", "file:///home/u")}
     assert profile_ini.check_qt_folder(tmp_path) == []
-    assert len(list(tmp_path.glob("QtProject.conf.rejected-*"))) == 1
+    copies = list(tmp_path.glob("QtProject.conf.rejected-*"))
+    assert [c.read_text(encoding="utf-8") for c in copies] == [QT_FILE]
     assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "x=@y\n"
+
+
+def test_qt_folder_scan_leaves_a_file_of_qt_forms_alone(tmp_path: Path) -> None:
+    text = (
+        "[FileDialog]\nshortcuts=@Invalid()\nhistory=file:///a, file:///b\n"
+        'places="x, y", z\n\n[Qt]\ncustomColors\\0=ff\n\n[Arr]\n1\\name=n\n'
+    )
+    conf = tmp_path / "QtProject.conf"
+    conf.write_text(text, encoding="utf-8")
+    assert profile_ini.check_qt_folder(tmp_path) == []
+    assert conf.read_text(encoding="utf-8") == text
+    assert list(tmp_path.glob("*.rejected-*")) == []
+
+
+def test_qt_folder_scan_keeps_comments_blank_lines_and_line_endings_apart(
+    tmp_path: Path,
+) -> None:
+    conf = tmp_path / "App.ini"
+    conf.write_bytes(b"; note\r\n[A]\r\nk=@Variant(x)\r\n\r\nl=a, b\r\nm=@@x\r\n")
+    assert profile_ini.check_qt_folder(tmp_path) == [conf]
+    assert conf.read_text(encoding="utf-8") == "; note\n[A]\n\nl=a, b\n"
+
+
+@pytest.mark.parametrize("broken", ["[General]\nx=1\n", "[S]\nk=@Variant(x)\n"])
+def test_qt_folder_scan_moves_a_file_aside_when_the_rewrite_would_not_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    conf = tmp_path / "QtProject.conf"
+    conf.write_text("[S]\nk=@Variant(x)\nok=1\n", encoding="utf-8")
+    monkeypatch.setattr(profile_ini, "_without_lines", lambda _text, _numbers: broken)
+    assert profile_ini.check_qt_folder(tmp_path) == [conf]
+    assert not conf.exists()
+    assert len(list(tmp_path.glob("QtProject.conf.rejected-*"))) == 1
+
+
+@pytest.mark.parametrize("target_kind", ["file", "folder", "dangling"])
+def test_qt_folder_scan_moves_a_symlink_aside_not_its_target(
+    tmp_path: Path, target_kind: str
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    outside = tmp_path / "outside"
+    if target_kind == "file":
+        outside.write_text("[S]\nk=1\n", encoding="utf-8")
+    elif target_kind == "folder":
+        outside.mkdir()
+        (outside / "x.conf").write_text("[S]\nk=1\n", encoding="utf-8")
+    link = private / "QtProject.conf"
+    try:
+        link.symlink_to(outside, target_is_directory=target_kind == "folder")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    assert profile_ini.check_qt_folder(private) == [link]
+    assert not link.exists() and not link.is_symlink()
+    [moved] = private.glob("QtProject.conf.rejected-*")
+    assert moved.is_symlink()
+    if target_kind == "file":
+        assert outside.read_text(encoding="utf-8") == "[S]\nk=1\n"
+    elif target_kind == "folder":
+        assert (outside / "x.conf").read_text(encoding="utf-8") == "[S]\nk=1\n"
+    assert profile_ini.check_qt_folder(private) == []
+
+
+def qt_parse(text: str) -> tuple[dict[str, str], dict[str, tuple[str, ...] | None], list[str]]:
+    parsed = parse_ini(text.encode("utf-8"), qt_names=True)
+    return parsed.entries, parsed.qt_values, [i.code for i in parsed.refused]
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("[S]\nl=a, b\n", {"S/l": ("a", "b")}),
+        ("[S]\nl=a,b\n", {"S/l": ("a", "b")}),
+        ("[S]\nl =  a  ,  b  \n", {"S/l": ("a", "b")}),
+        ('[S]\nl="x, y", "z;w"\n', {"S/l": ("x, y", "z;w")}),
+        ('[S]\nl="a" , b\n', {"S/l": ("a", "b")}),
+        ("[S]\nl=a, b, c ; comment\n", {"S/l": ("a", "b", "c")}),
+        ("[S]\nl=, \n", {"S/l": ("", "")}),
+        ("[S]\nl=a,\n", {"S/l": ("a", "")}),
+        ('[S]\nl="", ""\n', {"S/l": ("", "")}),
+        ('[S]\nl=q\\"r, s\\\\t\n', {"S/l": ('q"r', "s\\t")}),
+        ("[S]\nl=a\\tb, c\n", {"S/l": ("a\tb", "c")}),
+        ("[S]\nl=@Invalid()\n", {"S/l": None}),
+        ("[S]\nl= @Invalid() \n", {"S/l": None}),
+        ('[S]\nl="@Invalid()"\n', {"S/l": None}),
+    ],
+)
+def test_qt_names_keeps_lists_and_invalid(
+    text: str, values: dict[str, tuple[str, ...] | None]
+) -> None:
+    assert qt_parse(text) == ({}, values, [])
+
+
+@pytest.mark.parametrize(
+    ("text", "entries"),
+    [
+        ('[S]\nl="a, b"\n', {"S/l": "a, b"}),
+        ("[S]\nl=a\n", {"S/l": "a"}),
+        ("[Qt]\ncustomColors\\0=ff\n", {"Qt/customColors/0": "ff"}),
+        ("[Arr]\n1\\name=n\n", {"Arr/1/name": "n"}),
+        ("[Arr]\n7=n\n", {"Arr/7": "n"}),
+        ("[Arr]\nitems\\12\\name=n\n", {"Arr/items/12/name": "n"}),
+    ],
+)
+def test_qt_names_keeps_digit_segments_and_single_values(
+    text: str, entries: dict[str, str]
+) -> None:
+    assert qt_parse(text) == (entries, {}, [])
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("[S]\nl=a, @b\n", "profile.error.variant_value"),
+        ("[S]\nl=@a, b\n", "profile.error.variant_value"),
+        ("[S]\nl=a, @@b\n", "profile.error.variant_value"),
+        ('[S]\nl=a, "@b"\n', "profile.error.variant_value"),
+        ("[S]\nl=a, @Invalid()\n", "profile.error.variant_value"),
+        ("[S]\nl=@Invalid(), a\n", "profile.error.variant_value"),
+        ("[S]\nl=@Invalid(x)\n", "profile.error.variant_value"),
+        ("[S]\nl=@invalid()\n", "profile.error.variant_value"),
+        ("[S]\nl=@Invalid()x\n", "profile.error.variant_value"),
+        ("[S]\nl=@ByteArray(x)\n", "profile.error.variant_value"),
+        ("[S]\nl=@Variant(x)\n", "profile.error.variant_value"),
+        ("[S]\nl=@@x\n", "profile.error.variant_value"),
+        ("[S]\nl=a\\0, b\n", "profile.error.bad_escape"),
+        ("[S]\nl=a, b\\x41\n", "profile.error.bad_escape"),
+        ('[S]\nl=a, "b" c\n', "profile.error.bad_quotes"),
+        ('[S]\nl=a, b"c"\n', "profile.error.bad_quotes"),
+        ("[S]\n1x=x\n", "profile.error.bad_key"),
+        ("[S]\n-1=x\n", "profile.error.bad_key"),
+        ("[S]\na\\1x=x\n", "profile.error.bad_key"),
+        ("[S]\na\\-1=x\n", "profile.error.bad_key"),
+        ("[S]\na\\\\b=x\n", "profile.error.bad_key"),
+    ],
+)
+def test_qt_names_still_refuses_variants_and_bad_items(text: str, code: str) -> None:
+    assert qt_parse(text) == ({}, {}, [code])
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[S]\nl=a, b\nl=c\n", "[S]\nl=c\nl=a, b\n", "[S]\nl=@Invalid()\nl=@Invalid()\n"],
+)
+def test_qt_names_refuses_a_duplicate_key_of_a_list(text: str) -> None:
+    with pytest.raises(ProfileFormatError) as info:
+        parse_ini(text.encode("utf-8"), qt_names=True)
+    assert info.value.issue.code == "profile.error.duplicate"
+
+
+def test_the_program_files_do_not_take_lists_or_invalid() -> None:
+    assert parse("[ui]\ntheme=@Invalid()\n") == ({}, ["profile.error.variant_value"])
+    assert parse('[ui]\ntheme="a, b"\n') == ({"ui/theme": "a, b"}, [])
+    assert parse("[ui]\ntheme=a, b\n") == ({}, ["profile.error.list_value"])
+    assert parse("[ui]\ntheme=a,\n") == ({}, ["profile.error.list_value"])
+    assert parse("[ui]\n1=x\n") == ({}, ["profile.error.bad_key"])
+    assert parse("[ui]\nkey\\0=x\n") == ({}, ["profile.error.bad_key"])
+    assert parse_ini(b"[ui]\ntheme=dark\n").qt_values == {}
+
+
+def test_refused_lines_are_numbered_from_one() -> None:
+    parsed = parse_ini(b"[ui]\nok=1\nbad=@x\n; c\nworse=@y\n")
+    assert parsed.refused_lines == (3, 5)
+    assert parse_ini(b"[ui]\nok=1\n").refused_lines == ()
 
 
 def test_qt_folder_scan_moves_a_refused_file_aside(tmp_path: Path) -> None:
@@ -331,3 +504,100 @@ def test_qt_names_render_round_trip() -> None:
         render_ini({"General/x": "1"}, qt_names=True)
     with pytest.raises(ValueError):
         render_ini({"FileDialog/viewMode": "Detail"})
+
+
+@pytest.mark.parametrize(
+    ("value", "newer"),
+    [
+        ("2", True),
+        ("999999999", True),
+        ("1", False),
+        ("0", False),
+        ("1234567890", False),  # ten digits: not a format number of this program
+        ("\u00b2", False),  # superscript two: str.isdigit() is true, int() refuses it
+        ("\u2461", False),  # circled digit two
+        ("\u0669", False),  # Arabic-Indic nine: int() reads it, the facade does not
+        ("\uff12", False),  # fullwidth two
+        ("-2", False),
+        ("2x", False),
+        ("", False),
+    ],
+)
+def test_only_ascii_digits_make_a_format_newer(tmp_path: Path, value: str, newer: bool) -> None:
+    path = tmp_path / "s.ini"
+    path.write_text(f"[meta]\nformat={value}\n\n[ui]\nnew_feature=on\n", encoding="utf-8")
+    check = check_settings_file(path, KNOWN | {"meta/format"}, current_format=1)
+    assert check.unreadable is None
+    assert [i.code for i in check.dropped] == ([] if newer else ["profile.error.unknown_key"])
+    assert (check.moved_to is None) is newer
+    assert ("new_feature=" in path.read_text(encoding="utf-8")) is newer
+
+
+def test_a_newer_format_is_not_decided_without_a_current_format(tmp_path: Path) -> None:
+    path = tmp_path / "s.ini"
+    path.write_text("[meta]\nformat=9\n\n[ui]\nnew_feature=on\n", encoding="utf-8")
+    check = check_settings_file(path, KNOWN | {"meta/format"})
+    assert [i.code for i in check.dropped] == ["profile.error.unknown_key"]
+
+
+@pytest.mark.parametrize("name", ["a[1].ini", "s*.ini", "q?.ini", "[x].ini"])
+def test_prune_reads_the_file_name_literally(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    other = tmp_path / "sother.ini.rejected-20200101T000000000000Z"
+    other.write_text("keep me", encoding="utf-8")
+    for _ in range(profile_ini.KEEP_REJECTED + 3):
+        path.write_text("[ui]\nold=1\n", encoding="utf-8")
+        check_settings_file(path, KNOWN)
+    own = [p for p in tmp_path.iterdir() if p.name.startswith(f"{name}.rejected-")]
+    assert len(own) == profile_ini.KEEP_REJECTED
+    assert other.exists()
+
+
+def run_with_timeout(path: Path) -> profile_ini.StartupCheck | None:
+    """``check_settings_file(path)`` in a thread; ``None`` when it did not return in time."""
+    found: list[profile_ini.StartupCheck] = []
+    worker = threading.Thread(target=lambda: found.append(check_settings_file(path, KNOWN)))
+    worker.daemon = True
+    worker.start()
+    worker.join(10)
+    return found[0] if found else None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
+def test_a_named_pipe_is_unreadable_and_is_not_opened(tmp_path: Path) -> None:
+    fifo = tmp_path / "s.ini"
+    os.mkfifo(fifo)
+    check = run_with_timeout(fifo)
+    assert check is not None, "check_settings_file blocked on a named pipe"
+    assert isinstance(check.unreadable, OSError)
+    assert check.unreadable.errno == errno.EINVAL
+    assert (check.dropped, check.moved_to, check.format_error) == ((), None, None)
+    assert fifo.exists()
+
+
+@pytest.mark.skipif(not Path("/dev/null").exists(), reason="no /dev/null")
+def test_a_device_is_unreadable() -> None:
+    check = check_settings_file(Path("/dev/null"), KNOWN)
+    assert isinstance(check.unreadable, OSError)
+    assert check.unreadable.errno == errno.EINVAL
+
+
+def test_a_folder_is_unreadable_with_its_own_error(tmp_path: Path) -> None:
+    folder = tmp_path / "s.ini"
+    folder.mkdir()
+    check = check_settings_file(folder, KNOWN)
+    assert isinstance(check.unreadable, IsADirectoryError)
+    assert check.unreadable.errno == errno.EISDIR
+    assert check.unreadable.strerror == os.strerror(errno.EISDIR)
+
+
+def test_a_link_to_a_regular_file_is_read(tmp_path: Path) -> None:
+    real = tmp_path / "real.ini"
+    real.write_text("[ui]\ntheme=dark\nold=1\n", encoding="utf-8")
+    link = tmp_path / "s.ini"
+    try:
+        link.symlink_to(real)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    check = check_settings_file(link, KNOWN)
+    assert [i.code for i in check.dropped] == ["profile.error.unknown_key"]
