@@ -217,11 +217,9 @@ def test_profile_buttons_call_the_actions(
 def test_close_saves_geometry_and_detaches(qtbot: QtBot, ui_ctx: UiContext) -> None:
     win = SettingsWindow(ui_ctx)
     qtbot.addWidget(win)
-    path_label = win.findChild(QLabel, "settings_profile_path")
-    assert path_label is not None
-    if path_label.minimumSizeHint().width() > 700:
+    if win.minimumSizeHint().width() > 790:
         # The profile path is shown in full, so a long path (the pytest folder on Windows)
-        # widens the window past 790 and the 800 px offscreen screen clamps the restore.
+        # makes the window wider than 790 and the restore cannot give 790 back.
         pytest.xfail("until the profile path label is elided (M0 follow-up package)")
     win.resize(790, 520)
     win.show()
