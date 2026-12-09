@@ -12,8 +12,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult
-
-from .aliases import AliasRecord, AliasRegistry, Fingerprint
+from protobench.application.devices.aliases import AliasRecord, AliasRegistry, Fingerprint
 
 #: How long a device that appeared after the first scan keeps the "new" mark (UX32, UX104).
 NEW_MARK_SECONDS = 30

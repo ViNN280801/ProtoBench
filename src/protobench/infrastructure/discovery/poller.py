@@ -15,8 +15,7 @@ from collections.abc import Callable, Mapping
 
 from protobench.application.devices.ports import DeviceDiscovery, ResultListener
 from protobench.domain.devices import KIND_ORDER, ChannelKind, ScanResult
-
-from .common import ERROR_SCAN
+from protobench.infrastructure.discovery.common import ERROR_SCAN
 
 _log = logging.getLogger(__name__)
 

@@ -133,6 +133,8 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
             lambda: aliases.registry,
             lazy.usb,
             lazy.hid,
+            lazy.serial_list_ports,
+            lazy.psutil,
             sys.platform,
             usb_backend=_libusb_backend,
         )

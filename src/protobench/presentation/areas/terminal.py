@@ -119,12 +119,14 @@ class TerminalArea(QWidget):
         strip.setObjectName("terminal_stats")
         strip.setFrameShape(QFrame.Shape.StyledPanel)
         strip_layout = QHBoxLayout(strip)
+        strip_layout.setContentsMargins(6, 2, 6, 2)
         for label in self._stats.values():
             strip_layout.addWidget(label)
         strip_layout.addStretch(1)
         strip_layout.addWidget(self.reset)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)  # the session page around it has the margins
         layout.addLayout(quick)
         layout.addWidget(self.target_row)
         layout.addLayout(send_row)

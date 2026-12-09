@@ -13,6 +13,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Protocol
 
 from protobench.domain.devices import (
@@ -23,9 +24,8 @@ from protobench.domain.devices import (
     network_keys,
     normalise_mac,
 )
-
-from .common import PropList, timed_scan
-from .sysfs import Sysfs, parse_hex, parse_int
+from protobench.infrastructure.discovery.common import PropList, timed_scan
+from protobench.infrastructure.discovery.sysfs import Sysfs, parse_hex, parse_int
 
 SOURCE = "psutil"
 WARNING_NO_RAW = "devices.warning.no_raw_privilege"
@@ -68,12 +68,16 @@ class NetSnapshot:
     stats: Mapping[str, StatsInfo]
 
 
-def _psutil_snapshot() -> NetSnapshot:
-    import psutil  # type: ignore[import-untyped]
+def psutil_snapshot(load: Callable[[], ModuleType]) -> Callable[[], NetSnapshot]:
+    """The snapshot function over psutil, imported by ``load`` on the first scan."""
 
-    addrs: Mapping[str, Sequence[AddrInfo]] = psutil.net_if_addrs()
-    stats: Mapping[str, StatsInfo] = psutil.net_if_stats()
-    return NetSnapshot(addrs, stats)
+    def snapshot() -> NetSnapshot:
+        psutil = load()
+        addrs: Mapping[str, Sequence[AddrInfo]] = psutil.net_if_addrs()
+        stats: Mapping[str, StatsInfo] = psutil.net_if_stats()
+        return NetSnapshot(addrs, stats)
+
+    return snapshot
 
 
 def _link_families() -> frozenset[int]:
@@ -109,7 +113,7 @@ def _duplex(value: object) -> str:
 class _Base:
     def __init__(
         self,
-        snapshot: Callable[[], NetSnapshot] = _psutil_snapshot,
+        snapshot: Callable[[], NetSnapshot],
         sysfs: Sysfs | None = None,
         platform: str = sys.platform,
     ) -> None:
@@ -212,7 +216,7 @@ class LocalAddressDiscovery(_Base):
     def __init__(
         self,
         kind: ChannelKind,
-        snapshot: Callable[[], NetSnapshot] = _psutil_snapshot,
+        snapshot: Callable[[], NetSnapshot],
         sysfs: Sysfs | None = None,
         platform: str = sys.platform,
     ) -> None:

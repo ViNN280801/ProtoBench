@@ -91,6 +91,11 @@ class MainWindow(QMainWindow):
         self.exchange = ExchangeDock(ctx, self, self.not_implemented)
         self.exchange.setObjectName("exchange_dock")
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.exchange)
+        # Start compact: at the minimum window size the session area needs the height
+        # (a saved window state restores the user's own dock height later).
+        self.resizeDocks(
+            [self.exchange], [self.exchange.minimumSizeHint().height()], Qt.Orientation.Vertical
+        )
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}

@@ -83,9 +83,21 @@ def _button_problem(button: QAbstractButton) -> str | None:
     return None
 
 
+def _in_scroll_area(widget: QWidget, window: QWidget) -> bool:
+    """True when ``widget`` is content of a scroll area inside ``window`` (it may scroll out)."""
+    parent = widget.parentWidget()
+    while parent is not None and parent is not window:
+        if parent.objectName() == "qt_scrollarea_viewport":
+            return True
+        parent = parent.parentWidget()
+    return False
+
+
 def _outside_problem(widget: QWidget, window: QWidget) -> str | None:
     rect = QRect(widget.mapTo(window, QPoint(0, 0)), widget.size())
-    if not window.rect().adjusted(-1, -1, 1, 1).contains(rect):
+    if not _in_scroll_area(widget, window) and not window.rect().adjusted(-1, -1, 1, 1).contains(
+        rect
+    ):
         return f"{_name(widget)} {rect.getRect()} lies outside the window {window.rect().getRect()}"
     parent = widget.parentWidget()
     if (

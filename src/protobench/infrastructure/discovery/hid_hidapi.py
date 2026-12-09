@@ -14,8 +14,7 @@ from types import ModuleType
 from typing import cast
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, clean_text, usb_keys
-
-from .common import PropList, hex4, timed_scan
+from protobench.infrastructure.discovery.common import PropList, hex4, timed_scan
 
 SOURCE = "hidapi"
 WARNING_NO_KEY = "devices.warning.no_identity"

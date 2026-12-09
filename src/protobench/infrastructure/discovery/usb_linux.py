@@ -9,11 +9,14 @@ import re
 from pathlib import Path
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, usb_keys
-
-from .common import PropList, hex4, timed_scan
-from .sysfs import Sysfs, parse_hex
-from .usb_descriptors import DeviceDescriptor, bcd_text, parse_descriptors
-from .usb_ids import UsbIds
+from protobench.infrastructure.discovery.common import PropList, hex4, timed_scan
+from protobench.infrastructure.discovery.sysfs import Sysfs, parse_hex
+from protobench.infrastructure.discovery.usb_descriptors import (
+    DeviceDescriptor,
+    bcd_text,
+    parse_descriptors,
+)
+from protobench.infrastructure.discovery.usb_ids import UsbIds
 
 _DEVICE_DIR = re.compile(r"^\d+-\d+(?:\.\d+)*$")
 _INTERFACE_DIR = re.compile(r"^\d+-\d+(?:\.\d+)*:\d+\.\d+$")

@@ -14,11 +14,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, usb_keys
-
-from .common import PropList, hex4, timed_scan
-from .serial_ports import WARNING_NO_ACCESS, can_open
-from .sysfs import Sysfs, parse_hex, parse_uevent
-from .usb_ids import UsbIds
+from protobench.infrastructure.discovery.common import PropList, hex4, timed_scan
+from protobench.infrastructure.discovery.serial_ports import WARNING_NO_ACCESS, can_open
+from protobench.infrastructure.discovery.sysfs import Sysfs, parse_hex, parse_uevent
+from protobench.infrastructure.discovery.usb_ids import UsbIds
 
 SOURCE = "sysfs"
 BUS_TYPES = {0x0003: "usb", 0x0005: "bluetooth", 0x0006: "virtual", 0x0018: "i2c"}

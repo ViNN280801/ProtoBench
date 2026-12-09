@@ -13,13 +13,13 @@ import re
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import ModuleType
 from typing import Protocol, cast
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, clean_text, usb_keys
-
-from .common import PropList, hex4, timed_scan
-from .sysfs import Sysfs
-from .usb_ids import UsbIds
+from protobench.infrastructure.discovery.common import PropList, hex4, timed_scan
+from protobench.infrastructure.discovery.sysfs import Sysfs
+from protobench.infrastructure.discovery.usb_ids import UsbIds
 
 SOURCE = "pyserial"
 WARNING_NO_ACCESS = "devices.warning.no_access"
@@ -62,10 +62,13 @@ def _na(value: object) -> str:
     return "" if text.lower() == "n/a" else text
 
 
-def _default_comports() -> Iterable[PortInfo]:
-    from serial.tools import list_ports  # type: ignore[import-untyped]
+def pyserial_comports(load: Callable[[], ModuleType]) -> Callable[[], Iterable[PortInfo]]:
+    """``list_ports.comports`` of pyserial, imported by ``load`` on the first scan."""
 
-    return cast(Iterable[PortInfo], list_ports.comports())
+    def comports() -> Iterable[PortInfo]:
+        return cast(Iterable[PortInfo], load().comports())
+
+    return comports
 
 
 class SerialDiscovery:
@@ -73,7 +76,7 @@ class SerialDiscovery:
 
     def __init__(
         self,
-        comports: Callable[[], Iterable[PortInfo]] = _default_comports,
+        comports: Callable[[], Iterable[PortInfo]],
         sysfs: Sysfs | None = None,
         usb_ids: UsbIds | None = None,
         platform: str = sys.platform,

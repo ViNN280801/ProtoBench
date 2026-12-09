@@ -14,7 +14,16 @@ from __future__ import annotations
 import importlib
 from types import ModuleType
 
-LAZY_MODULES: tuple[str, ...] = ("pyqtgraph", "numpy", "usb", "hid", "yaml", "libusb_package")
+LAZY_MODULES: tuple[str, ...] = (
+    "pyqtgraph",
+    "numpy",
+    "usb",
+    "hid",
+    "yaml",
+    "libusb_package",
+    "serial",
+    "psutil",
+)
 
 
 def load(name: str) -> ModuleType:
@@ -52,3 +61,19 @@ def libusb_package() -> ModuleType:
 def yaml() -> ModuleType:
     """PyYAML (protocol import and export, M2)."""
     return load("yaml")
+
+
+def serial() -> ModuleType:
+    """pyserial (serial ports: discovery, M1)."""
+    return load("serial")
+
+
+def serial_list_ports() -> ModuleType:
+    """``serial.tools.list_ports`` of pyserial (the serial port enumerator)."""
+    serial()
+    return importlib.import_module("serial.tools.list_ports")
+
+
+def psutil() -> ModuleType:
+    """psutil (network interfaces: discovery)."""
+    return load("psutil")

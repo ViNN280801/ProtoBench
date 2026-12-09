@@ -12,9 +12,8 @@ from types import ModuleType
 from typing import Any, cast
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, usb_keys
-
-from .common import PropList, hex4, timed_scan
-from .usb_descriptors import TRANSFER_TYPES, bcd_text
+from protobench.infrastructure.discovery.common import PropList, hex4, timed_scan
+from protobench.infrastructure.discovery.usb_descriptors import TRANSFER_TYPES, bcd_text
 
 SOURCE = "pyusb"
 WARNING_NO_STRINGS = "devices.warning.no_strings"

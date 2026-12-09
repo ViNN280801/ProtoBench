@@ -11,8 +11,7 @@ import time
 from collections.abc import Callable, Iterable
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, Prop, ScanResult
-
-from .aliases import AliasRegistry
+from protobench.application.devices.aliases import AliasRegistry
 
 _ENDPOINT = re.compile(r"^(?P<host>\[[0-9a-fA-F:.]+\]|[^:\s]+|[0-9a-fA-F:]+):(?P<port>\d{1,5})$")
 

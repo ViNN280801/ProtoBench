@@ -93,6 +93,10 @@ class SessionTab(QWidget):
         row.addWidget(card, 3)
         row.addStretch(1)
         page_layout = QVBoxLayout(terminal_page)
+        # Thin top and bottom margins: the work tabs already frame the page, and the session
+        # area is short at the minimum window size beside the exchange dock.
+        margins = page_layout.contentsMargins()
+        page_layout.setContentsMargins(margins.left(), 2, margins.right(), 2)
         page_layout.addLayout(row)
         page_layout.addWidget(self.terminal, 1)
         self.protocol = ProtocolArea(ctx, self.work, on_not_implemented)

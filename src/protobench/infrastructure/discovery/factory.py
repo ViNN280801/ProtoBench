@@ -10,21 +10,26 @@ from protobench.application.devices.aliases import AliasRegistry
 from protobench.application.devices.endpoints import EndpointDiscovery
 from protobench.application.devices.ports import DeviceDiscovery
 from protobench.domain.devices import ChannelKind
-
-from .hid_hidapi import HidapiDiscovery
-from .hid_linux import LinuxHidDiscovery
-from .network import LocalAddressDiscovery, NetworkDiscovery
-from .serial_ports import SerialDiscovery
-from .sysfs import Sysfs
-from .usb_ids import UsbIds
-from .usb_linux import LinuxUsbDiscovery
-from .usb_pyusb import PyusbDiscovery
+from protobench.infrastructure.discovery.hid_hidapi import HidapiDiscovery
+from protobench.infrastructure.discovery.hid_linux import LinuxHidDiscovery
+from protobench.infrastructure.discovery.network import (
+    LocalAddressDiscovery,
+    NetworkDiscovery,
+    psutil_snapshot,
+)
+from protobench.infrastructure.discovery.serial_ports import SerialDiscovery, pyserial_comports
+from protobench.infrastructure.discovery.sysfs import Sysfs
+from protobench.infrastructure.discovery.usb_ids import UsbIds
+from protobench.infrastructure.discovery.usb_linux import LinuxUsbDiscovery
+from protobench.infrastructure.discovery.usb_pyusb import PyusbDiscovery
 
 
 def build_discoveries(
     registry: Callable[[], AliasRegistry],
     load_usb: Callable[[], ModuleType],
     load_hid: Callable[[], ModuleType],
+    load_serial_ports: Callable[[], ModuleType],
+    load_psutil: Callable[[], ModuleType],
     platform: str = sys.platform,
     sysfs: Sysfs | None = None,
     usb_backend: Callable[[], object | None] = lambda: None,
@@ -37,14 +42,15 @@ def build_discoveries(
         LinuxUsbDiscovery(fs, ids) if linux else PyusbDiscovery(load_usb, usb_backend)
     )
     hid: DeviceDiscovery = LinuxHidDiscovery(fs, ids) if linux else HidapiDiscovery(load_hid)
+    net = psutil_snapshot(load_psutil)
     return {
-        ChannelKind.SERIAL: SerialDiscovery(sysfs=fs, usb_ids=ids, platform=platform),
-        ChannelKind.TCP_CLIENT: EndpointDiscovery(ChannelKind.TCP_CLIENT, registry),
-        ChannelKind.TCP_SERVER: LocalAddressDiscovery(
-            ChannelKind.TCP_SERVER, sysfs=fs, platform=platform
+        ChannelKind.SERIAL: SerialDiscovery(
+            pyserial_comports(load_serial_ports), sysfs=fs, usb_ids=ids, platform=platform
         ),
-        ChannelKind.UDP: LocalAddressDiscovery(ChannelKind.UDP, sysfs=fs, platform=platform),
-        ChannelKind.ETHERNET: NetworkDiscovery(sysfs=fs, platform=platform),
+        ChannelKind.TCP_CLIENT: EndpointDiscovery(ChannelKind.TCP_CLIENT, registry),
+        ChannelKind.TCP_SERVER: LocalAddressDiscovery(ChannelKind.TCP_SERVER, net, fs, platform),
+        ChannelKind.UDP: LocalAddressDiscovery(ChannelKind.UDP, net, fs, platform),
+        ChannelKind.ETHERNET: NetworkDiscovery(net, fs, platform),
         ChannelKind.USB: usb,
         ChannelKind.HID: hid,
     }

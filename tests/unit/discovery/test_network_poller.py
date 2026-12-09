@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import ModuleType
+
 import socket
 import threading
 import time
@@ -19,6 +21,7 @@ from protobench.infrastructure.discovery.network import (
     LocalAddressDiscovery,
     NetSnapshot,
     NetworkDiscovery,
+    psutil_snapshot,
     family_name,
     has_raw_capability,
 )
@@ -182,11 +185,15 @@ def test_saved_endpoints() -> None:
     assert result.t_ns == 5
 
 
+def none() -> ModuleType:
+    return ModuleType("none")
+
+
 def test_factory_builds_every_type(tree: Tree) -> None:
-    linux = build_discoveries(AliasRegistry, lambda: None, lambda: None, "linux", tree.sysfs)  # type: ignore[arg-type,return-value]
+    linux = build_discoveries(AliasRegistry, none, none, none, none, "linux", tree.sysfs)
     assert set(linux) == set(ChannelKind)
     assert type(linux[ChannelKind.USB]).__name__ == "LinuxUsbDiscovery"
-    win = build_discoveries(AliasRegistry, lambda: None, lambda: None, "win32")  # type: ignore[arg-type,return-value]
+    win = build_discoveries(AliasRegistry, none, none, none, none, "win32")
     assert type(win[ChannelKind.HID]).__name__ == "HidapiDiscovery"
     assert all(k == d.kind for k, d in linux.items())
 
@@ -287,3 +294,11 @@ def test_stop_is_bounded_with_a_hanging_scan() -> None:
 
 def test_stop_without_start() -> None:
     assert DiscoveryPoller({}).stop()
+
+
+def test_psutil_snapshot_uses_the_loader() -> None:
+    fake = ModuleType("psutil")
+    fake.net_if_addrs = lambda: {"lo": []}  # type: ignore[attr-defined]
+    fake.net_if_stats = lambda: {}  # type: ignore[attr-defined]
+    snap = psutil_snapshot(lambda: fake)()
+    assert dict(snap.addrs) == {"lo": []} and dict(snap.stats) == {}

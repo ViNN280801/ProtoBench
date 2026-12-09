@@ -10,6 +10,7 @@ from protobench.infrastructure.discovery.common import ERROR_LIBRARY, ERROR_SCAN
 from protobench.infrastructure.discovery.serial_ports import (
     WARNING_NO_ACCESS,
     SerialDiscovery,
+    pyserial_comports,
     split_location,
 )
 from protobench.infrastructure.discovery.usb_ids import UsbIds
@@ -165,8 +166,12 @@ def test_missing_library_is_named() -> None:
     assert SerialDiscovery(missing, platform="win32").scan().errors == (ERROR_LIBRARY,)
 
 
-def test_default_comports_uses_pyserial() -> None:
-    result = SerialDiscovery(platform="win32", usb_ids=UsbIds([])).scan()
+def test_pyserial_comports_uses_the_loader() -> None:
+    from serial.tools import list_ports  # type: ignore[import-untyped]
+
+    result = SerialDiscovery(
+        pyserial_comports(lambda: list_ports), platform="win32", usb_ids=UsbIds([])
+    ).scan()
     assert result.errors == ()
 
 
