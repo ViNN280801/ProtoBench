@@ -1,0 +1,194 @@
+"""The CI gates must not pass on partial data: the mutation score over all generated
+mutants, the coverage gate on a report without branches, and the test stage that deletes the
+report of an earlier run."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import sys
+import tomllib
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+import ci  # noqa: E402
+from buildtools import coverage_gate, mutation  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+HEALTHY = {
+    "killed": 803,
+    "survived": 162,
+    "total": 976,
+    "no_tests": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "timeout": 11,
+    "check_was_interrupted_by_user": 0,
+    "segfault": 0,
+}
+
+
+# ----- R4: the mutation score is killed / total -------------------------------------------
+def test_mutants_with_a_segfault_do_not_leave_the_denominator() -> None:
+    code, text = mutation.verdict({"total": 976, "killed": 10, "segfault": 966}, 60.0)
+    assert code == 1
+    assert "1.0 % (10 of 976 mutants killed)" in text and "below the minimum" in text
+
+
+@pytest.mark.parametrize(
+    "outcome", ["segfault", "check_was_interrupted_by_user", "skipped", "suspicious", "no_tests"]
+)
+def test_every_unkilled_outcome_counts_against_the_score(outcome: str) -> None:
+    stats = {"total": 976, "killed": 10, outcome: 966}
+    assert mutation.score(stats) == (100.0 * 10 / 976, 10, 976)
+    assert mutation.verdict(stats, 60.0)[0] == 1
+
+
+def test_mutants_without_a_result_fail_the_stage() -> None:
+    code, text = mutation.verdict({"total": 976, "killed": 10}, 0.0)
+    assert code == 1 and "add up to 10, not to 976" in text
+
+
+def test_outcomes_above_the_total_fail_the_stage() -> None:
+    assert mutation.verdict({"total": 5, "killed": 4, "survived": 4}, 0.0)[0] == 1
+
+
+def test_a_healthy_run_passes_with_the_exact_percentage() -> None:
+    code, text = mutation.verdict(HEALTHY, 60.0)
+    assert code == 0
+    assert text.startswith("mutation score 83.4 % (814 of 976 mutants killed); stats ")
+    assert mutation.score(HEALTHY) == (100.0 * 814 / 976, 814, 976)
+    assert mutation.verdict(HEALTHY, 83.5)[0] == 1
+
+
+def test_timeouts_still_count_as_killed() -> None:
+    stats = {"total": 10, "timeout": 10}
+    assert mutation.score(stats) == (100.0, 10, 10)
+    assert mutation.verdict(stats, 60.0)[0] == 0
+
+
+def test_nothing_killed_of_a_complete_run_fails_on_the_score() -> None:
+    code, text = mutation.verdict({"total": 4, "survived": 4}, 60.0)
+    assert code == 1 and "below the minimum" in text
+
+
+def test_the_exported_statistics_of_the_last_run_pass() -> None:
+    path = mutation.STATS
+    if not path.exists():
+        pytest.skip("no mutants/ folder: mutmut has not run here")
+    stats = {k: int(v) for k, v in json.loads(path.read_text("utf-8")).items()}
+    if stats.get("total", 0) == 0:
+        pytest.skip("the last mutmut run generated nothing")
+    code, text = mutation.verdict(stats, 0.0)
+    assert code == 0, text
+
+
+def test_every_only_mutate_glob_matches_a_file() -> None:
+    """A glob that matches nothing (after a rename) silently drops its mutants."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]["mutmut"]
+    patterns: list[str] = config["only_mutate"]
+    assert patterns
+    for pattern in patterns:
+        found = [p for p in glob.glob(str(ROOT / pattern), recursive=True) if Path(p).is_file()]
+        assert found, f"only_mutate {pattern!r} matches no file"
+
+
+# ----- R5: a report without branch data fails ---------------------------------------------
+def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
+    """Report with (statements, covered lines, branches, covered branches) per file."""
+    return {
+        "files": {
+            path: {
+                "summary": {
+                    "num_statements": n,
+                    "covered_lines": hit,
+                    "num_branches": branches,
+                    "covered_branches": branches_hit,
+                }
+            }
+            for path, (n, hit, branches, branches_hit) in files.items()
+        }
+    }
+
+
+def test_a_layer_with_statements_but_no_branches_fails() -> None:
+    report: dict[str, object] = {
+        "files": {
+            "src/protobench/domain/x.py": {
+                "summary": {"num_statements": 100, "covered_lines": 100}
+            },
+            "src/protobench/presentation/y.py": {
+                "summary": {"num_statements": 10, "covered_lines": 10}
+            },
+        }
+    }
+    lines = coverage_gate.check(report)
+    assert [ln.split(":")[0] for ln in lines] == ["FAIL core", "FAIL presentation"]
+    assert all("no branch data" in ln for ln in lines)
+
+
+def test_zero_branch_counts_in_the_report_fail_too() -> None:
+    report = report_of(
+        {"src/protobench/domain/x.py": (100, 100, 0, 0), "src/protobench/app.py": (5, 5, 2, 2)}
+    )
+    lines = coverage_gate.check(report)
+    assert lines[0].startswith("FAIL core") and "no branch data" in lines[0]
+    assert lines[1].startswith("ok") and "presentation" in lines[1]
+
+
+def test_a_report_with_branches_passes_and_misses_still_fail() -> None:
+    good = report_of(
+        {
+            "src/protobench/domain/x.py": (100, 100, 10, 10),
+            "src/protobench/presentation/y.py": (10, 10, 4, 4),
+        }
+    )
+    assert not any(ln.startswith("FAIL") for ln in coverage_gate.check(good))
+    low = report_of(
+        {
+            "src/protobench/domain/x.py": (100, 100, 10, 8),
+            "src/protobench/presentation/y.py": (10, 10, 4, 4),
+        }
+    )
+    lines = coverage_gate.check(low)
+    assert lines[0].startswith("FAIL core") and "branches 80.00 %" in lines[0]
+
+
+# ----- F12: the test stage deletes the report of an earlier run ---------------------------
+def test_test_stage_deletes_an_old_coverage_report_before_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = tmp_path / "build" / "coverage" / "coverage.json"
+    report.parent.mkdir(parents=True)
+    report.write_text("{}", "utf-8")  # an earlier run
+    monkeypatch.setattr(ci, "COVERAGE_JSON", report)
+    seen: list[bool] = []
+
+    def fake_run(
+        cmd: Sequence[str], env: dict[str, str] | None = None, timeout: float | None = None
+    ) -> bool:
+        seen.append(report.exists())
+        assert f"--cov-report=json:{report}" in cmd
+        return True
+
+    monkeypatch.setattr(ci, "run", fake_run)
+    args = argparse.Namespace(test_workers=1)
+    assert ci.stage_test(args, ["test"])
+    assert seen == [False], "the old report was still there when the tests started"
+
+
+def test_test_stage_creates_the_report_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = tmp_path / "new" / "coverage.json"
+    monkeypatch.setattr(ci, "COVERAGE_JSON", report)
+    monkeypatch.setattr(ci, "run", lambda *a, **k: False)
+    assert not ci.stage_test(argparse.Namespace(test_workers=1), ["test"])
+    assert report.parent.is_dir()

@@ -2,7 +2,8 @@
 
 Core (domain, application, infrastructure and the Qt-free top-level modules): 95 % lines,
 90 % branches. Presentation (``presentation``, ``app.py``, ``__main__.py``): 85 % / 75 %.
-Reads the JSON report of ``pytest --cov-report=json``.
+Reads the JSON report of ``pytest --cov-report=json``; a layer with statements but no
+branches (a report without branch data) fails.
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ def check(report: dict[str, object]) -> list[str]:
         need_line, need_branch = THRESHOLDS[name]
         if t.lines == 0:
             lines.append(f"FAIL {name}: no statements in the report (nothing was measured)")
+            continue
+        if t.branches == 0:
+            lines.append(f"FAIL {name}: no branch data in the report (was --cov-branch off?)")
             continue
         ok = line >= need_line and branch >= need_branch
         lines.append(
