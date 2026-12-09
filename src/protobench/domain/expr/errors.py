@@ -4,6 +4,7 @@ the presentation formats ``code`` through the dictionaries."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from enum import StrEnum
 
 from protobench.domain.validation import Issue, Level
@@ -81,6 +82,11 @@ class ExprError(Exception):
         )
         super().__init__(code.value, start, end)
 
+    def __reduce__(self) -> tuple[Callable[..., ExprError], tuple[object, ...]]:
+        """Pickle and copy through :func:`_rebuild`: the default replays ``self.args`` into
+        ``__init__``, which takes a :class:`Code` and keyword arguments instead."""
+        return (_rebuild, (self.code, self.start, self.end, self.args_))
+
     def arguments(self) -> dict[str, str]:
         """Return the message arguments as a mapping for the formatter."""
         return dict(self.args_)
@@ -89,3 +95,8 @@ class ExprError(Exception):
         """The error as a validation :class:`Issue` (``offset`` added to the arguments)."""
         args = (*self.args_, ("offset", str(self.start)))
         return Issue(self.code.value, tuple(sorted(args)), Level.ERROR, path)
+
+
+def _rebuild(code: Code, start: int, end: int, args: tuple[tuple[str, str], ...], /) -> ExprError:
+    """An :class:`ExprError` from the parts :meth:`ExprError.__reduce__` saved."""
+    return ExprError(code, start, end, **dict(args))
