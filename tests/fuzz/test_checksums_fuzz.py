@@ -105,21 +105,23 @@ def test_sums_equal_their_references(data: bytes) -> None:
     assert value("ADLER-32") == adler32_reference(data)
 
 
-@given(
-    st.integers(-2, 70),
-    st.integers(-2, 1 << 66),
-    st.integers(-2, 1 << 66),
-    st.booleans(),
-    st.booleans(),
-    st.integers(-2, 1 << 66),
-)
+# Outside data: mostly numbers and flags, sometimes a value of the wrong type.
+ANY = st.one_of(st.none(), st.floats(), st.text(max_size=3), st.binary(max_size=2))
+NUMBER = st.one_of(st.integers(-2, 70), st.integers(-2, 1 << 66), st.booleans(), ANY)
+FLAG = st.one_of(st.booleans(), st.integers(-1, 2), ANY)
+
+
+@given(NUMBER, NUMBER, NUMBER, FLAG, FLAG, NUMBER)
+@example(8.0, 7, 0, False, False, 0)
+@example(True, 1, 0, False, False, 0)
+@example(8, 7, 0, 1, 0, 0)
 def test_make_crc_params_is_total(
-    width: int, poly: int, init: int, refin: bool, refout: bool, xorout: int
+    width: object, poly: object, init: object, refin: object, refout: object, xorout: object
 ) -> None:
-    got = make_crc_params(width, poly, init, refin, refout, xorout)
+    got = make_crc_params(width, poly, init, refin, refout, xorout)  # type: ignore[arg-type]
     assert isinstance(got, CrcParams | Rejected)
     if isinstance(got, CrcParams):
-        assert crc_algorithm(got).compute(b"123456789") < 1 << width
+        assert crc_algorithm(got).compute(b"123456789") < 1 << got.width
 
 
 @given(DATA, st.integers(-1, 9))

@@ -231,6 +231,43 @@ def test_custom_values_must_fit_the_width_and_the_poly_be_odd() -> None:
     }
 
 
+WRONG_TYPES = [8.0, None, "8", True]
+
+
+@pytest.mark.parametrize("bad", WRONG_TYPES, ids=repr)
+@pytest.mark.parametrize("field", ["width", "poly", "init", "xorout"])
+def test_custom_numbers_of_the_wrong_type_are_refused(field: str, bad: object) -> None:
+    args: dict[str, object] = {
+        "width": 8,
+        "poly": 0x07,
+        "init": 0,
+        "refin": False,
+        "refout": False,
+        "xorout": 0,
+    }
+    args[field] = bad
+    assert codes(make_crc_params(**args)) == [("checksum.error.type", field)]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad", [1, 0, None, "true", 1.0], ids=repr)
+def test_custom_flags_must_be_bools(bad: object) -> None:
+    got = make_crc_params(8, 0x07, 0, bad, bad, 0)  # type: ignore[arg-type]
+    assert codes(got) == [("checksum.error.type", "refin"), ("checksum.error.type", "refout")]
+    assert isinstance(got, Rejected) and got.issues[0].arguments() == {}
+
+
+def test_every_wrong_type_is_reported_at_once() -> None:
+    got = make_crc_params(None, 1.5, "0", 0, 1, True)  # type: ignore[arg-type]
+    assert [path for _, path in codes(got)] == [
+        "width",
+        "poly",
+        "init",
+        "refin",
+        "refout",
+        "xorout",
+    ]
+
+
 def test_refused_values_are_shown_in_hex_and_cut() -> None:
     assert format_hex(0) == "0x0"
     assert format_hex(0x1FF) == "0x1FF"
@@ -391,3 +428,10 @@ def test_reverse_words_refusals() -> None:
     assert got.issues[0].arguments() == {"length": "5", "word_size": "4"}
     assert codes(reverse_words(b"12", 0)) == [("checksum.error.word_size", "word_size")]
     assert codes(reverse_words(b"", -1)) == [("checksum.error.word_size", "word_size")]
+
+
+@pytest.mark.parametrize("bad", [*WRONG_TYPES, 4.0], ids=repr)
+def test_reverse_words_refuses_a_word_size_of_the_wrong_type(bad: object) -> None:
+    assert codes(reverse_words(b"1234", bad)) == [  # type: ignore[arg-type]
+        ("checksum.error.type", "word_size")
+    ]

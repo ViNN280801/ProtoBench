@@ -116,6 +116,33 @@ def test_make_escape_scheme_refusals() -> None:
     assert scheme(xor_scheme(0x00, set(), 0xFF)).table == ((0x00, 0xFF),)
 
 
+WRONG_TYPES = [16.0, None, "16", True]
+
+
+@pytest.mark.parametrize("bad", WRONG_TYPES, ids=repr)
+def test_values_of_the_wrong_type_are_refused(bad: object) -> None:
+    assert codes(make_escape_scheme(bad, {0x10: 0x10})) == [  # type: ignore[arg-type]
+        ("escape.error.type", "escape")
+    ]
+    assert codes(make_escape_scheme(0x10, {0x10: bad})) == [  # type: ignore[dict-item]
+        ("escape.error.type", "table")
+    ]
+    assert codes(make_escape_scheme(0x11, {0x11: 0x11, bad: 0x20})) == [  # type: ignore[dict-item]
+        ("escape.error.type", "table")
+    ]
+    assert codes(xor_scheme(bad, {0x7E}, 0x20)) == [  # type: ignore[arg-type]
+        ("escape.error.type", "escape")
+    ]
+    assert codes(xor_scheme(0x7D, {0x7E, bad}, 0x20)) == [  # type: ignore[arg-type]
+        ("escape.error.type", "escaped")
+    ]
+    assert codes(xor_scheme(0x7D, {0x7E}, bad)) == [  # type: ignore[arg-type]
+        ("escape.error.type", "mask")
+    ]
+    got = xor_scheme(0x7D, [0x7E], bad)  # type: ignore[arg-type]
+    assert isinstance(got, Rejected) and got.issues[0].arguments() == {}
+
+
 @pytest.mark.parametrize(
     ("escape", "table"),
     [(0x10, ((0x02, 0x02),)), (0x10, ((0x10, 0x01), (0x02, 0x01)))],
