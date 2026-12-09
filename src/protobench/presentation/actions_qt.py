@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from PySide6.QtCore import QKeyCombination, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QWidget
 
@@ -13,10 +14,18 @@ from protobench.presentation.icons import IconProvider
 
 
 def normalise(text: str) -> str:
-    """Qt portable text of a key sequence (empty when Qt does not understand it)."""
-    return QKeySequence(text, QKeySequence.SequenceFormat.PortableText).toString(
-        QKeySequence.SequenceFormat.PortableText
-    )
+    """Qt portable text of a key sequence; empty when Qt does not understand all of it (a
+    chord Qt reads as an unknown key, or a text that does not read back the same)."""
+    portable = QKeySequence.SequenceFormat.PortableText
+    sequence = QKeySequence(text, portable)
+    chords: list[QKeyCombination] = [
+        sequence[i]  # type: ignore[index]  # pyright: ignore[reportIndexIssue]
+        for i in range(sequence.count())
+    ]
+    if any(chord.key() == Qt.Key.Key_unknown for chord in chords):
+        return ""
+    result = sequence.toString(portable)
+    return result if QKeySequence(result, portable).toString(portable) == result else ""
 
 
 def default_keys(spec: ActionSpec) -> tuple[str, ...]:

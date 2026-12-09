@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QWidget
 from pytestqt.qtbot import QtBot
 
@@ -166,3 +166,66 @@ def test_an_imported_profile_is_normalised_and_checked(ui_ctx: UiContext, tmp_pa
     assert shortcuts.owner("Ctrl+T") == "file_new_session"
     assert shortcuts.effective("file_exit") == ("Ctrl+Alt+Shift+Q",)
     assert shortcuts.effective("help_about") == defaults["help_about"]
+
+
+@pytest.mark.parametrize("text", ["Ctrl+T, zzz", "zzz, Ctrl+T", "zzz"])
+def test_a_sequence_qt_reads_only_in_part_is_not_a_key(text: str) -> None:
+    assert normalise(text) == ""
+
+
+def test_a_half_parsed_override_is_refused_as_a_whole(ui_ctx: UiContext) -> None:
+    from protobench.application.settings.app_keys import shortcut_key
+    from protobench.application.shortcut_settings import load_shortcuts
+
+    ui_ctx.settings.set(shortcut_key("session_rename"), ("Ctrl+T, zzz",))
+    ui_ctx.settings.set(shortcut_key("help_about"), ("zzz, Ctrl+T",))
+    defaults = {s.id: default_keys(s) for s in ui_ctx.action_specs}
+    shortcuts = load_shortcuts(ui_ctx.settings, ui_ctx.action_specs, defaults, normalise)
+    assert shortcuts.effective("session_rename") == defaults["session_rename"] != ()
+    assert shortcuts.effective("help_about") == defaults["help_about"]
+
+
+def test_a_stored_override_longer_than_four_keys_is_kept(ui_ctx: UiContext) -> None:
+    """An action with five defaults and one key of the user: six stored keys."""
+    from protobench.application.settings.app_keys import shortcut_key
+    from protobench.application.shortcut_settings import load_shortcuts
+
+    defaults = {s.id: default_keys(s) for s in ui_ctx.action_specs}
+    action, keys = max(defaults.items(), key=lambda item: len(item[1]))
+    assert len(keys) >= 5
+    ui_ctx.settings.set(shortcut_key(action), (*keys, "Ctrl+Alt+F9"))
+    shortcuts = load_shortcuts(ui_ctx.settings, ui_ctx.action_specs, defaults, normalise)
+    assert shortcuts.effective(action) == (*keys, "Ctrl+Alt+F9")
+
+
+def bound(action: QAction) -> list[str]:
+    return [k.toString(QKeySequence.SequenceFormat.PortableText) for k in action.shortcuts()]
+
+
+def test_the_main_window_binds_normalised_keys(qtbot: QtBot, ui_ctx: UiContext) -> None:
+    """A stored ``ctrl+t`` is Ctrl+T of another action: the window must see the clash and
+    keep the defaults, so it has to normalise what it loads."""
+    from protobench.application.settings import app_keys
+    from protobench.application.settings.app_keys import shortcut_key
+    from protobench.presentation.main_window import MainWindow
+
+    ui_ctx.settings.set(app_keys.CONFIRM_EXIT, False)
+    ui_ctx.settings.set(shortcut_key("session_rename"), ("ctrl+t",))
+    defaults = default_keys(spec_of(ui_ctx, "session_rename"))
+    window = MainWindow(ui_ctx)
+    qtbot.addWidget(window)
+    assert bound(window.actions_["session_rename"]) == list(defaults)
+    assert "Ctrl+T" in bound(window.actions_["file_new_session"])
+
+
+def test_the_shortcut_editor_loads_normalised_keys(qtbot: QtBot, ui_ctx: UiContext) -> None:
+    from protobench.application.settings.app_keys import shortcut_key
+    from protobench.presentation.shortcut_editor import ShortcutEditor
+
+    ui_ctx.settings.set(shortcut_key("session_rename"), ("ctrl+t",))
+    ui_ctx.settings.set(shortcut_key("help_about"), ("ctrl+alt+shift+q",))
+    editor = ShortcutEditor(ui_ctx)
+    qtbot.addWidget(editor)
+    defaults = default_keys(spec_of(ui_ctx, "session_rename"))
+    assert editor.shortcuts.effective("session_rename") == defaults
+    assert editor.shortcuts.effective("help_about") == ("Ctrl+Alt+Shift+Q",)

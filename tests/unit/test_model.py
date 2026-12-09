@@ -261,7 +261,7 @@ def test_shortcut_map_basics() -> None:
     assert shortcuts.owner("Ctrl+A", context="widget") == "w"
     assert shortcuts.owner("Ctrl+A", exclude="a") is None
     shortcuts.assign("c", [" F5 ", "F5", "", "F6", "F7", "F8", "F9"])
-    assert shortcuts.effective("c") == ("F5", "F6", "F7", "F8")[:MAX_KEYS_PER_ACTION]
+    assert shortcuts.effective("c") == ("F5", "F6", "F7", "F8", "F9")[-MAX_KEYS_PER_ACTION:]
     with pytest.raises(ShortcutConflict) as info:
         shortcuts.assign("c", ["F2"])
     assert (info.value.sequence, info.value.owner) == ("F2", "b")
@@ -269,6 +269,18 @@ def test_shortcut_map_basics() -> None:
     assert "a" not in shortcuts.overrides()
     shortcuts.reset_all()
     assert shortcuts.overrides() == {}
+
+
+def test_the_cap_keeps_the_key_the_user_added_last() -> None:
+    """Defaults of another OS stored first count as the user's keys here: the cap cuts them
+    from the front and keeps the user's own key."""
+    spec = ActionSpec("x", "g", "l", "", ("X",), "", "window")
+    stored = ("L1", "L2", "L3", "L4", "F9")
+    shortcuts = ShortcutMap((spec,), {"x": ("X",)}, {"x": stored})
+    assert MAX_KEYS_PER_ACTION == 4
+    assert shortcuts.effective("x") == ("L2", "L3", "L4", "F9")
+    shortcuts.assign("x", ("X", "L1", "L2", "L3", "L4", "F9"))
+    assert shortcuts.effective("x") == ("X", "L2", "L3", "L4", "F9")
 
 
 def test_reassign_and_reset() -> None:
@@ -347,9 +359,9 @@ def test_the_cap_counts_only_keys_the_user_adds() -> None:
         shortcuts.reassign("m", key)
     assert shortcuts.effective("m") == (*many, "B", "C", "D", "E")
     shortcuts.assign("m", (*many, "P", "Q", "R", "S", "T"))
-    assert shortcuts.effective("m") == (*many, "P", "Q", "R", "S")
+    assert shortcuts.effective("m") == (*many, "Q", "R", "S", "T")
     stored = ShortcutMap((spec,), {"m": many}, {"m": ("F1", "X1", "X2", "X3", "X4", "X5")})
-    assert stored.effective("m") == ("F1", "X1", "X2", "X3", "X4")
+    assert stored.effective("m") == ("F1", "X2", "X3", "X4", "X5")
 
 
 def test_stored_overrides_are_normalised_and_unparsable_ones_refused(

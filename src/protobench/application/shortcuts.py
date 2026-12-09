@@ -188,10 +188,12 @@ class ShortcutMap:
 
     def _limit(self, action_id: str, seqs: tuple[str, ...]) -> tuple[str, ...]:
         """``seqs`` with at most :data:`MAX_KEYS_PER_ACTION` keys that are not defaults of
-        ``action_id`` (the first ones)."""
+        ``action_id`` (the last ones: the oldest go first, as in :meth:`reassign`). Keys that
+        are defaults on another OS count as the user's here, so cutting from the front keeps
+        the key the user added last."""
         defaults = self._defaults[action_id]
         added = [s for s in seqs if s not in defaults]
-        cut = set(added[MAX_KEYS_PER_ACTION:])
+        cut = set(added[: max(0, len(added) - MAX_KEYS_PER_ACTION)])
         return tuple(s for s in seqs if s not in cut)
 
     def _set(self, action_id: str, seqs: tuple[str, ...]) -> None:
