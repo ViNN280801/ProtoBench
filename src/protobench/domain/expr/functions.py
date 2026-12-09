@@ -244,8 +244,13 @@ def _round(site: CallSite, args: tuple[Value, ...]) -> Value:
     if len(args) == 1:
         return site.int_result(round(value))
     digits = _int(site, args, 1)
-    # Python's round(x, n) with any int n is cheap and exact; the result is a float.
-    return site.float_result(float(round(float(value), digits)))
+    # Python's round(x, n) with any int n is cheap and exact; the result is a float. Near the
+    # float maximum a negative n rounds up past it, and Python raises OverflowError.
+    try:
+        rounded = round(float(value), digits)
+    except OverflowError:
+        raise site.fail(Code.FLOAT_NOT_FINITE) from None
+    return site.float_result(float(rounded))
 
 
 def _to_int(site: CallSite, args: tuple[Value, ...]) -> Value:
