@@ -122,6 +122,27 @@ def test_lexer_errors(source: str, code: Code, start: int, end: int) -> None:
     assert code_of(source) == (code, start, end)
 
 
+@pytest.mark.parametrize(
+    ("source", "start", "code"),
+    [
+        ("'a\ud800b'", 2, "D800"),
+        ('"\udfff"', 1, "DFFF"),
+        ("\udc00", 0, "DC00"),
+        ("1 + \udbff", 4, "DBFF"),
+    ],
+)
+def test_lone_surrogates_are_refused(source: str, start: int, code: str) -> None:
+    with pytest.raises(ExprError) as info:
+        parse(source)
+    error = info.value
+    assert (error.code, error.start, error.end) == (Code.SURROGATE, start, start + 1)
+    assert error.arguments() == {"code": code}
+
+
+def test_a_character_outside_the_bmp_is_one_character_of_a_string() -> None:
+    assert tokenize("'\U0001f600'")[0].value == "\U0001f600"
+
+
 def test_length_limit_is_inclusive() -> None:
     parse("1" + " " * 999)
     assert code_of("1" + " " * 1000)[0] is Code.TOO_LONG

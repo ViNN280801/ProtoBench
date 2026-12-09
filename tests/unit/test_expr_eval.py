@@ -293,6 +293,19 @@ def test_scope_values_of_a_subclass_are_refused(value: object) -> None:
         run("v", scope={"v": value})  # type: ignore[dict-item]
 
 
+def test_scope_text_with_a_lone_surrogate_is_refused() -> None:
+    with pytest.raises(ExprError) as info:
+        run("1 if len(v) > 0 else 2", scope={"v": "ab\udc80"})
+    error = info.value
+    assert (error.code, error.start, error.end) == (Code.SURROGATE, 9, 10)
+    assert error.arguments() == {"code": "DC80"}
+    assert run("v + 'a'", scope={"v": "\U0001f600"}) == "\U0001f600a"
+    # The size is checked first: no scan over a value past the limit.
+    with pytest.raises(ExprError) as info:
+        run("v", scope={"v": "\udc80" * 65537})
+    assert info.value.code is Code.VALUE_TOO_LARGE
+
+
 def test_constants_win_over_scope() -> None:
     assert run("pi", scope={"pi": 3}) == math.pi
 
