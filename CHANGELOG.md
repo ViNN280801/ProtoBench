@@ -51,7 +51,10 @@ tag, published builds). The version lives only in `pyproject.toml`.
 - Checksums for the frame engine, not yet in the window: every CRC of the CRC RevEng
   catalogue by name, custom CRCs of width 1 to 64, SUM8, SUM16, XOR, LRC, the Internet
   checksum (RFC 1071), Fletcher-16 and Adler-32; byte stuffing presets SLIP, HDLC-like and
-  DLE; the reversal of 4-byte words before a CRC.
+  DLE; the reversal of 4-byte words before a CRC. Settings of the wrong type and a
+  substitute that is itself an escaped byte are refused; a refusal names the CRC field and
+  shows the value in hex. The licences window lists the catalogue data as facts, in the
+  language of the program.
 
 ### Security
 
