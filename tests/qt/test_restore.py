@@ -71,13 +71,16 @@ def run(mode: str, settings: Path, tmp_path: Path) -> dict[str, object]:
         ),
         encoding="utf-8",
     )
-    env = dict(os.environ, QT_QPA_PLATFORM=f"offscreen:configfile={config}")
+    # Qt splits the platform argument at ':', so an absolute Windows path ("C:\...") would
+    # end the file name at the drive letter; the child runs in the file's folder instead.
+    env = dict(os.environ, QT_QPA_PLATFORM=f"offscreen:configfile={config.name}")
     done = subprocess.run(
-        [sys.executable, "-c", SCRIPT, mode, str(settings)],
+        [sys.executable, "-c", SCRIPT, mode, str(settings.resolve())],
         capture_output=True,
         text=True,
         timeout=60,
         env=env,
+        cwd=config.parent,
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
