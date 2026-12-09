@@ -143,6 +143,10 @@ def test_length_limit_is_inclusive() -> None:
         ("not a and b or c", ("or", ("and", ("not", "a"), "b"), "c")),
         ("a or b and c", ("or", "a", ("and", "b", "c"))),
         ("a and not b", ("and", "a", ("not", "b"))),
+        ("not not a", ("not", ("not", "a"))),
+        ("not not not a == b", ("not", ("not", ("not", ("==", "a", "b"))))),
+        ("a and not not b", ("and", "a", ("not", ("not", "b")))),
+        ("not not a or b", ("or", ("not", ("not", "a")), "b")),
         ("1 if a or b else 2 if c else 3", ("if", 1, ("or", "a", "b"), ("if", 2, "c", 3))),
         ("~-+x", ("~", ("-", ("+", "x")))),
         ("f(1, 2 + 3)", ("f", 1, ("+", 2, 3))),
@@ -181,6 +185,8 @@ def test_precedence(source: str, expected: object) -> None:
         ("f(1)(2)", Code.NOT_CALLABLE),
         ("f(1,)", Code.UNEXPECTED_TOKEN),
         ("2 ** not a", Code.UNEXPECTED_TOKEN),
+        ("- not a", Code.UNEXPECTED_TOKEN),
+        ("a < not not b", Code.UNEXPECTED_TOKEN),
     ],
 )
 def test_parse_errors(source: str, code: Code) -> None:

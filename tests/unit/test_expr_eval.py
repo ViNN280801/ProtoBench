@@ -84,6 +84,8 @@ def fails(source: str, env: Environment | None = None) -> ExprError:
         ("x > 5 and x < 10", True),
         ("x < 5 or s == 'abc'", True),
         ("not t", False),
+        ("not not t", True),
+        ("t and not not t", True),
         ("1 if t else 2", 1),
         ("1 if not t else 2", 2),
         ("1 == 1.0", True),
