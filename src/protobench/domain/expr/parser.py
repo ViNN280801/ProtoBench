@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from protobench.domain.expr.errors import Code, ExprError
+from protobench.domain.expr.errors import INTERNAL_FAILURES, Code, ExprError
 from protobench.domain.expr.lexer import Tok, Token, tokenize
 from protobench.domain.expr.limits import DEFAULT_LIMITS, Limits
 from protobench.domain.expr.nodes import (
@@ -75,7 +75,17 @@ class Expression:
 
 
 def parse(source: str, limits: Limits = DEFAULT_LIMITS) -> Expression:
-    """Lex and parse ``source``; raises :class:`ExprError` on any defect or limit."""
+    """Lex and parse ``source``; raises :class:`ExprError` on any defect or limit.
+
+    As in :func:`evaluate`, a Python failure that no check caught becomes
+    :attr:`Code.INTERNAL` over the whole source."""
+    try:
+        return _parse(source, limits)
+    except INTERNAL_FAILURES as exc:
+        raise ExprError(Code.INTERNAL, 0, len(source)) from exc
+
+
+def _parse(source: str, limits: Limits) -> Expression:
     parser = _Parser(source, tokenize(source, limits), limits)
     root = parser.expression(0, 1)
     token = parser.peek()

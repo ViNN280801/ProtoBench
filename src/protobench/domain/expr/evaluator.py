@@ -8,7 +8,7 @@ import math
 from collections.abc import Mapping
 from typing import cast
 
-from protobench.domain.expr.errors import Code, ExprError
+from protobench.domain.expr.errors import INTERNAL_FAILURES, Code, ExprError
 from protobench.domain.expr.functions import CallSite, Environment
 from protobench.domain.expr.limits import Budget, Limits
 from protobench.domain.expr.nodes import (
@@ -50,11 +50,18 @@ def evaluate(
     ``budget`` defaults to a fresh one of ``env.limits.max_steps``; pass one to read the steps
     used or to share a budget between expressions. Raises :class:`ExprError` and nothing else
     for a well-typed scope (values of :data:`Value`); a scope value of another Python type is
-    a caller bug (``TypeError``)."""
+    a caller bug (``TypeError``).
+
+    An ``ArithmeticError``, ``ValueError`` or ``MemoryError`` that no check of the package
+    caught becomes :attr:`Code.INTERNAL` over the whole source, with the Python exception as
+    its ``__cause__``: a backstop for a missed check, not a way to report text errors."""
     environment = env if env is not None else Environment()
     if budget is None:
         budget = Budget(environment.limits.max_steps)
-    return _Evaluator(scope, environment, budget).run(expression.root)
+    try:
+        return _Evaluator(scope, environment, budget).run(expression.root)
+    except INTERNAL_FAILURES as exc:
+        raise ExprError(Code.INTERNAL, 0, len(expression.source)) from exc
 
 
 def nearest(name: str, candidates: list[str]) -> str | None:
