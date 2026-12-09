@@ -143,8 +143,7 @@ SCALE_SCRIPT = textwrap.dedent(
 
     app = QApplication(sys.argv[:1])
     with tempfile.TemporaryDirectory() as scratch:
-        ctx, splash = build(app, Path(scratch) / "s.ini")
-        splash.close()
+        ctx = build(app, Path(scratch) / "s.ini")
         ctx.translator.set_language(sys.argv[1])
         window = MainWindow(ctx)
         window.resize(MIN_SIZE)

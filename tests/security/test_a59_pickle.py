@@ -50,8 +50,7 @@ PROGRAM_START = textwrap.dedent(
     from protobench.application.settings import app_keys
 
     app = QApplication(sys.argv[:1])
-    ctx, splash = build(app, Path(sys.argv[1]))
-    splash.close()
+    ctx = build(app, Path(sys.argv[1]))
     sys.stdout.write("REPORT " + json.dumps({
         "issues": [i.code for i in ctx.startup_issues],
         "theme": ctx.settings.get(app_keys.THEME),

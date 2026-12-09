@@ -21,10 +21,19 @@ duplicate key, the section ``[general]`` (``QSettings`` reads its keys without t
 Refused per entry: a key outside the grammar ``section/sub/key`` of lowercase identifiers,
 an unknown escape, an unquoted ``,`` (``QSettings`` would read a list) and
 any value that starts with ``@`` after unescaping.
+
+The Qt folder scan (``qt_names=True``) also keeps what Qt itself writes, because dropping it
+loses the file dialog's sidebar: a list ``a, b`` (items joined by ``", "``, each one plain or
+quoted; every item follows the value rules above and none starts with ``@`` after
+unescaping, as ``QSettings`` decodes such an item like a value), the exact value
+``@Invalid()`` (an empty list) and key segments made of digits (``customColors\\0``).
+``@ByteArray``, ``@Variant`` and every other ``@`` value stay refused.
 """
 
 from __future__ import annotations
 
+import errno
+import glob
 import os
 import re
 import tempfile
@@ -43,20 +52,32 @@ _SECTION_RE = re.compile(r"^\[([a-z][a-z0-9_]*)\]$")
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:[\\/][a-z][a-z0-9_]*)*$")
 _BAD_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\ufeff]")
 _QT_SECTION_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_]*)\]$")
-_QT_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:[\\/][A-Za-z][A-Za-z0-9_]*)*$")
+_QT_SEGMENT = r"(?:[A-Za-z][A-Za-z0-9_]*|[0-9]+)"
+_QT_KEY_RE = re.compile(rf"^{_QT_SEGMENT}(?:[\\/]{_QT_SEGMENT})*$")
 KEEP_REJECTED = 5
 """How many ``.rejected-<UTC>`` copies of one file are kept (the newest)."""
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
 _WRITE_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _HEADER = "; ProtoBench settings profile\n"
+_QT_INVALID = "@Invalid()"
+_NEWER_FORMAT_RE = re.compile(r"[0-9]{1,9}")
+
+QtValue = tuple[str, ...] | None
+"""A value only Qt's own files hold: the items of a list, or ``None`` for ``@Invalid()``."""
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedIni:
-    """Accepted entries by name and the refused entries."""
+    """Accepted entries by name and the refused entries.
+
+    ``qt_values`` holds the list values and ``@Invalid()`` values that only the Qt folder scan
+    accepts (``qt_names=True``); ``refused_lines`` are the line numbers of ``refused``.
+    """
 
     entries: dict[str, str] = field(default_factory=lambda: {})
     refused: tuple[Issue, ...] = ()
+    qt_values: dict[str, QtValue] = field(default_factory=lambda: {})
+    refused_lines: tuple[int, ...] = ()
 
 
 class _EntryRefused(Exception):
@@ -84,6 +105,27 @@ def _split_value(raw: str, line_no: int) -> str:
     if in_quotes:
         raise ProfileFormatError(issue("profile.error.open_quote", line=line_no))
     return raw
+
+
+def _split_items(value: str) -> list[str]:
+    """Split ``value`` at every ``,`` outside quotes (``_split_value`` has checked the quotes)."""
+    items: list[str] = []
+    start = 0
+    in_quotes = False
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == "," and not in_quotes:
+            items.append(value[start:i])
+            start = i + 1
+        i += 1
+    items.append(value[start:])
+    return items
 
 
 def _unescape(value: str) -> str:
@@ -146,29 +188,45 @@ def _decode_text(data: bytes) -> str:
         raise ProfileFormatError(issue("profile.error.encoding")) from exc
 
 
-def _entry_text(
-    section: str | None, raw_key: str, name: str, value: str, *, qt_names: bool = False
-) -> str:
-    """Decoded value of one entry; raise ``_EntryRefused`` for a refused entry."""
-    good_key = _QT_KEY_RE.match(raw_key) if qt_names else _KEY_RE.match(raw_key)
-    if section is None or not good_key or not (qt_names or NAME_RE.match(name)):
-        raise _EntryRefused("profile.error.bad_key")
-    decoded = _unescape(value)
+def _no_variant(decoded: str) -> str:
+    """Return ``decoded``; refuse a text that ``QSettings`` would decode as a variant."""
     if decoded.startswith("@"):
         raise _EntryRefused("profile.error.variant_value")
     return decoded
 
 
+def _qt_value(value: str) -> str | QtValue:
+    """Decoded value of a Qt file: a text, a tuple of list items or ``None`` (``@Invalid()``)."""
+    items = _split_items(value)
+    if len(items) == 1:
+        text = _unescape(items[0])
+        return None if text == _QT_INVALID else _no_variant(text)
+    return tuple(_no_variant(_unescape(item)) for item in items)
+
+
+def _entry_value(
+    section: str | None, raw_key: str, name: str, value: str, *, qt_names: bool = False
+) -> str | QtValue:
+    """Decoded value of one entry; raise ``_EntryRefused`` for a refused entry."""
+    good_key = _QT_KEY_RE.match(raw_key) if qt_names else _KEY_RE.match(raw_key)
+    if section is None or not good_key or not (qt_names or NAME_RE.match(name)):
+        raise _EntryRefused("profile.error.bad_key")
+    return _qt_value(value) if qt_names else _no_variant(_unescape(value))
+
+
 def parse_ini(data: bytes, *, qt_names: bool = False) -> ParsedIni:
     """Parse INI ``data``; raise :class:`ProfileFormatError` when the file is refused.
 
-    ``qt_names`` accepts the mixed-case groups and keys Qt's own settings files use
-    (``[FileDialog]``); every value rule stays the same.
+    ``qt_names`` accepts what Qt's own settings files hold (see the module docstring):
+    mixed-case groups and keys (``[FileDialog]``), digit key segments, lists and
+    ``@Invalid()`` (kept in ``qt_values``); every other value rule stays the same.
     """
     section_re = _QT_SECTION_RE if qt_names else _SECTION_RE
     text = _decode_text(data)
     entries: dict[str, str] = {}
+    qt_values: dict[str, QtValue] = {}
     refused: list[Issue] = []
+    refused_lines: list[int] = []
     section: str | None = None
     for line_no, physical in enumerate(_LINE_SPLIT.split(text), start=1):
         if _BAD_CONTROL.search(physical):
@@ -190,13 +248,19 @@ def parse_ini(data: bytes, *, qt_names: bool = False) -> ParsedIni:
         raw_key = line[:eq].rstrip(" \t")
         value = _split_value(line[eq + 1 :], line_no)
         name = f"{section}/{raw_key.replace(chr(92), '/')}" if section else raw_key
-        if name in entries:
+        if name in entries or name in qt_values:
             raise ProfileFormatError(issue("profile.error.duplicate", line=line_no))
         try:
-            entries[name] = _entry_text(section, raw_key, name, value, qt_names=qt_names)
+            found = _entry_value(section, raw_key, name, value, qt_names=qt_names)
         except _EntryRefused as exc:
             refused.append(issue(exc.code, line=line_no))
-    return ParsedIni(entries, tuple(refused))
+            refused_lines.append(line_no)
+            continue
+        if isinstance(found, str):
+            entries[name] = found
+        else:
+            qt_values[name] = found
+    return ParsedIni(entries, tuple(refused), qt_values, tuple(refused_lines))
 
 
 def _escape(text: str) -> str:
@@ -304,6 +368,8 @@ def check_settings_file(
     try:
         if not path.exists():
             return StartupCheck()
+        if not path.is_file():  # a FIFO or a device would block ``open``
+            raise _not_a_file(path)
         try:
             parsed = parse_ini(read_limited(path))
         except ProfileFormatError as exc:
@@ -326,8 +392,14 @@ def check_settings_file(
 FORMAT_NAME = "meta/format"
 
 
+def _not_a_file(path: Path) -> OSError:
+    if path.is_dir():
+        return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    return OSError(errno.EINVAL, "not a regular file", str(path))
+
+
 def _is_newer(text: str | None, current_format: int | None) -> bool:
-    if text is None or current_format is None or not text.isdigit() or len(text) > 9:
+    if text is None or current_format is None or not _NEWER_FORMAT_RE.fullmatch(text):
         return False
     return int(text) > current_format
 
@@ -335,28 +407,59 @@ def _is_newer(text: str | None, current_format: int | None) -> bool:
 def check_qt_folder(folder: Path) -> list[Path]:
     """Run the settings scan over a folder of Qt's own settings files (``QSettings.setPath``).
 
-    Every ``*.conf`` and ``*.ini`` below ``folder`` is parsed with Qt's names allowed; refused
-    entries (``@`` values among them) are dropped and the file is rewritten, a file refused
-    as a whole is moved aside; the originals are kept as for :func:`check_settings_file`.
-    Return the files that were changed. An ``OSError`` is raised to the caller.
+    Every ``*.conf`` and ``*.ini`` below ``folder`` is parsed with Qt's own forms allowed
+    (see the module docstring). Refused entries (``@ByteArray`` and ``@Variant`` among them)
+    are dropped: the file is rewritten from its own lines without them, so that Qt reads the
+    rest as before. A file refused as a whole, and a symbolic link (Qt would follow it to
+    a file outside the folder), is moved aside; the originals are kept as for
+    :func:`check_settings_file`. Return the files that were changed. An ``OSError`` is raised
+    to the caller.
     """
     changed: list[Path] = []
     if not folder.is_dir():
         return changed
     for path in sorted(folder.rglob("*")):
-        if path.suffix not in (".conf", ".ini") or not path.is_file() or path.is_symlink():
+        if path.suffix not in (".conf", ".ini"):
             continue
-        try:
-            parsed = parse_ini(read_limited(path), qt_names=True)
-        except ProfileFormatError:
+        if path.is_symlink():
             _move_aside(path)
             changed.append(path)
-            continue
-        if parsed.refused:
-            _move_aside(path)
-            atomic_write(path, render_ini(parsed.entries, qt_names=True).encode("utf-8"))
+        elif path.is_file() and _scan_qt_file(path):
             changed.append(path)
     return changed
+
+
+def _scan_qt_file(path: Path) -> bool:
+    """Make one Qt file safe; return whether it was changed."""
+    data = read_limited(path)
+    try:
+        parsed = parse_ini(data, qt_names=True)
+    except ProfileFormatError:
+        _move_aside(path)
+        return True
+    if not parsed.refused:
+        return False
+    text = _without_lines(_decode_text(data), parsed.refused_lines)
+    _move_aside(path)
+    if _parses_whole(text):
+        atomic_write(path, text.encode("utf-8"))
+    return True
+
+
+def _without_lines(text: str, numbers: tuple[int, ...]) -> str:
+    """``text`` without the physical lines ``numbers`` (counted from 1), joined by ``\\n``."""
+    drop = set(numbers)
+    return "\n".join(
+        line for n, line in enumerate(_LINE_SPLIT.split(text), start=1) if n not in drop
+    )
+
+
+def _parses_whole(text: str) -> bool:
+    """Whether the Qt scan accepts ``text`` with nothing refused (a check of the rewrite)."""
+    try:
+        return not parse_ini(text.encode("utf-8"), qt_names=True).refused
+    except ProfileFormatError:
+        return False
 
 
 def _move_aside(path: Path) -> Path:
@@ -369,7 +472,7 @@ def _move_aside(path: Path) -> Path:
 
 def prune_rejected(path: Path, keep: int = KEEP_REJECTED) -> list[Path]:
     """Delete all but the newest ``keep`` ``.rejected-*`` copies of ``path``; return them."""
-    copies = sorted(path.parent.glob(f"{path.name}.rejected-*"), key=lambda p: p.name)
+    copies = sorted(path.parent.glob(f"{glob.escape(path.name)}.rejected-*"), key=lambda p: p.name)
     old = copies[: max(0, len(copies) - keep)]
     for copy in old:
         copy.unlink(missing_ok=True)

@@ -20,13 +20,14 @@ SCRIPT = textwrap.dedent(
     import json, sys
     from pathlib import Path
     from PySide6.QtWidgets import QApplication
-    from protobench.app import build
+    from protobench.app import build, make_splash
     from protobench.lazy import LAZY_MODULES
     from protobench.presentation.main_window import MainWindow
 
     app = QApplication(sys.argv[:1])
-    ctx, splash = build(app, Path(sys.argv[1]))
+    splash = make_splash(Path(sys.argv[1]))
     splash.start()
+    ctx = build(app, Path(sys.argv[1]))
     window = MainWindow(ctx)
     seen = {}
 

@@ -17,10 +17,14 @@ from pytestqt.qtbot import QtBot
 
 from protobench import app as app_module
 from protobench.application.settings import app_keys
+from protobench.application.themes import load_theme
+from protobench.infrastructure import qt_guard
 from protobench.domain.validation import issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.main_window import MainWindow
+from protobench.presentation.splash import Splash
+from protobench.resource_files import read_resource
 from protobench.version import version
 
 pytestmark = pytest.mark.qt
@@ -88,8 +92,7 @@ def test_load_catalogues_has_every_language() -> None:
 def test_build_with_clean_file(qtbot: QtBot, tmp_path: Path) -> None:
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    ctx, splash = app_module.build(app, tmp_path / "fresh.ini")
-    splash.close()
+    ctx = app_module.build(app, tmp_path / "fresh.ini")
     assert ctx.startup_issues == ()
     assert ctx.version == version()
     assert ctx.settings_path == tmp_path / "fresh.ini"
@@ -104,8 +107,7 @@ def test_build_reports_a_refused_file(qtbot: QtBot, tmp_path: Path) -> None:
     path.write_bytes(b"\xff\xfe not utf-8 \x00")
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    ctx, splash = app_module.build(app, path)
-    splash.close()
+    ctx = app_module.build(app, path)
     assert ctx.startup_issues == (issue("settings.startup.reset"),)
     assert ctx.issue_text(ctx.startup_issues[0]) == ctx.t("settings.startup.reset")
     assert list(tmp_path.glob("bad.ini.rejected-*"))
@@ -116,8 +118,7 @@ def test_build_reports_dropped_entries(qtbot: QtBot, tmp_path: Path) -> None:
     path.write_text('[ui]\ntheme="dark"\nbogus="1"\n', "utf-8")
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    ctx, splash = app_module.build(app, path)
-    splash.close()
+    ctx = app_module.build(app, path)
     assert ctx.startup_issues == (issue("settings.startup.dropped", count=1),)
     assert ctx.settings.get(app_keys.THEME) == "dark"
     assert ctx.themes.choice == "dark"
@@ -128,8 +129,7 @@ def test_build_applies_stored_language(qtbot: QtBot, tmp_path: Path) -> None:
     path.write_text('[ui]\nlanguage="ru"\n', "utf-8")
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    ctx, splash = app_module.build(app, path)
-    splash.close()
+    ctx = app_module.build(app, path)
     assert ctx.translator.language == "ru"
     assert ctx.t("common.close") != "Close"
 
@@ -215,7 +215,7 @@ def test_run_check_start_without_settings_file_uses_scratch_folder(
     seen: list[Path] = []
     real_build = app_module.build
 
-    def spy(app: QApplication, path: Path) -> tuple[UiContext, object]:
+    def spy(app: QApplication, path: Path) -> UiContext:
         seen.append(path)
         return real_build(app, path)
 
@@ -268,8 +268,7 @@ def test_build_with_an_unusable_settings_path_starts_on_defaults(
     app = QApplication.instance()
     assert isinstance(app, QApplication)
     try:
-        ctx, splash = app_module.build(app, path)
-        splash.close()
+        ctx = app_module.build(app, path)
         assert [i.code for i in ctx.startup_issues] == ["settings.startup.unreadable"]
         assert ctx.issue_text(ctx.startup_issues[0])
         assert ctx.settings.get(app_keys.THEME) == "system"
@@ -282,17 +281,119 @@ def test_build_with_an_unusable_settings_path_starts_on_defaults(
     assert path.is_dir() if kind == "directory" else path.read_text(encoding="utf-8")
 
 
-def test_run_installs_the_pickle_guard_and_the_private_qt_folder(
+def test_run_installs_the_guard_first_and_uses_the_real_private_folder(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_confirm: None
 ) -> None:
+    """The guard comes before ``QApplication`` and the private folder; a normal start (not
+    ``--check-start``) points Qt to ``<config>/qt``; the splash shows before ``build()``."""
     import pickle
 
-    from protobench.infrastructure.qt_guard import GUARD
+    real_loads = pickle.loads
+    order: list[str] = []
+    real_instance = QApplication.instance
+    real_guard = qt_guard.install_pickle_guard
+    real_build = app_module.build
+    real_start = Splash.start
 
+    def guard() -> None:
+        order.append("guard")
+        real_guard()
+
+    def instance() -> object:
+        order.append("app")
+        return real_instance()
+
+    def folder(path: Path) -> list[Path]:
+        order.append(f"folder {path}")
+        return []
+
+    def build(app: QApplication, path: Path) -> UiContext:
+        order.append("build")
+        return real_build(app, path)
+
+    def start(splash: object) -> None:
+        order.append("splash")
+        real_start(splash)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app_module, "install_pickle_guard", guard)
+    monkeypatch.setattr(QApplication, "instance", staticmethod(instance))
+    monkeypatch.setattr(app_module, "use_private_qt_folder", folder)
+    monkeypatch.setattr(app_module, "build", build)
+    monkeypatch.setattr(Splash, "start", start)
+    monkeypatch.setattr(app_module, "config_dir", lambda: tmp_path / "cfg")
+    monkeypatch.setattr(QApplication, "exec", lambda _self: 0)
+    args = argparse.Namespace(settings_file=tmp_path / "s.ini", check_start=False, version=False)
+    try:
+        assert app_module.run(args, time.perf_counter()) == 0
+    finally:
+        for widget in real_instance().topLevelWidgets():  # type: ignore[union-attr]
+            widget.close()
+    first = [step for i, step in enumerate(order) if step != "app" or order.index("app") == i]
+    assert first == ["guard", "app", f"folder {tmp_path / 'cfg' / 'qt'}", "splash", "build"]
+    assert pickle.loads is real_loads
+
+
+def test_run_check_start_uses_a_scratch_private_folder(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_confirm: None
+) -> None:
     folders: list[Path] = []
     monkeypatch.setattr(app_module, "use_private_qt_folder", folders.append)
     monkeypatch.setattr(app_module, "QTimer", RecordingTimer)
+    monkeypatch.setattr(app_module, "config_dir", lambda: tmp_path / "cfg")
     args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
     assert app_module.run(args, time.perf_counter()) == 0
-    assert pickle.loads == GUARD.refuse
-    assert [f.name for f in folders] == ["qt"]
+    assert len(folders) == 1
+    assert folders[0].name == "qt"
+    assert folders[0].parent.name.startswith("protobench-check-")
+
+
+def test_splash_choices_read_the_stored_language_and_theme(tmp_path: Path) -> None:
+    path = tmp_path / "s.ini"
+    path.write_text('[ui]\nlanguage="ru"\ntheme="ocean"\n', "utf-8")
+    assert app_module.splash_choices(path) == ("ru", "ocean")
+    path.write_text('[ui]\nlanguage="xx"\ntheme="nope"\n', "utf-8")
+    assert app_module.splash_choices(path) == (None, None)
+    path.write_bytes(b"\xff\xfe")
+    assert app_module.splash_choices(path) == (None, None)
+    assert app_module.splash_choices(tmp_path / "missing.ini") == (None, None)
+    assert app_module.splash_choices(tmp_path) == (None, None)
+    fifo = tmp_path / "pipe.ini"
+    os.mkfifo(fifo)
+    assert app_module.splash_choices(fifo) == (None, None)
+
+
+def test_splash_choices_survive_an_unreadable_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "s.ini"
+    path.write_text('[ui]\nlanguage="ru"\n', "utf-8")
+
+    def refuse(_path: Path) -> bytes:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(app_module, "read_limited", refuse)
+    assert app_module.splash_choices(path) == (None, None)
+
+
+def test_make_splash_uses_the_stored_language_and_theme(qtbot: QtBot, tmp_path: Path) -> None:
+    path = tmp_path / "s.ini"
+    path.write_text('[ui]\nlanguage="ru"\ntheme="ocean"\n', "utf-8")
+    splash = app_module.make_splash(path)
+    qtbot.addWidget(splash)
+    assert splash.accessibleName() == "ProtoBench"
+    assert splash._version.startswith("\u0412\u0435\u0440\u0441\u0438\u044f ")  # pyright: ignore[reportPrivateUsage]
+    assert version() in splash._version  # pyright: ignore[reportPrivateUsage]
+    ocean = load_theme(read_resource("themes", "ocean.toml"), "ocean")
+    assert splash._colors == ocean.colors  # pyright: ignore[reportPrivateUsage]
+
+
+def test_build_keeps_unknown_keys_of_a_newer_settings_file(qtbot: QtBot, tmp_path: Path) -> None:
+    """``build()`` passes the current format: a file of a newer version keeps its keys."""
+    path = tmp_path / "newer.ini"
+    path.write_text('[meta]\nformat="2"\n\n[ui]\nnew_feature="on"\ntheme="dark"\n', "utf-8")
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    ctx = app_module.build(app, path)
+    assert ctx.startup_issues == ()
+    assert "new_feature" in path.read_text("utf-8")
+    assert not list(tmp_path.glob("newer.ini.rejected-*"))

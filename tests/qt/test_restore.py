@@ -28,8 +28,7 @@ SCRIPT = textwrap.dedent(
 
     mode, path = sys.argv[1], Path(sys.argv[2])
     app = QApplication(sys.argv[:1])
-    ctx, splash = build(app, path)
-    splash.close()
+    ctx = build(app, path)
     window = MainWindow(ctx)
     window.show()
     app.processEvents()

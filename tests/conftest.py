@@ -119,8 +119,6 @@ def ui_ctx(qapp: object, settings_file: Path) -> Iterator[UiContext]:
     )
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    ctx, splash = build(app, settings_file)
-    splash.close()
-    splash.deleteLater()
+    ctx = build(app, settings_file)
     yield ctx
     ctx.settings.sync()

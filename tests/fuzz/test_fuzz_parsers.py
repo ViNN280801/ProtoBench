@@ -357,3 +357,90 @@ def test_codecs_refuse_text_only_with_value_error(codec: object, text: str) -> N
 def test_codec_roundtrip(pair: tuple[object, object]) -> None:
     codec, value = pair
     assert codec.decode(codec.encode(value)) == value  # type: ignore[attr-defined]
+
+
+# ----- the Qt folder scan against QSettings --------------------------------------------------
+QT_IDENT = st.from_regex(r"[A-Za-z][A-Za-z0-9_]{0,6}", fullmatch=True)
+QT_SEGMENT = st.one_of(QT_IDENT, st.integers(0, 12).map(str))
+QT_ITEM = st.one_of(RAW_VALUE, RAW_VALUE.map(lambda v: f'"{v}"'))
+
+
+@st.composite
+def qt_ini_texts(draw: st.DrawFn) -> str:
+    """Qt-style files: mixed-case names, digit key segments, lists, ``@Invalid()``."""
+    lines: list[str] = []
+    for _ in range(draw(st.integers(0, 6))):
+        kind = draw(st.sampled_from(["section", "entry", "entry", "list", "list", "invalid"]))
+        key = "\\".join(draw(st.lists(QT_SEGMENT, min_size=1, max_size=3)))
+        if kind == "section":
+            lines.append(f"[{draw(QT_IDENT)}]")
+        elif kind == "entry":
+            lines.append(f"{key}={draw(RAW_VALUE)}")
+        elif kind == "list":
+            separator = draw(st.sampled_from([", ", ",", " , "]))
+            lines.append(f"{key}={separator.join(draw(st.lists(QT_ITEM, min_size=2, max_size=4)))}")
+        else:
+            lines.append(
+                f"{key}={draw(st.sampled_from(['@Invalid()', ' @Invalid() ', '@Invalid(x)']))}"
+            )
+    return "[S]\n" + "\n".join(lines) + "\n"
+
+
+@given(qt_ini_texts())
+@example("[S]\nl=a, b\n")
+@example('[S]\nl="x, y", "z;w"\n')
+@example("[S]\nl=@Invalid()\n")
+@example("[S]\nl=\n")
+@example("[S]\nl=, \n")
+@example("[S]\nc\\0=v\n1\\n=v\n")
+@example("[S]\nl=a, @@b\n")
+def test_qt_scan_agrees_with_qsettings(text: str) -> None:
+    """A Qt file the scan accepts whole is read the same by ``QSettings``: lists as lists of
+    texts, ``@Invalid()`` as ``None``, the same keys."""
+    try:
+        parsed = parse_ini(text.encode("utf-8"), qt_names=True)
+    except ProfileFormatError:
+        return
+    assume(not parsed.refused)
+    for items in parsed.qt_values.values():
+        event("invalid" if items is None else f"list of {len(items)}")
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "f.ini"
+        path.write_bytes(text.encode("utf-8"))
+        qs = QSettings(str(path), QSettings.Format.IniFormat)
+        names = qs.allKeys()
+        assert sorted(names) == sorted([*parsed.entries, *parsed.qt_values])
+        for name in names:
+            if name in parsed.entries:
+                assert qs.value(name) == parsed.entries[name], name
+            else:
+                items = parsed.qt_values[name]
+                assert qs.value(name) == (None if items is None else list(items)), name
+
+
+QT_NAMES = (
+    st.lists(QT_SEGMENT, min_size=1, max_size=3)
+    .map(lambda parts: "/".join(["Grp", *parts]))
+    .filter(lambda n: n.split("/")[1][0].isalpha())
+)
+
+
+@given(st.dictionaries(QT_NAMES, st.lists(SAFE_TEXT, max_size=4), max_size=5))
+def test_qt_scan_accepts_what_qsettings_writes_for_lists(lists: dict[str, list[str]]) -> None:
+    """The lists ``QSettings`` writes pass the scan whole and read back as written."""
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "f.ini"
+        qs = QSettings(str(path), QSettings.Format.IniFormat)
+        for name, items in lists.items():
+            qs.setValue(name, items)
+        qs.sync()
+        del qs
+        parsed = parse_ini(path.read_bytes() if path.exists() else b"", qt_names=True)
+    assert parsed.refused == ()
+    for name, items in lists.items():
+        if len(items) == 1:
+            assert parsed.entries[name] == items[0]
+        elif not items:
+            assert parsed.qt_values[name] is None
+        else:
+            assert parsed.qt_values[name] == tuple(items)
