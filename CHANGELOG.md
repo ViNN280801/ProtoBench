@@ -45,3 +45,7 @@ tag, published builds). The version lives only in `pyproject.toml`.
   (A59). A refused settings file is kept as `<name>.rejected-<UTC time>` and the program
   starts with what was valid.
 - Dictionary texts are filled in by an own `{name}` formatter, never by `str.format`.
+- `pickle.loads` is replaced for the whole process before the first `QSettings` exists, so no
+  settings file (Qt's own `QtProject.conf`, or a file changed while the program runs) can
+  run code; Qt's own settings files live in a private folder that is scanned at start.
+- A U+FEFF inside a settings value is refused (Qt drops it and would then decode `@...`).

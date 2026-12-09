@@ -10,6 +10,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings
 
+from protobench.application.ports import SyncStatus
+
+_STATUS = {
+    QSettings.Status.NoError: SyncStatus.OK,
+    QSettings.Status.AccessError: SyncStatus.ACCESS_ERROR,
+    QSettings.Status.FormatError: SyncStatus.FORMAT_ERROR,
+}
+
 
 class QSettingsStore:
     """Text values in an INI file through ``QSettings`` (IniFormat)."""
@@ -36,5 +44,8 @@ class QSettingsStore:
     def names(self) -> list[str]:
         return list(self._qs.allKeys())
 
-    def sync(self) -> None:
+    def sync(self) -> SyncStatus:
         self._qs.sync()
+        # ``QSettings`` keeps the first error until the object is destroyed, so after one
+        # failure every later ``sync`` reports it too, even when the file works again.
+        return _STATUS[self._qs.status()]

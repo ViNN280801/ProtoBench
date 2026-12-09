@@ -16,13 +16,20 @@ from protobench.application.i18n.catalogue import Catalogue, load_catalogue
 from protobench.application.i18n.translator import Translator, pick_language
 from protobench.application.licences import load_licences
 from protobench.application.settings.app_keys import LANGUAGES, THEME, build_registry
-from protobench.application.settings.facade import FORMAT_KEY, Settings
+from protobench.application.ports import SettingsStore
+from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, Settings
+from protobench.application.settings.memory_store import MemorySettingsStore
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import load_actions
 from protobench.application.themes import THEME_ORDER, SYSTEM, load_base_tokens, load_theme
 from protobench.domain.validation import Issue, issue
-from protobench.infrastructure.paths import settings_path
-from protobench.infrastructure.profile_ini import IniProfileFile, check_settings_file
+from protobench.infrastructure.paths import config_dir, settings_path
+from protobench.infrastructure.profile_ini import IniProfileFile, StartupCheck, check_settings_file
+from protobench.infrastructure.qt_guard import (
+    QT_FOLDER,
+    install_pickle_guard,
+    use_private_qt_folder,
+)
 from protobench.infrastructure.settings_qt import QSettingsStore
 from protobench.presentation.context import UiContext
 from protobench.presentation.icons import IconProvider
@@ -55,13 +62,26 @@ def load_catalogues() -> dict[str, Catalogue]:
     return {lang: load_catalogue(read_resource("locales", f"{lang}.toml")) for lang in LANGUAGES}
 
 
-def startup_issues(found: tuple[Issue, ...], format_error: Issue | None) -> tuple[Issue, ...]:
+def startup_issues(
+    found: tuple[Issue, ...], format_error: Issue | None, unreadable: OSError | None = None
+) -> tuple[Issue, ...]:
     """What the user is told about a settings file that was refused at start."""
+    if unreadable is not None:
+        reason = unreadable.strerror or type(unreadable).__name__
+        return (issue("settings.startup.unreadable", reason=reason),)
     if format_error is not None:
         return (issue("settings.startup.reset"),)
     if found:
         return (issue("settings.startup.dropped", count=len(found)),)
     return ()
+
+
+def open_store(path: Path, check: StartupCheck) -> SettingsStore:
+    """``QSettings`` on the checked file; values in memory when the file could not be
+    checked (``QSettings`` never opens an unchecked file)."""
+    if check.unreadable is not None:
+        return MemorySettingsStore()
+    return QSettingsStore(path)
 
 
 def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
@@ -71,8 +91,8 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
     registry = build_registry(default_language, (s.id for s in specs))
-    check = check_settings_file(path, registry.names() | {FORMAT_KEY.name})
-    settings = Settings(QSettingsStore(path), registry)
+    check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
+    settings = Settings(open_store(path, check), registry)
     settings.migrate()
     language_setting = registry.get("ui/language")
     language = (
@@ -104,13 +124,14 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
         licence_text=lambda name: read_resource("licences", name).decode("utf-8"),
         settings_path=path,
         version=version(),
-        startup_issues=startup_issues(check.dropped, check.format_error),
+        startup_issues=startup_issues(check.dropped, check.format_error, check.unreadable),
     )
     return ctx, splash
 
 
 def run(args: argparse.Namespace, started: float) -> int:
     """Start the GUI; return the exit code."""
+    install_pickle_guard()
     app = QApplication.instance()
     if not isinstance(app, QApplication):
         app = QApplication(sys.argv[:1])
@@ -120,6 +141,7 @@ def run(args: argparse.Namespace, started: float) -> int:
         path = args.settings_file or (
             Path(scratch) / "check.ini" if args.check_start else settings_path()
         )
+        use_private_qt_folder((Path(scratch) if args.check_start else config_dir()) / QT_FOLDER)
         ctx, splash = build(app, path)
         splash.start()
         window = MainWindow(ctx)
@@ -147,6 +169,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     started = time.perf_counter()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.version:
-        sys.stdout.write(version() + "\n")
+        # A windowed build started without a console has no stdout.
+        if sys.stdout is not None:  # pyright: ignore[reportUnnecessaryComparison]
+            sys.stdout.write(version() + "\n")
         return 0
     return run(args, started)

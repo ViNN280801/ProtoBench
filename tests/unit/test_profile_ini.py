@@ -212,3 +212,115 @@ def test_startup_check_moves_a_refused_file_aside(tmp_path: Path) -> None:
 
 def test_closing_quote_is_found_after_escapes() -> None:
     assert profile_ini._closing_quote('"a\\"b"') == 5  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_bom_after_the_file_bom_is_refused() -> None:
+    assert parse_ini(b"\xef\xbb\xbf[ui]\ntheme=dark\n").entries == {"ui/theme": "dark"}
+    for data in (
+        b"[ui]\ntheme=\xef\xbb\xbf@ByteArray(abc)\n",
+        b"\xef\xbb\xbf[ui]\ntheme=\xef\xbb\xbfdark\n",
+        b'[ui]\ntheme="\\t\xef\xbb\xbf@x"\n',
+        b"\xef\xbb\xbf\xef\xbb\xbf[ui]\n",
+    ):
+        with pytest.raises(ProfileFormatError) as info:
+            parse_ini(data)
+        assert info.value.issue.code == "profile.error.control_char"
+
+
+def test_unreadable_settings_paths_are_reported_not_raised(tmp_path: Path) -> None:
+    folder = tmp_path / "s.ini"
+    folder.mkdir()
+    assert isinstance(check_settings_file(folder, KNOWN).unreadable, IsADirectoryError)
+    locked = tmp_path / "locked.ini"
+    locked.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    locked.chmod(0)
+    readonly = tmp_path / "ro"
+    readonly.mkdir()
+    unknown = readonly / "s.ini"
+    unknown.write_text("[ui]\ntheme=dark\nold=1\n", encoding="utf-8")
+    readonly.chmod(0o555)
+    try:
+        if os.geteuid() != 0:
+            assert isinstance(check_settings_file(locked, KNOWN).unreadable, PermissionError)
+            check = check_settings_file(unknown, KNOWN)
+            assert isinstance(check.unreadable, PermissionError)
+            assert unknown.read_text(encoding="utf-8") == "[ui]\ntheme=dark\nold=1\n"
+    finally:
+        locked.chmod(0o644)
+        readonly.chmod(0o755)
+
+
+def test_a_newer_format_keeps_its_unknown_keys(tmp_path: Path) -> None:
+    path = tmp_path / "s.ini"
+    text = "[meta]\nformat=2\n\n[ui]\nnew_feature=on\ntheme=dark\nbad=@x\n"
+    path.write_text(text, encoding="utf-8")
+    check = check_settings_file(path, KNOWN | {"meta/format"}, current_format=1)
+    assert [i.code for i in check.dropped] == ["profile.error.variant_value"]
+    assert parse_ini(path.read_bytes()).entries == {
+        "meta/format": "2",
+        "ui/new_feature": "on",
+        "ui/theme": "dark",
+    }
+    path.write_text("[meta]\nformat=1\n\n[ui]\nnew_feature=on\n", encoding="utf-8")
+    check = check_settings_file(path, KNOWN | {"meta/format"}, current_format=1)
+    assert [i.code for i in check.dropped] == ["profile.error.unknown_key"]
+    clean = "[meta]\nformat=2\n\n[ui]\nnew_feature=on\n"
+    path.write_text(clean, encoding="utf-8")
+    assert check_settings_file(path, KNOWN | {"meta/format"}, 1).moved_to is None
+    assert path.read_text(encoding="utf-8") == clean
+
+
+def test_only_the_newest_rejected_copies_are_kept(tmp_path: Path) -> None:
+    path = tmp_path / "s.ini"
+    for _ in range(profile_ini.KEEP_REJECTED + 3):
+        path.write_text("[ui]\nold=1\n", encoding="utf-8")
+        check_settings_file(path, KNOWN)
+    copies = sorted(tmp_path.glob("s.ini.rejected-*"))
+    assert len(copies) == profile_ini.KEEP_REJECTED == 5
+    (tmp_path / "other.ini.rejected-1").write_text("x", encoding="utf-8")
+    assert profile_ini.prune_rejected(path, keep=2) == copies[:3]
+    assert (tmp_path / "other.ini.rejected-1").exists()
+
+
+QT_FILE = (
+    "[FileDialog]\nhistory=file:///home/u\nlastVisited=file:///home/u\nqtVersion=6.9.3\n"
+    "shortcuts=file:, file:///home/u\nsidebarWidth=94\ntreeViewHeader=@ByteArray(\\0\\0\\x1)\n"
+    "viewMode=Detail\n"
+)
+
+
+def test_qt_folder_scan_drops_refused_entries_of_qt_files(tmp_path: Path) -> None:
+    conf = tmp_path / "QtProject.conf"
+    conf.write_text(QT_FILE, encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("x=@y\n", encoding="utf-8")
+    assert profile_ini.check_qt_folder(tmp_path) == [conf]
+    assert parse_ini(conf.read_bytes(), qt_names=True).entries == {
+        "FileDialog/history": "file:///home/u",
+        "FileDialog/lastVisited": "file:///home/u",
+        "FileDialog/qtVersion": "6.9.3",
+        "FileDialog/sidebarWidth": "94",
+        "FileDialog/viewMode": "Detail",
+    }
+    assert profile_ini.check_qt_folder(tmp_path) == []
+    assert len(list(tmp_path.glob("QtProject.conf.rejected-*"))) == 1
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "x=@y\n"
+
+
+def test_qt_folder_scan_moves_a_refused_file_aside(tmp_path: Path) -> None:
+    sub = tmp_path / "Org"
+    sub.mkdir()
+    bad = sub / "App.ini"
+    bad.write_bytes(b"[General]\nx=1\n")
+    assert profile_ini.check_qt_folder(tmp_path) == [bad]
+    assert not bad.exists()
+    assert profile_ini.check_qt_folder(tmp_path / "missing") == []
+
+
+def test_qt_names_render_round_trip() -> None:
+    entries = {"FileDialog/viewMode": "Detail", "Group/Sub/Key": "v"}
+    text = render_ini(entries, qt_names=True)
+    assert parse_ini(text.encode(), qt_names=True).entries == entries
+    with pytest.raises(ValueError):
+        render_ini({"General/x": "1"}, qt_names=True)
+    with pytest.raises(ValueError):
+        render_ini({"FileDialog/viewMode": "Detail"})

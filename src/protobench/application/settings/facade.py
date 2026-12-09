@@ -6,8 +6,9 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from protobench.application.ports import SettingsStore
+from protobench.application.ports import SettingsStore, SyncStatus
 from protobench.application.settings.keys import AnyKey, IntCodec, SettingKey, SettingsRegistry
+from protobench.domain.validation import Issue, issue
 
 _log = logging.getLogger(__name__)
 
@@ -132,7 +133,9 @@ class Settings:
         """Bring the store to :data:`CURRENT_FORMAT`.
 
         ``migrations[n]`` converts format ``n`` to ``n + 1``. A store from a newer version is
-        left as it is: each value is still checked when read.
+        left as it is: its format marker is not lowered, the start-up check keeps the keys
+        this version does not know (when they pass the grammar and the ``@`` rule), and each
+        known value is still checked when read.
         """
         steps = migrations or {}
         text = self._store.read(FORMAT_KEY.name)
@@ -165,9 +168,13 @@ class Settings:
 
         return unsubscribe
 
-    def sync(self) -> None:
-        """Flush the store."""
-        self._store.sync()
+    def sync(self) -> Issue | None:
+        """Flush the store; return the issue to show when the file could not be written."""
+        status = self._store.sync()
+        if status is SyncStatus.OK:
+            return None
+        _log.warning("settings could not be saved: %s", status)
+        return issue("settings.save_failed")
 
     def _write(self, name: str, text: str) -> None:
         if self._store.read(name) == text:

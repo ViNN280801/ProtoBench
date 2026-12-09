@@ -245,3 +245,54 @@ def test_python_dash_m_entry_point_in_process(
         runpy.run_module("protobench", run_name="__main__")
     assert info.value.code == 0
     assert capsys.readouterr().out == version() + "\n"
+
+
+def test_main_version_without_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A windowed build started without a console has ``sys.stdout = None``."""
+    monkeypatch.setattr(sys, "stdout", None)
+    assert app_module.main(["--version"]) == 0
+
+
+@pytest.mark.parametrize("kind", ["directory", "unreadable"])
+def test_build_with_an_unusable_settings_path_starts_on_defaults(
+    qtbot: QtBot, tmp_path: Path, kind: str
+) -> None:
+    path = tmp_path / "s.ini"
+    if kind == "directory":
+        path.mkdir()
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root reads any file")
+        path.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+        path.chmod(0)
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    try:
+        ctx, splash = app_module.build(app, path)
+        splash.close()
+        assert [i.code for i in ctx.startup_issues] == ["settings.startup.unreadable"]
+        assert ctx.issue_text(ctx.startup_issues[0])
+        assert ctx.settings.get(app_keys.THEME) == "system"
+        ctx.settings.set(app_keys.THEME, "dark")
+        assert ctx.settings.get(app_keys.THEME) == "dark"
+        assert ctx.settings.sync() is None
+    finally:
+        if kind == "unreadable":
+            path.chmod(0o644)
+    assert path.is_dir() if kind == "directory" else path.read_text(encoding="utf-8")
+
+
+def test_run_installs_the_pickle_guard_and_the_private_qt_folder(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_confirm: None
+) -> None:
+    import pickle
+
+    from protobench.infrastructure.qt_guard import GUARD
+
+    folders: list[Path] = []
+    monkeypatch.setattr(app_module, "use_private_qt_folder", folders.append)
+    monkeypatch.setattr(app_module, "QTimer", RecordingTimer)
+    args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
+    assert app_module.run(args, time.perf_counter()) == 0
+    assert pickle.loads == GUARD.refuse
+    assert [f.name for f in folders] == ["qt"]

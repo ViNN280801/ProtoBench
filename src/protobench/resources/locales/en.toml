@@ -110,6 +110,7 @@ theme = "Theme:"
 [settings]
 title = "Settings"
 pages = "Settings pages"
+save_failed = "The settings could not be saved; the latest changes may be lost."
 
 [settings.page]
 view = "Appearance"
@@ -134,6 +135,7 @@ confirm_exit = "Ask before exiting"
 restore_sessions = "Restore sessions at start"
 
 [settings.startup]
+unreadable = "The settings file could not be opened ({reason}); default settings are used and changes are not saved."
 reset = "The settings file could not be read and was put aside; default settings are used."
 
 [settings.startup.dropped]

@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
+
+
+class SyncStatus(StrEnum):
+    """The outcome of :meth:`SettingsStore.sync`."""
+
+    OK = "ok"
+    ACCESS_ERROR = "access_error"  # the file could not be written or read (disk full, read-only)
+    FORMAT_ERROR = "format_error"  # the file is not valid for the store
 
 
 class SettingsStore(Protocol):
@@ -26,8 +35,12 @@ class SettingsStore(Protocol):
         """Return every stored name."""
         ...
 
-    def sync(self) -> None:
-        """Flush pending writes to the backing file."""
+    def sync(self) -> SyncStatus:
+        """Flush pending writes to the backing file and say whether that worked.
+
+        A failure does not raise: the in-memory values stay, and the caller decides how to
+        tell the user.
+        """
         ...
 
 

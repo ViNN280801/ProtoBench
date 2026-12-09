@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+
+import pytest
 from pathlib import Path
 
 from hypothesis import strategies as st
@@ -21,7 +23,7 @@ from PySide6.QtWidgets import QApplication
 from protobench.application.edits import Document, EditCommand
 from protobench.application.sessions import MAX_SESSIONS, SessionManager, clean_name
 from protobench.application.settings import app_keys
-from protobench.application.settings.facade import FORMAT_KEY, Settings
+from protobench.application.settings.facade import FORMAT_KEY, Settings, SettingValueError
 from protobench.application.settings.keys import SettingKey, StrCodec
 from protobench.application.shortcuts import ActionSpec, ShortcutConflict, ShortcutMap
 from protobench.infrastructure.profile_ini import check_settings_file
@@ -86,11 +88,15 @@ class SessionMachine(RuleBasedStateMachine):
     def move(self, data: st.DataObject) -> None:
         src = data.draw(st.integers(0, len(self.model) - 1))
         dst = data.draw(st.integers(0, len(self.model) - 1))
-        name = self.model[self.current]
+        # The session that was current stays current, wherever the list shifts it to.
+        if self.current == src:
+            self.current = dst
+        elif src < self.current <= dst:
+            self.current -= 1
+        elif dst <= self.current < src:
+            self.current += 1
         self.sessions.move(src, dst)
         self.model.insert(dst, self.model.pop(src))
-        self.current = self.model.index(name) if self.model.count(name) == 1 else self.current
-        self.current = self.sessions.current_index
         self.done.clear()
 
     @rule(name=NAMES)
@@ -226,10 +232,11 @@ class ShortcutMachine(RuleBasedStateMachine):
         assert again.overrides() == self.map.overrides()
 
 
+BOM = "\ufeff"
 NOTE = SettingKey("ui/note", "", StrCodec(max_length=64))
 TEXTS = st.text(
     st.characters(exclude_categories=("Cs", "Cc"), exclude_characters="\x7f")
-    | st.sampled_from(["\t", "\n", "\r", '"', "\\", ";", ",", "=", "[", "@", " "]),
+    | st.sampled_from(["\t", "\n", "\r", '"', "\\", ";", ",", "=", "[", "@", " ", "\ufeff"]),
     max_size=24,
 ).filter(lambda t: not t.startswith("@"))
 
@@ -252,6 +259,10 @@ class SettingsMachine(RuleBasedStateMachine):
 
     @rule(text=TEXTS)
     def set_note(self, text: str) -> None:
+        if BOM in text:  # QSettings drops a leading U+FEFF of a value: never stored
+            with pytest.raises(SettingValueError):
+                self.settings.set(NOTE, text)
+            return
         self.settings.set(NOTE, text)
         self.model[NOTE.name] = text
 
@@ -261,6 +272,10 @@ class SettingsMachine(RuleBasedStateMachine):
         )
     )
     def set_sessions(self, names: list[str]) -> None:
+        if any(BOM in n for n in names):
+            with pytest.raises(SettingValueError):
+                self.settings.set(app_keys.SESSION_NAMES, tuple(names))
+            return
         self.settings.set(app_keys.SESSION_NAMES, tuple(names))
         self.model[app_keys.SESSION_NAMES.name] = tuple(names)
 

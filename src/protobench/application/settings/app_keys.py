@@ -1,4 +1,8 @@
-"""The program's setting keys (product spec section 9)."""
+"""The program's setting keys (product spec section 9).
+
+Session data and window geometry are the user's, not the look: they stay out of the
+exported, imported and reset profile (``in_profile=False``, UX73).
+"""
 
 from __future__ import annotations
 
@@ -19,17 +23,21 @@ LANGUAGES = ("en", "ru")
 SETTINGS_PAGES = ("view", "language", "keys", "profile", "behaviour")
 
 THEME = SettingKey("ui/theme", "system", ChoiceCodec(THEME_ORDER))
-MAIN_GEOMETRY = SettingKey("window/main/geometry", b"", BytesCodec())
+MAIN_GEOMETRY = SettingKey("window/main/geometry", b"", BytesCodec(), in_profile=False)
 MAIN_STATE = SettingKey("window/main/state", b"", BytesCodec())
-SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec())
+SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec(), in_profile=False)
 SETTINGS_PAGE = SettingKey("window/settings/page", "view", ChoiceCodec(SETTINGS_PAGES))
-LICENCES_GEOMETRY = SettingKey("window/licences/geometry", b"", BytesCodec())
-SESSION_NAMES = SettingKey("session/names", (), StrListCodec(max_items=64, max_item_length=120))
-SESSION_CURRENT = SettingKey("session/current", 0, IntCodec(0, 63))
+LICENCES_GEOMETRY = SettingKey("window/licences/geometry", b"", BytesCodec(), in_profile=False)
+SESSION_NAMES = SettingKey(
+    "session/names", (), StrListCodec(max_items=64, max_item_length=120), in_profile=False
+)
+SESSION_CURRENT = SettingKey("session/current", 0, IntCodec(0, 63), in_profile=False)
 CONFIRM_EXIT = SettingKey("behaviour/confirm_exit", True, BoolCodec())
 RESTORE_SESSIONS = SettingKey("behaviour/restore_sessions", True, BoolCodec())
 
 KEYS_GROUP = "keys"
+MAX_STORED_KEYS = 16
+"""Keys stored for one action: its defaults (never cut) plus the user's own."""
 
 
 def language_key(default: str) -> SettingKey[str]:
@@ -40,7 +48,7 @@ def language_key(default: str) -> SettingKey[str]:
 def shortcut_key(action_id: str) -> SettingKey[tuple[str, ...]]:
     """The user's sequences of one action; absent means the defaults."""
     return SettingKey(
-        f"{KEYS_GROUP}/{action_id}", (), StrListCodec(max_items=4, max_item_length=64)
+        f"{KEYS_GROUP}/{action_id}", (), StrListCodec(max_items=MAX_STORED_KEYS, max_item_length=64)
     )
 
 

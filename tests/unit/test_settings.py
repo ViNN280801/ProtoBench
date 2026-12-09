@@ -5,9 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+import logging
+import os
+import stat
+from collections.abc import Iterator
+
 import pytest
+from PySide6.QtCore import QSettings
 from support import MemoryStore
 
+from protobench.application.ports import SyncStatus
 from protobench.application.settings import app_keys
 from protobench.application.settings.facade import (
     CURRENT_FORMAT,
@@ -16,6 +23,7 @@ from protobench.application.settings.facade import (
     SettingValueError,
 )
 from protobench.application.settings.keys import (
+    AnyKey,
     MAX_TEXT,
     BoolCodec,
     BytesCodec,
@@ -33,6 +41,7 @@ from protobench.application.settings.profile import (
     ProfileService,
 )
 from protobench.infrastructure.profile_ini import IniProfileFile, render_ini
+from protobench.infrastructure.settings_qt import QSettingsStore
 
 ZHE = chr(0x436)  # a non-ASCII letter, kept out of the source text
 
@@ -41,7 +50,17 @@ type MakeSettings = Callable[..., tuple[Settings, MemoryStore]]
 
 # ----- stored text and codecs ----------------------------------------------------------------
 @pytest.mark.parametrize(
-    "text", ["@Variant(x)", "@", "a\x00b", "a\x1bb", "\x7f", "x" * (MAX_TEXT + 1)]
+    "text",
+    [
+        "@Variant(x)",
+        "@",
+        "a\x00b",
+        "a\x1bb",
+        "\x7f",
+        "x" * (MAX_TEXT + 1),
+        "\ufeff@ByteArray(x)",  # Qt drops a leading U+FEFF: "@" would follow
+        "dark\ufeff",
+    ],
 )
 def test_refused_stored_text(text: str) -> None:
     with pytest.raises(ValueError):
@@ -50,7 +69,7 @@ def test_refused_stored_text(text: str) -> None:
 
 @pytest.mark.parametrize("text", ["", "a@b", "tab\there", "line\nfeed\r", "x" * MAX_TEXT])
 def test_accepted_stored_text(text: str) -> None:
-    check_stored_text(text)
+    check_stored_text(text)  # does not raise
 
 
 def test_str_codec() -> None:
@@ -221,11 +240,31 @@ def test_reset_profile_keeps_non_profile_keys(make_settings: MakeSettings) -> No
     settings.migrate()
     settings.set(app_keys.THEME, "dark")
     settings.set(app_keys.SESSION_NAMES, ("a",))
+    settings.set(app_keys.SESSION_CURRENT, 0)
+    settings.set(app_keys.MAIN_GEOMETRY, b"geo")
     settings.reset_profile()
     assert "ui/theme" not in store.values
-    assert "session/names" not in store.values
+    # Sessions and window geometry are the user's data, not the look (UX73).
+    assert store.values["session/names"] == '["a"]'
+    assert store.values["window/main/geometry"] == "Z2Vv"
     assert store.values[FORMAT_KEY.name] == str(CURRENT_FORMAT)
     assert store.syncs >= 2
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        app_keys.SESSION_NAMES,
+        app_keys.SESSION_CURRENT,
+        app_keys.MAIN_GEOMETRY,
+        app_keys.SETTINGS_GEOMETRY,
+        app_keys.LICENCES_GEOMETRY,
+    ],
+    ids=lambda k: k.name,
+)
+def test_user_data_is_not_in_the_profile(make_settings: MakeSettings, key: AnyKey) -> None:
+    settings, _ = make_settings()
+    assert key.name not in settings.profile_texts()
 
 
 def test_profile_texts_and_check_text(make_settings: MakeSettings) -> None:
@@ -346,3 +385,109 @@ def test_import_of_unchanged_values_has_no_changes(
 def test_general_is_allowed_below_the_top_group() -> None:
     assert SettingKey("ui/general", "", StrCodec()).name == "ui/general"
     assert SettingKey("generalities/x", "", StrCodec()).name == "generalities/x"
+
+
+# ----- saving: the store reports a failed flush -------------------------------------------------
+def test_sync_returns_nothing_when_the_store_saved(make_settings: MakeSettings) -> None:
+    settings, store = make_settings()
+    assert settings.sync() is None
+    assert store.syncs == 1
+
+
+@pytest.mark.parametrize("status", [SyncStatus.ACCESS_ERROR, SyncStatus.FORMAT_ERROR])
+def test_sync_returns_an_issue_and_logs_when_the_store_failed(
+    make_settings: MakeSettings, caplog: pytest.LogCaptureFixture, status: SyncStatus
+) -> None:
+    settings, store = make_settings()
+    store.sync_status = status
+    with caplog.at_level(logging.WARNING):
+        found = settings.sync()
+    assert found is not None
+    assert found.code == "settings.save_failed"
+    assert status.value in caplog.text
+
+
+@pytest.fixture
+def read_only_ini(tmp_path: Path) -> Iterator[Path]:
+    """An INI file in a folder that can be made read-only; modes are restored afterwards."""
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    yield folder / "s.ini"
+    folder.chmod(stat.S_IRWXU)
+    for leftover in folder.iterdir():
+        leftover.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+def test_qsettings_store_reports_a_read_only_file(read_only_ini: Path) -> None:
+    store = QSettingsStore(read_only_ini)
+    store.write("a/b", "1")
+    assert store.sync() is SyncStatus.OK
+    read_only_ini.chmod(0o444)
+    read_only_ini.parent.chmod(0o555)
+    store.write("a/c", "2")
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+    assert read_only_ini.read_text("utf-8").count("=") == 1  # the second value is not on disk
+    assert store.read("a/c") == "2"  # but the session still has it
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+def test_settings_facade_reports_a_read_only_file(read_only_ini: Path) -> None:
+    store = QSettingsStore(read_only_ini)
+    settings = Settings(store, app_keys.build_registry("en", []))
+    settings.set(app_keys.THEME, "dark")
+    assert settings.sync() is None
+    read_only_ini.chmod(0o444)
+    read_only_ini.parent.chmod(0o555)
+    settings.set(app_keys.THEME, "nord")
+    found = settings.sync()
+    assert found is not None
+    assert found.code == "settings.save_failed"
+
+
+@pytest.mark.parametrize(
+    ("qt_status", "expected"),
+    [
+        (QSettings.Status.NoError, SyncStatus.OK),
+        (QSettings.Status.AccessError, SyncStatus.ACCESS_ERROR),
+        (QSettings.Status.FormatError, SyncStatus.FORMAT_ERROR),
+    ],
+)
+def test_qsettings_status_maps_to_sync_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    qt_status: QSettings.Status,
+    expected: SyncStatus,
+) -> None:
+    store = QSettingsStore(tmp_path / "s.ini")
+
+    class Stub:
+        def sync(self) -> None:
+            pass
+
+        def status(self) -> QSettings.Status:
+            return qt_status
+
+    monkeypatch.setattr(store, "_qs", Stub())
+    assert store.sync() is expected
+
+
+@pytest.mark.parametrize("text", ["", "a@b", "tab\there", "line\nfeed\r", "x" * MAX_TEXT])
+def test_accepted_stored_text_roundtrips_unchanged(make_settings: MakeSettings, text: str) -> None:
+    key = SettingKey("test/text", "", StrCodec(max_length=MAX_TEXT))
+    settings, store = make_settings()
+    settings.set(key, text)
+    assert store.values["test/text"] == text
+    assert settings.get(key) == text
+    assert settings.has(key)
+
+
+def test_memory_settings_store() -> None:
+    from protobench.application.settings.memory_store import MemorySettingsStore
+
+    store = MemorySettingsStore()
+    store.write("ui/theme", "dark")
+    assert (store.read("ui/theme"), store.names()) == ("dark", ["ui/theme"])
+    store.remove("ui/theme")
+    store.remove("ui/theme")
+    assert (store.read("ui/theme"), store.names(), store.sync()) == (None, [], SyncStatus.OK)

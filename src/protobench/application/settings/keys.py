@@ -4,8 +4,8 @@ Every persisted value is stored as text (measured with PySide6 6.9.3: an INI fil
 ``QSettings`` gives every value back as ``str``, a one-element list as ``str`` and writes an
 empty list as ``@Invalid()``). A codec turns a typed value into text and back; lists are JSON
 text. Stored text never starts with ``@`` and holds no control character other than tab,
-line feed and carriage return, so the profile pre-parser (architecture A59) can refuse every
-value that would reach ``QSettings``' variant decoding.
+line feed and carriage return, nor U+FEFF, so the profile pre-parser (architecture A59) can
+refuse every value that would reach ``QSettings``' variant decoding.
 """
 
 from __future__ import annotations
@@ -23,7 +23,9 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)+$")
 QT_GENERAL_GROUP = "general"
 """``QSettings`` reads the INI section ``[General]`` (any case) as keys without a group."""
 MAX_TEXT = 65536
-_FORBIDDEN_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_FORBIDDEN_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufeff]")
+"""Characters stored text may not hold: control characters other than tab, line feed and
+carriage return, and U+FEFF (``QSettings`` drops it at the start of a value)."""
 
 
 def check_stored_text(text: str) -> None:
