@@ -35,6 +35,8 @@ TOKENS = st.sampled_from(
         "255",
         "0xFFFFFFFFFFFFFFFF",
         "1e308",
+        "1.7e308",
+        "308",
         "0x8000000000000000",
         "''",
         'x""',
@@ -117,6 +119,7 @@ def test_random_text_only_raises_expr_error(source: str) -> None:
 @example("1e308 * 1e308")
 @example("round ( 1e308 )")
 @example("bytes_of ( 'ab' * 255 * 255 )")
+@example("round ( 1.7e308 , - 308 )")
 @example("'' * 0xFFFFFFFFFFFFFFFF")
 @example('x"" * 0x8000000000000000')
 @example("~ 0xFFFFFFFFFFFFFFFF")
