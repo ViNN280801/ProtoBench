@@ -217,7 +217,10 @@ class _Evaluator:
         else:
             raise self.types_error(node, left, right)
         assert isinstance(count, int)
-        count = max(count, 0)
+        if not seq or count <= 0:
+            # CPython turns the count into an index before it looks at the length, so an
+            # empty value times 2 ** 63 would overflow although the result is empty.
+            return seq[:0]
         check_size(len(seq) * count, self.limits, node.start, node.end)
         return seq * count
 
