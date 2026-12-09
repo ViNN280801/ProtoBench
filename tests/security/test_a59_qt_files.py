@@ -159,7 +159,10 @@ def test_qtproject_conf_is_not_read_off_linux(home: Path) -> None:
     assert not marker.exists()
 
 
+@qt_project_file
 def test_pickle_guard_stops_a_qtproject_conf_payload(home: Path) -> None:
+    """Linux only: elsewhere the dialog never reads QtProject.conf, so the payload cannot fire
+    with or without the guard; the registry tests below are the Windows counterpart."""
     marker = home / "PWNED"
     write_payload(home / "config" / "QtProject.conf", marker, "FileDialog/evil")
     done = run(FILE_DIALOG, str(home / "private"), "guard", home=home)
