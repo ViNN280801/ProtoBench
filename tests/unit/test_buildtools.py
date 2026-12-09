@@ -446,3 +446,36 @@ def test_mutation_stage_fails_when_mutmut_fails(
     assert mutation.main([]) == 1
     assert [c[-1] for c in calls] == ["run"]
     assert not old.exists(), "every run starts from a fresh copy of the sources"
+
+
+# ----- ci.py on every OS -----------------------------------------------------------------
+def test_console_script_is_found_beside_the_interpreter_with_its_os_suffix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Windows installs console scripts as ``Scripts\\name.exe``: the bare name beside the
+    interpreter does not exist there, and PATH may hold another copy or none."""
+    scripts = tmp_path / "env-bin"
+    scripts.mkdir()
+    suffix = ".exe" if sys.platform == "win32" else ""
+    tool = scripts / f"lint-imports{suffix}"
+    tool.write_bytes(b"")
+    tool.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(scripts / f"python{suffix}"))
+    found = ci.console_script("lint-imports")
+    assert Path(found).resolve() == tool.resolve()
+    assert ci.console_script("no-such-tool-here") == "no-such-tool-here"
+
+
+def test_lint_stage_runs_import_linter_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: Sequence[str], *_a: object, **_k: object) -> bool:
+        calls.append(list(cmd))
+        return True
+
+    monkeypatch.setattr(ci, "console_script", lambda name: f"/env/{name}")
+    monkeypatch.setattr(ci, "run", fake_run)
+    assert ci.stage_lint(make_args(), ["lint"])
+    assert calls[-1] == ["/env/lint-imports"]
