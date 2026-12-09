@@ -106,6 +106,7 @@ from the theme files in `resources/themes`.
 ## Versioning and changes
 
 See [VERSIONING.md](VERSIONING.md) and [CHANGELOG.md](CHANGELOG.md).
+Commit message rules and the check before a push: [CONTRIBUTE.md](CONTRIBUTE.md).
 
 ## Licence
 
