@@ -13,7 +13,7 @@ from collections.abc import Buffer, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from protobench.domain.checksums.base import Rejected
+from protobench.domain.checksums.base import Rejected, format_hex
 from protobench.domain.validation import issue
 
 
@@ -68,7 +68,10 @@ class EscapeScheme:
             if original is None:
                 return Rejected.of(
                     issue(
-                        "escape.error.substitute", "data", offset=i + 1, value=f"{view[i + 1]:02X}"
+                        "escape.error.substitute",
+                        "data",
+                        offset=i + 1,
+                        value=format_hex(view[i + 1]),
                     )
                 )
             out.append(original)
@@ -80,13 +83,13 @@ def make_escape_scheme(escape: int, table: Mapping[int, int]) -> EscapeScheme | 
     """A scheme from outside data, or why it is refused: bytes out of 0..255, the escape
     byte not in the escaped set, or two bytes with one substitute."""
     found = [
-        issue("escape.error.byte", path, value=v)
+        issue("escape.error.byte", path, value=format_hex(v))
         for path, values in (("escape", (escape,)), ("table", (*table.keys(), *table.values())))
         for v in values
         if not 0 <= v <= 0xFF
     ]
     if 0 <= escape <= 0xFF and escape not in table:
-        found.append(issue("escape.error.escape_not_escaped", "table", value=f"{escape:02X}"))
+        found.append(issue("escape.error.escape_not_escaped", "table", value=format_hex(escape)))
     if len(set(table.values())) != len(table):
         found.append(issue("escape.error.shared_substitute", "table"))
     if found:
@@ -98,7 +101,7 @@ def xor_scheme(escape: int, escaped: Iterable[int], mask: int) -> EscapeScheme |
     """A scheme whose substitute is the byte XOR ``mask`` (HDLC-like); ``escaped`` gets the
     escape byte added."""
     if not 0 <= mask <= 0xFF:
-        return Rejected.of(issue("escape.error.byte", "mask", value=mask))
+        return Rejected.of(issue("escape.error.byte", "mask", value=format_hex(mask)))
     return make_escape_scheme(escape, {b: b ^ mask for b in {*escaped, escape}})
 
 

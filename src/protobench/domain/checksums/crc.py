@@ -14,7 +14,7 @@ from collections.abc import Buffer
 from dataclasses import dataclass
 from functools import lru_cache
 
-from protobench.domain.checksums.base import Rejected, byte_size
+from protobench.domain.checksums.base import Rejected, byte_size, format_hex
 from protobench.domain.validation import issue
 
 MAX_CUSTOM_WIDTH = 64
@@ -72,12 +72,12 @@ def make_crc_params(
             issue("checksum.error.width", "width", value=width, max=MAX_CUSTOM_WIDTH)
         )
     found = [
-        issue("checksum.error.range", name, value=f"{value:#x}", width=width)
+        issue("checksum.error.range", name, value=format_hex(value), width=width)
         for name, value in (("poly", poly), ("init", init), ("xorout", xorout))
         if not 0 <= value < 1 << width
     ]
     if 0 <= poly < 1 << width and poly & 1 == 0:
-        found.append(issue("checksum.error.poly_even", "poly", value=f"{poly:#x}"))
+        found.append(issue("checksum.error.poly_even", "poly", value=format_hex(poly)))
     if found:
         return Rejected(tuple(found))
     return CrcParams(width, poly, init, refin, refout, xorout)

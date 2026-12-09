@@ -55,3 +55,17 @@ class Rejected:
 def byte_size(width: int) -> int:
     """Bytes that hold ``width`` bits."""
     return (width + 7) // 8
+
+
+HEX_DIGITS_SHOWN = 20
+"""Hex digits of a value an issue shows before the rest is cut off."""
+
+
+def format_hex(value: int) -> str:
+    """A byte or register value as an issue shows it: ``0x1FF``, ``-0x1`` below zero. A
+    refused value may be huge, so more than :data:`HEX_DIGITS_SHOWN` digits end in
+    ``...``."""
+    digits = f"{abs(value):X}"
+    if len(digits) > HEX_DIGITS_SHOWN:
+        digits = digits[:HEX_DIGITS_SHOWN] + "..."
+    return f"{'-' if value < 0 else ''}0x{digits}"

@@ -73,7 +73,7 @@ def test_remove_refusals() -> None:
     got = SLIP.remove(H("01DB02"))
     assert codes(got) == [("escape.error.substitute", "data")]
     assert isinstance(got, Rejected)
-    assert got.issues[0].arguments() == {"offset": "2", "value": "02"}
+    assert got.issues[0].arguments() == {"offset": "2", "value": "0x2"}
     assert codes(HDLC.remove(H("7D"))) == [("escape.error.dangling", "data")]
     # A raw escaped byte passes: delimiting is the receive side's job.
     assert SLIP.remove(H("C0")) == H("C0")
@@ -96,7 +96,7 @@ def test_make_escape_scheme_refusals() -> None:
     assert codes(xor_scheme(0x7D, {0x7E}, 0x100)) == [("escape.error.byte", "mask")]
     assert codes(xor_scheme(0x7D, {0x7E}, -1)) == [("escape.error.byte", "mask")]
     got = make_escape_scheme(0x10, {0x02: 0x02})
-    assert isinstance(got, Rejected) and got.issues[0].arguments() == {"value": "10"}
+    assert isinstance(got, Rejected) and got.issues[0].arguments() == {"value": "0x10"}
     assert scheme(make_escape_scheme(0x10, {0x10: 0x10, 0x02: 0x82})).table == (
         (0x02, 0x82),
         (0x10, 0x10),
