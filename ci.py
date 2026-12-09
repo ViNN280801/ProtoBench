@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""ProtoBench CI: one entry for the local run and the (disabled) GitHub workflows.
+
+``python ci.py`` runs the default preset of ``ci-presets.json`` (``gate``: every stage but
+``mutation``); ``--preset NAME`` runs another, ``--preset list`` prints them. Stages:
+env, format, lint, types, i18n, test, coverage, fuzz, mutation, security, bench, exe,
+licences (CI spec section 3). It stops at the first failed stage; the last line is
+``CI OK`` on success.
+
+Without ``--no-venv`` the script creates ``venv312`` with uv (Python 3.12), installs the
+project from ``uv.lock`` and runs itself again inside it; an install stamp (hash of
+``pyproject.toml``, ``uv.lock`` and the extras) skips a repeated install. With ``--no-venv``
+(CI runners) it installs ``-e .[dev]`` (``+standalone`` for ``exe``) into the running Python.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from buildtools import ci_presets  # noqa: E402
+
+VENV = ROOT / "venv312"
+PRESETS_FILE = ROOT / "ci-presets.json"
+STAGES = (
+    "env",
+    "format",
+    "lint",
+    "types",
+    "i18n",
+    "test",
+    "coverage",
+    "fuzz",
+    "mutation",
+    "security",
+    "bench",
+    "exe",
+    "licences",
+)
+LINT_PATHS = ("src", "tests", "buildtools", "ci.py", "deploy.py")
+STAMP_NAME = "ci-install.sha256"
+INSIDE_ENV = "PROTOBENCH_CI_INSIDE_VENV"
+COVERAGE_JSON = ROOT / "build" / "coverage" / "coverage.json"
+DEFAULT_FUZZ_EXAMPLES = {"quick": 200, "full": 2000}
+DEFAULT_FUZZ_SECONDS = 900
+MAX_WORKERS = 8
+
+
+def say(text: str) -> None:
+    """Print and flush (output order in logs)."""
+    print(text, flush=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Command line (CI spec section 3)."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--stages", help="comma-separated stages to run, in the canonical order")
+    parser.add_argument(
+        "--preset", help="preset of ci-presets.json; 'list' prints them (default: gate)"
+    )
+    for stage in STAGES:
+        parser.add_argument(f"--skip-{stage}", action="store_true", help=f"skip the {stage} stage")
+    parser.add_argument(
+        "--test-workers", type=positive_int, help="pytest-xdist workers (default: CPUs, at most 8)"
+    )
+    parser.add_argument(
+        "--fuzz-profile", choices=("quick", "full"), default="quick", help="fuzz profile"
+    )
+    parser.add_argument(
+        "--fuzz-examples", type=positive_int, help="hypothesis examples per fuzz test"
+    )
+    parser.add_argument(
+        "--fuzz-seconds", type=positive_int, default=DEFAULT_FUZZ_SECONDS, help="fuzz stage cap"
+    )
+    parser.add_argument(
+        "--mutation-min-score", type=float, default=0.0, help="fail the mutation stage below it"
+    )
+    parser.add_argument(
+        "--skip-install", action="store_true", help="do not install even if the stamp differs"
+    )
+    parser.add_argument(
+        "--force-install", action="store_true", help="install even if the stamp matches"
+    )
+    parser.add_argument(
+        "--recreate-venv", action="store_true", help="delete and create venv312 again"
+    )
+    parser.add_argument(
+        "--no-venv", action="store_true", help="use the running Python (CI runners)"
+    )
+    return parser
+
+
+def positive_int(text: str) -> int:
+    """argparse type: an integer above zero."""
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be above zero")
+    return value
+
+
+def select_stages(args: argparse.Namespace) -> list[str]:
+    """Stages to run, in canonical order, without the skipped ones."""
+    wanted = [s.strip() for s in str(args.stages or "").split(",") if s.strip()]
+    unknown = [s for s in wanted if s not in STAGES]
+    if unknown:
+        raise SystemExit(f"unknown stages: {', '.join(unknown)}")
+    return [s for s in STAGES if s in wanted and not getattr(args, f"skip_{s}")]
+
+
+def run(
+    cmd: Sequence[str], env: dict[str, str] | None = None, timeout: float | None = None
+) -> bool:
+    """Run ``cmd`` in the repository root; True on exit status 0."""
+    say("$ " + " ".join(cmd))
+    try:
+        done = subprocess.run(list(cmd), cwd=ROOT, env=env, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        say(f"timed out after {timeout} s")
+        return False
+    except FileNotFoundError as exc:
+        say(f"cannot run: {exc}")
+        return False
+    return done.returncode == 0
+
+
+def py(*args: str) -> list[str]:
+    """Command running the current Python."""
+    return [sys.executable, *args]
+
+
+def workers(args: argparse.Namespace) -> int:
+    """xdist workers: ``--test-workers`` or the CPU count capped at 8."""
+    if args.test_workers:
+        return int(args.test_workers)
+    return max(1, min(MAX_WORKERS, os.cpu_count() or 1))
+
+
+def qt_env() -> dict[str, str]:
+    """Environment of test subprocesses: offscreen Qt on Linux (CI spec 1)."""
+    env = dict(os.environ)
+    if sys.platform.startswith("linux"):
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        env.setdefault("QT_IM_MODULE", "compose")
+    return env
+
+
+def extras_for(stages: Sequence[str]) -> str:
+    """Extras the stages need; venv312 always gets both (``uv sync`` removes extras)."""
+    return "dev,standalone" if "exe" in stages or os.environ.get(INSIDE_ENV) else "dev"
+
+
+def install_stamp(extras: str) -> str:
+    """Hash of what the install depends on."""
+    digest = hashlib.sha256()
+    for name in ("pyproject.toml", "uv.lock"):
+        path = ROOT / name
+        digest.update(path.read_bytes() if path.exists() else b"")
+    digest.update(extras.encode())
+    digest.update(sys.version.encode())
+    return digest.hexdigest()
+
+
+def stamp_path() -> Path:
+    """Where the stamp of the running interpreter's environment lives."""
+    return Path(sys.prefix) / STAMP_NAME
+
+
+# ----- stages ------------------------------------------------------------------------------
+def stage_env(args: argparse.Namespace, stages: Sequence[str]) -> bool:
+    """Install the project into the running Python when needed."""
+    extras = extras_for(stages)
+    stamp = install_stamp(extras)
+    path = stamp_path()
+    current = path.read_text("utf-8").strip() if path.exists() else ""
+    if args.skip_install:
+        say("install skipped (--skip-install)")
+        return True
+    if current == stamp and not args.force_install:
+        say(f"install up to date ({extras})")
+        return True
+    if os.environ.get(INSIDE_ENV) and shutil.which("uv"):
+        flags = [f"--extra={e}" for e in extras.split(",")]
+        env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(VENV))
+        ok = run(["uv", "sync", "--locked", *flags], env)
+    else:
+        ok = run(py("-m", "pip", "install", "-e", f".[{extras}]"))
+    if ok:
+        path.write_text(stamp + "\n", "utf-8")
+    return ok
+
+
+def stage_format(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """ruff format --check."""
+    return run(py("-m", "ruff", "format", "--check", *LINT_PATHS))
+
+
+def stage_lint(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """ruff check and the import-linter layer contracts (A1)."""
+    if not run(py("-m", "ruff", "check", *LINT_PATHS)):
+        return False
+    lint_imports = Path(sys.executable).with_name("lint-imports")
+    return run([str(lint_imports)] if lint_imports.exists() else ["lint-imports"])
+
+
+def stage_types(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """mypy strict and pyright strict."""
+    if not run(py("-m", "mypy")):
+        return False
+    return run(py("-m", "pyright", "--pythonpath", sys.executable))
+
+
+def stage_i18n(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """Dictionaries and the AST guard (quality gates section 2)."""
+    return run(py("-m", "buildtools.i18n_check"))
+
+
+def pytest_cmd(args: argparse.Namespace, *extra: str) -> list[str]:
+    """pytest with xdist (CI spec 2)."""
+    return py(
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "-n",
+        str(workers(args)),
+        "--dist",
+        "loadfile",
+        *extra,
+    )
+
+
+def stage_test(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """Unit, qt and integration tests with coverage data for the coverage stage."""
+    COVERAGE_JSON.parent.mkdir(parents=True, exist_ok=True)
+    COVERAGE_JSON.unlink(missing_ok=True)
+    return run(
+        pytest_cmd(
+            args,
+            "-m",
+            "not fuzz and not security and not bench",
+            "--cov=protobench",
+            "--cov-branch",
+            f"--cov-report=json:{COVERAGE_JSON}",
+            "--cov-report=term:skip-covered",
+        ),
+        qt_env(),
+    )
+
+
+def stage_coverage(args: argparse.Namespace, stages: Sequence[str]) -> bool:
+    """Per-layer gate on the data of the test stage (runs the tests when it has none)."""
+    if not COVERAGE_JSON.exists() and not stage_test(args, stages):
+        return False
+    return run(py("-m", "buildtools.coverage_gate", str(COVERAGE_JSON)))
+
+
+def stage_fuzz(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """hypothesis fuzz tests (quality gates 1.1): quick = fixed seed, full = random seeds."""
+    env = qt_env()
+    env["PROTOBENCH_FUZZ_PROFILE"] = args.fuzz_profile
+    env["PROTOBENCH_FUZZ_EXAMPLES"] = str(
+        args.fuzz_examples or DEFAULT_FUZZ_EXAMPLES[args.fuzz_profile]
+    )
+    return run(pytest_cmd(args, "-m", "fuzz", "tests/fuzz"), env, timeout=float(args.fuzz_seconds))
+
+
+def stage_mutation(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """mutmut ([tool.mutmut]); reports the score, fails only when mutmut fails (as LTE2)
+    unless ``--mutation-min-score`` is given. Needs ``os.fork``: Linux and macOS only."""
+    if sys.platform == "win32":
+        say("mutation needs os.fork: run it on Linux or macOS")
+        return False
+    return run(
+        py("-m", "buildtools.mutation", "--min-score", str(args.mutation_min_score)), qt_env()
+    )
+
+
+def stage_security(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """Confirmed attacker findings (tests/security)."""
+    return run(pytest_cmd(args, "-m", "security", "tests/security"), qt_env())
+
+
+def stage_bench(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """Start-time benchmark with a history per computer."""
+    return run(py("-m", "buildtools.bench"), qt_env())
+
+
+def stage_exe(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """PyInstaller folder build, OS package, --check-start, post-deploy report."""
+    return run(py("deploy.py"), qt_env())
+
+
+def stage_licences(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """Every shipped package has a licences record."""
+    return run(py("-m", "buildtools.licences_check"))
+
+
+STAGE_FUNCS: dict[str, Callable[[argparse.Namespace, Sequence[str]], bool]] = {
+    "env": stage_env,
+    "format": stage_format,
+    "lint": stage_lint,
+    "types": stage_types,
+    "i18n": stage_i18n,
+    "test": stage_test,
+    "coverage": stage_coverage,
+    "fuzz": stage_fuzz,
+    "mutation": stage_mutation,
+    "security": stage_security,
+    "bench": stage_bench,
+    "exe": stage_exe,
+    "licences": stage_licences,
+}
+
+
+def run_stages(args: argparse.Namespace, stages: Sequence[str]) -> int:
+    """Run ``stages`` in order; stop at the first failure."""
+    total = time.perf_counter()
+    for stage in stages:
+        say(f"\n== stage {stage} ==")
+        started = time.perf_counter()
+        ok = STAGE_FUNCS[stage](args, stages)
+        took = time.perf_counter() - started
+        if not ok:
+            say(f"-- stage {stage} FAILED ({took:.1f} s)")
+            say(f"\nCI FAILED at stage {stage}")
+            return 1
+        say(f"-- stage {stage} OK ({took:.1f} s)")
+    say(f"\nstages: {', '.join(stages)} ({time.perf_counter() - total:.1f} s)")
+    say("CI OK")
+    return 0
+
+
+# ----- venv ----------------------------------------------------------------------------------
+def venv_python(venv: Path = VENV) -> Path:
+    """Interpreter of ``venv``."""
+    return venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def inside(venv: Path = VENV) -> bool:
+    """True when the running interpreter belongs to ``venv``."""
+    return Path(sys.prefix).resolve() == venv.resolve()
+
+
+def enter_venv(argv: Sequence[str], args: argparse.Namespace) -> int | None:
+    """Create ``venv312`` when needed and run ci.py again inside it.
+
+    Return the child's exit code, or ``None`` when this process runs the stages.
+    """
+    if args.no_venv or inside():
+        return None
+    if args.recreate_venv and VENV.exists():
+        shutil.rmtree(VENV)
+    if not venv_python().exists():
+        if shutil.which("uv") is None:
+            say("uv is required to create venv312 (https://docs.astral.sh/uv/)")
+            return 1
+        if not run(["uv", "venv", "--python", "3.12", str(VENV)]):
+            return 1
+    env = dict(os.environ, **{INSIDE_ENV: "1"})
+    child = [a for a in argv if a != "--recreate-venv"]
+    return subprocess.run(
+        [str(venv_python()), str(ROOT / "ci.py"), *child], cwd=ROOT, env=env, check=False
+    ).returncode
+
+
+def expand_preset(arguments: list[str]) -> list[str] | None:
+    """Plain flags of ``arguments`` (presets expanded); ``None`` after ``--preset list``."""
+    presets = ci_presets.load(PRESETS_FILE)
+    if ci_presets.requested(arguments) == ci_presets.LIST:
+        ci_presets.render(presets, sys.stdout)
+        return None
+    flags, name = ci_presets.expand(arguments, presets)
+    if name is not None:
+        say(f"preset {name}: {' '.join(flags)}")
+    return flags
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if "-h" in raw or "--help" in raw:
+        build_parser().parse_args(raw)
+    try:
+        arguments = expand_preset(raw)
+    except ci_presets.PresetError as exc:
+        say(f"ci.py: {exc}")
+        return 2
+    if arguments is None:
+        return 0
+    args = build_parser().parse_args(arguments)
+    code = enter_venv(arguments, args)
+    if code is not None:
+        return code
+    if not args.stages:
+        default = ci_presets.load(PRESETS_FILE)
+        flags = default.get(default.default).args
+        args.stages = flags[flags.index("--stages") + 1] if "--stages" in flags else ""
+    stages = select_stages(args)
+    if not stages:
+        say("no stages selected")
+        return 2
+    if "env" not in stages and not args.skip_env and not stage_env(args, stages):
+        say("\nCI FAILED at the install")
+        return 1
+    return run_stages(args, stages)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

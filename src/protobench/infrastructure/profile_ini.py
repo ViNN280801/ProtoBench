@@ -1,0 +1,290 @@
+"""Safe pre-parser and writer of settings INI files (architecture A59).
+
+PySide6 ``QSettings`` (IniFormat) runs ``pickle.loads`` on a value ``@Variant(...)`` when the
+object is created (PySide6 6.9.3), so no file may reach ``QSettings`` before its text has been
+read here. The parser accepts a strict subset of the grammar of ``qsettings.cpp``
+(``readIniLine``, ``readIniSection``, ``iniUnescapedStringList``) and refuses everything
+else; the subset holds every file that :func:`render_ini` writes and every file ``QSettings``
+writes for the values the settings facade stores (text without leading ``@`` and without
+control characters other than tab, line feed and carriage return).
+
+Accepted, per physical line (``\\n``, ``\\r`` or ``\\r\\n``): blank lines; comment lines that
+start with ``;``; a section ``[name]``; an entry ``key = value``. A value is unquoted (no
+``"`` in it) or one quoted string ``"..."`` followed only by spaces; the escapes are ``\\\\``,
+``\\"``, ``\\n``, ``\\r`` and ``\\t``. A ``;`` outside quotes ends the value, as in Qt.
+
+Refused: a file over :data:`MAX_BYTES`, not UTF-8, with a NUL or another control character,
+a quote left open at the end of a line, a line continuation, a line without ``=``, a
+duplicate key. Refused per entry: a key outside the grammar ``section/sub/key`` of lowercase
+identifiers, an unknown escape, an unquoted ``,`` (``QSettings`` would read a list) and
+any value that starts with ``@`` after unescaping.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from protobench.application.settings.keys import NAME_RE
+from protobench.application.settings.profile import ProfileFormatError, ProfileImportError
+from protobench.domain.validation import Issue, issue
+
+MAX_BYTES = 1024 * 1024
+_LINE_SPLIT = re.compile(r"\r\n|\r|\n")
+_SECTION_RE = re.compile(r"^\[([a-z][a-z0-9_]*)\]$")
+_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:[\\/][a-z][a-z0-9_]*)*$")
+_BAD_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
+_WRITE_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_HEADER = "; ProtoBench settings profile\n"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedIni:
+    """Accepted entries by name and the refused entries."""
+
+    entries: dict[str, str] = field(default_factory=lambda: {})
+    refused: tuple[Issue, ...] = ()
+
+
+class _EntryRefused(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _split_value(raw: str, line_no: int) -> str:
+    """Return the value text up to a ``;`` outside quotes; refuse an open quote."""
+    in_quotes = False
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\":
+            if i + 1 >= len(raw):
+                raise ProfileFormatError(issue("profile.error.continuation", line=line_no))
+            i += 2
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ";" and not in_quotes:
+            return raw[:i]
+        i += 1
+    if in_quotes:
+        raise ProfileFormatError(issue("profile.error.open_quote", line=line_no))
+    return raw
+
+
+def _unescape(value: str) -> str:
+    """Decode one value of the accepted subset (see the module docstring)."""
+    text = value.lstrip(" \t")
+    if text.startswith('"'):
+        end = _closing_quote(text)
+        if text[end + 1 :].strip(" \t"):
+            raise _EntryRefused("profile.error.bad_quotes")
+        return _decode_escapes(text[1:end], quoted=True)
+    return _decode_escapes(text, quoted=False)
+
+
+def _closing_quote(text: str) -> int:
+    i = 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == '"':
+            return i
+        i += 1
+    raise _EntryRefused("profile.error.bad_quotes")  # pragma: no cover - _split_value checks
+
+
+def _decode_escapes(body: str, *, quoted: bool) -> str:
+    out: list[str] = []
+    chop_limit = 0
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\":
+            nxt = body[i + 1] if i + 1 < len(body) else ""
+            if nxt not in _ESCAPES:
+                raise _EntryRefused("profile.error.bad_escape")
+            out.append(_ESCAPES[nxt])
+            chop_limit = len(out)
+            i += 2
+            continue
+        if not quoted and ch == ",":
+            raise _EntryRefused("profile.error.list_value")
+        if not quoted and ch == '"':
+            raise _EntryRefused("profile.error.bad_quotes")
+        out.append(ch)
+        i += 1
+    if not quoted:
+        while len(out) > chop_limit and out[-1] in (" ", "\t"):
+            out.pop()
+    return "".join(out)
+
+
+def _decode_text(data: bytes) -> str:
+    if len(data) > MAX_BYTES:
+        raise ProfileFormatError(issue("profile.error.too_large", limit=MAX_BYTES))
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ProfileFormatError(issue("profile.error.encoding")) from exc
+
+
+def _entry_text(section: str | None, raw_key: str, name: str, value: str) -> str:
+    """Decoded value of one entry; raise ``_EntryRefused`` for a refused entry."""
+    if section is None or not _KEY_RE.match(raw_key) or not NAME_RE.match(name):
+        raise _EntryRefused("profile.error.bad_key")
+    decoded = _unescape(value)
+    if decoded.startswith("@"):
+        raise _EntryRefused("profile.error.variant_value")
+    return decoded
+
+
+def parse_ini(data: bytes) -> ParsedIni:
+    """Parse INI ``data``; raise :class:`ProfileFormatError` when the file is refused."""
+    text = _decode_text(data)
+    entries: dict[str, str] = {}
+    refused: list[Issue] = []
+    section: str | None = None
+    for line_no, physical in enumerate(_LINE_SPLIT.split(text), start=1):
+        if _BAD_CONTROL.search(physical):
+            raise ProfileFormatError(issue("profile.error.control_char", line=line_no))
+        line = physical.strip(" \t")
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("["):
+            match = _SECTION_RE.match(line)
+            if match is None:
+                raise ProfileFormatError(issue("profile.error.bad_section", line=line_no))
+            section = match.group(1)
+            continue
+        eq = line.find("=")
+        if eq < 0:
+            raise ProfileFormatError(issue("profile.error.no_equals", line=line_no))
+        raw_key = line[:eq].rstrip(" \t")
+        value = _split_value(line[eq + 1 :], line_no)
+        name = f"{section}/{raw_key.replace(chr(92), '/')}" if section else raw_key
+        if name in entries:
+            raise ProfileFormatError(issue("profile.error.duplicate", line=line_no))
+        try:
+            entries[name] = _entry_text(section, raw_key, name, value)
+        except _EntryRefused as exc:
+            refused.append(issue(exc.code, line=line_no))
+    return ParsedIni(entries, tuple(refused))
+
+
+def _escape(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        if ch in _WRITE_ESCAPES:
+            out.append(_WRITE_ESCAPES[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            raise ValueError("control character in a setting value")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def render_ini(entries: Mapping[str, str]) -> str:
+    """Return INI text of ``entries`` that :func:`parse_ini` and ``QSettings`` read back."""
+    sections: dict[str, list[tuple[str, str]]] = {}
+    for name in sorted(entries):
+        if not NAME_RE.match(name):
+            raise ValueError(f"bad setting name {name!r}")
+        value = entries[name]
+        if value.startswith("@"):
+            raise ValueError("setting value starts with @")
+        group, _, rest = name.partition("/")
+        sections.setdefault(group, []).append((rest.replace("/", "\\"), value))
+    parts = [_HEADER]
+    for group, items in sections.items():
+        parts.append(f"\n[{group}]\n")
+        parts.extend(f'{key}="{_escape(value)}"\n' for key, value in items)
+    return "".join(parts)
+
+
+def read_limited(path: Path, limit: int = MAX_BYTES) -> bytes:
+    """Read at most ``limit + 1`` bytes of ``path`` (one more tells it is too large)."""
+    with path.open("rb") as handle:
+        return handle.read(limit + 1)
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    """Write ``data`` to a temporary file next to ``path`` and replace ``path`` with it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+class IniProfileFile:
+    """:class:`~protobench.application.ports.ProfileFile` over :func:`parse_ini`."""
+
+    def load(self, path: Path) -> dict[str, str]:
+        """Return the entries of ``path``; any refused entry refuses the whole file."""
+        parsed = parse_ini(read_limited(path))
+        if parsed.refused:
+            raise ProfileImportError(parsed.refused)
+        return parsed.entries
+
+    def save(self, path: Path, entries: Mapping[str, str]) -> None:
+        """Write ``entries`` atomically."""
+        atomic_write(path, render_ini(entries).encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class StartupCheck:
+    """Result of :func:`check_settings_file`: what was dropped and where the original went."""
+
+    dropped: tuple[Issue, ...] = ()
+    moved_to: Path | None = None
+    format_error: Issue | None = None
+
+
+def check_settings_file(path: Path, known: frozenset[str]) -> StartupCheck:
+    """Make ``path`` safe for ``QSettings`` before the program opens it.
+
+    A file refused as a whole is moved aside and the program starts with defaults; refused
+    entries and unknown keys are dropped and the file is rewritten without them. In both
+    cases the original is kept as ``<name>.rejected-<UTC time>``.
+    """
+    if not path.exists():
+        return StartupCheck()
+    try:
+        parsed = parse_ini(read_limited(path))
+    except ProfileFormatError as exc:
+        return StartupCheck(moved_to=_move_aside(path), format_error=exc.issue)
+    dropped = list(parsed.refused)
+    kept = {n: t for n, t in parsed.entries.items() if n in known}
+    dropped.extend(
+        issue("profile.error.unknown_key", n, key=n) for n in parsed.entries if n not in known
+    )
+    if not dropped:
+        return StartupCheck()
+    moved = _move_aside(path)
+    atomic_write(path, render_ini(kept).encode("utf-8"))
+    return StartupCheck(tuple(dropped), moved)
+
+
+def _move_aside(path: Path) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    target = path.with_name(f"{path.name}.rejected-{stamp}")
+    path.replace(target)
+    return target

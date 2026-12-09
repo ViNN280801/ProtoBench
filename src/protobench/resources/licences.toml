@@ -1,0 +1,85 @@
+# Licences record (product spec 14.6): every shipped component.
+# "packages" lists the Python distributions a record covers (checked against pyproject.toml).
+[[component]]
+id = "protobench"
+name = "ProtoBench"
+group = "program"
+version = "build"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "https://github.com/ViNN280801/ProtoBench"
+used = "the program"
+text = "MIT.txt"
+packages = ["protobench"]
+
+[[component]]
+id = "pyside6"
+name = "PySide6-Essentials"
+group = "qt"
+version = "6.9.3"
+licence = "LGPL-3.0-only"
+copyright = "Copyright (C) The Qt Company Ltd."
+source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
+used = "QtCore, QtGui, QtWidgets, QtSvg"
+text = "LGPL-3.0.txt"
+packages = ["pyside6-essentials", "pyside6"]
+
+[[component]]
+id = "shiboken6"
+name = "Shiboken6"
+group = "qt"
+version = "6.9.3"
+licence = "LGPL-3.0-only"
+copyright = "Copyright (C) The Qt Company Ltd."
+source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
+used = "the Python to C++ binding runtime"
+text = "LGPL-3.0.txt"
+packages = ["shiboken6"]
+
+[[component]]
+id = "qt6"
+name = "Qt 6"
+group = "qt"
+version = "6.9.3"
+licence = "LGPL-3.0-only"
+copyright = "Copyright (C) The Qt Company Ltd. and other contributors"
+source = "https://code.qt.io/cgit/qt/"
+used = "the Qt libraries bundled in the PySide6 wheel"
+text = "LGPL-3.0.txt"
+packages = []
+
+[[component]]
+id = "python"
+name = "Python"
+group = "runtime"
+version = "3.12.14"
+licence = "PSF-2.0"
+copyright = "Copyright (c) 2001 Python Software Foundation. All rights reserved."
+source = "https://www.python.org"
+used = "the interpreter and the standard library"
+text = "PSF-2.0.txt"
+packages = []
+
+[[component]]
+id = "icons"
+name = "ProtoBench icons"
+group = "icons"
+version = "build"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "https://github.com/ViNN280801/ProtoBench"
+used = "the icons of the toolbars, menus and the application"
+text = "MIT.txt"
+packages = []
+
+[[component]]
+id = "pyinstaller-bootloader"
+name = "PyInstaller bootloader"
+group = "build"
+version = "6.22.3"
+licence = "GPL-2.0-or-later WITH Bootloader-exception"
+copyright = "Copyright (c) PyInstaller Development Team"
+source = "https://github.com/pyinstaller/pyinstaller"
+used = "starts the program in the standalone build"
+text = "GPL-2.0-bootloader.txt"
+packages = []

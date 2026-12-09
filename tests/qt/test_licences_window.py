@@ -1,0 +1,110 @@
+"""Licences window: card, search, Qt note, full text, copy, language, geometry."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication, QTreeWidgetItem
+from pytestqt.qtbot import QtBot
+
+from protobench.app import build
+from protobench.presentation.context import UiContext
+from protobench.presentation.licences_window import LicencesWindow
+
+pytestmark = pytest.mark.qt
+
+
+@pytest.fixture
+def ctx(qtbot: QtBot, tmp_path: Path) -> UiContext:
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    context, splash = build(app, tmp_path / "s.ini")
+    splash.close()
+    return context
+
+
+@pytest.fixture
+def window(qtbot: QtBot, ctx: UiContext) -> LicencesWindow:
+    win = LicencesWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    return win
+
+
+def groups(window: LicencesWindow) -> list[QTreeWidgetItem]:
+    """Top-level group items of the tree."""
+    items = (window.tree.topLevelItem(i) for i in range(window.tree.topLevelItemCount()))
+    return [i for i in items if i is not None]
+
+
+def test_first_component_selected(window: LicencesWindow, ctx: UiContext) -> None:
+    current = window.selected()
+    assert current is not None
+    assert current == ctx.licences[0]
+    assert window.name_label.text() == current.name
+    assert window.values["licence"].text() == current.licence
+    assert window.values["version"].text() == ctx.version
+    assert window.windowTitle() == ctx.t("licences.title")
+
+
+def test_search_filters(window: LicencesWindow, ctx: UiContext) -> None:
+    window.search.setText("zzzz-no-such")
+    assert window.selected() is None
+    assert not window.card.isVisible()
+    assert all(g.isHidden() for g in groups(window))
+    window.search.setText("lgpl")
+    shown = groups(window)
+    visible = [g for g in shown if not g.isHidden()]
+    assert len(visible) == 1
+    selected = window.selected()
+    assert selected is not None
+    assert selected.group == "qt"
+    assert window.card.isVisible()
+    window.search.clear()
+    assert not any(g.isHidden() for g in shown)
+
+
+def test_qt_note_only_for_qt(window: LicencesWindow, ctx: UiContext) -> None:
+    qt = next(c for c in ctx.licences if c.group == "qt")
+    other = next(c for c in ctx.licences if c.group != "qt")
+    for target, shown in ((qt, True), (other, False)):
+        window.select_component(target.id)
+        assert window.qt_note.isVisible() is shown
+    assert window.qt_note.text() == ctx.t("licences.qt_note")
+
+
+def test_full_text_toggle_and_copy(window: LicencesWindow, ctx: UiContext, qtbot: QtBot) -> None:
+    current = window.selected()
+    assert current is not None
+    expected = ctx.licence_text(current.text)
+    assert not window.text_view.isVisible()
+    window.full_text_button.click()
+    assert window.text_view.isVisible()
+    assert window.text_view.toPlainText() == expected
+    window.copy_button.click()
+    assert QApplication.clipboard().text() == expected
+    assert window.copied_label.text() == ctx.t("licences.copied")
+    window.full_text_button.click()
+    assert not window.text_view.isVisible()
+
+
+def test_language_switch(window: LicencesWindow, ctx: UiContext) -> None:
+    en = window.windowTitle()
+    ctx.translator.set_language("ru")
+    assert window.windowTitle() == ctx.t("licences.title")
+    assert window.windowTitle() != en
+    assert window.close_button.text() == ctx.t("common.close")
+    ctx.translator.set_language("en")
+    assert window.windowTitle() == en
+
+
+def test_geometry_saved_and_restored(qtbot: QtBot, ctx: UiContext) -> None:
+    first = LicencesWindow(ctx)
+    qtbot.addWidget(first)
+    first.resize(777, 433)
+    first.show()
+    first.accept()
+    second = LicencesWindow(ctx)
+    qtbot.addWidget(second)
+    assert (second.width(), second.height()) == (777, 433)

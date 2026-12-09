@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Build the release of ProtoBench on this OS (the work lives in ``buildtools/package.py``).
+
+``python deploy.py`` builds the PyInstaller folder, packs it the way this OS expects,
+runs ``--check-start`` and prints the post-deploy report. ``--no-package`` keeps only the
+folder.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from buildtools import package  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-package", action="store_true", help="do not pack the folder")
+    args = parser.parse_args(argv)
+    target = package.current_target()
+    folder = package.pyinstaller(target)
+    program = folder / package.exe_name()
+    if sys.platform == "darwin":
+        program = folder / f"{package.NAME}.app" / "Contents" / "MacOS" / package.NAME
+    print(package.check_start([str(program)]))
+    packages: list[Path] = []
+    if not args.no_package:
+        if sys.platform.startswith("linux"):
+            image = package.appimage(folder, target)
+            print(package.check_start([str(image)], {"APPIMAGE_EXTRACT_AND_RUN": "1"}))
+            packages.append(image)
+        else:
+            packages.append(package.zip_folder(folder))
+    package.report(folder, packages)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

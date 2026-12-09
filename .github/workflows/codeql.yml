@@ -1,0 +1,47 @@
+# DISABLED ON PURPOSE: this file is commented out entirely until the maintainer
+# enables it. To enable, uncomment every line (remove the leading "# "), keeping
+# the indentation, and delete this header.
+#
+# name: codeql
+#
+# # Skipped on a private repository without GitHub Advanced Security
+# # (code scanning upload is not available there); works on public repositories.
+#
+# on:
+#   pull_request:
+#   push:
+#     branches: [master]
+#   schedule:
+#     - cron: "0 4 * * 1"
+#
+# concurrency:
+#   group: ${{ github.workflow }}-${{ github.ref }}
+#   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+#
+# permissions:
+#   contents: read
+#
+# jobs:
+#   analyze:
+#     name: codeql (${{ matrix.language }})
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 30
+#     permissions:
+#       contents: read
+#       actions: read
+#       security-events: write
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         language: [python, actions]
+#     steps:
+#       - uses: actions/checkout@v4
+#         with:
+#           persist-credentials: false
+#       - uses: github/codeql-action/init@v3
+#         with:
+#           languages: ${{ matrix.language }}
+#           build-mode: none
+#       - uses: github/codeql-action/analyze@v3
+#         with:
+#           category: "/language:${{ matrix.language }}"

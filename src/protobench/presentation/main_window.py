@@ -1,0 +1,448 @@
+"""The main window: menus, session tabs, status bar (UX1-UX12)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup
+from PySide6.QtWidgets import (
+    QApplication,
+    QInputDialog,
+    QMainWindow,
+    QMenu,
+    QTabWidget,
+    QToolButton,
+)
+
+from protobench.application.sessions import Session, SessionManager
+from protobench.application.settings import app_keys as keys
+from protobench.application.shortcut_settings import load_shortcuts
+from protobench.application.shortcuts import ShortcutMap
+from protobench.application.themes import THEME_ORDER
+from protobench.presentation import messages
+from protobench.presentation.actions_qt import ActionManager, default_keys
+from protobench.presentation.context import UiContext
+from protobench.presentation.session_tab import SessionTab
+from protobench.presentation.undo_qt import QtHistory, UndoShortcutFilter
+
+if TYPE_CHECKING:
+    from protobench.presentation.settings_window import ProfileActions
+
+MIN_SIZE = QSize(960, 600)  # UX16
+_MENUS = ("file", "edit", "view", "session", "settings", "help")
+
+
+class MainWindow(QMainWindow):
+    """Single main window; owns the session tabs and their undo stacks."""
+
+    first_painted = Signal()
+
+    def __init__(self, ctx: UiContext) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.setObjectName("main_window")
+        self.setMinimumSize(MIN_SIZE)
+        self._painted = False
+        self._closing_confirmed = False
+        self._unsubscribe: list[Callable[[], None]] = []
+        self.undo_group = QUndoGroup(self)
+        self.actions_ = ActionManager(ctx.action_specs, ctx.translator, ctx.icons, self)
+        self.shortcuts = self._load_shortcuts()
+        self.actions_.apply_shortcuts(self.shortcuts)
+        self.tabs = QTabWidget(self)
+        self.tabs.setObjectName("session_tabs")
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.setUsesScrollButtons(True)
+        self.new_tab_button = QToolButton(self.tabs)
+        self.new_tab_button.setObjectName("new_session_button")
+        self.new_tab_button.setDefaultAction(self.actions_["file_new_session"])
+        self.new_tab_button.setAutoRaise(True)
+        self.tabs.setCornerWidget(self.new_tab_button, Qt.Corner.TopRightCorner)
+        self.setCentralWidget(self.tabs)
+        self.statusBar().setObjectName("status_bar")
+        self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
+        self._tab_of: dict[str, SessionTab] = {}
+        self._menus: dict[str, QMenu] = {}
+        self._theme_group = QActionGroup(self)
+        self._language_group = QActionGroup(self)
+        self._build_menus()
+        self._connect()
+        self._undo_filter = UndoShortcutFilter(
+            lambda: self.actions_["edit_undo"].shortcuts(),
+            lambda: self.actions_["edit_redo"].shortcuts(),
+        )
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._undo_filter)
+        self._restore()
+        self.retranslate()
+
+    # ----- construction -------------------------------------------------------------------
+    def _load_shortcuts(self) -> ShortcutMap:
+        defaults = {s.id: default_keys(s) for s in self.ctx.action_specs}
+        return load_shortcuts(self.ctx.settings, self.ctx.action_specs, defaults)
+
+    def _build_menus(self) -> None:
+        bar = self.menuBar()
+        for name in _MENUS:
+            menu = QMenu(bar)
+            menu.setObjectName(f"menu_{name}")
+            self._menus[name] = menu
+            bar.addMenu(menu)
+        a = self.actions_
+        m = self._menus
+        m["file"].addActions([a["file_new_session"], a["file_close_session"]])
+        m["file"].addSeparator()
+        m["file"].addAction(a["file_exit"])
+        m["edit"].addActions([a["edit_undo"], a["edit_redo"]])
+        self._theme_menu = QMenu(m["view"])
+        self._language_menu = QMenu(m["view"])
+        m["view"].addMenu(self._theme_menu)
+        m["view"].addMenu(self._language_menu)
+        m["view"].addSeparator()
+        m["view"].addAction(a["view_full_screen"])
+        for theme_id in THEME_ORDER:
+            action = QAction(self._theme_group)
+            action.setCheckable(True)
+            action.setData(theme_id)
+            self._theme_menu.addAction(action)
+        for lang in self.ctx.translator.languages():
+            action = QAction(self._language_group)
+            action.setCheckable(True)
+            action.setData(lang)
+            self._language_menu.addAction(action)
+        m["session"].addActions([a["session_rename"], a["session_next"], a["session_previous"]])
+        go_menu = QMenu(m["session"])
+        go_menu.setObjectName("menu_session_go")
+        self._go_menu = go_menu
+        go_menu.addActions([a[f"session_go_{i}"] for i in range(1, 10)])
+        m["session"].addMenu(go_menu)
+        m["settings"].addActions([a["settings_open"], a["settings_keys"]])
+        m["settings"].addSeparator()
+        m["settings"].addActions(
+            [
+                a["settings_export_profile"],
+                a["settings_import_profile"],
+                a["settings_reset_profile"],
+            ]
+        )
+        m["help"].addActions([a["help_licences"], a["help_about"]])
+        a["view_full_screen"].setCheckable(True)
+
+    def _connect(self) -> None:
+        a = self.actions_
+        a["file_new_session"].triggered.connect(self.new_session)
+        a["file_close_session"].triggered.connect(self.close_current_session)
+        a["file_exit"].triggered.connect(self.close)
+        a["edit_undo"].triggered.connect(self.undo_group.undo)
+        a["edit_redo"].triggered.connect(self.undo_group.redo)
+        a["view_full_screen"].toggled.connect(self._toggle_full_screen)
+        a["session_rename"].triggered.connect(self.rename_current_session)
+        a["session_next"].triggered.connect(lambda: self.sessions.step(1))
+        a["session_previous"].triggered.connect(lambda: self.sessions.step(-1))
+        for i in range(1, 10):
+            a[f"session_go_{i}"].triggered.connect(self._goer(i))
+        a["settings_open"].triggered.connect(lambda: self.open_settings())
+        a["settings_keys"].triggered.connect(lambda: self.open_settings("keys"))
+        a["settings_export_profile"].triggered.connect(
+            lambda: self._profile_page().export_profile()
+        )
+        a["settings_import_profile"].triggered.connect(
+            lambda: self._profile_page().import_profile()
+        )
+        a["settings_reset_profile"].triggered.connect(lambda: self._profile_page().reset_profile())
+        a["help_licences"].triggered.connect(self.open_licences)
+        a["help_about"].triggered.connect(self.show_about)
+        self._theme_group.triggered.connect(self._on_theme_action)
+        self._language_group.triggered.connect(self._on_language_action)
+        self.tabs.tabCloseRequested.connect(self.close_session)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.tabBar().tabMoved.connect(self._on_tab_moved)
+        self.undo_group.canUndoChanged.connect(self._on_undo_signal)
+        self.undo_group.canRedoChanged.connect(self._on_undo_signal)
+        self.undo_group.undoTextChanged.connect(self._on_undo_signal)
+        self.undo_group.redoTextChanged.connect(self._on_undo_signal)
+        self.sessions.subscribe(self._sync_tabs)
+        self._unsubscribe.append(self.ctx.settings.subscribe(self._on_setting))
+        self._unsubscribe.append(self.ctx.translator.subscribe(lambda _: self.retranslate()))
+        self.ctx.themes.changed.connect(self._on_theme_changed)
+
+    # ----- sessions ------------------------------------------------------------------------
+    def new_session(self) -> Session | None:
+        """Open a new empty session tab (Ctrl+T)."""
+        return self.sessions.add()
+
+    def close_current_session(self) -> None:
+        """Close the current tab (Ctrl+W); the last one is replaced by an empty one (UX6)."""
+        self.close_session(self.sessions.current_index)
+
+    def close_session(self, index: int) -> None:
+        """Close the session at ``index``. M0 sessions hold nothing to lose (UX7)."""
+        if 0 <= index < len(self.sessions.sessions):
+            self.sessions.close(index)
+
+    def go_to_session(self, number: int) -> None:
+        """Ctrl+1..Ctrl+8 select a tab by number, Ctrl+9 the last one."""
+        count = len(self.sessions.sessions)
+        index = count - 1 if number == 9 else number - 1
+        if 0 <= index < count:
+            self.sessions.select(index)
+
+    def rename_current_session(self) -> None:
+        """Ask for a new name of the current session; the rename is undoable."""
+        session = self.sessions.current()
+        if session is None:
+            return
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle(self.ctx.t("session.rename_title"))
+        dialog.setLabelText(self.ctx.t("session.rename_label"))
+        dialog.setTextValue(session.name)
+        dialog.setOkButtonText(self.ctx.t("common.ok"))
+        dialog.setCancelButtonText(self.ctx.t("common.cancel"))
+        if dialog.exec():
+            self.rename_session(session, dialog.textValue())
+
+    def rename_session(self, session: Session, name: str) -> None:
+        """Push the undoable rename of ``session``."""
+        command = session.rename_command(name)
+        if command is not None:
+            self._tab_of[session.id].history.push(command)
+
+    def tab_for(self, session: Session) -> SessionTab:
+        """The tab widget of ``session``."""
+        return self._tab_of[session.id]
+
+    def _sync_tabs(self) -> None:
+        sessions = self.sessions.sessions
+        ids = [s.id for s in sessions]
+        for sid in [sid for sid in self._tab_of if sid not in ids]:
+            tab = self._tab_of.pop(sid)
+            self.undo_group.removeStack(tab.history.stack)
+            self.tabs.removeTab(self.tabs.indexOf(tab))
+            tab.deleteLater()
+        self.tabs.blockSignals(True)
+        for index, session in enumerate(sessions):
+            tab = self._tab_of.get(session.id) or self._make_tab(session)
+            current = self.tabs.indexOf(tab)
+            if current != index:
+                if current >= 0:
+                    self.tabs.removeTab(current)
+                self.tabs.insertTab(index, tab, session.name)
+            self._update_tab_title(session)
+        self.tabs.setCurrentIndex(self.sessions.current_index)
+        self.tabs.blockSignals(False)
+        self._on_tab_changed(self.sessions.current_index)
+        self._persist_sessions()
+
+    def _make_tab(self, session: Session) -> SessionTab:
+        history = QtHistory(lambda key, args: self.ctx.t(key, **args), self)
+        tab = SessionTab(self.ctx, session, history)
+        self._tab_of[session.id] = tab
+        self.undo_group.addStack(history.stack)
+        session.document.subscribe(lambda: self._on_session_changed(session))
+        return tab
+
+    def _on_session_changed(self, session: Session) -> None:
+        if session.id in self._tab_of:
+            self._update_tab_title(session)
+            self._persist_sessions()
+
+    def _update_tab_title(self, session: Session) -> None:
+        index = self.tabs.indexOf(self._tab_of[session.id])
+        self.tabs.setTabText(index, session.name)
+        self.tabs.setTabToolTip(index, session.name)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if 0 <= index < len(self.sessions.sessions):
+            if index != self.sessions.current_index:
+                self.sessions.select(index)
+                return
+            tab = self._tab_of[self.sessions.sessions[index].id]
+            self.undo_group.setActiveStack(tab.history.stack)
+            self._persist_sessions()
+
+    def _on_tab_moved(self, src: int, dst: int) -> None:
+        self.sessions.move(src, dst)
+
+    def _persist_sessions(self) -> None:
+        settings = self.ctx.settings
+        settings.set(keys.SESSION_NAMES, self.sessions.names())
+        settings.set(keys.SESSION_CURRENT, max(0, self.sessions.current_index))
+
+    # ----- settings, language, theme --------------------------------------------------------
+    def _set_language(self, lang: str) -> None:
+        self.ctx.settings.set(keys.language_key(lang), lang)
+
+    def _on_setting(self, name: str) -> None:
+        if name == "ui/language":
+            key = self.ctx.settings.registry.get(name)
+            if key is not None:
+                lang = self.ctx.settings.text_of(key)
+                if lang in self.ctx.translator.languages():
+                    self.ctx.translator.set_language(lang)
+        elif name == keys.THEME.name:
+            self.ctx.themes.apply(self.ctx.settings.get(keys.THEME))
+        elif name.startswith(keys.KEYS_GROUP + "/"):
+            self.shortcuts = self._load_shortcuts()
+            self.actions_.apply_shortcuts(self.shortcuts)
+
+    def _on_theme_changed(self) -> None:
+        self.ctx.icons.set_theme(self.ctx.themes.theme)
+        self.actions_.refresh_icons()
+        self._check_current(self._theme_group, self.ctx.themes.choice)
+
+    def retranslate(self) -> None:
+        """Every text of the window in the current language."""
+        t = self.ctx.t
+        self.setWindowTitle(t("app.name"))
+        for name, menu in self._menus.items():
+            menu.setTitle(t(f"menu.{name}"))
+        self._theme_menu.setTitle(t("menu.theme"))
+        self._language_menu.setTitle(t("menu.language"))
+        self._go_menu.setTitle(t("menu.session_go"))
+        for action in self._theme_group.actions():
+            action.setText(t(f"theme.{action.data()}"))
+        for action in self._language_group.actions():
+            action.setText(t(f"languages.{action.data()}"))
+        self.actions_.retranslate()
+        self.tabs.setAccessibleName(t("session.tabs"))
+        self.new_tab_button.setAccessibleName(self.actions_.label("file_new_session"))
+        for tab in self._tab_of.values():
+            tab.history.retranslate()
+            tab.retranslate()
+        self._check_current(self._theme_group, self.ctx.themes.choice)
+        self._check_current(self._language_group, self.ctx.translator.language)
+        self._refresh_undo()
+        self.statusBar().showMessage(t("status.ready"))
+
+    @staticmethod
+    def _check_current(group: QActionGroup, value: str) -> None:
+        for action in group.actions():
+            action.setChecked(action.data() == value)
+
+    def _goer(self, number: int) -> Callable[[], None]:
+        def go() -> None:
+            self.go_to_session(number)
+
+        return go
+
+    def _on_theme_action(self, action: QAction) -> None:
+        self.ctx.settings.set(keys.THEME, str(action.data()))
+
+    def _on_language_action(self, action: QAction) -> None:
+        self._set_language(str(action.data()))
+
+    def _on_undo_signal(self, _value: object) -> None:
+        self._refresh_undo()
+
+    def _refresh_undo(self) -> None:
+        t = self.ctx.t
+        undo, redo = self.actions_["edit_undo"], self.actions_["edit_redo"]
+        undo.setEnabled(self.undo_group.canUndo())
+        redo.setEnabled(self.undo_group.canRedo())
+        undo_text = self.undo_group.undoText()
+        redo_text = self.undo_group.redoText()
+        undo.setText(
+            t("action.edit_undo_named", label=undo_text) if undo_text else t("action.edit_undo")
+        )
+        redo.setText(
+            t("action.edit_redo_named", label=redo_text) if redo_text else t("action.edit_redo")
+        )
+
+    def _toggle_full_screen(self, on: bool) -> None:
+        if on:
+            self.showFullScreen()
+        else:
+            self.showNormal()
+
+    # ----- windows --------------------------------------------------------------------------
+    def open_settings(self, page: str | None = None) -> None:
+        """Open the settings window (Ctrl+,), optionally on ``page``."""
+        from protobench.presentation.settings_window import SettingsWindow
+
+        dialog = SettingsWindow(self.ctx, self, page)
+        dialog.exec()
+
+    def _profile_page(self) -> ProfileActions:
+        from protobench.presentation.settings_window import ProfileActions
+
+        return ProfileActions(self.ctx, self)
+
+    def open_licences(self) -> None:
+        """Open Help, Licences."""
+        from protobench.presentation.licences_window import LicencesWindow
+
+        LicencesWindow(self.ctx, self).exec()
+
+    def show_about(self) -> None:
+        """Help, About: name, version, licence."""
+        t = self.ctx.t
+        messages.inform(
+            self, t("about.title"), t("about.text", version=self.ctx.version), t("common.close")
+        )
+
+    # ----- persistence and life cycle --------------------------------------------------------
+    def _restore(self) -> None:
+        settings = self.ctx.settings
+        geometry = settings.get(keys.MAIN_GEOMETRY)
+        if not geometry or not self.restoreGeometry(geometry):
+            self.resize(1280, 800)
+        state = settings.get(keys.MAIN_STATE)
+        if state:
+            self.restoreState(state)
+        names = settings.get(keys.SESSION_NAMES) if settings.get(keys.RESTORE_SESSIONS) else ()
+        self.sessions.restore(names, settings.get(keys.SESSION_CURRENT))
+        for issue in self.ctx.startup_issues:
+            self.statusBar().showMessage(self.ctx.issue_text(issue))
+
+    def save_window_state(self) -> None:
+        """Store geometry, state and sessions."""
+        settings = self.ctx.settings
+        settings.set(keys.MAIN_GEOMETRY, bytes(self.saveGeometry().data()))
+        settings.set(keys.MAIN_STATE, bytes(self.saveState().data()))
+        self._persist_sessions()
+        settings.sync()
+
+    def confirm_exit(self) -> bool:
+        """Ask before quitting when the user wants it (UX8: default is Cancel)."""
+        if not self.ctx.settings.get(keys.CONFIRM_EXIT):
+            return True
+        t = self.ctx.t
+        answer = messages.ask(
+            self,
+            t("exit.title"),
+            t("exit.text"),
+            [(t("exit.quit"), "destructive"), (t("common.cancel"), "reject")],
+            default=1,
+        )
+        return answer == 0
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
+        if not self._closing_confirmed and not self.confirm_exit():
+            event.ignore()
+            return
+        self._closing_confirmed = True
+        self.save_window_state()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self._undo_filter)
+        for unsubscribe in self._unsubscribe:
+            unsubscribe()
+        self._unsubscribe.clear()
+        event.accept()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
+        super().paintEvent(event)
+        if not self._painted:
+            self._painted = True
+            QTimer.singleShot(0, self, self.first_painted.emit)
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.actions_["view_full_screen"].setChecked(self.isFullScreen())
+        return super().event(event)

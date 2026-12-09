@@ -1,0 +1,178 @@
+[project]
+name = "protobench"
+version = "0.1.0.0"
+description = "Desktop workbench for talking to devices over any channel by any protocol"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladislav Semykin" }]
+requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+]
+# Runtime dependencies of what exists now; the channel, plot and format libraries of the
+# product spec join with the milestone that uses them. Linux stays on PySide6 6.9.x
+# (Astra Linux with glibc 2.28 is supported; 6.10+ wheels need a newer glibc), Windows and
+# macOS take the current line.
+dependencies = [
+    "PySide6-Essentials>=6.9.3,<6.10; sys_platform == 'linux'",
+    "PySide6-Essentials>=6.12.1; sys_platform != 'linux'",
+]
+
+[project.scripts]
+protobench = "protobench.app:main"
+
+[project.optional-dependencies]
+# Exact pins, bumped by hand after a full matrix run (dependabot bumps production deps only).
+dev = [
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "pyright==1.1.414",
+    "import-linter==2.17",
+    "pytest==9.2.0",
+    "pytest-qt==4.5.0",
+    "pytest-xdist==3.8.0",
+    "pytest-cov==7.1.0",
+    "hypothesis==6.170.35",
+    # Mutation testing (ci.py stage mutation): needs os.fork.
+    'mutmut==3.10.0; sys_platform != "win32"',
+]
+standalone = [
+    "pyinstaller==6.22.3",
+]
+
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+protobench = ["py.typed", "resources/**/*"]
+
+[tool.uv]
+# The lock is universal; these are the platforms the project ships for.
+environments = [
+    "sys_platform == 'linux'",
+    "sys_platform == 'win32'",
+    "sys_platform == 'darwin'",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["build", "dist", "mutants", "venv312"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, mccabe and bugbear, as LumTemplateEditor2 (what flake8 with
+# flake8-bugbear checked there).
+select = ["E", "F", "W", "C90", "B"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+show_error_codes = true
+mypy_path = "src"
+files = ["src/protobench", "tests", "ci.py", "deploy.py", "buildtools"]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[tool.pyright]
+include = ["src/protobench", "tests", "ci.py", "deploy.py", "buildtools"]
+exclude = ["**/__pycache__", "build", "mutants", "venv312"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+reportMissingTypeStubs = false
+
+[[tool.pyright.executionEnvironments]]
+root = "tests"
+extraPaths = ["src"]
+reportPrivateUsage = false
+reportUnknownMemberType = false
+reportUnknownArgumentType = false
+reportUnknownVariableType = false
+reportUnknownParameterType = false
+reportMissingParameterType = false
+reportUnknownLambdaType = false
+
+[[tool.pyright.executionEnvironments]]
+root = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+markers = [
+    "unit: Qt-free unit tests",
+    "qt: tests that need a QApplication (pytest-qt)",
+    "integration: tests against the device simulator",
+    "fuzz: hypothesis fuzz tests (ci.py stage fuzz)",
+    "security: confirmed attacker findings (ci.py stage security)",
+    "bench: benchmarks (ci.py stage bench)",
+    "slow: tests over a second",
+]
+
+[tool.coverage.run]
+source = ["protobench"]
+branch = true
+parallel = true
+data_file = "build/coverage/.coverage"
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "\\.\\.\\.$",
+]
+
+[tool.importlinter]
+root_packages = ["protobench"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Clean Architecture layers"
+type = "layers"
+layers = [
+    "protobench.app",
+    "protobench.presentation | protobench.infrastructure",
+    "protobench.application",
+    "protobench.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Core layers import no Qt and no third-party packages"
+type = "forbidden"
+source_modules = ["protobench.domain", "protobench.application", "protobench.presentation.viewmodels"]
+forbidden_modules = ["PySide6", "shiboken6"]
+
+# import-linter refuses subpackages of external packages as forbidden modules, so the rule
+# "infrastructure imports only QtCore" is checked by the AST test tests/unit/test_layers.py.
+
+[tool.mutmut]
+# Quality gates section 1: the frame engine, checksums, overrides, serializers and i18n are
+# mutated; in M0 that is the i18n engine and the profile INI serializer. The rest of the
+# package is copied into mutants/ unchanged, so the tests import it from there.
+source_paths = ["src/protobench/"]
+only_mutate = ["src/protobench/application/i18n/*", "src/protobench/infrastructure/profile_ini.py"]
+also_copy = ["buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
+pytest_add_cli_args = ["-p", "no:cacheprovider", "-p", "no:xdist"]
+pytest_add_cli_args_test_selection = ["tests/unit/"]

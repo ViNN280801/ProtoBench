@@ -1,0 +1,54 @@
+# Sunrise theme of ProtoBench.
+# Base: the LumTemplateEditor2 palette 'sunrise' (themes.py, read 2026-12-08).
+# Contrast fixes (UX85, nearest step of the same hue):
+#   highlight #e07a3a -> #a85c2c
+#   accent #e07a3a -> #a85c2c
+#   placeholder_text #d0a080 -> #876853
+# ctl: input border at 3:1; disabled_text: 55 % of text over base (UX95, 3:1 on base and window).
+# tx, rx, ok, warn and frame parts: UX semantic tokens moved to 4.5:1 on base and window.
+name_key = "theme.sunrise"
+scheme = "light"
+
+[colors]
+window = "#fff5ef"
+window_text = "#3a2418"
+base = "#fffaf7"
+alt_base = "#ffe8da"
+text = "#3a2418"
+button = "#ffd8c4"
+button_text = "#3a2418"
+highlight = "#a85c2c"
+highlighted_text = "#ffffff"
+highlight_soft = "#f1e1d7"
+border = "#f0c4a8"
+ctl = "#a88976"
+muted_text = "#8a6048"
+placeholder_text = "#876853"
+disabled_text = "#93847c"
+danger = "#c04040"
+danger_bg = "#ffe4e0"
+accent = "#a85c2c"
+grid = "#f0d8c8"
+canvas_bg = "#fffaf7"
+selection = "#e07a3a"
+ok = "#1d7a3a"
+ok_bg = "#e4ebe0"
+warn = "#8a5a00"
+warn_bg = "#efe4d4"
+tx = "#3b45c4"
+rx = "#0b7a68"
+prefix = "#7a3fc4"
+address = "#0b72a8"
+code = "#b0570b"
+length = "#7a6a00"
+payload = "#5a6a7a"
+checksum = "#1d7a3a"
+suffix = "#a1306b"
+series_1 = "#257de0"
+series_2 = "#f47230"
+series_3 = "#00b894"
+series_4 = "#f2a600"
+series_5 = "#ee7fac"
+series_6 = "#008a17"
+series_7 = "#6a4ce2"
+series_8 = "#ec4647"

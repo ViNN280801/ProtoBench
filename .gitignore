@@ -1,0 +1,15 @@
+venv312/
+.venv/
+build/
+dist/
+mutants/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+*.egg-info/
+.coverage*
+.ci.lock
+PAUSE-STATE.md

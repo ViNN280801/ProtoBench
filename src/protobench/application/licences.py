@@ -1,0 +1,73 @@
+"""The licences record (product spec 14.6): every shipped component with its licence."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+
+_ID_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+_FIELDS = ("id", "name", "group", "version", "licence", "copyright", "source", "used", "text")
+GROUPS = ("program", "qt", "runtime", "icons", "build")
+
+
+class LicencesError(ValueError):
+    """A refused licences record."""
+
+
+@dataclass(frozen=True, slots=True)
+class Component:
+    """One component: ``packages`` are the Python distributions it covers, ``text`` the
+    licence text file under ``resources/licences``."""
+
+    id: str
+    name: str
+    group: str
+    version: str
+    licence: str
+    copyright: str
+    source: str
+    used: str
+    text: str
+    packages: tuple[str, ...]
+
+
+def load_licences(data: bytes) -> tuple[Component, ...]:
+    """Parse ``resources/licences.toml`` (``[[component]]`` tables)."""
+    try:
+        doc = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise LicencesError("syntax") from exc
+    raw = doc.get("component")
+    if not isinstance(raw, list):
+        raise LicencesError("component")
+    out: list[Component] = []
+    seen: set[str] = set()
+    for entry in raw:  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(entry, dict):
+            raise LicencesError("component")
+        table: dict[str, object] = entry  # pyright: ignore[reportUnknownVariableType]
+        values = [table.get(f) for f in _FIELDS]
+        packages = table.get("packages", [])
+        if not all(isinstance(v, str) and v for v in values) or not isinstance(packages, list):
+            raise LicencesError(str(table.get("id", "?")))
+        texts = [str(v) for v in values]
+        if not _ID_RE.fullmatch(texts[0]) or texts[2] not in GROUPS or texts[0] in seen:
+            raise LicencesError(texts[0])
+        if not all(isinstance(p, str) for p in packages):  # pyright: ignore[reportUnknownVariableType]
+            raise LicencesError(texts[0])
+        seen.add(texts[0])
+        names = tuple(str(p).lower() for p in packages)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        cid, name, group, version, licence, holder, source, used, text = texts
+        out.append(Component(cid, name, group, version, licence, holder, source, used, text, names))
+    return tuple(out)
+
+
+def covered_packages(components: tuple[Component, ...]) -> frozenset[str]:
+    """Normalised distribution names that have a record."""
+    return frozenset(normalise(p) for c in components for p in c.packages)
+
+
+def normalise(name: str) -> str:
+    """PEP 503 name normalisation."""
+    return re.sub(r"[-_.]+", "-", name).lower()

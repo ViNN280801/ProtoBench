@@ -1,0 +1,213 @@
+"""Release build: PyInstaller folder, OS package, start check, report (product spec 14.4).
+
+- PyInstaller one-folder build, the program's files in ``_internal``; tests are never
+  collected (only what ``protobench.app`` imports, plus the resources).
+- Release folder ``build/release/ProtoBench-<version>-pyinstaller-<version>-python<version>
+  -<os>-<arch>``.
+- Packed per OS: AppImage on Linux (official appimagetool), zip on Windows, ``.app`` in a
+  zip on macOS (DMG is a later step; Windows and macOS are checked by the user).
+- ``--check-start`` of the built program (and of the AppImage). In M0 it paints the main
+  window; the real exchange with the simulator joins with M1.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import urllib.request
+from dataclasses import dataclass
+from importlib import metadata
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / "build"
+WORK = BUILD / "pyinstaller"
+RELEASE = BUILD / "release"
+TOOLS = BUILD / "tools"
+NAME = "ProtoBench"
+RESOURCES = ROOT / "src" / "protobench" / "resources"
+APPIMAGETOOL_URL = "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{arch}.AppImage"
+#: Never in the build: test and development packages.
+EXCLUDES = ("tkinter", "pytest", "hypothesis", "mutmut", "_pytest", "pytestqt", "xdist", "coverage")
+CHECK_OK = "CHECK-START OK"
+
+
+@dataclass(frozen=True)
+class Target:
+    """Names of one build."""
+
+    version: str
+    builder_version: str
+    python: str
+    os_name: str
+    arch: str
+
+    @property
+    def folder(self) -> str:
+        """Release folder name (product spec 14.4)."""
+        return (
+            f"{NAME}-{self.version}-pyinstaller-{self.builder_version}"
+            f"-python{self.python}-{self.os_name}-{self.arch}"
+        )
+
+
+def current_target() -> Target:
+    """The build this machine makes."""
+    os_name = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+    machine = platform.machine().lower() or "unknown"
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    return Target(
+        metadata.version("protobench"),
+        metadata.version("pyinstaller"),
+        f"{sys.version_info.major}.{sys.version_info.minor}",
+        os_name,
+        arch,
+    )
+
+
+def exe_name() -> str:
+    """File name of the program in the folder."""
+    return f"{NAME}.exe" if sys.platform == "win32" else NAME
+
+
+def pyinstaller(target: Target) -> Path:
+    """Build the one-folder program; return the release folder."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    entry = WORK / "protobench_entry.py"
+    entry.write_text("import sys\nfrom protobench.app import main\n\nsys.exit(main())\n", "utf-8")
+    sep = ";" if sys.platform == "win32" else ":"
+    cmd = [
+        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+        "--name", NAME, "--contents-directory", "_internal",
+        "--distpath", str(WORK / "dist"), "--workpath", str(WORK / "work"), "--specpath", str(WORK),
+        "--add-data", f"{RESOURCES}{sep}protobench/resources",
+        "--copy-metadata", "protobench",
+        *(f"--exclude-module={m}" for m in EXCLUDES),
+    ]  # fmt: skip
+    if sys.platform in ("win32", "darwin"):
+        cmd.append("--windowed")
+    cmd.append(str(entry))
+    subprocess.run(cmd, cwd=ROOT, check=True)
+    folder = RELEASE / target.folder
+    if folder.exists():
+        shutil.rmtree(folder)
+    RELEASE.mkdir(parents=True, exist_ok=True)
+    built = WORK / "dist" / (f"{NAME}.app" if sys.platform == "darwin" else NAME)
+    shutil.copytree(
+        built, folder / built.name if sys.platform == "darwin" else folder, symlinks=True
+    )
+    return folder
+
+
+def check_start(command: list[str], env_extra: dict[str, str] | None = None) -> str:
+    """Run ``command --check-start``; return its CHECK-START line or raise."""
+    env = dict(os.environ, **(env_extra or {}))
+    if sys.platform.startswith("linux"):
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    done = subprocess.run(
+        [*command, "--check-start"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
+        check=False,
+    )
+    line = next((ln for ln in done.stdout.splitlines() if ln.startswith(CHECK_OK)), "")
+    if done.returncode != 0 or not line:
+        raise RuntimeError(
+            f"--check-start failed (exit {done.returncode}):"
+            f" {done.stdout[-2000:]} {done.stderr[-2000:]}"
+        )
+    return line
+
+
+def appimagetool() -> Path:
+    """appimagetool from PATH, the tools cache, or downloaded once into it."""
+    found = shutil.which("appimagetool")
+    if found:
+        return Path(found)
+    arch = platform.machine()
+    cached = TOOLS / f"appimagetool-{arch}.AppImage"
+    if not cached.exists():
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        url = APPIMAGETOOL_URL.format(arch=arch)
+        print(f"downloading {url}")
+        with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - fixed https URL
+            cached.write_bytes(response.read())
+        cached.chmod(cached.stat().st_mode | stat.S_IXUSR)
+    return cached
+
+
+def write_icon(path: Path) -> None:
+    """The AppImage icon: the program icon (a neutral placeholder until it is approved)."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from PySide6.QtCore import QByteArray, QRectF, Qt
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    from protobench.presentation.icons import PLACEHOLDER_24
+
+    app = QGuiApplication.instance() or QGuiApplication(["package"])
+    svg = (
+        (RESOURCES / "icons" / "app.svg").read_text("utf-8")
+        if (RESOURCES / "icons" / "app.svg").exists()
+        else PLACEHOLDER_24
+    )
+    image = QImage(256, 256, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    QSvgRenderer(QByteArray(svg.replace("currentColor", "#262a86").encode())).render(
+        painter, QRectF(0, 0, 256, 256)
+    )
+    painter.end()
+    image.save(str(path))
+    del app
+
+
+def appimage(folder: Path, target: Target) -> Path:
+    """Pack the release folder as ``<folder>.AppImage``."""
+    appdir = WORK / "AppDir"
+    if appdir.exists():
+        shutil.rmtree(appdir)
+    shutil.copytree(folder, appdir / "usr" / "lib" / NAME, symlinks=True)
+    (appdir / "AppRun").write_text(
+        '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\n'
+        f'exec "$HERE/usr/lib/{NAME}/{NAME}" "$@"\n',
+        "utf-8",
+    )
+    (appdir / "AppRun").chmod(0o755)
+    (appdir / "protobench.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName={NAME}\nExec={NAME}\n"
+        "Icon=protobench\nCategories=Development;\nTerminal=false\n",
+        "utf-8",
+    )
+    write_icon(appdir / "protobench.png")
+    output = RELEASE / f"{target.folder}.AppImage"
+    output.unlink(missing_ok=True)
+    env = dict(os.environ, APPIMAGE_EXTRACT_AND_RUN="1", ARCH=platform.machine())
+    subprocess.run([str(appimagetool()), str(appdir), str(output)], env=env, check=True)
+    return output
+
+
+def zip_folder(folder: Path) -> Path:
+    """Pack the release folder as ``<folder>.zip`` (Windows, macOS)."""
+    return Path(shutil.make_archive(str(folder), "zip", folder.parent, folder.name))
+
+
+def report(folder: Path, packages: list[Path]) -> None:
+    """Post-deploy report: top of the release folder, sizes."""
+    total = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+    print(f"\nrelease folder {folder} ({total / 1048576:.1f} MiB)")
+    for entry in sorted(folder.iterdir()):
+        size = (
+            sum(p.stat().st_size for p in entry.rglob("*") if p.is_file())
+            if entry.is_dir()
+            else entry.stat().st_size
+        )
+        print(f"  {entry.name}{'/' if entry.is_dir() else ''}  {size / 1048576:.1f} MiB")
+    for package in packages:
+        print(f"package {package.name} ({package.stat().st_size / 1048576:.1f} MiB)")

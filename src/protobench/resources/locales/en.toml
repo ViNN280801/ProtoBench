@@ -1,0 +1,247 @@
+# ProtoBench, English dictionary. Keys are the same in ru.toml (the i18n stage checks it).
+# Placeholders {name} must match across languages; plural tables follow CLDR (en: one, other).
+# Typography: ASCII hyphen, straight quotes, decimal point.
+format = 1
+language = "en"
+plural = "en"
+
+[app]
+# Program name in the title bar, splash and About; not translated.
+name = "ProtoBench"
+
+[splash]
+version = "Version {version}"
+
+[status]
+ready = "Ready"
+
+[common]
+ok = "OK"
+cancel = "Cancel"
+close = "Close"
+
+[menu]
+# Main menu bar (UX1), then submenus of View and Session.
+file = "&File"
+edit = "&Edit"
+view = "&View"
+session = "&Session"
+settings = "Se&ttings"
+help = "&Help"
+theme = "&Theme"
+language = "&Language"
+session_go = "&Go to session"
+
+[action]
+# Menu items; "..." marks an item that opens a window.
+file_new_session = "New session"
+file_close_session = "Close session"
+file_exit = "Exit"
+edit_undo = "Undo"
+edit_redo = "Redo"
+# {label} is the name of the change, e.g. "Undo: rename session".
+edit_undo_named = "Undo: {label}"
+edit_redo_named = "Redo: {label}"
+view_full_screen = "Full screen"
+session_rename = "Rename session..."
+session_next = "Next session"
+session_previous = "Previous session"
+session_go_1 = "Session 1"
+session_go_2 = "Session 2"
+session_go_3 = "Session 3"
+session_go_4 = "Session 4"
+session_go_5 = "Session 5"
+session_go_6 = "Session 6"
+session_go_7 = "Session 7"
+session_go_8 = "Session 8"
+session_go_9 = "Last session"
+settings_open = "Preferences..."
+settings_keys = "Keyboard shortcuts..."
+settings_export_profile = "Export profile..."
+settings_import_profile = "Import profile..."
+settings_reset_profile = "Reset profile..."
+help_licences = "Licences"
+help_about = "About ProtoBench"
+
+[theme]
+system = "System"
+light = "Light"
+dark = "Dark"
+ocean = "Ocean"
+forest = "Forest"
+graphite = "Graphite"
+nord = "Nord"
+sepia = "Sepia"
+dusk = "Dusk"
+sunrise = "Sunrise"
+
+[languages]
+# Each language is named in its own language.
+en = "English"
+ru = "Русский"
+
+[session]
+# {number} counts sessions opened in this run.
+default_name = "Session {number}"
+rename_title = "Rename session"
+rename_label = "Session name:"
+tabs = "Sessions"
+
+[undo.label]
+# Names of undoable changes, shown after "Undo:".
+rename_session = "rename session to \"{name}\""
+
+[about]
+title = "About ProtoBench"
+text = "ProtoBench {version}\nA workbench for talking to devices over any channel by any protocol.\nLicence: MIT. Components and their licences: Help, Licences."
+
+[exit]
+title = "Exit ProtoBench"
+text = "Close ProtoBench?"
+quit = "Exit"
+
+[start]
+# The card of an empty session (first start, UX77).
+title = "Where to start"
+hint = "Channels, the terminal and protocols arrive in the next versions. Choose the language and the look now; everything is also in Settings."
+language = "Language:"
+theme = "Theme:"
+
+[settings]
+title = "Settings"
+pages = "Settings pages"
+
+[settings.page]
+view = "Appearance"
+language = "Language"
+keys = "Keys"
+profile = "Profile"
+behaviour = "Behaviour"
+
+[settings.view]
+theme = "Theme"
+
+[settings.language]
+title = "Interface language"
+hint = "Open windows switch at once, without a restart. The decimal separator is always a point."
+
+[settings.profile]
+title = "Settings profile file"
+hint = "The profile holds the look of windows and panels, theme, language and keys. Connection profiles, protocols and programs are not in it and stay as they are on a reset."
+
+[settings.behaviour]
+confirm_exit = "Ask before exiting"
+restore_sessions = "Restore sessions at start"
+
+[settings.startup]
+reset = "The settings file could not be read and was put aside; default settings are used."
+
+[settings.startup.dropped]
+one = "{count} unknown or unsafe entry was removed from the settings file; the original was kept next to it."
+other = "{count} unknown or unsafe entries were removed from the settings file; the original was kept next to it."
+
+[setting]
+# Names of settings in the import summary.
+
+[setting.ui]
+language = "Interface language"
+theme = "Theme"
+
+[setting.window.main]
+geometry = "Main window size and position"
+state = "Main window panels"
+
+[setting.window.settings]
+geometry = "Settings window size and position"
+page = "Last settings page"
+
+[setting.window.licences]
+geometry = "Licences window size and position"
+
+[setting.session]
+names = "Open sessions"
+current = "Current session"
+
+[setting.behaviour]
+confirm_exit = "Ask before exiting"
+restore_sessions = "Restore sessions at start"
+
+[profile]
+keys_entry = "Shortcut: {action}"
+export_title = "Export settings profile"
+import_title = "Import settings profile"
+# File dialog filter: text, then the pattern in brackets.
+filter = "Settings profile (*.ini)"
+export_failed = "The profile could not be written."
+import_nothing = "The profile holds the same values as the current settings: nothing to change."
+change_line = "- {name}"
+apply = "Apply"
+import_refused = "The profile was not imported: nothing has been changed."
+reset_title = "Reset settings profile"
+reset_text = "Return the look, language and keys to their defaults? Connection profiles, protocols and programs stay."
+export_and_reset = "Export and reset..."
+reset = "Reset"
+
+[profile.import_summary]
+one = "The profile changes {count} setting:"
+other = "The profile changes {count} settings:"
+
+[profile.error]
+# Why a profile file is refused; {line} is the line number in the file.
+format_version = "The profile is from a newer version of ProtoBench (format {value})."
+unknown_key = "Unknown setting: {key}."
+bad_value = "Invalid value of the setting {key}."
+too_large = "The file is larger than {limit} bytes."
+encoding = "The file is not UTF-8 text."
+continuation = "Line {line}: a line continuation is not allowed."
+open_quote = "Line {line}: a quote is not closed."
+control_char = "Line {line}: a control character is not allowed."
+bad_section = "Line {line}: invalid section name."
+no_equals = "Line {line}: expected key = value."
+duplicate = "Line {line}: the key occurs twice."
+bad_key = "Line {line}: invalid key name."
+bad_quotes = "Line {line}: invalid quotes in the value."
+bad_escape = "Line {line}: unknown escape sequence."
+list_value = "Line {line}: a list value is not allowed."
+variant_value = "Line {line}: a value starting with @ is refused (it could run code)."
+
+[keys]
+search = "Find an action or a key"
+reset_all = "Reset all"
+remove = "Remove shortcut"
+reset = "Default"
+reassign = "Reassign here"
+recorder = "New shortcut"
+hint = "Select an action, then press the new shortcut in the field. One shortcut belongs to one action."
+# {key} is the shortcut, {action} the action that has it.
+conflict = "{key} is already assigned to \"{action}\"."
+
+[keys.column]
+action = "Action"
+keys = "Shortcut"
+default = "Default"
+
+[licences]
+title = "Licences"
+search = "Find a component or licence"
+tree = "Components"
+card = "Component details"
+qt_note = "Qt and PySide6 libraries are linked dynamically and lie in the _internal folder: you can replace them with your own build of the same version. The source code is available on written request for 3 years."
+full_text = "Full licence text"
+text_view = "Licence text"
+copy = "Copy"
+copied = "Copied"
+
+[licences.group]
+program = "Program"
+qt = "Qt and PySide6"
+runtime = "Runtime"
+icons = "Icons"
+build = "Build environment"
+
+[licences.field]
+licence = "Licence"
+version = "Version"
+copyright = "Copyright holder"
+source = "Source code"
+used = "What is used"

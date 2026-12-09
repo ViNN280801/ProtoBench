@@ -1,0 +1,81 @@
+"""Coverage gate per layer (quality gates section 1, Q-COVER).
+
+Core (domain, application, infrastructure and the Qt-free top-level modules): 95 % lines,
+90 % branches. Presentation (``presentation``, ``app.py``, ``__main__.py``): 85 % / 75 %.
+Reads the JSON report of ``pytest --cov-report=json``.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+THRESHOLDS = {"core": (95.0, 90.0), "presentation": (85.0, 75.0)}
+_PRESENTATION = ("presentation/", "app.py", "__main__.py")
+
+
+@dataclass
+class Tally:
+    """Line and branch counts of one layer."""
+
+    lines: int = 0
+    lines_hit: int = 0
+    branches: int = 0
+    branches_hit: int = 0
+
+    def percent(self) -> tuple[float, float]:
+        """Line and branch coverage in percent (100 when there is nothing to cover)."""
+        line = 100.0 * self.lines_hit / self.lines if self.lines else 100.0
+        branch = 100.0 * self.branches_hit / self.branches if self.branches else 100.0
+        return line, branch
+
+
+def layer_of(path: str) -> str:
+    """``core`` or ``presentation`` for a file path of the report."""
+    rel = path.replace("\\", "/").split("protobench/", 1)[-1]
+    return "presentation" if rel.startswith(_PRESENTATION) else "core"
+
+
+def tally(report: dict[str, object]) -> dict[str, Tally]:
+    """Sum the report's files per layer."""
+    out = {name: Tally() for name in THRESHOLDS}
+    files = report.get("files", {})
+    assert isinstance(files, dict)
+    for path, data in files.items():  # pyright: ignore[reportUnknownVariableType]
+        summary = data["summary"]  # pyright: ignore[reportUnknownVariableType]
+        t = out[layer_of(str(path))]  # pyright: ignore[reportUnknownArgumentType]
+        t.lines += int(summary["num_statements"])  # pyright: ignore[reportUnknownArgumentType]
+        t.lines_hit += int(summary["covered_lines"])  # pyright: ignore[reportUnknownArgumentType]
+        t.branches += int(summary.get("num_branches", 0))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+        t.branches_hit += int(summary.get("covered_branches", 0))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+    return out
+
+
+def check(report: dict[str, object]) -> list[str]:
+    """Lines describing each layer; failures start with ``FAIL``."""
+    lines: list[str] = []
+    for name, t in tally(report).items():
+        line, branch = t.percent()
+        need_line, need_branch = THRESHOLDS[name]
+        ok = line >= need_line and branch >= need_branch
+        lines.append(
+            f"{'ok  ' if ok else 'FAIL'} {name}: lines {line:.2f} % (min {need_line}), "
+            f"branches {branch:.2f} % (min {need_branch})"
+        )
+    return lines
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m buildtools.coverage_gate REPORT.json``."""
+    args = sys.argv[1:] if argv is None else argv
+    report: dict[str, object] = json.loads(Path(args[0]).read_text("utf-8"))
+    lines = check(report)
+    for line in lines:
+        print(line)
+    return 1 if any(line.startswith("FAIL") for line in lines) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,45 @@
+"""The only place that imports heavy modules (product spec 14.3, architecture section 9).
+
+Nothing in :data:`LAZY_MODULES` may be imported before the main window paints; a test checks
+``sys.modules`` after the first paint, and the packager reads the list (Nuitka drops imports
+hidden behind ``TYPE_CHECKING``). The libraries join with the milestones that use them.
+"""
+
+from __future__ import annotations
+
+import importlib
+from types import ModuleType
+
+LAZY_MODULES: tuple[str, ...] = ("pyqtgraph", "numpy", "usb", "hid", "yaml")
+
+
+def load(name: str) -> ModuleType:
+    """Import ``name`` on first use; only names of :data:`LAZY_MODULES` are allowed."""
+    if name not in LAZY_MODULES:
+        raise ValueError(f"{name!r} is not a lazy module")
+    return importlib.import_module(name)
+
+
+def pyqtgraph() -> ModuleType:
+    """pyqtgraph (plots, M5)."""
+    return load("pyqtgraph")
+
+
+def numpy() -> ModuleType:
+    """NumPy (plots, M5)."""
+    return load("numpy")
+
+
+def usb() -> ModuleType:
+    """pyusb (USB, M6)."""
+    return load("usb")
+
+
+def hid() -> ModuleType:
+    """hidapi (USB HID, M6)."""
+    return load("hid")
+
+
+def yaml() -> ModuleType:
+    """PyYAML (protocol import and export, M2)."""
+    return load("yaml")

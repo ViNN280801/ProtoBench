@@ -1,12 +1,19 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-
-version: 2
-updates:
-  - package-ecosystem: "" # See documentation for possible values
-    directory: "/" # Location of package manifests
-    schedule:
-      interval: "weekly"
-      
+# DISABLED ON PURPOSE: this file is commented out entirely until the maintainer
+# enables it. To enable, uncomment every line (remove the leading "# "), keeping
+# the indentation, and delete this header.
+#
+# # Dev tools in [project.optional-dependencies].dev are pinned exactly and bumped by hand
+# # (ruff, mypy, pyright, pytest, pytest-qt, pytest-xdist, pytest-cov, hypothesis,
+# # mutmut, import-linter, pyinstaller), so pip updates cover production dependencies only.
+# version: 2
+# updates:
+#   - package-ecosystem: pip
+#     directory: "/"
+#     schedule:
+#       interval: weekly
+#     allow:
+#       - dependency-type: "production"
+#   - package-ecosystem: github-actions
+#     directory: "/"
+#     schedule:
+#       interval: weekly

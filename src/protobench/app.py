@@ -1,0 +1,152 @@
+"""Composition root: builds the infrastructure, injects the ports, starts Qt."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+from PySide6.QtCore import QLocale, QTimer
+from PySide6.QtWidgets import QApplication
+
+from protobench.application.i18n.catalogue import Catalogue, load_catalogue
+from protobench.application.i18n.translator import Translator, pick_language
+from protobench.application.licences import load_licences
+from protobench.application.settings.app_keys import LANGUAGES, THEME, build_registry
+from protobench.application.settings.facade import FORMAT_KEY, Settings
+from protobench.application.settings.profile import ProfileService
+from protobench.application.shortcuts import load_actions
+from protobench.application.themes import THEME_ORDER, SYSTEM, load_base_tokens, load_theme
+from protobench.domain.validation import Issue, issue
+from protobench.infrastructure.paths import settings_path
+from protobench.infrastructure.profile_ini import IniProfileFile, check_settings_file
+from protobench.infrastructure.settings_qt import QSettingsStore
+from protobench.presentation.context import UiContext
+from protobench.presentation.icons import IconProvider
+from protobench.presentation.main_window import MainWindow
+from protobench.presentation.splash import Splash
+from protobench.presentation.theme_qt import ThemeManager
+from protobench.resource_files import read_resource, resources_dir
+from protobench.version import version
+
+CHECK_START_OK = "CHECK-START OK"
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    """Command line of the program."""
+    parser = argparse.ArgumentParser(prog="protobench", add_help=True)
+    parser.add_argument(
+        "--settings-file", type=Path, help="settings profile INI instead of the per-user one"
+    )
+    parser.add_argument(
+        "--check-start",
+        action="store_true",
+        help="start, paint the main window, print CHECK-START OK and exit (build check)",
+    )
+    parser.add_argument("--version", action="store_true", help="print the version and exit")
+    return parser.parse_args(list(argv))
+
+
+def load_catalogues() -> dict[str, Catalogue]:
+    """The shipped dictionaries."""
+    return {lang: load_catalogue(read_resource("locales", f"{lang}.toml")) for lang in LANGUAGES}
+
+
+def startup_issues(found: tuple[Issue, ...], format_error: Issue | None) -> tuple[Issue, ...]:
+    """What the user is told about a settings file that was refused at start."""
+    if format_error is not None:
+        return (issue("settings.startup.reset"),)
+    if found:
+        return (issue("settings.startup.dropped", count=len(found)),)
+    return ()
+
+
+def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
+    """Load resources and settings and build the presentation context."""
+    del app
+    catalogues = load_catalogues()
+    specs = load_actions(read_resource("actions.toml"))
+    default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
+    registry = build_registry(default_language, (s.id for s in specs))
+    check = check_settings_file(path, registry.names() | {FORMAT_KEY.name})
+    settings = Settings(QSettingsStore(path), registry)
+    settings.migrate()
+    language_setting = registry.get("ui/language")
+    language = (
+        settings.text_of(language_setting) if language_setting is not None else default_language
+    )
+    translator = Translator(catalogues, language)
+    themes = {
+        tid: load_theme(read_resource("themes", f"{tid}.toml"), tid)
+        for tid in THEME_ORDER
+        if tid != SYSTEM
+    }
+    manager = ThemeManager(themes, load_base_tokens(read_resource("themes", "tokens.base.toml")))
+    manager.apply(settings.get(THEME))
+    icons = IconProvider(resources_dir() / "icons", manager.theme)
+    splash = Splash(
+        translator.t("app.name"),
+        translator.t("splash.version", version=version()),
+        manager.theme,
+        icons,
+    )
+    ctx = UiContext(
+        translator=translator,
+        settings=settings,
+        profiles=ProfileService(settings, IniProfileFile()),
+        themes=manager,
+        icons=icons,
+        action_specs=specs,
+        licences=load_licences(read_resource("licences.toml")),
+        licence_text=lambda name: read_resource("licences", name).decode("utf-8"),
+        settings_path=path,
+        version=version(),
+        startup_issues=startup_issues(check.dropped, check.format_error),
+    )
+    return ctx, splash
+
+
+def run(args: argparse.Namespace, started: float) -> int:
+    """Start the GUI; return the exit code."""
+    app = QApplication.instance()
+    if not isinstance(app, QApplication):
+        app = QApplication(sys.argv[:1])
+    app.setApplicationName("ProtoBench")
+    app.setApplicationVersion(version())
+    with tempfile.TemporaryDirectory(prefix="protobench-check-") as scratch:
+        path = args.settings_file or (
+            Path(scratch) / "check.ini" if args.check_start else settings_path()
+        )
+        ctx, splash = build(app, path)
+        splash.start()
+        window = MainWindow(ctx)
+        window.first_painted.connect(splash.finish)
+        if args.check_start:
+
+            def finish() -> None:
+                elapsed = (time.perf_counter() - started) * 1000
+                sys.stdout.write(f"{CHECK_START_OK} first_paint_ms={elapsed:.1f}\n")
+                sys.stdout.flush()
+                app.exit(0)
+
+            window.first_painted.connect(finish)
+            QTimer.singleShot(60_000, lambda: app.exit(3))
+        window.show()
+        code = app.exec()
+        if args.check_start:
+            window.hide()
+        window.deleteLater()
+        return code
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point of ``protobench`` and ``python -m protobench``."""
+    started = time.perf_counter()
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.version:
+        sys.stdout.write(version() + "\n")
+        return 0
+    return run(args, started)

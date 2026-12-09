@@ -1,0 +1,53 @@
+# Light theme of ProtoBench.
+# Base: the LumTemplateEditor2 palette 'light' (themes.py, read 2026-12-08).
+# Contrast fixes (UX85, nearest step of the same hue):
+#   muted_text #6b7c8f -> #617081
+#   placeholder_text #a5b9cd -> #6b7885
+# ctl: input border at 3:1; disabled_text: 55 % of text over base (UX95, 3:1 on base and window).
+# tx, rx, ok, warn and frame parts: UX semantic tokens moved to 4.5:1 on base and window.
+name_key = "theme.light"
+scheme = "light"
+
+[colors]
+window = "#f4f6f8"
+window_text = "#1a2332"
+base = "#ffffff"
+alt_base = "#eef1f5"
+text = "#1a2332"
+button = "#e8ecf1"
+button_text = "#1a2332"
+highlight = "#2f6fed"
+highlighted_text = "#ffffff"
+highlight_soft = "#dee8fc"
+border = "#c5ced9"
+ctl = "#8a9098"
+muted_text = "#617081"
+placeholder_text = "#6b7885"
+disabled_text = "#81868e"
+danger = "#b00020"
+danger_bg = "#ffe8e8"
+accent = "#2f6fed"
+grid = "#e2e8f0"
+canvas_bg = "#ffffff"
+selection = "#3498db"
+ok = "#1d7a3a"
+ok_bg = "#e4efe7"
+warn = "#8a5a00"
+warn_bg = "#efe8db"
+tx = "#3b45c4"
+rx = "#0b7a68"
+prefix = "#7a3fc4"
+address = "#0b72a8"
+code = "#b0570b"
+length = "#7a6a00"
+payload = "#5a6a7a"
+checksum = "#1d7a3a"
+suffix = "#a1306b"
+series_1 = "#257de0"
+series_2 = "#f47230"
+series_3 = "#00b894"
+series_4 = "#f2a600"
+series_5 = "#ee7fac"
+series_6 = "#008a17"
+series_7 = "#6a4ce2"
+series_8 = "#ec4647"

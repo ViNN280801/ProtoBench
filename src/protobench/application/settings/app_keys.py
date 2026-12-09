@@ -1,0 +1,66 @@
+"""The program's setting keys (product spec section 9)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from protobench.application.settings.keys import (
+    BoolCodec,
+    BytesCodec,
+    ChoiceCodec,
+    IntCodec,
+    SettingKey,
+    SettingsRegistry,
+    StrListCodec,
+)
+from protobench.application.themes import THEME_ORDER
+
+LANGUAGES = ("en", "ru")
+SETTINGS_PAGES = ("view", "language", "keys", "profile", "behaviour")
+
+THEME = SettingKey("ui/theme", "system", ChoiceCodec(THEME_ORDER))
+MAIN_GEOMETRY = SettingKey("window/main/geometry", b"", BytesCodec())
+MAIN_STATE = SettingKey("window/main/state", b"", BytesCodec())
+SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec())
+SETTINGS_PAGE = SettingKey("window/settings/page", "view", ChoiceCodec(SETTINGS_PAGES))
+LICENCES_GEOMETRY = SettingKey("window/licences/geometry", b"", BytesCodec())
+SESSION_NAMES = SettingKey("session/names", (), StrListCodec(max_items=64, max_item_length=120))
+SESSION_CURRENT = SettingKey("session/current", 0, IntCodec(0, 63))
+CONFIRM_EXIT = SettingKey("behaviour/confirm_exit", True, BoolCodec())
+RESTORE_SESSIONS = SettingKey("behaviour/restore_sessions", True, BoolCodec())
+
+KEYS_GROUP = "keys"
+
+
+def language_key(default: str) -> SettingKey[str]:
+    """The interface language; the default comes from the OS locale (Q-LANG)."""
+    return SettingKey("ui/language", default, ChoiceCodec(LANGUAGES))
+
+
+def shortcut_key(action_id: str) -> SettingKey[tuple[str, ...]]:
+    """The user's sequences of one action; absent means the defaults."""
+    return SettingKey(
+        f"{KEYS_GROUP}/{action_id}", (), StrListCodec(max_items=4, max_item_length=64)
+    )
+
+
+def build_registry(default_language: str, action_ids: Iterable[str]) -> SettingsRegistry:
+    """Every key the program knows; the pre-parser refuses all other names."""
+    registry = SettingsRegistry(
+        [
+            language_key(default_language),
+            THEME,
+            MAIN_GEOMETRY,
+            MAIN_STATE,
+            SETTINGS_GEOMETRY,
+            SETTINGS_PAGE,
+            LICENCES_GEOMETRY,
+            SESSION_NAMES,
+            SESSION_CURRENT,
+            CONFIRM_EXIT,
+            RESTORE_SESSIONS,
+        ]
+    )
+    for action_id in action_ids:
+        registry.register(shortcut_key(action_id))
+    return registry

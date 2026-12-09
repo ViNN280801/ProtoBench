@@ -1,0 +1,49 @@
+{
+  "default": "gate",
+  "presets": {
+    "quick": {
+      "description": "Format, lint, types, dictionaries and tests: the check before a commit",
+      "args": ["--stages", "format,lint,types,i18n,test"]
+    },
+    "gate": {
+      "description": "The full gate (python ci.py): every stage except mutation",
+      "args": ["--stages", "env,format,lint,types,i18n,test,coverage,fuzz,security,bench,exe,licences"]
+    },
+    "full": {
+      "description": "Every stage, mutation testing included",
+      "args": ["--stages", "env,format,lint,types,i18n,test,coverage,fuzz,mutation,security,bench,exe,licences"]
+    },
+    "release": {
+      "description": "Before tagging a version on the release builder: every stage with the full fuzz profile",
+      "args": ["--stages", "env,format,lint,types,i18n,test,coverage,fuzz,mutation,security,bench,exe,licences", "--fuzz-profile", "full"]
+    },
+    "deep": {
+      "description": "Long fuzzing and mutation testing, without the build",
+      "args": ["--stages", "fuzz,mutation", "--fuzz-profile", "full", "--fuzz-examples", "2000", "--fuzz-seconds", "7200"]
+    },
+    "gh-analyze": {
+      "description": "GitHub Actions: the Analyzer workflow",
+      "args": ["--stages", "format,lint,types,i18n,licences", "--force-install", "--no-venv"]
+    },
+    "gh-tests": {
+      "description": "GitHub Actions: the Tests workflow on a pull request",
+      "args": ["--stages", "test,coverage,security", "--force-install", "--no-venv"]
+    },
+    "gh-tests-master": {
+      "description": "GitHub Actions: the Tests workflow on master, with the full fuzz profile",
+      "args": ["--stages", "test,coverage,security,fuzz", "--fuzz-profile", "full", "--force-install", "--no-venv"]
+    },
+    "gh-deploy": {
+      "description": "GitHub Actions: the Deploy workflow",
+      "args": ["--stages", "exe", "--force-install", "--no-venv"]
+    },
+    "gh-release": {
+      "description": "GitHub Actions: the Release workflow (the gate with the full fuzz profile)",
+      "args": ["--stages", "format,lint,types,i18n,test,coverage,fuzz,security,bench,exe,licences", "--fuzz-profile", "full", "--force-install", "--no-venv"]
+    },
+    "gh-weekly": {
+      "description": "GitHub Actions: the weekly workflow",
+      "args": ["--stages", "mutation,bench", "--force-install", "--no-venv"]
+    }
+  }
+}

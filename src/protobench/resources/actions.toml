@@ -1,0 +1,150 @@
+# Actions of the main window (architecture A60: TOML like the locales).
+# Table name = action id; group = menu; label = translation key; icon = icon id
+# (resources/icons/<icon>.svg); standard = QKeySequence.StandardKey whose platform keys are
+# the defaults; keys = defaults added to those of the standard (portable text); context =
+# "window" (main window shortcut) or "widget" (handled by the focused area). Defaults follow
+# the UX key table (section 17).
+
+[file_new_session]
+group = "file"
+label = "action.file_new_session"
+icon = "new_session"
+standard = "AddTab"
+keys = ["Ctrl+T"]
+
+[file_close_session]
+group = "file"
+label = "action.file_close_session"
+icon = "close_session"
+standard = "Close"
+keys = ["Ctrl+W"]
+
+[file_exit]
+group = "file"
+label = "action.file_exit"
+icon = "exit"
+standard = "Quit"
+keys = ["Ctrl+Q"]
+
+[edit_undo]
+group = "edit"
+label = "action.edit_undo"
+icon = "undo"
+standard = "Undo"
+keys = ["Ctrl+Z"]
+
+[edit_redo]
+group = "edit"
+label = "action.edit_redo"
+icon = "redo"
+standard = "Redo"
+keys = ["Ctrl+Y", "Ctrl+Shift+Z"]
+
+[view_full_screen]
+group = "view"
+label = "action.view_full_screen"
+icon = "full_screen"
+standard = "FullScreen"
+keys = ["F11"]
+
+[session_rename]
+group = "session"
+label = "action.session_rename"
+icon = "rename"
+keys = ["F2"]
+
+[session_next]
+group = "session"
+label = "action.session_next"
+icon = "next_session"
+standard = "NextChild"
+keys = ["Ctrl+Tab", "Ctrl+PgDown"]
+
+[session_previous]
+group = "session"
+label = "action.session_previous"
+icon = "previous_session"
+standard = "PreviousChild"
+keys = ["Ctrl+Shift+Tab", "Ctrl+PgUp"]
+
+[session_go_1]
+group = "session_go"
+label = "action.session_go_1"
+keys = ["Ctrl+1"]
+
+[session_go_2]
+group = "session_go"
+label = "action.session_go_2"
+keys = ["Ctrl+2"]
+
+[session_go_3]
+group = "session_go"
+label = "action.session_go_3"
+keys = ["Ctrl+3"]
+
+[session_go_4]
+group = "session_go"
+label = "action.session_go_4"
+keys = ["Ctrl+4"]
+
+[session_go_5]
+group = "session_go"
+label = "action.session_go_5"
+keys = ["Ctrl+5"]
+
+[session_go_6]
+group = "session_go"
+label = "action.session_go_6"
+keys = ["Ctrl+6"]
+
+[session_go_7]
+group = "session_go"
+label = "action.session_go_7"
+keys = ["Ctrl+7"]
+
+[session_go_8]
+group = "session_go"
+label = "action.session_go_8"
+keys = ["Ctrl+8"]
+
+[session_go_9]
+group = "session_go"
+label = "action.session_go_9"
+keys = ["Ctrl+9"]
+
+[settings_open]
+group = "settings"
+label = "action.settings_open"
+icon = "settings"
+standard = "Preferences"
+keys = ["Ctrl+,"]
+
+[settings_keys]
+group = "settings"
+label = "action.settings_keys"
+icon = "keyboard"
+
+[settings_export_profile]
+group = "settings"
+label = "action.settings_export_profile"
+icon = "export"
+
+[settings_import_profile]
+group = "settings"
+label = "action.settings_import_profile"
+icon = "import"
+
+[settings_reset_profile]
+group = "settings"
+label = "action.settings_reset_profile"
+icon = "reset"
+
+[help_licences]
+group = "help"
+label = "action.help_licences"
+icon = "licences"
+
+[help_about]
+group = "help"
+label = "action.help_about"
+icon = "about"

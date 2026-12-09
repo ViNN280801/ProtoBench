@@ -1,0 +1,53 @@
+# Forest theme of ProtoBench.
+# Base: the LumTemplateEditor2 palette 'forest' (themes.py, read 2026-12-08).
+# Contrast fixes (UX85, nearest step of the same hue):
+#   muted_text #5f7a5f -> #5a745a
+#   placeholder_text #8aa68a -> #617461
+# ctl: input border at 3:1; disabled_text: 55 % of text over base (UX95, 3:1 on base and window).
+# tx, rx, ok, warn and frame parts: UX semantic tokens moved to 4.5:1 on base and window.
+name_key = "theme.forest"
+scheme = "light"
+
+[colors]
+window = "#eef4ee"
+window_text = "#1c2e1c"
+base = "#f7faf7"
+alt_base = "#e4ede4"
+text = "#1c2e1c"
+button = "#d9e6d9"
+button_text = "#1c2e1c"
+highlight = "#3d7a4a"
+highlighted_text = "#ffffff"
+highlight_soft = "#d9e6db"
+border = "#b7c9b7"
+ctl = "#808d80"
+muted_text = "#5a745a"
+placeholder_text = "#617461"
+disabled_text = "#7f8a7f"
+danger = "#a33b3b"
+danger_bg = "#f5e4e4"
+accent = "#3d7a4a"
+grid = "#d5e2d5"
+canvas_bg = "#f7faf7"
+selection = "#3d7a4a"
+ok = "#1d7a3a"
+ok_bg = "#ddebe0"
+warn = "#8a5a00"
+warn_bg = "#e8e4d4"
+tx = "#3b45c4"
+rx = "#0b7a68"
+prefix = "#7a3fc4"
+address = "#0b72a8"
+code = "#a7530a"
+length = "#7a6a00"
+payload = "#5a6a7a"
+checksum = "#1d7a3a"
+suffix = "#a1306b"
+series_1 = "#257de0"
+series_2 = "#f47230"
+series_3 = "#00b894"
+series_4 = "#f2a600"
+series_5 = "#ee7fac"
+series_6 = "#008a17"
+series_7 = "#6a4ce2"
+series_8 = "#ec4647"
