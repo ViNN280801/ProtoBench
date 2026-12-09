@@ -212,6 +212,23 @@ def test_fast_path_guards_every_parameter() -> None:
     assert type(crc_algorithm(params(33, 0x04C11DB7, 0, True, True, 0))) is Crc
 
 
+@pytest.mark.parametrize(
+    ("args", "check"),
+    [
+        # CRC-16/MODBUS with the output not reflected: reflect(0x4B37, 16).
+        ((16, 0x8005, 0xFFFF, True, False, 0), 0xECD2),
+        ((12, 0x80F, 0, True, False, 0), 0x863),
+    ],
+)
+def test_reflected_input_with_a_normal_output(args: tuple[int | bool, ...], check: int) -> None:
+    # No catalogue entry has refin true and refout false: these vectors pin that branch.
+    p = params(*args)
+    assert table_crc(p, CHECK_INPUT) == check
+    assert crc_algorithm(p).compute(CHECK_INPUT) == check
+    assert crc_bitwise(p.width, p.poly, p.init, p.refin, p.refout, p.xorout,
+                       CHECK_INPUT) == check  # fmt: skip
+
+
 def test_fast_paths_take_any_init_and_xorout() -> None:
     # The reflected register starts from the reflected init: 1 becomes the top bit.
     assert crc_algorithm(params(32, 0x04C11DB7, 1, True, True, 0)).compute(b"") == 0x80000000
@@ -244,6 +261,8 @@ def test_custom_values_must_fit_the_width_and_the_poly_be_odd() -> None:
     assert codes(make_crc_params(8, 0x06, 0, False, False, 0)) == [
         ("checksum.error.poly_even", "poly")
     ]
+    even = make_crc_params(8, 0x06, 0, False, False, 0)
+    assert isinstance(even, Rejected) and even.issues[0].arguments() == {"value": "0x6"}
     assert codes(make_crc_params(8, -2, 0, False, False, 0)) == [("checksum.error.range", "poly")]
     assert params(8, 0xFF, 0xFF, False, False, 0xFF).init == 0xFF
     edge = make_crc_params(8, 0x07, 0x100, False, False, 0)
@@ -458,6 +477,8 @@ def test_reverse_words_refusals() -> None:
     assert isinstance(got, Rejected)
     assert got.issues[0].arguments() == {"length": "5", "word_size": "4"}
     assert codes(reverse_words(b"12", 0)) == [("checksum.error.word_size", "word_size")]
+    zero = reverse_words(b"12", 0)
+    assert isinstance(zero, Rejected) and zero.issues[0].arguments() == {"value": "0"}
     assert codes(reverse_words(b"", -1)) == [("checksum.error.word_size", "word_size")]
 
 

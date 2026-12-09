@@ -119,6 +119,11 @@ def test_make_escape_scheme_refusals() -> None:
     assert codes(make_escape_scheme(0x10, {0x10: -1})) == [("escape.error.byte", "table")]
     assert codes(xor_scheme(0x7D, {0x7E}, 0x100)) == [("escape.error.byte", "mask")]
     assert codes(xor_scheme(0x7D, {0x7E}, -1)) == [("escape.error.byte", "mask")]
+    mask = xor_scheme(0x7D, {0x7E}, 0x100)
+    assert isinstance(mask, Rejected) and mask.issues[0].arguments() == {"value": "0x100"}
+    byte = make_escape_scheme(0x10, {0x10: 0x10, 0x02: 0x100})
+    assert codes(byte) == [("escape.error.byte", "table")]
+    assert isinstance(byte, Rejected) and byte.issues[0].arguments() == {"value": "0x100"}
     got = make_escape_scheme(0x10, {0x02: 0x82})
     assert isinstance(got, Rejected) and got.issues[0].arguments() == {"value": "0x10"}
     assert scheme(make_escape_scheme(0x10, {0x10: 0x10, 0x02: 0x82})).table == (
