@@ -346,7 +346,7 @@ def _fixed(width: int, signed: bool) -> Impl:
             return int.from_bytes(first, "big" if order == "be" else "little", signed=signed)
         value = _int(site, args, 0)
         if len(args) > 1:
-            raise site.fail(Code.ARG_COUNT, name=site.name, min=1, max=1)
+            raise site.fail(Code.BYTE_ORDER_INT, name=site.name)
         value %= modulus
         if signed and value >= modulus >> 1:
             value -= modulus

@@ -152,7 +152,7 @@ class _Evaluator:
             case Logic():
                 return self.logic(node)
             case Conditional():
-                return self.run(node.then if self.boolean(node.test) else node.other)
+                return self.run(node.then if self.boolean(node.test, None) else node.other)
             case Call():
                 return self.call(node)
             case Index():
@@ -160,12 +160,14 @@ class _Evaluator:
             case Slice():
                 return self.slice(node)
 
-    def boolean(self, node: Node) -> bool:
+    def boolean(self, node: Node, op: str | None) -> bool:
+        """The bool value of ``node``: the operand of ``op`` (``and``, ``or``) or, for
+        ``None``, the condition of a conditional expression."""
         value = self.run(node)
         if not isinstance(value, bool):
-            raise ExprError(
-                Code.OPERAND_TYPE, node.start, node.end, op="bool", type=type_name(value)
-            )
+            if op is None:
+                raise ExprError(Code.CONDITION_TYPE, node.start, node.end, type=type_name(value))
+            raise ExprError(Code.OPERAND_TYPE, node.start, node.end, op=op, type=type_name(value))
         return value
 
     def name(self, node: Name) -> Value:
@@ -298,7 +300,13 @@ class _Evaluator:
                 result = left ^ right
             case _:
                 if not 0 <= right <= self.limits.max_shift:
-                    raise ExprError(Code.SHIFT_COUNT, node.start, node.end, count=right)
+                    raise ExprError(
+                        Code.SHIFT_COUNT,
+                        node.start,
+                        node.end,
+                        count=right,
+                        limit=self.limits.max_shift,
+                    )
                 result = left << right if node.op == "<<" else left >> right
         return checked_int(result, self.limits, node.start, node.end)
 
@@ -340,19 +348,19 @@ class _Evaluator:
         if base < 0 and isinstance(exponent, float) and not exponent.is_integer():
             # Python would return a complex number here. An int exponent is integral even
             # above 2 ** 53, where float() would round it.
-            raise ExprError(Code.MATH_DOMAIN, node.start, node.end, name="**")
+            raise ExprError(Code.POWER_DOMAIN, node.start, node.end)
         try:
             return float(math.pow(base, exponent))
         except OverflowError:
             raise ExprError(Code.FLOAT_NOT_FINITE, node.start, node.end) from None
 
     def logic(self, node: Logic) -> bool:
-        left = self.boolean(node.left)
+        left = self.boolean(node.left, node.op)
         if node.op == "and" and not left:
             return False
         if node.op == "or" and left:
             return True
-        return self.boolean(node.right)
+        return self.boolean(node.right, node.op)
 
     def call(self, node: Call) -> Value:
         registry = self.env.registry()
@@ -363,6 +371,10 @@ class _Evaluator:
                 raise ExprError(Code.UNKNOWN_FUNCTION, node.start, node.end, name=node.name)
             raise ExprError(
                 Code.UNKNOWN_FUNCTION_HINT, node.start, node.end, name=node.name, hint=hint
+            )
+        if function.min_args == function.max_args != len(node.args):
+            raise ExprError(
+                Code.ARG_COUNT_EXACT, node.start, node.end, name=node.name, count=function.min_args
             )
         if not function.min_args <= len(node.args) <= function.max_args:
             raise ExprError(
