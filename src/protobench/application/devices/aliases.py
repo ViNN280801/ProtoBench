@@ -363,8 +363,9 @@ class AliasBook:
             self._registry = updated
 
     def flush(self) -> None:
-        """Write the registry (on exit)."""
-        self._store(self._registry, force=True)
+        """Write the ``last_seen`` times kept in memory (on exit); nothing when none changed."""
+        if self._dirty:
+            self._store(self._registry, force=True)
 
     def subscribe(self, listener: BookListener) -> Callable[[], None]:
         """Call ``listener()`` after each stored change; return the unsubscribe function."""

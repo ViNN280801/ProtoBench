@@ -552,6 +552,12 @@ class MainWindow(QMainWindow):
         if self._closing_confirmed:
             return
         self._closing_confirmed = True
+        # Discovery first: its alias flush must come before the final settings sync, or a
+        # late write reaches the file when QSettings is destroyed (after --check-start has
+        # removed its scratch folder, which the write would recreate).
+        self.bridge.stop()
+        if self.ctx.discovery is not None:
+            self.ctx.discovery.stop(1.0)
         self.save_window_state()
         app = QApplication.instance()
         if app is not None:
@@ -559,9 +565,6 @@ class MainWindow(QMainWindow):
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe.clear()
-        self.bridge.stop()
-        if self.ctx.discovery is not None:
-            self.ctx.discovery.stop(1.0)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)

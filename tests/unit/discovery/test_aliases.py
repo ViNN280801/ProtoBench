@@ -242,3 +242,19 @@ def test_book_starts_empty_on_a_bad_stored_registry() -> None:
     store = MemoryStore()
     store.data[ALIASES.name] = '{"format": 9, "aliases": []}'
     assert len(AliasBook(settings(store)).registry) == 0
+
+
+def test_flush_writes_only_changed_last_seen_times() -> None:
+    store = MemoryStore()
+    book = AliasBook(settings(store))
+    book.flush()
+    assert ALIASES.name not in store.data and store.writes == 0  # nothing to write on exit
+    book.rename(SERIAL, K1, "Bench", FP, 1)
+    writes = store.writes
+    book.observe(SERIAL, [K1], 10)  # baseline scan: last_seen kept in memory
+    book.flush()
+    assert store.writes == writes + 1
+    stored = AliasRegistry.from_json(store.data[ALIASES.name]).get(SERIAL, K1)
+    assert stored is not None and stored.last_seen == 10
+    book.flush()
+    assert store.writes == writes + 1

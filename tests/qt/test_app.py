@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -233,6 +233,39 @@ def test_run_check_start_without_settings_file_uses_scratch_folder(
     assert seen[0].name == "check.ini"
     assert "protobench-check-" in str(seen[0])
     windows[0].close()
+
+
+def test_run_check_start_leaves_no_scratch_folder_behind(
+    qtbot: QtBot,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    no_confirm: None,
+) -> None:
+    """Nothing writes the settings after the last sync: a late write of the scratch
+    ``check.ini`` (QSettings syncs on destruction) would recreate the removed folder."""
+    import gc
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(app_module, "QTimer", RecordingTimer)
+    windows: list[MainWindow] = []
+
+    class Recorded(MainWindow):
+        def __init__(self, ctx: UiContext) -> None:
+            super().__init__(ctx)
+            windows.append(self)
+
+    monkeypatch.setattr(app_module, "MainWindow", Recorded)
+    args = argparse.Namespace(settings_file=None, check_start=True, version=False)
+    assert app_module.run(args, time.perf_counter()) == 0
+    window = windows.pop()
+    window.close()
+    window.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    del window
+    gc.collect()
+    assert list(tmp_path.glob("protobench-check-*")) == []
 
 
 def test_python_dash_m_entry_point_in_process(
