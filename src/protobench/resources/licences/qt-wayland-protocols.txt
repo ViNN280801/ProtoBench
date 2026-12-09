@@ -1,0 +1,86 @@
+Wayland protocol definitions (MIT)
+Version: protocols as listed in the copyright field
+Licence: MIT
+Source: https://github.com/qt/qtwayland/tree/v6.9.3/src/3rdparty/protocol
+Copy in Qt 6.9.3: https://github.com/qt/qtwayland/tree/v6.9.3/src/3rdparty/protocol
+
+Copyright:
+  Wayland Protocol (1.23.0): Copyright © 2008-2011 Kristian Høgsberg
+  Copyright © 2010-2011 Intel Corporation
+  Copyright © 2012-2013 Collabora, Ltd.
+  Wayland XDG Shell Protocol (1.18): Copyright © 2008-2013 Kristian Høgsberg
+  Copyright © 2013      Rafael Antognolli
+  Copyright © 2013      Jasper St. Pierre
+  Copyright © 2010-2013 Intel Corporation
+  Copyright © 2015-2017 Samsung Electronics Co., Ltd
+  Copyright © 2015-2017 Red Hat Inc.
+  Wayland xdg-decoration Protocol (unstable v1, version 1): Copyright © 2018 Simon Ser
+  Wayland XDG Output Protocol (unstable v1, version 3): Copyright © 2017 Red Hat Inc.
+  Wayland xdg-activation Protocol (unstable v1, version 1): Copyright © 2020 Aleix Pol Gonzalez <aleixpol@kde.org>
+  Copyright © 2020 Carlos Garnacho <carlosg@gnome.org>
+  Wayland Dialog Protocol (1): Copyright © 2023 Carlos Garnacho
+  Wayland XDG Foreign Protocol (1): Copyright © 2015-2016 Red Hat Inc.
+  Wayland xdg-toplevel-icon Protocol (version 1): Copyright © 2024 Matthias Klumpp 2024 David Edmundson
+  Wayland XDG System Bell Protocol (1.18): Copyright © 2016, 2023 Red Hat
+  Wayland Fractional Scale Protocol (1): Copyright © 2022 Kenny Levinsen
+  Wayland Viewporter Protocol (1): Copyright © 2013-2016 Collabora, Ltd.
+  Wayland Pointer Gestures Protocol (unstable v1, version 2): Copyright © 2015, 2016 Red Hat
+  Wayland Tablet Protocol (unstable v2, version 1): Copyright 2014 © Stephen "Lyude" Chandler Paul
+  Copyright 2015-2016 © Red Hat, Inc.
+  Wayland Primary Selection Protocol (1): Copyright © 2015, 2016 Red Hat
+  Wlr Data Control Unstable V1 Protocol (2): Copyright © 2018 Simon Ser
+  Copyright © 2019 Ivan Molodetskikht
+  Wayland Fullscreen Shell Protocol (unstable v1): Copyright © 2016 Yong Bakos
+  Copyright © 2015 Jason Ekstrand
+  Copyright © 2015 Jonas Ådahl
+  Wayland IVI Extension Protocol (1.9.1): Copyright (C) 2013 DENSO CORPORATION
+  Copyright (c) 2013 BMW Car IT GmbH
+  Wayland Text Input Protocol v1 (unstable v1): Copyright © 2012, 2013 Intel Corporation
+  Wayland Text Input Protocol (unstable v3): Copyright © 2012, 2013 Intel Corporation
+  Copyright © 2015, 2016 Jan Arne Petersen
+  Copyright © 2017, 2018 Red Hat, Inc.
+  Copyright © 2018       Purism SPC
+
+==============================================================================
+Protocols and their copyrights
+
+Wayland Protocol (1.23.0): Copyright © 2008-2011 Kristian Høgsberg; Copyright © 2010-2011 Intel Corporation; Copyright © 2012-2013 Collabora, Ltd.
+Wayland XDG Shell Protocol (1.18): Copyright © 2008-2013 Kristian Høgsberg; Copyright © 2013      Rafael Antognolli; Copyright © 2013      Jasper St. Pierre; Copyright © 2010-2013 Intel Corporation; Copyright © 2015-2017 Samsung Electronics Co., Ltd; Copyright © 2015-2017 Red Hat Inc.
+Wayland xdg-decoration Protocol (unstable v1, version 1): Copyright © 2018 Simon Ser
+Wayland XDG Output Protocol (unstable v1, version 3): Copyright © 2017 Red Hat Inc.
+Wayland xdg-activation Protocol (unstable v1, version 1): Copyright © 2020 Aleix Pol Gonzalez <aleixpol@kde.org>; Copyright © 2020 Carlos Garnacho <carlosg@gnome.org>
+Wayland Dialog Protocol (1): Copyright © 2023 Carlos Garnacho
+Wayland XDG Foreign Protocol (1): Copyright © 2015-2016 Red Hat Inc.
+Wayland xdg-toplevel-icon Protocol (version 1): Copyright © 2024 Matthias Klumpp 2024 David Edmundson
+Wayland XDG System Bell Protocol (1.18): Copyright © 2016, 2023 Red Hat
+Wayland Fractional Scale Protocol (1): Copyright © 2022 Kenny Levinsen
+Wayland Viewporter Protocol (1): Copyright © 2013-2016 Collabora, Ltd.
+Wayland Pointer Gestures Protocol (unstable v1, version 2): Copyright © 2015, 2016 Red Hat
+Wayland Tablet Protocol (unstable v2, version 1): Copyright 2014 © Stephen "Lyude" Chandler Paul; Copyright 2015-2016 © Red Hat, Inc.
+Wayland Primary Selection Protocol (1): Copyright © 2015, 2016 Red Hat
+Wlr Data Control Unstable V1 Protocol (2): Copyright © 2018 Simon Ser; Copyright © 2019 Ivan Molodetskikht
+Wayland Fullscreen Shell Protocol (unstable v1): Copyright © 2016 Yong Bakos; Copyright © 2015 Jason Ekstrand; Copyright © 2015 Jonas Ådahl
+Wayland IVI Extension Protocol (1.9.1): Copyright (C) 2013 DENSO CORPORATION; Copyright (c) 2013 BMW Car IT GmbH
+Wayland Text Input Protocol v1 (unstable v1): Copyright © 2012, 2013 Intel Corporation
+Wayland Text Input Protocol (unstable v3): Copyright © 2012, 2013 Intel Corporation; Copyright © 2015, 2016 Jan Arne Petersen; Copyright © 2017, 2018 Red Hat, Inc.; Copyright © 2018       Purism SPC
+==============================================================================
+MIT_LICENSE.txt of qtwayland
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

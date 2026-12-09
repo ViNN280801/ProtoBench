@@ -1,0 +1,281 @@
+"""Build tooling and the licences record: pinned and verified downloads of the packing tools,
+the per-distribution check of a macOS ``.app``, the GPL text next to the LGPL texts and the
+records of what is compiled into the runtime and the Qt libraries."""
+
+from __future__ import annotations
+
+import hashlib
+import platform
+import re
+import shutil
+import sys
+import urllib.request
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from buildtools import licences_check, package  # noqa: E402
+from protobench.application.licences import Component, load_licences  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+_RESOURCES = resources.files("protobench") / "resources"
+_PAYLOAD = b"\x7fELF payload of a packing tool"
+_GOOD = hashlib.sha256(_PAYLOAD).hexdigest()
+
+
+def shipped() -> tuple[Component, ...]:
+    """The record as it is shipped."""
+    return load_licences((_RESOURCES / "licences.toml").read_bytes())
+
+
+class FakeResponse:
+    """What ``urllib.request.urlopen`` returns, as a context manager."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __enter__(self) -> FakeResponse:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self.data
+
+
+def serve(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, data: bytes | None) -> list[str]:
+    """Route ``package._download`` to ``tmp_path``; ``data`` is the body every URL serves
+    (``None``: a download is a failure). Returns the list of requested URLs."""
+    requested: list[str] = []
+
+    def urlopen(url: str, timeout: float = 0) -> FakeResponse:
+        requested.append(url)
+        assert data is not None, "no download expected"
+        return FakeResponse(data)
+
+    monkeypatch.setattr(package, "TOOLS", tmp_path / "tools")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return requested
+
+
+# ----- F11: the packing tools are pinned and checked ---------------------------------------
+def test_download_refuses_a_wrong_hash(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    serve(monkeypatch, tmp_path, b"something else")
+    target = tmp_path / "tools" / "tool"
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        package._download("https://example.invalid/tool", target, _GOOD)  # pyright: ignore[reportPrivateUsage]
+    assert not target.exists()
+    assert not target.with_name("tool.part").exists()
+
+
+def test_download_accepts_the_right_hash(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    requested = serve(monkeypatch, tmp_path, _PAYLOAD)
+    target = tmp_path / "tools" / "tool"
+    done = package._download("https://example.invalid/tool", target, _GOOD)  # pyright: ignore[reportPrivateUsage]
+    assert done == target
+    assert target.read_bytes() == _PAYLOAD
+    assert target.stat().st_mode & 0o100
+    assert not target.with_name("tool.part").exists()
+    assert requested == ["https://example.invalid/tool"]
+
+
+def test_download_keeps_a_cached_file_with_the_right_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    serve(monkeypatch, tmp_path, None)
+    target = tmp_path / "tools" / "tool"
+    target.parent.mkdir()
+    target.write_bytes(_PAYLOAD)
+    package._download("https://example.invalid/tool", target, _GOOD)  # pyright: ignore[reportPrivateUsage]
+    assert target.read_bytes() == _PAYLOAD
+
+
+def test_download_replaces_a_cached_file_with_the_wrong_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stale cache (the file of the old, unpinned URL) is fetched again from the pin."""
+    requested = serve(monkeypatch, tmp_path, _PAYLOAD)
+    target = tmp_path / "tools" / "tool"
+    target.parent.mkdir()
+    target.write_bytes(b"the old continuous build")
+    package._download("https://example.invalid/tool", target, _GOOD)  # pyright: ignore[reportPrivateUsage]
+    assert target.read_bytes() == _PAYLOAD
+    assert requested == ["https://example.invalid/tool"]
+
+
+def test_download_refuses_a_wrong_replacement_of_a_stale_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    serve(monkeypatch, tmp_path, b"tampered")
+    target = tmp_path / "tools" / "tool"
+    target.parent.mkdir()
+    target.write_bytes(b"the old continuous build")
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        package._download("https://example.invalid/tool", target, _GOOD)  # pyright: ignore[reportPrivateUsage]
+    assert not target.exists()
+    assert not target.with_name("tool.part").exists()
+
+
+@pytest.mark.parametrize("pinned", [package.APPIMAGETOOL_URL, package.RUNTIME_URL])
+def test_pinned_urls_are_versioned(pinned: str) -> None:
+    assert "continuous" not in pinned
+    assert re.search(r"/releases/download/[0-9][0-9.]*/", pinned)
+    assert "{arch}" in pinned
+
+
+@pytest.mark.parametrize("hashes", [package.APPIMAGETOOL_SHA256, package.RUNTIME_SHA256])
+def test_pinned_hashes_are_sha256_per_architecture(hashes: dict[str, str]) -> None:
+    assert set(hashes) == {"x86_64", "aarch64"}
+    for digest in hashes.values():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_tools_are_fetched_from_the_pin(
+    arch: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """appimagetool is not on PATH: the pinned URL and hash of the architecture are used."""
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(platform, "machine", lambda: arch)
+    seen: list[tuple[str, str]] = []
+
+    def download(url: str, target: Path, sha256: str) -> Path:
+        seen.append((url, sha256))
+        return target
+
+    monkeypatch.setattr(package, "_download", download)
+    monkeypatch.setattr(package, "TOOLS", tmp_path)
+    package.appimagetool()
+    package.appimage_runtime()
+    assert seen == [
+        (package.APPIMAGETOOL_URL.format(arch=arch), package.APPIMAGETOOL_SHA256[arch]),
+        (package.RUNTIME_URL.format(arch=arch), package.RUNTIME_SHA256[arch]),
+    ]
+
+
+def test_other_architectures_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, Path("/nonexistent"), None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(platform, "machine", lambda: "riscv64")
+    with pytest.raises(RuntimeError, match="riscv64"):
+        package.appimagetool()
+    with pytest.raises(RuntimeError, match="riscv64"):
+        package.appimage_runtime()
+
+
+def test_licence_record_of_the_appimage_runtime() -> None:
+    (runtime,) = (c for c in shipped() if c.id == "appimage-runtime")
+    assert runtime.group == "build"
+    assert runtime.files == ()
+    assert runtime.version in package.RUNTIME_URL
+    text = (_RESOURCES / "licences" / runtime.text).read_text(encoding="utf-8")
+    for part in ("squashfuse", "libfuse", "zstd", "zlib", "musl", "mimalloc"):
+        assert part in runtime.used
+        assert part.lower() in text.lower()
+    assert "GNU LESSER GENERAL PUBLIC LICENSE" in text
+
+
+# ----- M22: the per-distribution check finds the files of a macOS .app ---------------------
+def macos_release(release: Path) -> Path:
+    """A synthetic PyInstaller 6.22 onedir ``.app``: code in ``Contents/Frameworks``, data in
+    ``Contents/Resources``, each cross-linked into the other (dist-info directories are real in
+    Resources and links in Frameworks)."""
+    folder = release / "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-macos-arm64"
+    contents = folder / "ProtoBench.app" / "Contents"
+    for sub in ("MacOS", "Frameworks/ghostpkg", "Resources/ghostpkg-1.0.dist-info"):
+        (contents / sub).mkdir(parents=True)
+    (contents / "Resources" / "ghostpkg-1.0.dist-info" / "METADATA").write_text("Name: ghostpkg\n")
+    (contents / "Frameworks" / "ghostpkg" / "__init__.py").write_text("")
+    (contents / "Frameworks" / "ghostpkg-1.0.dist-info").symlink_to(
+        "../Resources/ghostpkg-1.0.dist-info", target_is_directory=True
+    )
+    (contents / "MacOS" / "ProtoBench").write_text("")
+    return folder
+
+
+def test_builds_include_the_frameworks_folder_of_an_app(tmp_path: Path) -> None:
+    release = tmp_path / "release"
+    app = macos_release(release)
+    for name in ("linux-x86_64", "windows-x86_64"):
+        (release / f"ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-{name}" / "_internal").mkdir(
+            parents=True
+        )
+    (release / "ProtoBench-0.1.0.0.AppImage").write_text("")
+    found = licences_check.find_builds(release)
+    assert [
+        (folder.name, internal.relative_to(folder).as_posix()) for folder, internal in found
+    ] == [
+        ("ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-linux-x86_64", "_internal"),
+        (app.name, "ProtoBench.app/Contents/Frameworks"),
+        ("ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-windows-x86_64", "_internal"),
+    ]
+    assert licences_check.find_builds(tmp_path / "missing") == []
+
+
+def test_check_of_a_macos_build_reports_distributions_without_a_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = macos_release(tmp_path / "release")
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path / "release")
+    assert licences_check.main() == 1
+    out = capsys.readouterr().out
+    assert f"build {app.name}: " in out
+    assert "package ghostpkg has no licences record" in out
+
+
+# ----- M23: the GPL text next to the LGPL text, third-party code of Qt ---------------------
+def test_gpl_text_ships_with_every_lgpl_3_text() -> None:
+    """LGPL-3.0 section 4: the GNU GPL text must accompany the combined work."""
+    folder = _RESOURCES / "licences"
+    lgpl = [c for c in shipped() if "LGPL-3.0" in c.licence]
+    assert lgpl
+    gpl = folder / "GPL-3.0.txt"
+    assert gpl.is_file()
+    assert "GNU GENERAL PUBLIC LICENSE" in gpl.read_text(encoding="utf-8")
+    assert "Version 3, 29 June 2007" in gpl.read_text(encoding="utf-8")
+    for component in lgpl:
+        assert (folder / component.text).is_file()
+
+
+QT_THIRD_PARTY = (
+    "qt-pcre2", "qt-double-conversion", "qt-tinycbor", "qt-sha3", "qt-blake2", "qt-rfc6234",
+    "qt-hash-code", "qt-easing", "qt-forkfd", "qt-unicode-data", "qt-public-suffix-list",
+    "qt-harfbuzz", "qt-libpng", "qt-md4c", "qt-emoji-segmenter", "qt-grayraster",
+    "qt-smooth-scaling", "qt-xserver-helper", "qt-aglfn", "qt-srgb-icc",
+    "qt-vulkan-memory-allocator", "qt-xcb-xinput", "qt-xsvg", "qt-libjpeg-turbo",
+    "qt-libtiff", "qt-libwebp", "qt-wayland-protocols", "qt-wayland-text-input-v2",
+    "qt-wayland-appmenu",
+)  # fmt: skip
+"""Third-party code compiled into the Qt libraries and plugins (checked in the Linux build)."""
+
+
+def test_qt_third_party_records_exist_and_ride_on_the_qt6_record() -> None:
+    by_id = {c.id: c for c in shipped()}
+    assert set(QT_THIRD_PARTY) <= set(by_id)
+    for rid in QT_THIRD_PARTY:
+        c = by_id[rid]
+        assert c.group == "qt"
+        assert c.packages == ()
+        assert c.files == ()  # inside the libQt6* files the "qt6" record covers
+        assert (
+            c.version and c.licence and c.copyright and c.source.startswith(("http://", "https://"))
+        )
+        text = (_RESOURCES / "licences" / c.text).read_text(encoding="utf-8")
+        assert c.version in text and c.licence in text
+        assert len(text) > 800
+    assert by_id["qt6"].files
+    assert by_id["qt-libpng"].version == "1.6.50"
+    assert by_id["qt-harfbuzz"].version == "11.5.0"
+    assert by_id["qt-pcre2"].version == "10.46"
+
+
+def test_every_licence_text_is_used_by_a_record_or_is_the_gpl() -> None:
+    used = {c.text for c in shipped()}
+    folder = Path(str(_RESOURCES / "licences"))
+    assert {p.name for p in folder.glob("*.txt")} - used == {"GPL-3.0.txt"}

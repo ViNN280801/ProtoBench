@@ -54,6 +54,358 @@ text = "LGPL-3.0.txt"
 packages = []
 files = ["_internal/PySide6/Qt/lib/libQt6*", "_internal/PySide6/Qt/plugins/*", "_internal/PySide6/Qt/translations/*", "_internal/libQt6*"]
 
+# Third-party code compiled into the Qt libraries and plugins of the PySide6 wheel (Qt 6.9.3).
+# Taken from the qt_attribution.json files of qtbase, qtsvg, qtimageformats and qtwayland at v6.9.3; each part
+# is present in a shipped binary (checked in the Linux build). The files are covered by the "qt6" record.
+
+[[component]]
+id = "qt-pcre2"
+name = "PCRE2 (with SLJIT)"
+group = "qt"
+version = "10.46"
+licence = "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
+copyright = "Copyright (c) 1997-2024 University of Cambridge; Copyright (c) 2010-2024 Zoltan Herczeg; Copyright (c) 2009-2024 Zoltan Herczeg"
+source = "http://www.pcre.org/"
+used = "regular expressions of QRegularExpression, compiled into libQt6Core"
+text = "qt-pcre2.txt"
+packages = []
+
+[[component]]
+id = "qt-double-conversion"
+name = "double-conversion"
+group = "qt"
+version = "3.3.1"
+licence = "BSD-3-Clause"
+copyright = "Copyright 2006-2012, the V8 project authors"
+source = "https://github.com/google/double-conversion"
+used = "binary to decimal conversion of floating point numbers, compiled into libQt6Core"
+text = "qt-double-conversion.txt"
+packages = []
+
+[[component]]
+id = "qt-tinycbor"
+name = "TinyCBOR"
+group = "qt"
+version = "0.6.1"
+licence = "MIT"
+copyright = "Copyright (C) 2015-2021 Intel Corporation"
+source = "https://github.com/intel/tinycbor"
+used = "QCborStreamReader and QCborStreamWriter, compiled into libQt6Core"
+text = "qt-tinycbor.txt"
+packages = []
+
+[[component]]
+id = "qt-sha3"
+name = "Secure Hash Algorithm SHA-3 (Keccak)"
+group = "qt"
+version = "3.2"
+licence = "CC0-1.0 AND BSD-2-Clause"
+copyright = "Guido Bertoni, Joan Daemen, Michaël Peeters and Gilles Van Assche.; To the extent possible under law, the implementers have waived all copyright; and related or neighboring rights to the source code in this file.; Copyright (c) 1998-2013, Brian Gladman, Worcester, UK. All rights reserved."
+source = "https://github.com/qt/qtbase/tree/v6.9.3/src/3rdparty/sha3"
+used = "SHA-3 of QCryptographicHash, compiled into libQt6Core"
+text = "qt-sha3.txt"
+packages = []
+
+[[component]]
+id = "qt-blake2"
+name = "BLAKE2 (reference implementation)"
+group = "qt"
+version = "ed1974ea83433eba7b2d95c5dcd9ac33cb847913"
+licence = "CC0-1.0 OR Apache-2.0"
+copyright = "Copyright 2012, Samuel Neves <sneves@dei.uc.pt>"
+source = "https://blake2.net/"
+used = "BLAKE2 of QCryptographicHash, compiled into libQt6Core"
+text = "qt-blake2.txt"
+packages = []
+
+[[component]]
+id = "qt-rfc6234"
+name = "Secure Hash Algorithms SHA-384 and SHA-512 (RFC 6234)"
+group = "qt"
+version = "no upstream version"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2011 IETF Trust and the persons identified as authors of the code."
+source = "https://github.com/qt/qtbase/tree/v6.9.3/src/3rdparty/rfc6234"
+used = "SHA-384 and SHA-512 of QCryptographicHash and QMessageAuthenticationCode, compiled into libQt6Core"
+text = "qt-rfc6234.txt"
+packages = []
+
+[[component]]
+id = "qt-hash-code"
+name = "MD4, MD5, SHA-1 and SipHash code"
+group = "qt"
+version = "no upstream version"
+licence = "CC0-1.0 AND LicenseRef-SHA1-Public-Domain"
+copyright = "Written by Alexander Peslyak - better known as Solar Designer <solar@openwall.com> - in 2001, and placed in the public domain. There's absolutely no warranty.; Written by Colin Plumb in 1993, no copyright is claimed. Ian Jackson <ian@chiark.greenend.org.uk>.; Copyright (C) Dominik Reichl <dominik.reichl@t-online.de>; Copyright (C) 2016 The Qt Company Ltd; Copyright (C) 2012-2014 Jean-Philippe Aumasson; Copyright (C) 2012-2014 Daniel J. Bernstein <djb@cr.yp.to>; Copyright (C) 2016 Intel Corporation"
+source = "https://github.com/qt/qtbase/tree/v6.9.3/src/3rdparty"
+used = "MD4, MD5 and SHA-1 of QCryptographicHash and SipHash of QHash, compiled into libQt6Core"
+text = "qt-hash-code.txt"
+packages = []
+
+[[component]]
+id = "qt-easing"
+name = "Easing Equations by Robert Penner"
+group = "qt"
+version = "no upstream version"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2001 Robert Penner"
+source = "http://robertpenner.com/easing/"
+used = "QEasingCurve, compiled into libQt6Core"
+text = "qt-easing.txt"
+packages = []
+
+[[component]]
+id = "qt-forkfd"
+name = "forkfd"
+group = "qt"
+version = "no upstream version"
+licence = "MIT"
+copyright = "Copyright (C) 2016 Intel Corporation; Copyright (C) 2015 Klarälvdalens Datakonsult AB, a KDAB Group company, info@kdab.com"
+source = "https://github.com/qt/qtbase/tree/v6.9.3/src/3rdparty/forkfd"
+used = "child process handling of QProcess on Unix, compiled into libQt6Core"
+text = "qt-forkfd.txt"
+packages = []
+
+[[component]]
+id = "qt-unicode-data"
+name = "Unicode Character Database and CLDR data"
+group = "qt"
+version = "UCD 34, CLDR v47"
+licence = "Unicode-3.0"
+copyright = "Copyright (C) 1991-2022 Unicode, Inc.; Copyright (C) 2004-2025 Unicode, Inc."
+source = "https://www.unicode.org/ucd/"
+used = "character properties of QChar and QString and locale and time zone data of QLocale and QTimeZone, compiled into libQt6Core"
+text = "qt-unicode-data.txt"
+packages = []
+
+[[component]]
+id = "qt-public-suffix-list"
+name = "The Public Suffix List and libpsl lookup code"
+group = "qt"
+version = "list 2025-06-16_09-45-02_UTC, libpsl 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f"
+licence = "MPL-2.0 AND BSD-3-Clause"
+copyright = "The Public Suffix List: The list was originally provided by Jo Hermans <jo.hermans@gmail.com>. It is now maintained on github (https://github.com/publicsuffix/list).; libpsl: Copyright 2014-2016 The Chromium Authors. All rights reserved."
+source = "http://publicsuffix.org/"
+used = "cookie domain checks of QNetworkCookieJar, compiled into libQt6Network"
+text = "qt-public-suffix-list.txt"
+packages = []
+
+[[component]]
+id = "qt-harfbuzz"
+name = "HarfBuzz-NG"
+group = "qt"
+version = "11.5.0"
+licence = "MIT"
+copyright = "Copyright © 2010-2022  Google, Inc.; Copyright © 2015-2020  Ebrahim Byagowi; Copyright © 2019,2020  Facebook, Inc.; Copyright © 2012,2015  Mozilla Foundation; Copyright © 2011  Codethink Limited; Copyright © 2008,2010  Nokia Corporation and/or its subsidiary(-ies); Copyright © 2009  Keith Stribley; Copyright © 2011  Martin Hosken and SIL International; Copyright © 2007  Chris Wilson; Copyright © 2005,2006,2020,2021,2022,2023  Behdad Esfahbod; Copyright © 2004,2007,2008,2009,2010,2013,2021,2022,2023  Red Hat, Inc.; Copyright © 1998-2005  David Turner and Werner Lemberg; Copyright © 2016  Igalia S.L.; Copyright © 2022  Matthias Clasen; Copyright © 2018,2021  Khaled Hosny; Copyright © 2018,2019,2020  Adobe, Inc; Copyright © 2013-2015  Alexei Podtelezhnikov"
+source = "http://harfbuzz.org"
+used = "text shaping, compiled into libQt6Gui"
+text = "qt-harfbuzz.txt"
+packages = []
+
+[[component]]
+id = "qt-libpng"
+name = "libpng"
+group = "qt"
+version = "1.6.50"
+licence = "Libpng AND libpng-2.0"
+copyright = "Copyright (c) 1995-2025 The PNG Reference Library Authors; Copyright (c) 2000-2025 Cosmin Truta; Copyright (c) 1998-2018 Glenn Randers-Pehrson; Copyright (c) 1996-1997 Andreas Dilger; Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.; Copyright (c) 2000-2017 Simon-Pierre Cadieux; Copyright (c) 2000-2017 Eric S. Raymond; Copyright (c) 2000-2017 Mans Rullgard; Copyright (c) 2000-2017 Gilles Vollant; Copyright (c) 2000-2017 James Yu; Copyright (c) 2000-2017 Mandar Sahastrabuddhe; Copyright (c) 1998-2000 Tom Lane; Copyright (c) 1998-2000 Willem van Schaik; Copyright (c) 1996-1997 John Bowler; Copyright (c) 1996-1997 Kevin Bracey; Copyright (c) 1996-1997 Sam Bushell; Copyright (c) 1996-1997 Magnus Holmgren; Copyright (c) 1996-1997 Greg Roelofs; Copyright (c) 1996-1997 Tom Tanner; Copyright (c) 1995-1996 Dave Martindale; Copyright (c) 1995-1996 Paul Schmidt; Copyright (c) 1995-1996 Tim Wegner"
+source = "http://www.libpng.org/pub/png/libpng.html"
+used = "reading and writing PNG images, compiled into libQt6Gui"
+text = "qt-libpng.txt"
+packages = []
+
+[[component]]
+id = "qt-md4c"
+name = "MD4C"
+group = "qt"
+version = "0.5.2"
+licence = "MIT"
+copyright = "Copyright © 2016-2024 Martin Mitáš"
+source = "https://github.com/mity/md4c"
+used = "Markdown parsing of QTextDocument, compiled into libQt6Gui"
+text = "qt-md4c.txt"
+packages = []
+
+[[component]]
+id = "qt-emoji-segmenter"
+name = "Emoji Segmenter"
+group = "qt"
+version = "0.4.0"
+licence = "Apache-2.0"
+copyright = "Copyright 2019 Google LLC"
+source = "https://github.com/google/emoji-segmenter"
+used = "finding emoji sequences in text, compiled into libQt6Gui"
+text = "qt-emoji-segmenter.txt"
+packages = []
+
+[[component]]
+id = "qt-grayraster"
+name = "Anti-aliasing rasterizer from FreeType 2"
+group = "qt"
+version = "no upstream version"
+licence = "FTL OR GPL-2.0-only"
+copyright = "Copyright 2000-2016 by David Turner, Robert Wilhelm, and Werner Lemberg."
+source = "http://www.freetype.org"
+used = "anti-aliased drawing of QPainter (qgrayraster), compiled into libQt6Gui"
+text = "qt-grayraster.txt"
+packages = []
+
+[[component]]
+id = "qt-smooth-scaling"
+name = "Smooth Scaling Algorithm"
+group = "qt"
+version = "no upstream version"
+licence = "BSD-2-Clause AND Imlib2"
+copyright = "Copyright (C) 2004, 2005 Daniel M. Duley.; (C) Carsten Haitzler and various contributors.; (C) Willem Monsuwe <willem@stack.nl>"
+source = "https://github.com/qt/qtbase/tree/v6.9.3/src/gui/painting"
+used = "QImage::transformed(), compiled into libQt6Gui"
+text = "qt-smooth-scaling.txt"
+packages = []
+
+[[component]]
+id = "qt-xserver-helper"
+name = "X Server helper"
+group = "qt"
+version = "no upstream version"
+licence = "X11 AND HPND"
+copyright = "Copyright (c) 1987, 1988 X Consortium; Copyright 1987, 1988 by Digital Equipment Corporation, Maynard, Massachusetts."
+source = "https://www.x.org/"
+used = "QRegion, compiled into libQt6Gui"
+text = "qt-xserver-helper.txt"
+packages = []
+
+[[component]]
+id = "qt-aglfn"
+name = "Adobe Glyph List For New Fonts"
+group = "qt"
+version = "1.7"
+licence = "BSD-3-Clause"
+copyright = "Copyright 2002, 2003, 2005, 2006, 2008, 2010, 2015 Adobe Systems"
+source = "https://github.com/adobe-type-tools/agl-aglfn"
+used = "glyph names of the PDF writer, compiled into libQt6Gui"
+text = "qt-aglfn.txt"
+packages = []
+
+[[component]]
+id = "qt-srgb-icc"
+name = "sRGB colour profile"
+group = "qt"
+version = "no upstream version"
+licence = "LicenseRef-ICC-License"
+copyright = "Copyright International Color Consortium, 2015"
+source = "http://www.color.org/"
+used = "colour profile embedded in PDF/A files of QPdfWriter, compiled into libQt6Gui"
+text = "qt-srgb-icc.txt"
+packages = []
+
+[[component]]
+id = "qt-vulkan-memory-allocator"
+name = "Vulkan Memory Allocator"
+group = "qt"
+version = "3.1.0"
+licence = "MIT"
+copyright = "Copyright (c) 2017-2024 Advanced Micro Devices, Inc. All rights reserved."
+source = "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator"
+used = "memory management of the Vulkan backend of QRhi, compiled into libQt6Gui"
+text = "qt-vulkan-memory-allocator.txt"
+packages = []
+
+[[component]]
+id = "qt-xcb-xinput"
+name = "XCB-XInput"
+group = "qt"
+version = "no upstream version"
+licence = "MIT"
+copyright = "Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and Josh Triplett.; Copyright (C) 2006 Peter Hutterer; Copyright (C) 2013 Daniel Martin"
+source = "https://xcb.freedesktop.org/"
+used = "XInput 2 requests of the X11 platform plugin, compiled into libQt6XcbQpa"
+text = "qt-xcb-xinput.txt"
+packages = []
+
+[[component]]
+id = "qt-xsvg"
+name = "XSVG"
+group = "qt"
+version = "no upstream version"
+licence = "HPND-sell-variant"
+copyright = "Copyright 2002 USC/Information Sciences Institute"
+source = "https://github.com/qt/qtsvg/tree/v6.9.3/src/svg"
+used = "SVG arc path conversion, compiled into libQt6Svg"
+text = "qt-xsvg.txt"
+packages = []
+
+[[component]]
+id = "qt-libjpeg-turbo"
+name = "libjpeg-turbo"
+group = "qt"
+version = "3.1.2"
+licence = "IJG AND BSD-3-Clause"
+copyright = "Copyright (C) 1991-2025 The libjpeg-turbo Project and many others; Copyright (C) 1991-2020 Thomas G. Lane, Guido Vollbeding (Independent JPEG Group)"
+source = "http://libjpeg-turbo.virtualgl.org/"
+used = "reading and writing JPEG images, compiled into the qjpeg image plugin"
+text = "qt-libjpeg-turbo.txt"
+packages = []
+
+[[component]]
+id = "qt-libtiff"
+name = "libtiff"
+group = "qt"
+version = "4.7.1"
+licence = "libtiff"
+copyright = "Copyright (c) 1988-1997 Sam Leffler; Copyright (c) 1991-1997 Silicon Graphics, Inc."
+source = "http://www.simplesystems.org/libtiff/"
+used = "reading and writing TIFF images, compiled into the qtiff image plugin"
+text = "qt-libtiff.txt"
+packages = []
+
+[[component]]
+id = "qt-libwebp"
+name = "libwebp"
+group = "qt"
+version = "1.6.0"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2010, Google Inc. All rights reserved."
+source = "https://developers.google.com/speed/webp/"
+used = "reading and writing WebP images, compiled into the qwebp image plugin"
+text = "qt-libwebp.txt"
+packages = []
+
+[[component]]
+id = "qt-wayland-protocols"
+name = "Wayland protocol definitions (MIT)"
+group = "qt"
+version = "protocols as listed in the copyright field"
+licence = "MIT"
+copyright = "Wayland Protocol (1.23.0): Copyright © 2008-2011 Kristian Høgsberg; Copyright © 2010-2011 Intel Corporation; Copyright © 2012-2013 Collabora, Ltd.; Wayland XDG Shell Protocol (1.18): Copyright © 2008-2013 Kristian Høgsberg; Copyright © 2013      Rafael Antognolli; Copyright © 2013      Jasper St. Pierre; Copyright © 2010-2013 Intel Corporation; Copyright © 2015-2017 Samsung Electronics Co., Ltd; Copyright © 2015-2017 Red Hat Inc.; Wayland xdg-decoration Protocol (unstable v1, version 1): Copyright © 2018 Simon Ser; Wayland XDG Output Protocol (unstable v1, version 3): Copyright © 2017 Red Hat Inc.; Wayland xdg-activation Protocol (unstable v1, version 1): Copyright © 2020 Aleix Pol Gonzalez <aleixpol@kde.org>; Copyright © 2020 Carlos Garnacho <carlosg@gnome.org>; Wayland Dialog Protocol (1): Copyright © 2023 Carlos Garnacho; Wayland XDG Foreign Protocol (1): Copyright © 2015-2016 Red Hat Inc.; Wayland xdg-toplevel-icon Protocol (version 1): Copyright © 2024 Matthias Klumpp 2024 David Edmundson; Wayland XDG System Bell Protocol (1.18): Copyright © 2016, 2023 Red Hat; Wayland Fractional Scale Protocol (1): Copyright © 2022 Kenny Levinsen; Wayland Viewporter Protocol (1): Copyright © 2013-2016 Collabora, Ltd.; Wayland Pointer Gestures Protocol (unstable v1, version 2): Copyright © 2015, 2016 Red Hat; Wayland Tablet Protocol (unstable v2, version 1): Copyright 2014 © Stephen \"Lyude\" Chandler Paul; Copyright 2015-2016 © Red Hat, Inc.; Wayland Primary Selection Protocol (1): Copyright © 2015, 2016 Red Hat; Wlr Data Control Unstable V1 Protocol (2): Copyright © 2018 Simon Ser; Copyright © 2019 Ivan Molodetskikht; Wayland Fullscreen Shell Protocol (unstable v1): Copyright © 2016 Yong Bakos; Copyright © 2015 Jason Ekstrand; Copyright © 2015 Jonas Ådahl; Wayland IVI Extension Protocol (1.9.1): Copyright (C) 2013 DENSO CORPORATION; Copyright (c) 2013 BMW Car IT GmbH; Wayland Text Input Protocol v1 (unstable v1): Copyright © 2012, 2013 Intel Corporation; Wayland Text Input Protocol (unstable v3): Copyright © 2012, 2013 Intel Corporation; Copyright © 2015, 2016 Jan Arne Petersen; Copyright © 2017, 2018 Red Hat, Inc.; Copyright © 2018       Purism SPC"
+source = "https://github.com/qt/qtwayland/tree/v6.9.3/src/3rdparty/protocol"
+used = "client code generated from the Wayland protocols, compiled into libQt6WaylandClient and the Wayland plugins"
+text = "qt-wayland-protocols.txt"
+packages = []
+
+[[component]]
+id = "qt-wayland-text-input-v2"
+name = "Wayland Text Input Protocol v2"
+group = "qt"
+version = "unstable v2"
+licence = "HPND"
+copyright = "Copyright © 2012, 2013 Intel Corporation; Copyright © 2015, 2016 Jan Arne Petersen"
+source = "https://github.com/qt/qtwayland/tree/v6.9.3/src/3rdparty/protocol/text-input/v2"
+used = "client code generated from the protocol, compiled into libQt6WaylandClient"
+text = "qt-wayland-text-input-v2.txt"
+packages = []
+
+[[component]]
+id = "qt-wayland-appmenu"
+name = "Wayland KDE DBus Menu Protocol"
+group = "qt"
+version = "1"
+licence = "LGPL-2.1-or-later"
+copyright = "Copyright 2017 David Edmundson"
+source = "https://github.com/qt/qtwayland/tree/v6.9.3/src/3rdparty/protocol/appmenu"
+used = "client code generated from the protocol, compiled into libQt6WaylandClient"
+text = "qt-wayland-appmenu.txt"
+packages = []
+
 [[component]]
 id = "python"
 name = "Python"
@@ -91,6 +443,18 @@ used = "starts the program in the standalone build"
 text = "GPL-2.0-bootloader.txt"
 packages = []
 files = ["ProtoBench", "ProtoBench.exe"]
+
+[[component]]
+id = "appimage-runtime"
+name = "AppImage type2 runtime"
+group = "build"
+version = "20251108"
+licence = "MIT AND LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause AND Zlib"
+copyright = "Copyright (c) 2004-23 probonopd; Copyright (c) 2004-24 Simon Peter; libfuse: Copyright (C) 2001-2007 Miklos Szeredi and others; squashfuse: Copyright (c) 2012 Dave Vasilevsky, Phillip Lougher; zstd: Copyright (c) Meta Platforms, Inc. and affiliates; zlib: Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler; musl: Copyright (c) 2005-2020 Rich Felker, et al.; mimalloc: Copyright (c) 2018-2021 Microsoft Corporation, Daan Leijen"
+source = "https://github.com/AppImage/type2-runtime/releases/tag/20251108"
+used = "starts the AppImage and mounts it; a static binary of squashfuse 0.5.2, libfuse 3.15.0, zstd 1.5.6, zlib 1.3.1, musl 1.2.5 and mimalloc 2.1.7, embedded in the AppImage (not a file of the release folder)"
+text = "appimage-runtime.txt"
+packages = []
 
 # Native libraries copied from the build machine into a Linux build (buildtools/package.py
 # drops the Astra-only ones and those every desktop provides). Texts: the Debian copyright

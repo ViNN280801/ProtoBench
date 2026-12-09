@@ -2,7 +2,8 @@
 
 Checks the record itself (loads, texts exist), the runtime dependency closure of the
 installed ``protobench`` package and, when a build exists, every distribution and every
-top-level Python package found in its ``_internal`` folder. A Linux release folder must have a
+top-level Python package found in its ``_internal`` folder (in a macOS ``.app``: its
+``Contents/Frameworks`` folder). A Linux release folder must have a
 record for every file in it (the records' ``files`` patterns); Windows and macOS builds are
 checked by distribution only until their file lists are known.
 """
@@ -31,6 +32,20 @@ from protobench.application.licences import Component, covered_packages, load_li
 RUNTIME_ENTRIES = frozenset(
     {"base_library.zip", "lib-dynload", "python3.12", "pyi_rth", "pyinstaller"}
 )
+
+
+def find_builds(release_dir: Path) -> list[tuple[Path, Path]]:
+    """``(release folder, folder of the program's files)`` of every build under ``release_dir``.
+
+    That is ``_internal`` of a onedir build. A macOS ``.app`` has no ``_internal``: PyInstaller
+    puts the code in ``Contents/Frameworks`` and the data in ``Contents/Resources`` and
+    cross-links every top-level file and folder into the other one, so ``Contents/Frameworks``
+    shows all of them (the dist-info folders as links)."""
+    if not release_dir.is_dir():
+        return []
+    found = [(p.parent, p) for p in release_dir.glob("*/_internal")]
+    found += [(p.parents[2], p) for p in release_dir.glob("*/*.app/Contents/Frameworks")]
+    return sorted(found)
 
 
 def runtime_closure(root: str = "protobench") -> set[str]:
@@ -94,18 +109,18 @@ def main() -> int:
     """``python -m buildtools.licences_check``."""
     components = load_licences((RESOURCES / "licences.toml").read_bytes())
     needed = runtime_closure()
-    builds = sorted(RELEASE_DIR.glob("*/_internal")) if RELEASE_DIR.exists() else []
-    for internal in builds:
+    builds = find_builds(RELEASE_DIR)
+    for folder, internal in builds:
         found = built_distributions(internal)
-        print(f"build {internal.parent.name}: {len(found)} distributions")
+        print(f"build {folder.name}: {len(found)} distributions")
         needed |= found
     problems = check(components, needed)
-    for internal in builds:
-        if "-linux-" in internal.parent.name:
-            missing = uncovered_files(internal.parent, components)
-            problems.extend(f"{internal.parent.name}: no record for {m}" for m in missing)
+    for folder, _internal in builds:
+        if "-linux-" in folder.name:
+            missing = uncovered_files(folder, components)
+            problems.extend(f"{folder.name}: no record for {m}" for m in missing)
             if not missing:
-                print(f"build {internal.parent.name}: every file has a record")
+                print(f"build {folder.name}: every file has a record")
     for line in problems:
         print(line)
     if problems:
