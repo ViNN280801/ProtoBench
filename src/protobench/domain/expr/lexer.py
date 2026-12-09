@@ -101,6 +101,17 @@ def char_class(ch: str) -> int:
     return _CLASS[code] if code < 128 else 0
 
 
+def is_surrogate(ch: str) -> bool:
+    """A code point of U+D800..U+DFFF: JSON text such as ``"\\ud800"`` loads as one, and it
+    cannot be written as UTF-8 later (a log, a CSV cell, a saved file)."""
+    return 0xD800 <= ord(ch) <= 0xDFFF
+
+
+def surrogate_error(ch: str, start: int) -> ExprError:
+    """The error of a lone surrogate ``ch`` at ``start``."""
+    return ExprError(Code.SURROGATE, start, start + 1, code=f"{ord(ch):04X}")
+
+
 def tokenize(source: str, limits: Limits = DEFAULT_LIMITS) -> tuple[Token, ...]:
     """Split ``source`` into tokens ending with :attr:`Tok.END`.
 
@@ -150,6 +161,8 @@ class _Lexer:
             if src.startswith(op, start):
                 self.pos += len(op)
                 return Token(Tok.OP, start, self.pos, op)
+        if is_surrogate(ch):
+            raise surrogate_error(ch, start)
         raise ExprError(Code.UNEXPECTED_CHAR, start, start + 1, char=ch)
 
     def _segment(self) -> None:
@@ -242,6 +255,8 @@ class _Lexer:
             if ch == quote:
                 self.pos += 1
                 return Token(Tok.STR, start, self.pos, "".join(out))
+            if is_surrogate(ch):
+                raise surrogate_error(ch, self.pos)
             if ch != "\\":
                 out.append(ch)
                 self.pos += 1

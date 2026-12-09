@@ -56,6 +56,8 @@ class Code(StrEnum):
     ENCODE_FAILED = "expr.error.encode_failed"
     PROVIDER_UNAVAILABLE = "expr.error.provider_unavailable"
     CHECKSUM_UNKNOWN = "expr.error.checksum_unknown"
+    # Text, in the source or in the scope: half of a UTF-16 surrogate pair, not a character.
+    SURROGATE = "expr.error.surrogate"
     # A Python failure that no check caught (a defect of the package, not of the text).
     INTERNAL = "expr.error.internal"
 

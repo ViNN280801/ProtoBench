@@ -27,6 +27,7 @@ from protobench.domain.expr.nodes import (
 from protobench.domain.expr.parser import Expression
 from protobench.domain.expr.values import (
     check_size,
+    check_text,
     checked,
     checked_float,
     checked_int,
@@ -177,7 +178,11 @@ class _Evaluator:
             if type(value) not in _SCOPE_TYPES:
                 raise TypeError(f"scope value {node.name!r} is {type(value).__name__}")
             assert isinstance(value, bool | int | float | bytes | str)
-            return checked(value, self.limits, node.start, node.end)
+            value = checked(value, self.limits, node.start, node.end)
+            if isinstance(value, str):
+                # After the size check, so the scan never runs over a value past the limit.
+                check_text(value, node.start, node.end)
+            return value
         hint = nearest(node.name, [*CONSTANTS, *self.scope])
         if hint is None:
             raise ExprError(Code.UNKNOWN_NAME, node.start, node.end, name=node.name)

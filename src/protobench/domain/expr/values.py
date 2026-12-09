@@ -58,6 +58,19 @@ def check_size(size: int, limits: Limits, start: int, end: int) -> None:
         raise ExprError(Code.VALUE_TOO_LARGE, start, end, limit=limits.max_value_bytes)
 
 
+def check_text(text: str, start: int, end: int) -> None:
+    """Fail when ``text`` holds a lone surrogate (it came from outside, as a scope value).
+
+    UTF-8 refuses exactly the surrogates, and the codec finds the first one at C speed."""
+    if text.isascii():
+        return
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        code = f"{ord(text[exc.start]):04X}"
+        raise ExprError(Code.SURROGATE, start, end, code=code) from None
+
+
 def checked(value: Value, limits: Limits, start: int, end: int) -> Value:
     """Any value checked against the limits of its type."""
     if is_int(value):
