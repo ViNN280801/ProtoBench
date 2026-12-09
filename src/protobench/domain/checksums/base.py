@@ -57,6 +57,17 @@ def byte_size(width: int) -> int:
     return (width + 7) // 8
 
 
+def is_int(value: object) -> bool:
+    """True for an ``int`` that is not a ``bool``: outside data may hold ``8.0``, ``None``,
+    text or ``True``, and ``True`` is no width and no byte."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_flag(value: object) -> bool:
+    """True for a ``bool``: ``1`` is no reflection flag."""
+    return isinstance(value, bool)
+
+
 HEX_DIGITS_SHOWN = 20
 """Hex digits of a value an issue shows before the rest is cut off."""
 

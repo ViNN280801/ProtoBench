@@ -13,7 +13,7 @@ from collections.abc import Buffer, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from protobench.domain.checksums.base import Rejected, format_hex
+from protobench.domain.checksums.base import Rejected, format_hex, is_int
 from protobench.domain.validation import issue
 
 
@@ -81,7 +81,16 @@ class EscapeScheme:
 
 def make_escape_scheme(escape: int, table: Mapping[int, int]) -> EscapeScheme | Rejected:
     """A scheme from outside data, or why it is refused: bytes out of 0..255, the escape
-    byte not in the escaped set, or two bytes with one substitute."""
+    byte not in the escaped set, or two bytes with one substitute. A value that is no
+    ``int`` (``True`` included) is refused first."""
+    wrong = [
+        issue("escape.error.type", path)
+        for path, values in (("escape", (escape,)), ("table", (*table.keys(), *table.values())))
+        for v in values
+        if not is_int(v)
+    ]
+    if wrong:
+        return Rejected(tuple(wrong))
     found = [
         issue("escape.error.byte", path, value=format_hex(v))
         for path, values in (("escape", (escape,)), ("table", (*table.keys(), *table.values())))
@@ -100,9 +109,18 @@ def make_escape_scheme(escape: int, table: Mapping[int, int]) -> EscapeScheme | 
 def xor_scheme(escape: int, escaped: Iterable[int], mask: int) -> EscapeScheme | Rejected:
     """A scheme whose substitute is the byte XOR ``mask`` (HDLC-like); ``escaped`` gets the
     escape byte added."""
+    items = tuple(escaped)
+    wrong = [
+        issue("escape.error.type", path)
+        for path, values in (("escape", (escape,)), ("escaped", items), ("mask", (mask,)))
+        for v in values
+        if not is_int(v)
+    ]
+    if wrong:
+        return Rejected(tuple(wrong))
     if not 0 <= mask <= 0xFF:
         return Rejected.of(issue("escape.error.byte", "mask", value=format_hex(mask)))
-    return make_escape_scheme(escape, {b: b ^ mask for b in {*escaped, escape}})
+    return make_escape_scheme(escape, {b: b ^ mask for b in {*items, escape}})
 
 
 SLIP = EscapeScheme(0xDB, ((0xC0, 0xDC), (0xDB, 0xDD)))

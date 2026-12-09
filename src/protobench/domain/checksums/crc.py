@@ -14,7 +14,7 @@ from collections.abc import Buffer
 from dataclasses import dataclass
 from functools import lru_cache
 
-from protobench.domain.checksums.base import Rejected, byte_size, format_hex
+from protobench.domain.checksums.base import Rejected, byte_size, format_hex, is_flag, is_int
 from protobench.domain.validation import issue
 
 MAX_CUSTOM_WIDTH = 64
@@ -66,7 +66,23 @@ def make_crc_params(
     width: int, poly: int, init: int, refin: bool, refout: bool, xorout: int
 ) -> CrcParams | Rejected:
     """Parameters of a custom CRC, or every reason they are refused (width 1..64, values in
-    range, odd polynomial: a CRC polynomial always has the x^0 term)."""
+    range, odd polynomial: a CRC polynomial always has the x^0 term). Values of the wrong
+    type (a float, ``None``, text, ``True`` for a number, ``1`` for a flag) are refused
+    first."""
+    wrong = [
+        issue("checksum.error.type", name)
+        for name, ok in (
+            ("width", is_int(width)),
+            ("poly", is_int(poly)),
+            ("init", is_int(init)),
+            ("refin", is_flag(refin)),
+            ("refout", is_flag(refout)),
+            ("xorout", is_int(xorout)),
+        )
+        if not ok
+    ]
+    if wrong:
+        return Rejected(tuple(wrong))
     if not 1 <= width <= MAX_CUSTOM_WIDTH:
         return Rejected.of(
             issue("checksum.error.width", "width", value=width, max=MAX_CUSTOM_WIDTH)
