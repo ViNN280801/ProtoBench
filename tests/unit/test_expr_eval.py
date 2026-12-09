@@ -194,6 +194,8 @@ def test_short_circuit_skips_the_failing_side() -> None:
         ("lenn(s)", Code.UNKNOWN_FUNCTION_HINT),
         ("len()", Code.ARG_COUNT_EXACT),
         ("len(s, s)", Code.ARG_COUNT_EXACT),
+        ("min(1)", Code.ARG_COUNT),
+        ("round()", Code.ARG_COUNT),
         ('x"00" * 65537', Code.VALUE_TOO_LARGE),
         ("'a' * 65537", Code.VALUE_TOO_LARGE),
     ],
@@ -746,6 +748,102 @@ def test_russian_byte_counts_agree_with_the_number(
     assert _message(Translator(catalogues, "ru"), error) == format_text(
         forms[form], error.arguments()
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "code", "span", "args", "en"),
+    [
+        (
+            "1 if 1 else 2",
+            Code.CONDITION_TYPE,
+            (5, 6),
+            {"type": "int"},
+            "A condition must be bool, not int.",
+        ),
+        (
+            "1 and t",
+            Code.OPERAND_TYPE,
+            (0, 1),
+            {"op": "and", "type": "int"},
+            'The operation "and" does not apply to int.',
+        ),
+        (
+            "not t or 's'",
+            Code.OPERAND_TYPE,
+            (9, 12),
+            {"op": "or", "type": "str"},
+            'The operation "or" does not apply to str.',
+        ),
+        (
+            "len()",
+            Code.ARG_COUNT_EXACT,
+            (0, 5),
+            {"name": "len", "count": "1"},
+            "len() takes 1 argument.",
+        ),
+        (
+            "be(1)",
+            Code.ARG_COUNT_EXACT,
+            (0, 5),
+            {"name": "be", "count": "2"},
+            "be() takes 2 arguments.",
+        ),
+        (
+            "counter(1)",
+            Code.ARG_COUNT_EXACT,
+            (0, 10),
+            {"name": "counter", "count": "0"},
+            "counter() takes 0 arguments.",
+        ),
+        (
+            "min(1)",
+            Code.ARG_COUNT,
+            (0, 6),
+            {"name": "min", "min": "2", "max": "255"},
+            "min() takes from 2 to 255 arguments.",
+        ),
+        (
+            "u8(1, 'be')",
+            Code.BYTE_ORDER_INT,
+            (0, 11),
+            {"name": "u8"},
+            "u8() takes a byte order only with a bytes argument.",
+        ),
+        (
+            "(-8) ** 0.5",
+            Code.POWER_DOMAIN,
+            (1, 11),
+            {},
+            "The operation ** is not defined for these values.",
+        ),
+        (
+            "log10(0)",
+            Code.MATH_DOMAIN,
+            (0, 8),
+            {"name": "log10"},
+            "log10() is not defined for this value.",
+        ),
+        (
+            "1 << 65",
+            Code.SHIFT_COUNT,
+            (0, 7),
+            {"count": "65", "limit": "64"},
+            "The shift count 65 is out of range: from 0 to 64.",
+        ),
+    ],
+)
+def test_message_wording(
+    catalogues: dict[str, Catalogue],
+    source: str,
+    code: Code,
+    span: tuple[int, int],
+    args: dict[str, str],
+    en: str,
+) -> None:
+    error = fails(source)
+    assert (error.code, (error.start, error.end), error.arguments()) == (code, span, args)
+    assert _message(Translator(catalogues, "en"), error) == en
+    assert "{" not in _message(Translator(catalogues, "ru"), error)
 
 
 def test_every_code_is_in_both_dictionaries() -> None:
