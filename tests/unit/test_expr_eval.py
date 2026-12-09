@@ -14,6 +14,8 @@ import pytest
 
 from protobench.domain.expr import (
     BUILTINS,
+    DEFAULT_LIMITS,
+    UNITS_PER_STEP,
     Budget,
     CallSite,
     Code,
@@ -316,6 +318,78 @@ def test_budget_counts_every_visit() -> None:
     error = fails("1 + 2 + 3", env)
     assert error.code is Code.BUDGET
     assert error.arguments() == {"limit": "3"}
+
+
+def steps_of(source: str, scope: Mapping[str, Value], env: Environment | None = None) -> int:
+    """Steps that one evaluation of ``source`` charges."""
+    environment = env or Environment(checksums=Table())
+    budget = Budget(environment.limits.max_steps)
+    evaluate(parse(source), scope, environment, budget)
+    return budget.used
+
+
+@pytest.mark.parametrize(
+    ("size", "extra"), [(0, 0), (63, 0), (64, 1), (127, 1), (128, 2), (65536, 1024)]
+)
+def test_byte_work_costs_a_step_per_64_units(size: int, extra: int) -> None:
+    assert UNITS_PER_STEP == 64
+    data = {"v": b"\x01" * size}
+    # xor8(v): the call and the name are two visits.
+    assert steps_of("xor8(v)", data) == 2 + extra
+    assert steps_of("sum8(v)", data) == 2 + extra
+    assert steps_of("crc('SUM', v)", data) == 3 + extra
+    assert steps_of("len(v)", data) == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "visits", "charges"),
+    [
+        ("v + v", 3, [2 * 6400]),
+        ("t + t", 3, [2 * 6400]),
+        ("v * 3", 3, [3 * 6400]),
+        ("2 * t", 3, [2 * 6400]),
+        ("v[100:]", 3, [6300]),
+        ("t[:-100]", 4, [6300]),
+        ("v[7000:]", 3, [0]),
+        ("v == v", 3, [6400]),
+        ("t != t[1:]", 5, [6399, 6399]),
+        ("v < v[:640]", 5, [640, 640]),
+        ("bytes_of(t)", 2, [6400, 6400]),
+        ("bytes_of(t, 'utf-16le')", 3, [6400, 2 * 6400]),
+        ("len(t)", 2, []),
+        ("u16(v[:2])", 4, [2]),
+    ],
+)
+def test_each_operation_over_bytes_or_text_charges_its_size(
+    source: str, visits: int, charges: list[int]
+) -> None:
+    scope: dict[str, Value] = {"v": b"" * 6400, "t": "a" * 6400}
+    assert steps_of(source, scope) == visits + sum(c // UNITS_PER_STEP for c in charges)
+
+
+def test_byte_work_runs_out_of_budget_at_the_call() -> None:
+    env = Environment(limits=Limits(max_steps=1500))
+    data = {"v": b"\x00" * 65536}
+    assert steps_of("xor8(v)", data, env) == 1026
+    with pytest.raises(ExprError) as info:
+        steps_of("xor8(v) + xor8(v)", data, env)
+    error = info.value
+    assert (error.code, error.start, error.end) == (Code.BUDGET, 10, 17)
+
+
+def test_the_default_budget_fits_frame_expressions_over_64_kib() -> None:
+    """Building and checking a frame around a payload of almost 64 KiB walks it a handful
+    of times, well inside the default budget."""
+    payload = bytes(range(250)) * 260
+    scope: dict[str, Value] = {"payload": payload, "text": "a" * 32768}
+    source = (
+        "len(be(len(payload), 2) + payload + be(crc('SUM', be(len(payload), 2) + payload)"
+        " & 0xFFFF, 2)) == 65004 and sum8(payload[1:]) >= 0 and xor8(payload) >= 0 and"
+        " len(bytes_of(text, 'utf-16le')) == 65536 and payload[:-1] < payload"
+    )
+    used = steps_of(source, scope)
+    assert used > 8 * 1024
+    assert used < DEFAULT_LIMITS.max_steps
 
 
 def test_budget_object() -> None:

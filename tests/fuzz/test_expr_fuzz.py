@@ -178,8 +178,9 @@ def test_budget_is_never_exceeded(source: str, steps: int) -> None:
     except ExprError:
         assert budget.used <= steps
         return
-    # One step per visited node: a finished evaluation visited at most every node once.
-    assert 1 <= budget.used <= min(steps, expression.node_count)
+    # A step per visited node plus the byte work: never past the budget.
+    assert expression.node_count >= 1
+    assert 1 <= budget.used <= steps
 
 
 @given(_grammar())

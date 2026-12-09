@@ -70,6 +70,18 @@ def test_escape_and_blow_up_attempts_fail_closed(source: str, code: Code) -> Non
     assert outcome(source) is code
 
 
+def test_byte_work_is_bounded_by_the_budget() -> None:
+    """124 passes of xor8 over 64 KiB took 0.14 s with one step per call; the byte work is
+    charged now, so the budget stops such an expression after a few passes."""
+    scope: dict[str, Value] = {"g": bytes(range(256)) * 256}
+    source = "min(" + ",".join(["xor8(g)"] * 124) + ")"
+    started = time.perf_counter()
+    with pytest.raises(ExprError) as info:
+        evaluate(parse(source), scope)
+    assert info.value.code is Code.BUDGET
+    assert time.perf_counter() - started < 0.1
+
+
 def test_no_python_evaluation_in_the_package() -> None:
     """The package never hands user text to Python's compiler (architecture A22)."""
     from pathlib import Path
