@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import sys
+from dataclasses import asdict, dataclass
 
 from protobench.domain.expr.errors import Code, ExprError
 
@@ -23,6 +24,47 @@ class Limits:
     max_shift: int = 64
     int_min: int = -(2**63)
     int_max: int = 2**64
+
+    def __post_init__(self) -> None:
+        """Refuse limits the package cannot keep: ``TypeError`` for a field that is not an
+        int, ``ValueError`` for one out of its range. Limits are set by code, never by the
+        text of an expression, so a bad value is a programming error, not a message.
+
+        - ``max_chars`` at most ``sys.get_int_max_str_digits()`` (when it is not 0): CPython
+          refuses to convert a longer decimal literal.
+        - ``max_depth`` at most :data:`MAX_DEPTH`: the parser and the evaluator recurse a
+          few frames per level, far below Python's recursion limit.
+        - ``max_int_exponent`` and ``max_shift`` in ``0..MAX_BITS``, ``int_min`` in
+          ``-2 ** MAX_BITS..0`` and ``int_max`` in ``1..2 ** MAX_BITS``: a power or a shift is
+          built before its range check, and a message shows the bounds as text.
+        - every other limit at least 1."""
+        values = asdict(self)
+        for name, value in values.items():
+            if type(value) is not int:
+                raise TypeError(f"Limits.{name} must be an int, not {type(value).__name__}")
+        digits = sys.get_int_max_str_digits()
+        bounds = {
+            "max_chars": (1, digits if digits else None),
+            "max_nodes": (1, None),
+            "max_depth": (1, MAX_DEPTH),
+            "max_value_bytes": (1, None),
+            "max_steps": (1, None),
+            "max_int_exponent": (0, MAX_BITS),
+            "max_shift": (0, MAX_BITS),
+            "int_min": (-(2**MAX_BITS), 0),
+            "int_max": (1, 2**MAX_BITS),
+        }
+        for name, (low, high) in bounds.items():
+            value = values[name]
+            if value < low or (high is not None and value > high):
+                upper = "" if high is None else f" and at most {high}"
+                raise ValueError(f"Limits.{name} must be at least {low}{upper}")
+
+
+MAX_DEPTH = 128
+"""Upper bound of :attr:`Limits.max_depth`."""
+MAX_BITS = 1024
+"""Upper bound of the int range, the int exponent and the shift count of :class:`Limits`."""
 
 
 DEFAULT_LIMITS = Limits()
