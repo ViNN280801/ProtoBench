@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata as metadata
 from collections.abc import Iterator
 from importlib import resources
+from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
@@ -111,3 +112,16 @@ def test_files_patterns_are_parsed_and_checked() -> None:
     for bad in ('files = "x"\n', "files = [1]\n", 'files = [""]\n'):
         with pytest.raises(LicencesError):
             load_licences((base + bad).encode())
+
+
+def test_shipped_text_resources_have_lf_line_ends() -> None:
+    """A build ships the bytes of its checkout: with ``core.autocrlf`` a Windows checkout
+    would turn the resources into CRLF (the licence texts then differ from what the window
+    shows and copies). ``.gitattributes`` keeps them LF on every OS."""
+    folder = Path(str(_RESOURCES))
+    crlf = sorted(
+        p.relative_to(folder).as_posix()
+        for p in folder.rglob("*")
+        if p.is_file() and p.suffix in {".toml", ".txt"} and b"\r\n" in p.read_bytes()
+    )
+    assert crlf == []
