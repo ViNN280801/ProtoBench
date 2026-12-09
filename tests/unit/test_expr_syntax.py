@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from typing import Any
+
 import pytest
 
 from protobench.domain.expr import Code, ExprError, Limits, parse
@@ -141,6 +144,64 @@ def test_lone_surrogates_are_refused(source: str, start: int, code: str) -> None
 
 def test_a_character_outside_the_bmp_is_one_character_of_a_string() -> None:
     assert tokenize("'\U0001f600'")[0].value == "\U0001f600"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_chars", 0),
+        ("max_chars", 4301),
+        ("max_nodes", 0),
+        ("max_depth", 0),
+        ("max_depth", 129),
+        ("max_value_bytes", 0),
+        ("max_steps", 0),
+        ("max_int_exponent", -1),
+        ("max_int_exponent", 1025),
+        ("max_shift", -1),
+        ("max_shift", 1025),
+        ("int_min", 1),
+        ("int_min", -(2**1024) - 1),
+        ("int_max", 0),
+        ("int_max", 2**1024 + 1),
+    ],
+)
+def test_limits_refuse_values_out_of_range(field: str, value: int) -> None:
+    arguments: dict[str, Any] = {field: value}
+    with pytest.raises(ValueError, match=field):
+        Limits(**arguments)
+
+
+@pytest.mark.parametrize("field", ["max_chars", "max_steps", "int_max"])
+def test_limits_refuse_a_value_that_is_not_an_int(field: str) -> None:
+    for value in (True, 1.0, "10"):
+        arguments: dict[str, Any] = {field: value}
+        with pytest.raises(TypeError, match=field):
+            Limits(**arguments)
+
+
+def test_limits_accept_their_borders() -> None:
+    Limits(max_chars=1, max_nodes=1, max_depth=1, max_value_bytes=1, max_steps=1)
+    Limits(max_int_exponent=0, max_shift=0, int_min=0, int_max=1)
+    Limits(max_chars=4300, max_depth=128, max_int_exponent=1024, max_shift=1024)
+    Limits(int_min=-(2**1024), int_max=2**1024)
+
+
+def test_limits_follow_the_int_digit_limit_of_python() -> None:
+    """CPython refuses to read an int of more than ``sys.get_int_max_str_digits()`` digits,
+    so a longer source could hold a literal the lexer cannot convert."""
+    old = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(5000)
+        assert Limits(max_chars=5000).max_chars == 5000
+        with pytest.raises(ValueError, match="max_chars"):
+            Limits(max_chars=5001)
+        sys.set_int_max_str_digits(0)
+        assert Limits(max_chars=100_000).max_chars == 100_000
+    finally:
+        sys.set_int_max_str_digits(old)
+    limits = Limits(max_chars=4300)
+    assert code_of("9" * 4300, limits)[0] is Code.INT_RANGE
 
 
 def test_length_limit_is_inclusive() -> None:
