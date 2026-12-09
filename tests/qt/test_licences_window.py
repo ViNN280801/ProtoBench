@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
@@ -103,3 +104,24 @@ def test_geometry_saved_and_restored(qtbot: QtBot, ctx: UiContext) -> None:
     second = LicencesWindow(ctx)
     qtbot.addWidget(second)
     assert (second.width(), second.height()) == (777, 433)
+
+
+def test_a_licence_ref_is_shown_by_its_translated_label(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    def row() -> QTreeWidgetItem:
+        found = window.tree.findItems(
+            "CRC RevEng catalogue (data)", Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive
+        )
+        assert len(found) == 1
+        return found[0]
+
+    window.select_component("reveng-crc-catalogue")
+    ctx.translator.set_language("en")
+    assert row().text(1) == "Facts, no licence"
+    assert window.values["licence"].text() == "Facts, no licence"
+    ctx.translator.set_language("ru")
+    assert row().text(1) == ctx.t("licences.ref.facts") != "Facts, no licence"
+    assert window.values["licence"].text() == ctx.t("licences.ref.facts")
+    assert "LicenseRef" not in row().text(1)
+    ctx.translator.set_language("en")
