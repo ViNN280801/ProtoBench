@@ -1,0 +1,438 @@
+"""Evaluator and function whitelist: integer and float semantics, limits, budget, providers."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import pytest
+
+from protobench.domain.expr import (
+    BUILTINS,
+    Budget,
+    CallSite,
+    Code,
+    Environment,
+    ExprError,
+    FixedClock,
+    Function,
+    Limits,
+    Mode,
+    StepCounter,
+    Value,
+    evaluate,
+    parse,
+)
+from protobench.domain.expr.evaluator import nearest
+from protobench.domain.validation import Issue, Level
+
+SCOPE: dict[str, Value] = {
+    "x": 7,
+    "f": 2.5,
+    "t": True,
+    "b": b"\x01\x02\xff",
+    "s": "abc",
+    "frame": b"\x02\x10\x20",
+    "role.cmd.field": 4,
+}
+
+
+def run(
+    source: str, env: Environment | None = None, scope: Mapping[str, Value] | None = None
+) -> Value:
+    environment = env or Environment()
+    return evaluate(
+        parse(source, environment.limits), SCOPE if scope is None else scope, environment
+    )
+
+
+def fails(source: str, env: Environment | None = None) -> ExprError:
+    with pytest.raises(ExprError) as info:
+        run(source, env)
+    return info.value
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("1 + 2 * 3", 7),
+        ("x - 10", -3),
+        ("7 / 2", 3.5),
+        ("8 / 2", 4.0),
+        ("7 // 2", 3),
+        ("-7 // 2", -4),
+        ("7 % -2", -1),
+        ("7.5 // 2", 3.0),
+        ("7.5 % 2", 1.5),
+        ("2 ** 10", 1024),
+        ("0xFFFFFFFFFFFFFFFF - 1", 2**64 - 2),
+        ("(-2) ** 63", -(2**63)),
+        ("2 ** -2", 0.25),
+        ("4.0 ** 0.5", 2.0),
+        ("(-8.0) ** 2.0", 64.0),
+        ("-x", -7),
+        ("+f", 2.5),
+        ("~0", -1),
+        ("0xF0 | 0x0F", 0xFF),
+        ("0xFF & 0x0F", 0x0F),
+        ("0xFF ^ 0x0F", 0xF0),
+        ("1 << 63", 2**63),
+        ("-8 >> 1", -4),
+        ("x > 5 and x < 10", True),
+        ("x < 5 or s == 'abc'", True),
+        ("not t", False),
+        ("1 if t else 2", 1),
+        ("1 if not t else 2", 2),
+        ("1 == 1.0", True),
+        ("True == 1", False),
+        ("b == b", True),
+        ("s != 'abc'", False),
+        ("x <= 7", True),
+        ("x >= 8", False),
+        ("'a' < 'b'", True),
+        ('b > x"01"', True),
+        ('b + x"00"', b"\x01\x02\xff\x00"),
+        ("s + 'd'", "abcd"),
+        ('x"ab" * 3', b"\xab\xab\xab"),
+        ("2 * 'ab'", "abab"),
+        ("'ab' * -1", ""),
+        ("b[0]", 1),
+        ("b[-1]", 255),
+        ("s[1]", "b"),
+        ("b[1:]", b"\x02\xff"),
+        ("s[:-1]", "ab"),
+        ("b[:]", b"\x01\x02\xff"),
+        ("role.cmd.field * 2", 8),
+        ("pi", math.pi),
+        ("e", math.e),
+    ],
+)
+def test_values(source: str, value: Value) -> None:
+    result = run(source)
+    assert result == value
+    assert type(result) is type(value)
+
+
+def test_short_circuit_skips_the_failing_side() -> None:
+    assert run("not t and 1 / 0 == 1") is False
+    assert run("t or 1 / 0 == 1") is True
+    assert run("1 if t else 1 / 0") == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "code"),
+    [
+        ("2 ** 64", Code.INT_RANGE),
+        ("-(2 ** 63) - 1", Code.INT_RANGE),
+        ("2 ** 65", Code.EXPONENT_TOO_LARGE),
+        ("10 ** 64", Code.INT_RANGE),
+        ("1 << 64", Code.INT_RANGE),
+        ("1 << 65", Code.SHIFT_COUNT),
+        ("1 >> -1", Code.SHIFT_COUNT),
+        ("1 / 0", Code.DIVISION_BY_ZERO),
+        ("1 // 0", Code.DIVISION_BY_ZERO),
+        ("1 % 0.0", Code.DIVISION_BY_ZERO),
+        ("0 ** -1", Code.DIVISION_BY_ZERO),
+        ("(-8) ** 0.5", Code.MATH_DOMAIN),
+        ("10.0 ** 400", Code.FLOAT_NOT_FINITE),
+        ("1e300 * 1e300", Code.FLOAT_NOT_FINITE),
+        ("-1e300 * 1e300", Code.FLOAT_NOT_FINITE),
+        ("~f", Code.OPERAND_TYPE),
+        ("-s", Code.OPERAND_TYPE),
+        ("not 1", Code.OPERAND_TYPE),
+        ("1 and t", Code.OPERAND_TYPE),
+        ("t and 1", Code.OPERAND_TYPE),
+        ("1 if 1 else 2", Code.OPERAND_TYPE),
+        ("t + 1", Code.OPERAND_TYPES),
+        ("s + b", Code.OPERAND_TYPES),
+        ("s % 3", Code.OPERAND_TYPES),
+        ("f & 1", Code.OPERAND_TYPES),
+        ("t | t", Code.OPERAND_TYPES),
+        ("s < 1", Code.OPERAND_TYPES),
+        ("b < s", Code.OPERAND_TYPES),
+        ("s * s", Code.OPERAND_TYPES),
+        ("s * 1.5", Code.OPERAND_TYPES),
+        ("x[0]", Code.OPERAND_TYPES),
+        ("b[f]", Code.OPERAND_TYPES),
+        ("x[1:]", Code.OPERAND_TYPES),
+        ("b[s:]", Code.OPERAND_TYPES),
+        ("b[3]", Code.INDEX_RANGE),
+        ("b[-4]", Code.INDEX_RANGE),
+        ("nothing_here", Code.UNKNOWN_NAME),
+        ("2 ** 64 - 1", Code.INT_RANGE),
+        ("frme", Code.UNKNOWN_NAME_HINT),
+        ("nosuch()", Code.UNKNOWN_FUNCTION),
+        ("lenn(s)", Code.UNKNOWN_FUNCTION_HINT),
+        ("len()", Code.ARG_COUNT),
+        ("len(s, s)", Code.ARG_COUNT),
+        ('x"00" * 65537', Code.VALUE_TOO_LARGE),
+        ("'a' * 65537", Code.VALUE_TOO_LARGE),
+    ],
+)
+def test_errors(source: str, code: Code) -> None:
+    assert fails(source).code is code
+
+
+def test_error_arguments_and_issue() -> None:
+    error = fails("frme")
+    assert error.arguments() == {"hint": "frame", "name": "frme"}
+    assert (error.start, error.end) == (0, 4)
+    assert error.to_issue("cmd.a") == Issue(
+        "expr.error.unknown_name_hint",
+        (("hint", "frame"), ("name", "frme"), ("offset", "0")),
+        Level.ERROR,
+        "cmd.a",
+    )
+    assert fails("x + s").arguments() == {"left": "int", "op": "+", "right": "str"}
+
+
+def test_value_limit_is_inclusive() -> None:
+    assert len(run('x"00" * 65536')) == 65536  # type: ignore[arg-type]
+    big = {"v": b"\x00" * 65536}
+    assert run('len(v + x"")', scope=big) == 65536
+    with pytest.raises(ExprError) as info:
+        run('len(v + x"00")', scope=big)
+    assert info.value.code is Code.VALUE_TOO_LARGE
+
+
+def test_scope_values_are_checked() -> None:
+    for scope, code in (
+        ({"v": b"\x00" * 65537}, Code.VALUE_TOO_LARGE),
+        ({"v": 2**64}, Code.INT_RANGE),
+        ({"v": math.inf}, Code.FLOAT_NOT_FINITE),
+    ):
+        with pytest.raises(ExprError) as info:
+            run("v", scope=scope)
+        assert info.value.code is code
+    with pytest.raises(TypeError):
+        run("v", scope={"v": [1]})  # type: ignore[dict-item]
+
+
+def test_constants_win_over_scope() -> None:
+    assert run("pi", scope={"pi": 3}) == math.pi
+
+
+def test_budget_counts_every_visit() -> None:
+    env = Environment(limits=Limits(max_steps=3))
+    assert run("1 + 2", env) == 3
+    error = fails("1 + 2 + 3", env)
+    assert error.code is Code.BUDGET
+    assert error.arguments() == {"limit": "3"}
+
+
+def test_budget_object() -> None:
+    budget = Budget(2)
+    budget.charge(0, 1)
+    assert budget.used == 1
+    budget.charge(0, 1)
+    with pytest.raises(ExprError):
+        budget.charge(0, 1)
+    assert budget.used == 2
+
+
+def test_nearest() -> None:
+    assert nearest("lne", ["len", "ln"]) == "ln"
+    assert nearest("ab", ["abc", "xyz"]) == "abc"
+    assert nearest("ab", ["abcd"]) is None
+    assert nearest("frame1", ["frame", "frames"]) == "frame"
+    assert nearest("abcd", ["wxyz"]) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("len(b)", 3),
+        ("len(s)", 3),
+        ("abs(-x)", 7),
+        ("abs(-2.5)", 2.5),
+        ("min(3, 1.5, 2)", 1.5),
+        ("max(3, 1, 2)", 3),
+        ("round(2.5)", 2),
+        ("round(3.5)", 4),
+        ("round(2.675, 2)", 2.67),
+        ("round(7)", 7),
+        ("int(-2.9)", -2),
+        ("int(t)", 1),
+        ("float(3)", 3.0),
+        ("float(False)", 0.0),
+        ("log10(1000)", 3.0),
+        ("ln(1)", 0.0),
+        ("exp(0)", 1.0),
+        ("sqrt(16)", 4.0),
+        ('sum8(x"FF 02")', 1),
+        ('xor8(x"0F F1")', 0xFE),
+        ('xor8(x"")', 0),
+        ("u8(300)", 44),
+        ("u8(-1)", 255),
+        ("i8(200)", -56),
+        ("i8(127)", 127),
+        ("i8(128)", -128),
+        ("u16(70000)", 70000 - 65536),
+        ("i16(65535)", -1),
+        ("u32(-1)", 2**32 - 1),
+        ("i32(2 ** 31)", -(2**31)),
+        ("u64(-1)", 2**64 - 1),
+        ("i64(2 ** 63)", -(2**63)),
+        ('u16(x"01 02")', 0x0102),
+        ('u16(x"01 02", "le")', 0x0201),
+        ('i16(x"FF FE", "be")', -2),
+        ('u8(x"80")', 128),
+        ('i8(x"80")', -128),
+        ('u32(x"00 00 01 00", "le")', 0x00010000),
+        ('i64(x"FF FF FF FF FF FF FF FF")', -1),
+        ("be(258, 2)", b"\x01\x02"),
+        ("le(258, 2)", b"\x02\x01"),
+        ("be(-1, 1)", b"\xff"),
+        ("be(-128, 1)", b"\x80"),
+        ("le(0xFFFFFFFFFFFFFFFF, 8)", b"\xff" * 8),
+        ("bytes_of('AB')", b"AB"),
+        ("bytes_of('\\xe9', 'latin-1')", b"\xe9"),
+        ("bytes_of('A', 'utf-16le')", b"A\x00"),
+        ("bytes_of('A', 'utf-16be')", b"\x00A"),
+        ("bytes_of('A', 'ascii')", b"A"),
+        ("bytes_of('A', 'cp1251')", b"A"),
+    ],
+)
+def test_functions(source: str, value: Value) -> None:
+    result = run(source)
+    assert result == value
+    assert type(result) is type(value)
+
+
+@pytest.mark.parametrize(
+    ("source", "code"),
+    [
+        ("len(1)", Code.ARG_TYPE),
+        ("abs(s)", Code.ARG_TYPE),
+        ("abs(t)", Code.ARG_TYPE),
+        ("min(1, s)", Code.ARG_TYPE),
+        ("round(1.5, 1.5)", Code.ARG_TYPE),
+        ("round(1e300)", Code.INT_RANGE),
+        ("int(1e30)", Code.INT_RANGE),
+        ("int(s)", Code.ARG_TYPE),
+        ("float(b)", Code.ARG_TYPE),
+        ("log10(0)", Code.MATH_DOMAIN),
+        ("ln(-1)", Code.MATH_DOMAIN),
+        ("sqrt(-1)", Code.MATH_DOMAIN),
+        ("exp(1000)", Code.FLOAT_NOT_FINITE),
+        ("sum8(s)", Code.ARG_TYPE),
+        ("xor8(1)", Code.ARG_TYPE),
+        ('u16(x"01")', Code.DECODE_SIZE),
+        ('u8(x"01 02")', Code.DECODE_SIZE),
+        ('u16(x"01 02", "xx")', Code.BYTE_ORDER),
+        ('u16(x"01 02", 1)', Code.ARG_TYPE),
+        ("u8(1, 'be')", Code.ARG_COUNT),
+        ("u8(1.5)", Code.ARG_TYPE),
+        ("u8(t)", Code.ARG_TYPE),
+        ("be(1, 0)", Code.WIDTH),
+        ("be(1, 9)", Code.WIDTH),
+        ("be(256, 1)", Code.ENCODE_RANGE),
+        ("le(-129, 1)", Code.ENCODE_RANGE),
+        ("be(f, 1)", Code.ARG_TYPE),
+        ("bytes_of('a', 'koi8')", Code.ENCODING),
+        ("bytes_of('\\xe9', 'ascii')", Code.ENCODE_FAILED),
+        ("bytes_of(b)", Code.ARG_TYPE),
+        ("crc('CRC-8', b)", Code.PROVIDER_UNAVAILABLE),
+        ("counter()", Code.PROVIDER_UNAVAILABLE),
+    ],
+)
+def test_function_errors(source: str, code: Code) -> None:
+    assert fails(source).code is code
+
+
+def test_arg_type_names_the_argument() -> None:
+    assert fails("be(1, s)").arguments() == {"index": "2", "name": "be", "type": "str"}
+
+
+@dataclass
+class Table:
+    """A checksum hook knowing one name."""
+
+    def checksum(self, name: str, data: bytes) -> int | None:
+        return sum(data) + 1000 if name == "SUM" else None
+
+
+def test_crc_through_the_hook() -> None:
+    env = Environment(checksums=Table())
+    assert run("crc('SUM', b)", env) == 1258
+    assert fails("crc('NOPE', b)", env).code is Code.CHECKSUM_UNKNOWN
+    assert fails("crc(b, b)", env).code is Code.ARG_TYPE
+    assert fails("crc('SUM', s)", env).code is Code.ARG_TYPE
+
+
+def test_counter_preview_does_not_advance() -> None:
+    counter = StepCounter(5)
+    preview = Environment(Mode.PREVIEW, counter=counter)
+    assert run("counter()", preview) == 5
+    assert run("counter() + counter()", preview) == 10
+    assert counter.value == 5
+    send = Environment(Mode.SEND, counter=counter)
+    assert run("counter() * 10 + counter()", send) == 55
+    assert counter.value == 6
+    assert run("counter()", send) == 6
+    assert counter.peek() == 7
+
+
+def test_step_counter_wraps() -> None:
+    counter = StepCounter(255, modulus=256)
+    assert counter.advance() == 255
+    assert counter.advance() == 0
+
+
+def test_now_ms_frozen_in_preview() -> None:
+    clock = FixedClock(123)
+    assert run("now_ms()", Environment(Mode.PREVIEW, clock=clock, preview_now_ms=7)) == 7
+    assert run("now_ms() + now_ms()", Environment(Mode.SEND, clock=clock)) == 246
+    assert fails("now_ms()", Environment(Mode.SEND)).code is Code.PROVIDER_UNAVAILABLE
+    assert fails("now_ms()", Environment(Mode.SEND, clock=FixedClock(2**64))).code is Code.INT_RANGE
+
+
+def test_registry_extension() -> None:
+    def twice(site: CallSite, args: tuple[Value, ...]) -> Value:
+        assert site.name == "twice"
+        return site.int_result(2 * int(args[0]))
+
+    registry = BUILTINS.extended(Function("twice", 1, 1, twice))
+    env = Environment(functions=registry)
+    assert run("twice(21)", env) == 42
+    assert fails("twice(2 ** 63)", env).code is Code.INT_RANGE
+    assert "twice" not in BUILTINS
+    assert len(registry) == len(BUILTINS) + 1
+    assert set(BUILTINS) >= {"len", "crc", "u64", "i8", "counter", "now_ms"}
+
+
+def test_function_results_are_checked() -> None:
+    def huge(_site: CallSite, _args: tuple[Value, ...]) -> Value:
+        return b"\x00" * 70000
+
+    env = Environment(functions=BUILTINS.extended(Function("huge", 0, 0, huge)))
+    assert fails("huge()", env).code is Code.VALUE_TOO_LARGE
+
+
+def test_every_code_is_in_both_dictionaries() -> None:
+    import tomllib
+    from pathlib import Path
+
+    import protobench
+
+    locales = Path(protobench.__file__).parent / "resources" / "locales"
+    for language in ("en", "ru"):
+        table = tomllib.loads((locales / f"{language}.toml").read_text("utf-8"))["expr"]["error"]
+        assert {f"expr.error.{key}" for key in table} == {code.value for code in Code}
+
+
+def test_budget_is_shared_when_passed() -> None:
+    budget = Budget(10)
+    evaluate(parse("1 + 2"), {}, None, budget)
+    assert budget.used == 3
+    evaluate(parse("-x"), SCOPE, None, budget)
+    assert budget.used == 5
+    with pytest.raises(ExprError):
+        evaluate(parse("1 + 2 + 3 + 4"), {}, None, budget)
+
+
+def test_type_name_of_a_foreign_object() -> None:
+    from protobench.domain.expr.values import type_name
+
+    assert type_name([1]) == "list"

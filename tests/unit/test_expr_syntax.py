@@ -1,0 +1,225 @@
+"""Lexer and Pratt parser of the expression language: tokens, precedence, limits, errors."""
+
+from __future__ import annotations
+
+import pytest
+
+from protobench.domain.expr import Code, ExprError, Limits, parse
+from protobench.domain.expr.lexer import Tok, char_class, tokenize
+from protobench.domain.expr.nodes import Binary, Call, Conditional, Index, Literal, Logic, Name
+from protobench.domain.expr.nodes import Node, Slice, Unary
+
+
+def shape(node: Node) -> object:
+    """A compact nested tuple of the tree for precedence assertions."""
+    match node:
+        case Literal():
+            return node.value
+        case Name():
+            return node.name
+        case Unary():
+            return (node.op, shape(node.operand))
+        case Binary() | Logic():
+            return (node.op, shape(node.left), shape(node.right))
+        case Conditional():
+            return ("if", shape(node.then), shape(node.test), shape(node.other))
+        case Call():
+            return (node.name, *(shape(a) for a in node.args))
+        case Index():
+            return ("[]", shape(node.target), shape(node.index))
+        case Slice():
+            lower = None if node.lower is None else shape(node.lower)
+            upper = None if node.upper is None else shape(node.upper)
+            return ("[:]", shape(node.target), lower, upper)
+
+
+def tree(source: str) -> object:
+    return shape(parse(source).root)
+
+
+def code_of(source: str, limits: Limits | None = None) -> tuple[Code, int, int]:
+    with pytest.raises(ExprError) as info:
+        parse(source, limits or Limits())
+    return info.value.code, info.value.start, info.value.end
+
+
+@pytest.mark.parametrize(
+    ("source", "kinds"),
+    [
+        ("1 + x", [Tok.INT, Tok.OP, Tok.NAME, Tok.END]),
+        ("a.b.c", [Tok.NAME, Tok.END]),
+        ("True False and or not if else", [Tok.TRUE, Tok.FALSE, Tok.AND, Tok.OR, Tok.NOT]),
+        ("( ) [ ] , :", [Tok.LPAREN, Tok.RPAREN, Tok.LBRACKET, Tok.RBRACKET, Tok.COMMA]),
+        ("1.5 .5 5. 1e3 2E-2", [Tok.FLOAT] * 5),
+        ('\'a\' "b" x"01"', [Tok.STR, Tok.STR, Tok.BYTES]),
+    ],
+)
+def test_token_kinds(source: str, kinds: list[Tok]) -> None:
+    assert [t.kind for t in tokenize(source)][: len(kinds)] == kinds
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("0x1F", 31),
+        ("0b101", 5),
+        ("0", 0),
+        ("42", 42),
+        ("1.25", 1.25),
+        ("1e-400", 0.0),
+        ("'a\\n\\t\\r\\0\\\\\\'\\\"'", "a\n\t\r\0\\'\""),
+        ("'\\x41'", "A"),
+        ('x"02 1C"', b"\x02\x1c"),
+        ('x""', b""),
+        ("a.b", "a.b"),
+        ("x1_y", "x1_y"),
+    ],
+)
+def test_literal_values(source: str, value: object) -> None:
+    token = tokenize(source)[0]
+    assert token.value == value
+    assert (token.start, token.end) == (0, len(source))
+
+
+def test_operators_maximal_munch() -> None:
+    ops = [t.value for t in tokenize("** // << >> <= >= == != + - * / % < > & | ^ ~")[:-1]]
+    assert ops == "** // << >> <= >= == != + - * / % < > & | ^ ~".split()
+
+
+def test_char_class_non_ascii_is_zero() -> None:
+    assert char_class("\u0436") == 0
+    assert char_class("a") != 0
+
+
+@pytest.mark.parametrize(
+    ("source", "code", "start", "end"),
+    [
+        ("1 $ 2", Code.UNEXPECTED_CHAR, 2, 3),
+        ("\u0436", Code.UNEXPECTED_CHAR, 0, 1),
+        ("012", Code.BAD_NUMBER, 0, 3),
+        ("12ab", Code.BAD_NUMBER, 0, 4),
+        ("1.2.3", Code.BAD_NUMBER, 0, 5),
+        ("0x", Code.BAD_NUMBER, 0, 2),
+        ("0xg", Code.BAD_NUMBER, 0, 3),
+        ("1e", Code.BAD_NUMBER, 0, 2),
+        ("1e+", Code.BAD_NUMBER, 0, 3),
+        ("1e400", Code.FLOAT_NOT_FINITE, 0, 5),
+        ("'abc", Code.UNTERMINATED_STRING, 0, 4),
+        ("'a\nb'", Code.UNTERMINATED_STRING, 0, 2),
+        ("'\\q'", Code.BAD_ESCAPE, 1, 3),
+        ("'\\x4'", Code.BAD_ESCAPE, 1, 3),
+        ('x"0"', Code.BAD_BYTES_LITERAL, 2, 4),
+        ('x"zz"', Code.BAD_BYTES_LITERAL, 2, 4),
+        ('x"01', Code.UNTERMINATED_STRING, 0, 4),
+        ("__import__", Code.RESERVED_NAME, 0, 10),
+        ("a.__class__", Code.RESERVED_NAME, 2, 11),
+        ("_x", Code.RESERVED_NAME, 0, 2),
+        ("lambda", Code.RESERVED_NAME, 0, 6),
+        ("None", Code.RESERVED_NAME, 0, 4),
+    ],
+)
+def test_lexer_errors(source: str, code: Code, start: int, end: int) -> None:
+    assert code_of(source) == (code, start, end)
+
+
+def test_length_limit_is_inclusive() -> None:
+    parse("1" + " " * 999)
+    assert code_of("1" + " " * 1000)[0] is Code.TOO_LONG
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("1 + 2 * 3", ("+", 1, ("*", 2, 3))),
+        ("1 - 2 - 3", ("-", ("-", 1, 2), 3)),
+        ("-2 ** 2", ("-", ("**", 2, 2))),
+        ("2 ** -1", ("**", 2, ("-", 1))),
+        ("2 ** 3 ** 2", ("**", 2, ("**", 3, 2))),
+        ("2 ** -1 * 3", ("*", ("**", 2, ("-", 1)), 3)),
+        ("a | b ^ c & d", ("|", "a", ("^", "b", ("&", "c", "d")))),
+        ("a & b << 1 + 2", ("&", "a", ("<<", "b", ("+", 1, 2)))),
+        ("a == b | c", ("==", "a", ("|", "b", "c"))),
+        ("not a == b", ("not", ("==", "a", "b"))),
+        ("not a and b or c", ("or", ("and", ("not", "a"), "b"), "c")),
+        ("a or b and c", ("or", "a", ("and", "b", "c"))),
+        ("a and not b", ("and", "a", ("not", "b"))),
+        ("1 if a or b else 2 if c else 3", ("if", 1, ("or", "a", "b"), ("if", 2, "c", 3))),
+        ("~-+x", ("~", ("-", ("+", "x")))),
+        ("f(1, 2 + 3)", ("f", 1, ("+", 2, 3))),
+        ("f()", ("f",)),
+        ("b[1][2]", ("[]", ("[]", "b", 1), 2)),
+        ("b[1:]", ("[:]", "b", 1, None)),
+        ("b[:2]", ("[:]", "b", None, 2)),
+        ("b[:]", ("[:]", "b", None, None)),
+        ("-b[0] ** 2", ("-", ("**", ("[]", "b", 0), 2))),
+        ("(1 + 2) * 3", ("*", ("+", 1, 2), 3)),
+        ("a // b % c / d", ("/", ("%", ("//", "a", "b"), "c"), "d")),
+        ("a >> 1 < 2", ("<", (">>", "a", 1), 2)),
+        ("True != False", ("!=", True, False)),
+    ],
+)
+def test_precedence(source: str, expected: object) -> None:
+    assert tree(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "code"),
+    [
+        ("", Code.EXPECTED_EXPRESSION),
+        ("1 +", Code.EXPECTED_EXPRESSION),
+        ("1 2", Code.UNEXPECTED_TOKEN),
+        (")", Code.UNEXPECTED_TOKEN),
+        ("(1", Code.EXPECTED_CLOSING),
+        ("f(1", Code.EXPECTED_CLOSING),
+        ("b[1", Code.EXPECTED_CLOSING),
+        ("b[1:2", Code.EXPECTED_CLOSING),
+        ("a < b < c", Code.CHAINED_COMPARISON),
+        ("a == b != c", Code.CHAINED_COMPARISON),
+        ("a == not b", Code.UNEXPECTED_TOKEN),
+        ("1 if a", Code.UNEXPECTED_TOKEN),
+        ("(1)(2)", Code.NOT_CALLABLE),
+        ("f(1)(2)", Code.NOT_CALLABLE),
+        ("f(1,)", Code.UNEXPECTED_TOKEN),
+        ("2 ** not a", Code.UNEXPECTED_TOKEN),
+    ],
+)
+def test_parse_errors(source: str, code: Code) -> None:
+    assert code_of(source)[0] is code
+
+
+def test_parse_error_positions() -> None:
+    assert code_of("1 2") == (Code.UNEXPECTED_TOKEN, 2, 3)
+    assert code_of("(1 + 2") == (Code.EXPECTED_CLOSING, 0, 6)
+    assert code_of("1 +") == (Code.EXPECTED_EXPRESSION, 3, 3)
+
+
+def test_node_limit_is_inclusive() -> None:
+    limits = Limits(max_nodes=5, max_depth=100)
+    expression = parse("1 + 2 + 3", limits)
+    assert expression.node_count == 5
+    assert code_of("1 + 2 + 3 + 4", limits)[0] is Code.TOO_MANY_NODES
+    # The callee name of a call is not a node of its own.
+    assert parse("f(1, 2)", Limits(max_nodes=3)).node_count == 3
+
+
+def test_depth_limit_counts_tree_depth() -> None:
+    limits = Limits(max_depth=3)
+    assert parse("1 + 2 + 3", limits).depth == 3
+    assert code_of("1 + 2 + 3 + 4", limits)[0] is Code.TOO_DEEP
+    assert parse("-(1)", limits).depth == 2
+
+
+def test_depth_limit_counts_parentheses() -> None:
+    parse("(" * 31 + "1" + ")" * 31)
+    assert code_of("(" * 32 + "1" + ")" * 32)[0] is Code.TOO_DEEP
+    assert code_of("-" * 500 + "1")[0] is Code.TOO_DEEP
+
+
+def test_int_literal_range() -> None:
+    assert tree(str(2**64 - 1)) == 2**64 - 1
+    assert code_of(str(2**64))[0] is Code.INT_RANGE
+    assert code_of("0x1" + "0" * 16)[0] is Code.INT_RANGE
+
+
+def test_expression_keeps_source() -> None:
+    assert parse("1+1").source == "1+1"
