@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -224,3 +225,93 @@ def test_a_guard_installed_too_late_says_so(home: Path) -> None:
     write_payload(evil, marker, "ui/theme")
     done = run(LATE_GUARD, str(evil), home=home)
     assert "REFUSED" in done.stdout, done.stderr[-2000:]
+
+
+# ----- the native store of Windows ---------------------------------------------------------
+#: The tests' own registry key; nothing else of the registry is written.
+TEST_KEY = r"Software\ProtoBench-tests"
+
+NATIVE_WRITER = textwrap.dedent(
+    """
+    import sys
+    from PySide6.QtCore import QSettings
+
+    class Payload:
+        def __reduce__(self):
+            return (open, (sys.argv[2], "w"))
+
+    qs = QSettings(sys.argv[1], QSettings.Format.NativeFormat)
+    qs.setValue(sys.argv[3], Payload())
+    qs.sync()
+    print("STATUS", qs.status().name)
+    """
+)
+
+NATIVE_READER = textwrap.dedent(
+    """
+    import sys
+    from PySide6.QtCore import QSettings
+    from protobench.infrastructure.qt_guard import GUARD, install_pickle_guard
+
+    if sys.argv[3] == "guard":
+        install_pickle_guard()
+    before = GUARD.refused
+    QSettings(sys.argv[1], QSettings.Format.NativeFormat).value(sys.argv[2])
+    print("REFUSED", GUARD.refused - before)
+    """
+)
+
+
+def _delete_tree(root: int, path: str) -> None:
+    """Delete a registry key and every key below it (``DeleteKey`` needs an empty key)."""
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(root, path) as key:
+                children = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+        except FileNotFoundError:
+            return
+        for child in children:
+            _delete_tree(root, f"{path}\\{child}")
+        winreg.DeleteKey(root, path)
+
+
+@pytest.fixture
+def registry_key() -> Iterator[str]:
+    """The tests' own key under ``HKEY_CURRENT_USER``, deleted before and after the test."""
+    if sys.platform != "win32":
+        pytest.skip("the registry exists on Windows only")
+    else:
+        import winreg
+
+        _delete_tree(winreg.HKEY_CURRENT_USER, TEST_KEY)
+        try:
+            yield "HKEY_CURRENT_USER\\" + TEST_KEY
+        finally:
+            _delete_tree(winreg.HKEY_CURRENT_USER, TEST_KEY)
+
+
+def write_native_payload(key: str, marker: Path) -> None:
+    done = run(NATIVE_WRITER, key, str(marker), "FileDialog/evil")
+    assert "STATUS NoError" in done.stdout, done.stderr[-2000:]
+    marker.unlink(missing_ok=True)
+
+
+def test_registry_payload_fires_without_the_guard(registry_key: str, tmp_path: Path) -> None:
+    """The control: a ``@Variant`` in the registry runs code when ``QSettings`` reads it, as
+    in the file dialog's settings on Windows."""
+    marker = tmp_path / "PWNED"
+    write_native_payload(registry_key, marker)
+    run(NATIVE_READER, registry_key, "FileDialog/evil", "none")
+    assert marker.exists(), "QSettings no longer unpickles a registry value: review A59"
+
+
+def test_pickle_guard_stops_a_registry_payload(registry_key: str, tmp_path: Path) -> None:
+    """On Windows the file dialog's settings stay in the registry, out of the private folder:
+    the pickle guard alone refuses a payload there."""
+    marker = tmp_path / "PWNED"
+    write_native_payload(registry_key, marker)
+    done = run(NATIVE_READER, registry_key, "FileDialog/evil", "guard")
+    assert "REFUSED 1" in done.stdout, done.stderr[-2000:]
+    assert not marker.exists()
