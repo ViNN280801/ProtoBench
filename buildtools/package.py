@@ -67,6 +67,10 @@ RUNTIME_SHA256 = {
 GitHub publishes; for x86_64 the release's detached signature also verifies). The runtime is
 embedded in every AppImage; its licences are the record ``appimage-runtime``."""
 CHECK_OK = "CHECK-START OK"
+#: Libraries the program imports through ``protobench.lazy`` (``importlib``), which PyInstaller
+#: does not see: device discovery on every OS, plus USB and HID outside Linux.
+HIDDEN_IMPORTS = ("serial.tools.list_ports", "psutil")
+HIDDEN_IMPORTS_NOT_LINUX = ("usb", "usb.backend.libusb1", "hid", "libusb_package")
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
 """Plugins removed from a Linux build (paths inside ``_internal``)."""
 HOST_LIBRARIES = (
@@ -143,7 +147,10 @@ def pyinstaller(target: Target) -> Path:
         "--add-data", f"{RESOURCES}{sep}protobench/resources",
         "--copy-metadata", "protobench",
         *(f"--exclude-module={m}" for m in EXCLUDES),
+        *(f"--hidden-import={m}" for m in HIDDEN_IMPORTS),
     ]  # fmt: skip
+    if not sys.platform.startswith("linux"):
+        cmd.extend(f"--hidden-import={m}" for m in HIDDEN_IMPORTS_NOT_LINUX)
     if sys.platform in ("win32", "darwin"):
         cmd.append("--windowed")
     cmd.append(str(entry))

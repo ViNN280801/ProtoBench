@@ -707,6 +707,7 @@ source = "https://github.com/pyserial/pyserial"
 used = "the list of serial ports"
 text = "pyserial-BSD-3-Clause.txt"
 packages = ["pyserial"]
+files = ["_internal/serial/*", "_internal/pyserial-*.dist-info/*"]
 
 [[component]]
 id = "psutil"
@@ -719,6 +720,7 @@ source = "https://github.com/giampaolo/psutil"
 used = "the list of network interfaces and their addresses"
 text = "psutil-BSD-3-Clause.txt"
 packages = ["psutil"]
+files = ["_internal/psutil/*", "_internal/psutil-*.dist-info/*"]
 
 [[component]]
 id = "pyusb"
