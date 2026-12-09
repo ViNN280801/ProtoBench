@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 import ci  # noqa: E402
 import deploy  # noqa: E402
-from buildtools import bench, coverage_gate, mutation, package  # noqa: E402
+from buildtools import bench, ci_presets, coverage_gate, mutation, package  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -506,7 +506,21 @@ def test_mutation_is_skipped_with_its_reason_where_it_cannot_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], platform: str, runs: bool
 ) -> None:
     """A stage this OS cannot run is skipped, never failed or dropped silently: its reason
-    is printed at the stage and in the summary, and the other stages still run."""
+    is printed at the stage and in the summary, and the other stages still run. With
+    ``--allow-os-skip`` the run passes and names what was not checked."""
+    ran = fake_stages(monkeypatch, "lint", "mutation")
+    assert ci.run_stages(make_args(allow_os_skip=True), ["lint", "mutation"], platform) == 0
+    out = capsys.readouterr().out
+    assert ran == (["lint", "mutation"] if runs else ["lint"])
+    assert ("os.fork" in out) is not runs
+    assert (f"-- stage mutation SKIPPED on {platform}" in out) is not runs
+    assert (f"skipped on {platform}: mutation" in out) is not runs
+    assert (f"not checked on {platform} (--allow-os-skip): mutation" in out) is not runs
+    assert out.rstrip().endswith("CI OK")
+
+
+def fake_stages(monkeypatch: pytest.MonkeyPatch, *names: str) -> list[str]:
+    """Replace the stages ``names`` by fakes that pass; return the list of those that ran."""
     ran: list[str] = []
 
     def stage(name: str) -> Callable[[argparse.Namespace, Sequence[str]], bool]:
@@ -516,15 +530,76 @@ def test_mutation_is_skipped_with_its_reason_where_it_cannot_run(
 
         return fake
 
-    for name in ("lint", "mutation"):
+    for name in names:
         monkeypatch.setitem(ci.STAGE_FUNCS, name, stage(name))
-    assert ci.run_stages(make_args(), ["lint", "mutation"], platform) == 0
+    return ran
+
+
+@pytest.mark.parametrize("stages", [["lint", "mutation"], ["mutation"]])
+def test_a_selected_stage_skipped_for_the_os_leaves_the_run_incomplete(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stages: list[str]
+) -> None:
+    """Without ``--allow-os-skip`` a run that could not check a stage it was asked for does
+    not pass, also when that stage was the only one: the exit code says so, not only the
+    output."""
+    ran = fake_stages(monkeypatch, "lint", "mutation")
+    assert ci.run_stages(make_args(allow_os_skip=False), stages, "win32") == ci.INCOMPLETE_EXIT
     out = capsys.readouterr().out
-    assert ran == (["lint", "mutation"] if runs else ["lint"])
-    assert ("os.fork" in out) is not runs
-    assert (f"-- stage mutation SKIPPED on {platform}" in out) is not runs
-    assert (f"skipped on {platform}: mutation" in out) is not runs
+    assert ran == [s for s in stages if s != "mutation"]
+    assert "CI OK" not in out
+    assert out.rstrip().splitlines()[-1].startswith("CI INCOMPLETE: not checked on win32: mutation")
+
+
+def test_only_os_skipped_stages_pass_with_allow_os_skip(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = fake_stages(monkeypatch, "mutation")
+    assert ci.run_stages(make_args(allow_os_skip=True), ["mutation"], "win32") == 0
+    out = capsys.readouterr().out
+    assert ran == []
+    assert "stages: none" in out
+    assert "not checked on win32 (--allow-os-skip): mutation" in out
     assert out.rstrip().endswith("CI OK")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_run_without_os_skips_passes_without_allow_os_skip(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], platform: str
+) -> None:
+    ran = fake_stages(monkeypatch, "lint", "mutation")
+    assert ci.run_stages(make_args(allow_os_skip=False), ["lint", "mutation"], platform) == 0
+    out = capsys.readouterr().out
+    assert ran == ["lint", "mutation"]
+    assert "not checked" not in out and "CI INCOMPLETE" not in out
+    assert out.rstrip().endswith("CI OK")
+
+
+def test_an_empty_stage_selection_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The skip flags may leave nothing to run: that is an error, never ``CI OK``."""
+    monkeypatch.setattr(ci, "enter_venv", lambda *_a: None)
+    ran = fake_stages(monkeypatch, "mutation")
+    assert ci.main(["--stages", "mutation", "--skip-mutation"]) == 2
+    out = capsys.readouterr().out
+    assert ran == []
+    assert "CI FAILED: no stages selected" in out
+    assert "CI OK" not in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--allow-os-skip"],
+        ["--preset", "gate", "--allow-os-skip"],
+        ["--preset", "full", "--allow-os-skip"],
+    ],
+)
+def test_allow_os_skip_goes_with_a_preset(argv: list[str]) -> None:
+    flags, name = ci_presets.expand(argv, ci_presets.load(ci.PRESETS_FILE))
+    assert name in {"gate", "full"}
+    assert flags[-1] == "--allow-os-skip"
+    assert ci.build_parser().parse_args(flags).allow_os_skip
 
 
 def test_only_mutation_depends_on_the_os() -> None:
