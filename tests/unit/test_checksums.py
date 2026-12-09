@@ -30,7 +30,7 @@ from protobench.domain.checksums import (
     names,
     reverse_words,
 )
-from protobench.domain.checksums.base import Checksum, format_hex
+from protobench.domain.checksums.base import Checksum, as_bytes, format_hex
 from protobench.domain.checksums.crc import Crc, Crc32Reflected, CrcHqx, reflect, table_crc
 from protobench.domain.checksums.sums import SUMS
 from protobench.domain.validation import Issue
@@ -142,6 +142,30 @@ def test_buffers_of_every_kind_are_accepted() -> None:
     for data in (CHECK_INPUT, bytearray(CHECK_INPUT), memoryview(CHECK_INPUT)):
         assert algo.compute(data) == 0x4B37
     assert algo.compute(memoryview(b"x123456789y")[1:-1]) == 0x4B37
+
+
+def strided() -> memoryview:
+    """``123456789`` as a non-contiguous view: every second byte of a longer buffer."""
+    view = memoryview(b"1a2b3c4d5e6f7g8h9i")[::2]
+    assert not view.c_contiguous and view.tobytes() == CHECK_INPUT
+    return view
+
+
+def test_as_bytes_copies_only_a_non_contiguous_buffer() -> None:
+    copied = as_bytes(strided())
+    assert isinstance(copied, bytes) and copied == CHECK_INPUT
+    viewed = as_bytes(bytearray(CHECK_INPUT))
+    assert isinstance(viewed, memoryview) and viewed.format == "B"
+    assert bytes(viewed) == CHECK_INPUT
+    words = as_bytes(memoryview(b"\x01\x00\x02\x00").cast("H"))
+    assert isinstance(words, memoryview) and list(words) == [1, 0, 2, 0]
+    assert as_bytes(memoryview(b"")) == b""
+
+
+@pytest.mark.parametrize("name", names())
+def test_every_algorithm_takes_a_non_contiguous_buffer(name: str) -> None:
+    algo = found(name)
+    assert algo.compute(strided()) == algo.compute(CHECK_INPUT)
 
 
 def test_architecture_worked_example_crcs() -> None:
@@ -410,6 +434,13 @@ def test_reverse_words() -> None:
     assert reverse_words(b"123", 1) == b"123"
     assert reverse_words(b"") == b""
     assert reverse_words(memoryview(b"abcdefgh"), 8) == b"hgfedcba"
+
+
+def test_reverse_words_takes_a_non_contiguous_buffer() -> None:
+    view = memoryview(b"1a2b3c4d")[::2]
+    assert not view.c_contiguous
+    assert reverse_words(view, 2) == b"2143"
+    assert reverse_words(strided(), 3) == b"321654987"
 
 
 def test_reverse_words_feeds_the_dad_crc() -> None:

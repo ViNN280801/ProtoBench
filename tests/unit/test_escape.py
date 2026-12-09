@@ -66,6 +66,18 @@ def test_architecture_worked_example() -> None:
     assert H("02") + custom.apply(covered) + H("03") == H("0201107D227D221CBC6903")
 
 
+@pytest.mark.parametrize("preset", [SLIP, HDLC, DLE])
+def test_escaping_takes_a_non_contiguous_buffer(preset: EscapeScheme) -> None:
+    plain = H("01C0DB7D7E1002")
+    spread = bytes(b for byte in plain for b in (byte, 0xAA))
+    view = memoryview(spread)[::2]
+    assert not view.c_contiguous and view.tobytes() == plain
+    wire = preset.apply(view)
+    assert wire == preset.apply(plain)
+    wire_spread = bytes(b for byte in wire for b in (byte, 0xAA))
+    assert preset.remove(memoryview(wire_spread)[::2]) == plain
+
+
 def test_remove_refusals() -> None:
     got = SLIP.remove(H("01DB"))
     assert codes(got) == [("escape.error.dangling", "data")]
