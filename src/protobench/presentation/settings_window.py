@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -40,6 +41,45 @@ def choose_save_path(parent: QWidget, title: str, start: str, file_filter: str) 
 def choose_open_path(parent: QWidget, title: str, start: str, file_filter: str) -> str:
     """Open-file dialog (a function so that tests can replace it)."""
     return QFileDialog.getOpenFileName(parent, title, start, file_filter)[0]
+
+
+class PathLabel(QLabel):
+    """A file path elided in the middle to the width it gets; the full path is the text and
+    the tooltip. A long path (a long user name, a Windows profile) must not widen the window."""
+
+    MIN_CHARS = 12
+
+    def __init__(self, path: str, parent: QWidget) -> None:
+        super().__init__(path, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setToolTip(path)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        width = self.fontMetrics().horizontalAdvance("M") * self.MIN_CHARS
+        return QSize(width, super().minimumSizeHint().height())
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return self.minimumSizeHint()
+
+    def shown_text(self) -> str:
+        """The text as painted: elided in the middle to the label's width."""
+        return self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideMiddle, self.contentsRect().width()
+        )
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
+        del event
+        painter = QPainter(self)
+        self.style().drawItemText(
+            painter,
+            self.contentsRect(),
+            int(self.alignment()),
+            self.palette(),
+            self.isEnabled(),
+            self.shown_text(),
+            self.foregroundRole(),
+        )
+        painter.end()
 
 
 def setting_label(ctx: UiContext, name: str) -> str:
@@ -103,17 +143,21 @@ class ProfileActions:
         except OSError as exc:
             self._refused([str(exc.strerror or exc)])
             return False
+        note = [t("profile.import_skipped", count=len(plan.skipped))] if plan.skipped else []
         if not plan.changes:
             messages.inform(
                 self._parent,
                 t("profile.import_title"),
                 t("profile.import_nothing"),
                 t("common.close"),
+                details="\n".join(note),
             )
             return False
         lines = [
             t("profile.change_line", name=setting_label(self._ctx, c.name)) for c in plan.changes
         ]
+        if note:
+            lines += ["", *note]
         answer = messages.ask(
             self._parent,
             t("profile.import_title"),
@@ -253,10 +297,8 @@ class SettingsWindow(QDialog):
     def _build_profile_page(self) -> None:
         page, layout = self._page()
         layout.addWidget(self._label(page, "settings.profile.title"))
-        path = QLabel(str(self._ctx.settings_path), page)
+        path = PathLabel(str(self._ctx.settings_path), page)
         path.setObjectName("settings_profile_path")
-        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        path.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(path)
         layout.addWidget(self._label(page, "settings.profile.hint", "muted"))
         row = QHBoxLayout()

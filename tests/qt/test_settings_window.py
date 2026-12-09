@@ -16,6 +16,7 @@ from protobench.infrastructure.profile_ini import render_ini
 from protobench.presentation import messages, settings_window
 from protobench.presentation.context import UiContext
 from protobench.presentation.settings_window import (
+    PathLabel,
     ProfileActions,
     SettingsWindow,
     setting_label,
@@ -214,6 +215,28 @@ def test_profile_buttons_call_the_actions(
     assert (tmp_path / "exported.ini").is_file()
 
 
+def test_a_long_settings_path_does_not_widen_the_window(
+    qtbot: QtBot, ui_ctx: UiContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short = SettingsWindow(ui_ctx)
+    qtbot.addWidget(short)
+    long_path = Path("/home") / ("u" * 300) / "ProtoBench" / "settings.ini"
+    monkeypatch.setattr(ui_ctx, "settings_path", long_path)
+    window = SettingsWindow(ui_ctx)
+    qtbot.addWidget(window)
+    assert window.minimumSizeHint().width() == short.minimumSizeHint().width()
+    window.resize(window.minimumSizeHint())
+    window.show()
+    window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("profile"))
+    label = window.findChild(PathLabel, "settings_profile_path")
+    assert label is not None
+    assert label.text() == label.toolTip() == str(long_path)
+    shown = label.shown_text()
+    assert "\u2026" in shown
+    assert shown.startswith("/home/u") and shown.endswith("settings.ini")
+    assert label.fontMetrics().horizontalAdvance(shown) <= label.contentsRect().width()
+
+
 def test_close_saves_geometry_and_detaches(qtbot: QtBot, ui_ctx: UiContext) -> None:
     win = SettingsWindow(ui_ctx)
     qtbot.addWidget(win)
@@ -361,6 +384,33 @@ def test_import_applies_after_confirmation(
     assert ui_ctx.t("profile.change_line", name=ui_ctx.t("setting.ui.theme")) in details
     assert ui_ctx.settings.get(keys.THEME) == "dark"
     assert ui_ctx.settings.get(keys.CONFIRM_EXIT) is False
+
+
+def test_import_summary_notes_the_skipped_keys(
+    actions: ProfileActions, dialogs: Dialogs, tmp_path: Path, ui_ctx: UiContext
+) -> None:
+    path = write_profile(
+        tmp_path / "copy.ini",
+        {"ui/theme": "dark", "session/names": '["A"]', "window/main/state": "AAAA"},
+    )
+    dialogs.open_path = str(path)
+    dialogs.answers = [0]
+    assert actions.import_profile() is True
+    details = dialogs.asks[0][4]
+    assert details.endswith("\n\n" + ui_ctx.t("profile.import_skipped", count=2))
+    assert ui_ctx.settings.get(keys.THEME) == "dark"
+
+
+def test_import_without_changes_notes_the_skipped_keys(
+    actions: ProfileActions, dialogs: Dialogs, tmp_path: Path, ui_ctx: UiContext
+) -> None:
+    path = write_profile(tmp_path / "same.ini", {"ui/theme": "light", "session/current": "1"})
+    dialogs.open_path = str(path)
+    assert actions.import_profile() is False
+    assert dialogs.informs[0][1:3] == (
+        ui_ctx.t("profile.import_nothing"),
+        ui_ctx.t("profile.import_skipped", count=1),
+    )
 
 
 def test_import_cancelled_in_summary_changes_nothing(

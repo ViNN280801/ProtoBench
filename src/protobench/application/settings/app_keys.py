@@ -1,7 +1,7 @@
 """The program's setting keys (product spec section 9).
 
-Session data and window geometry are the user's, not the look: they stay out of the
-exported, imported and reset profile (``in_profile=False``, UX73).
+Session data and the window geometry, state and last page are the user's, not the look:
+they stay out of the exported, imported and reset profile (``in_profile=False``, UX73).
 """
 
 from __future__ import annotations
@@ -24,9 +24,11 @@ SETTINGS_PAGES = ("view", "language", "keys", "profile", "behaviour")
 
 THEME = SettingKey("ui/theme", "system", ChoiceCodec(THEME_ORDER))
 MAIN_GEOMETRY = SettingKey("window/main/geometry", b"", BytesCodec(), in_profile=False)
-MAIN_STATE = SettingKey("window/main/state", b"", BytesCodec())
+MAIN_STATE = SettingKey("window/main/state", b"", BytesCodec(), in_profile=False)
 SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec(), in_profile=False)
-SETTINGS_PAGE = SettingKey("window/settings/page", "view", ChoiceCodec(SETTINGS_PAGES))
+SETTINGS_PAGE = SettingKey(
+    "window/settings/page", "view", ChoiceCodec(SETTINGS_PAGES), in_profile=False
+)
 LICENCES_GEOMETRY = SettingKey("window/licences/geometry", b"", BytesCodec(), in_profile=False)
 SESSION_NAMES = SettingKey(
     "session/names", (), StrListCodec(max_items=64, max_item_length=120), in_profile=False

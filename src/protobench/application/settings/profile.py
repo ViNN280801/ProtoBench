@@ -41,6 +41,9 @@ class ImportPlan:
 
     source: Path
     changes: tuple[ProfileChange, ...]
+    skipped: tuple[str, ...] = ()
+    """Keys of the program that are not part of the profile (sessions, window layout): an
+    import leaves them alone."""
 
 
 class ProfileService:
@@ -59,12 +62,14 @@ class ProfileService:
     def plan_import(self, path: Path) -> ImportPlan:
         """Read and check ``path``; raise when anything in it is refused.
 
-        Every entry must be a known profile key with a valid value; a file of a newer format
-        is refused. Nothing is applied here.
+        Every entry must be a known key with a valid value; a file of a newer format is
+        refused. Keys the program knows that are not part of the profile (a copy of the
+        settings file holds them) are skipped and listed in the plan. Nothing is applied here.
         """
         entries = self._files.load(path)
         issues: list[Issue] = []
         changes: list[ProfileChange] = []
+        skipped: list[str] = []
         registry = self._settings.registry
         for name in sorted(entries):
             text = entries[name]
@@ -73,8 +78,11 @@ class ProfileService:
                     issues.append(issue("profile.error.format_version", name, value=text))
                 continue
             key = registry.get(name)
-            if key is None or not key.in_profile:
+            if key is None:
                 issues.append(issue("profile.error.unknown_key", name, key=name))
+                continue
+            if not key.in_profile:
+                skipped.append(name)
                 continue
             if not self._settings.check_text(name, text):
                 issues.append(issue("profile.error.bad_value", name, key=name))
@@ -84,7 +92,7 @@ class ProfileService:
                 changes.append(ProfileChange(name, old, text))
         if issues:
             raise ProfileImportError(tuple(issues))
-        return ImportPlan(path, tuple(changes))
+        return ImportPlan(path, tuple(changes), tuple(skipped))
 
     def apply(self, plan: ImportPlan) -> None:
         """Store the values of a validated import."""
