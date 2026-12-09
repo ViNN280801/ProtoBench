@@ -293,3 +293,9 @@ def test_check_of_a_windows_build_says_the_file_check_is_skipped(
     out = capsys.readouterr().out
     assert f"build {name}: per-file records skipped" in out
     assert f"build {name}: 0 distributions" in out
+
+
+def test_packaging_tools_never_enter_the_build() -> None:
+    """setuptools is a build tool: a Windows analysis pulled it in without any importer, and
+    it then had no licences record."""
+    assert {"setuptools", "_distutils_hack", "pkg_resources", "distutils"} <= set(package.EXCLUDES)
