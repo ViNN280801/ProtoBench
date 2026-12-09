@@ -42,6 +42,15 @@ program reads the file with its own strict parser first
 bar says so. A profile import (Settings, page Profile) is refused whole when any entry is
 refused. `tests/security/test_a59_pickle.py` proves the attack and the protection.
 
+`QSettings` also reads Qt's own settings, so before the first `QSettings` exists the program
+replaces `pickle.loads` for the whole process (the pickle guard) and refuses to start when
+PySide does not use the stand-in. On Linux, Qt's own settings files (`QtProject.conf` of the
+file dialog among them) are kept in a private folder that is scanned at start like the
+settings file. On Windows and macOS the file dialog keeps its state in the native store (the
+`HKEY_CURRENT_USER` registry, CFPreferences), which neither `QSettings.setPath` nor
+`QSettings.setDefaultFormat` can redirect: there the pickle guard is the only protection.
+`tests/security/test_a59_qt_files.py` proves both.
+
 ## Checks: `ci.py`
 
 One script runs every check, locally and in the (disabled) GitHub workflows. The stages are

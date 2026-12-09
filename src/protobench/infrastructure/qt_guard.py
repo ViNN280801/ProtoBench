@@ -3,13 +3,19 @@
 PySide6 decodes a ``@Variant(...PySide::PyObjectWrapper...)`` value of any settings file with
 ``pickle.loads``, looked up once, on first use, and kept (measured with PySide6 6.9.3). The
 pre-parser protects the program's own file at start, but ``QSettings`` also reads Qt's own
-files (the file dialog reads ``QtProject.conf``) and re-reads a file changed on disk at the
-next ``sync()``. So, before the first ``QSettings`` exists:
+settings (the file dialog reads ``QSettings(UserScope, "QtProject")``) and re-reads a file
+changed on disk at the next ``sync()``. So, before the first ``QSettings`` exists:
 
 - :func:`install_pickle_guard` puts a refusing function in place of ``pickle.loads`` and
   proves, with a value decoded in memory, that PySide took it;
 - :func:`use_private_qt_folder` points Qt's per-user settings files to a private folder of
   the program and runs the settings scan over it.
+
+The file dialog's settings are always in the native format (that constructor ignores
+``QSettings.setDefaultFormat``). On Linux the native format is an INI file, ``QtProject.conf``,
+which the private folder holds. On Windows (the ``HKEY_CURRENT_USER`` registry) and macOS
+(CFPreferences) ``QSettings.setPath`` cannot move the native store, so there the pickle guard
+is the only protection of the file dialog's settings.
 """
 
 from __future__ import annotations
@@ -70,10 +76,12 @@ def install_pickle_guard() -> None:
 
 
 def use_private_qt_folder(folder: Path) -> list[Path]:
-    """Point Qt's per-user settings (native and INI format) to ``folder`` and scan it.
+    """Point Qt's per-user settings files to ``folder`` and scan it.
 
-    Return the files the scan changed; an ``OSError`` of the scan is logged and ignored (the
-    pickle guard still holds).
+    The INI format moves on every OS; the native format moves on Linux only, where it is an
+    INI file too (Windows and macOS ignore ``setPath`` of the native format). Return the files
+    the scan changed; an ``OSError`` of the scan is logged and ignored (the pickle guard still
+    holds).
     """
     for fmt in (QSettings.Format.NativeFormat, QSettings.Format.IniFormat):
         QSettings.setPath(fmt, QSettings.Scope.UserScope, str(folder))
