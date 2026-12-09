@@ -140,6 +140,12 @@ def py(*args: str) -> list[str]:
     return [sys.executable, *args]
 
 
+def console_script(name: str) -> str:
+    """The console script ``name`` installed beside the running interpreter (``name.exe``
+    in ``Scripts`` on Windows), else ``name`` for a lookup on ``PATH``."""
+    return shutil.which(name, path=str(Path(sys.executable).parent)) or name
+
+
 def workers(args: argparse.Namespace) -> int:
     """xdist workers: ``--test-workers`` or the CPU count capped at 8."""
     if args.test_workers:
@@ -212,8 +218,7 @@ def stage_lint(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
     """ruff check and the import-linter layer contracts (A1)."""
     if not run(py("-m", "ruff", "check", *LINT_PATHS)):
         return False
-    lint_imports = Path(sys.executable).with_name("lint-imports")
-    return run([str(lint_imports)] if lint_imports.exists() else ["lint-imports"])
+    return run([console_script("lint-imports")])
 
 
 def stage_types(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
