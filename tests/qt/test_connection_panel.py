@@ -1,0 +1,243 @@
+"""Connection panel, device frames and the Devices window on a fake discovery service."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+from pytestqt.qtbot import QtBot
+
+from protobench.app import build
+from protobench.application.devices.aliases import CANONICAL_VIEW, AliasBook, AliasRegistry
+from protobench.application.devices.ports import ResultListener
+from protobench.domain.devices import ChannelKind, DeviceInfo, Prop, ScanResult, usb_keys
+from protobench.presentation.connection.connection_panel import ConnectionPanel
+from protobench.presentation.connection.device_details import DeviceDetailsFrame
+from protobench.presentation.connection.devices_window import DevicesWindow
+from protobench.presentation.connection.discovery_qt import DiscoveryBridge
+from protobench.presentation.context import UiContext
+
+pytestmark = pytest.mark.qt
+
+SERIAL = ChannelKind.SERIAL
+
+
+def ftdi(path: str = "/dev/ttyUSB0", serial: str = "A1B2C3") -> DeviceInfo:
+    props = (
+        Prop("identity", "vid", "0403", "pyserial"),
+        Prop("identity", "manufacturer", "FTDI", "pyserial"),
+        Prop("endpoint:0x81", "direction", "in", "sysfs", True),
+        Prop("location", "removable", "odd-token", "sysfs", True),
+    )
+    keys = usb_keys(0x0403, 0x6001, serial=serial, interface=0, location="1-2:1.0", path=path)
+    return DeviceInfo(
+        SERIAL, keys, path, path, "FT232R USB UART", props, ("devices.warning.no_access",)
+    )
+
+
+class FakeService:
+    """Synchronous DiscoveryService: ``refresh`` delivers the prepared scans."""
+
+    def __init__(self) -> None:
+        self.active: frozenset[ChannelKind] = frozenset()
+        self.listener: ResultListener | None = None
+        self.devices: dict[ChannelKind, tuple[DeviceInfo, ...]] = {SERIAL: (ftdi(),)}
+        self.errors: dict[ChannelKind, tuple[str, ...]] = {}
+
+    def set_active(self, kinds: frozenset[ChannelKind]) -> None:
+        self.active = kinds
+
+    def refresh(self) -> None:
+        for kind in sorted(self.active):
+            if self.listener is not None:
+                self.listener(
+                    ScanResult(kind, self.devices.get(kind, ()), self.errors.get(kind, ()))
+                )
+
+    def set_listener(self, listener: ResultListener | None) -> None:
+        self.listener = listener
+
+    def stop(self, timeout: float = 2.0) -> bool:
+        del timeout
+        return True
+
+
+@pytest.fixture
+def ctx(qtbot: QtBot, tmp_path: Path) -> UiContext:
+    del qtbot
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    context, splash = build(app, tmp_path / "s.ini")
+    splash.close()
+    assert context.discovery is not None
+    context.discovery.stop(1.0)
+    return context
+
+
+@pytest.fixture
+def service() -> FakeService:
+    return FakeService()
+
+
+@pytest.fixture
+def book(ctx: UiContext) -> AliasBook:
+    assert ctx.aliases is not None
+    return ctx.aliases
+
+
+@pytest.fixture
+def panel(qtbot: QtBot, ctx: UiContext, service: FakeService, book: AliasBook) -> ConnectionPanel:
+    bridge = DiscoveryBridge(service, book, clock=lambda: 1000.0)
+    widget = ConnectionPanel(ctx, bridge, clock=lambda: 1000.0)
+    qtbot.addWidget(widget)
+    widget.show()
+    return widget
+
+
+def test_type_first_then_devices(panel: ConnectionPanel, service: FakeService) -> None:
+    assert panel.kind is None and not panel.device_combo.isVisible()
+    assert service.active == frozenset()
+    panel.set_kind(SERIAL)
+    assert service.active == {SERIAL}
+    service.refresh()
+    assert panel.device_combo.isVisible() and panel.device_combo.count() == 1
+    assert panel.device_combo.itemText(0) == "/dev/ttyUSB0"
+    entry = panel.current_entry()
+    assert entry is not None and entry.key is not None and entry.key.tier == "serial"
+    assert "A1B2C3" in panel.about_key.text()
+    assert panel.about_warning.isVisible()
+    assert not panel.connect_button.isEnabled() and panel.connect_button.toolTip()
+    count_text = panel.type_combo.itemText(1)
+    assert "1" in count_text
+    panel.hide()
+    assert service.active == frozenset()
+
+
+def test_type_popup_polls_every_type(panel: ConnectionPanel, service: FakeService) -> None:
+    panel.type_combo.popup_visible.emit(True)
+    assert len(service.active) == len(ChannelKind)
+    panel.type_combo.popup_visible.emit(False)
+    assert service.active == frozenset()
+
+
+def test_rename_canonical_view_and_absent_device(
+    panel: ConnectionPanel, service: FakeService, book: AliasBook, ctx: UiContext
+) -> None:
+    panel.set_kind(SERIAL)
+    service.refresh()
+    panel.start_rename()
+    assert panel.alias_edit.isVisible()
+    panel.alias_edit.setText("Photometer")
+    panel.finish_rename()
+    assert not panel.alias_edit.isVisible()
+    assert book.registry.find(SERIAL, ftdi().keys) is not None
+    assert panel.device_combo.itemText(0) == "/dev/ttyUSB0"  # canonical view is on
+    panel.canonical.setChecked(False)
+    assert ctx.settings.get(CANONICAL_VIEW) is False
+    assert panel.device_combo.itemText(0) == "Photometer"
+    service.devices[SERIAL] = ()
+    service.refresh()
+    entry = panel.current_entry()
+    assert entry is not None and not entry.present
+    assert panel.device_combo.itemText(0).startswith("Photometer")
+    assert panel.forget_button.isVisible()
+    panel.forget()
+    assert len(book.registry) == 0
+    assert not panel.device_combo.isEnabled()
+
+
+def test_rename_refusal_and_escape(
+    panel: ConnectionPanel, service: FakeService, book: AliasBook, qtbot: QtBot
+) -> None:
+    service.devices[SERIAL] = (ftdi(), ftdi("/dev/ttyUSB1", "B9"))
+    panel.set_kind(SERIAL)
+    service.refresh()
+    panel.start_rename()
+    panel.alias_edit.setText("Same")
+    panel.finish_rename()
+    panel.select(panel.entries()[1].identity)
+    panel.start_rename()
+    panel.alias_edit.setText("same")
+    panel.finish_rename()
+    assert panel.alias_error.isVisible() and panel.alias_edit.isVisible()
+    QTest.keyClick(panel.alias_edit, Qt.Key.Key_Escape)
+    assert not panel.alias_edit.isVisible()
+    assert len(book.registry) == 1
+
+
+def test_scan_errors_are_shown_per_type(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext
+) -> None:
+    service.errors[ChannelKind.USB] = ("devices.error.scan_failed",)
+    panel.set_kind(ChannelKind.USB)
+    assert panel.scan_state.text() == ctx.t("connection.scanning")
+    service.refresh()
+    assert panel.scan_state.text() == ctx.t("devices.error.scan_failed")
+    assert panel.device_combo.itemText(0) == ctx.t("connection.no_devices")
+
+
+def test_network_types_show_their_fields(panel: ConnectionPanel) -> None:
+    panel.set_kind(ChannelKind.TCP_CLIENT)
+    assert panel.endpoint.isVisible() and panel.basic.currentIndex() == 2
+    panel.set_kind(ChannelKind.SERIAL)
+    assert not panel.endpoint.isVisible() and panel.basic.currentIndex() == 1
+    panel.set_kind(ChannelKind.HID)
+    assert panel.basic.currentIndex() == 0
+    panel.more_button.setChecked(True)
+    assert panel.more_hint.isVisible()
+
+
+def test_details_frame_lists_and_copies(
+    qtbot: QtBot, panel: ConnectionPanel, service: FakeService, ctx: UiContext
+) -> None:
+    panel.set_kind(SERIAL)
+    service.refresh()
+    closed: list[bool] = []
+    frame = DeviceDetailsFrame(ctx, lambda: closed.append(True))
+    qtbot.addWidget(frame)
+    frame.show_entry(None)
+    assert not frame.copy_button.isEnabled()
+    frame.show_entry(panel.current_entry())
+    lines = frame.lines()
+    assert any(line.endswith(": 0403") for line in lines)
+    assert any(ctx.t("device.value.in") in line for line in lines)
+    assert any(line.endswith(": odd-token") for line in lines)  # unknown token shown raw
+    assert any(ctx.t("device.group_arg.endpoint", arg="0x81") in line for line in lines)
+    frame.copy()
+    assert QApplication.clipboard().text().splitlines() == lines
+    frame.close_button.click()
+    assert closed == [True]
+
+
+def test_devices_window(qtbot: QtBot, ctx: UiContext, book: AliasBook) -> None:
+    window = DevicesWindow(ctx, book, clock=lambda: 5.0)
+    qtbot.addWidget(window)
+    assert not window.empty.isHidden() and window.table.rowCount() == 0
+    from protobench.application.devices.aliases import Fingerprint
+
+    book.rename(SERIAL, ftdi().keys[0], "Bench", Fingerprint("/dev/ttyUSB0"), 1)
+    assert window.table.rowCount() == 1 and window.table.item(0, 1).text() == "Bench"  # type: ignore[union-attr]
+    window.table.item(0, 1).setText("Renamed")  # type: ignore[union-attr]
+    assert book.registry.records()[0].alias == "Renamed"
+    window.table.item(0, 1).setText("x" * 500)  # type: ignore[union-attr]
+    assert not window.error.isHidden()
+    window.table.setCurrentCell(0, 0)
+    window.forget_selected()
+    assert len(book.registry) == 0 and window.table.rowCount() == 0
+    window.accept()
+    book.rename(SERIAL, ftdi().keys[0], "After", Fingerprint(), 2)  # no listener left
+
+
+def test_bridge_without_service(ctx: UiContext) -> None:
+    bridge = DiscoveryBridge(None, None)
+    bridge.want(1, SERIAL)
+    bridge.want_all(True)
+    bridge.refresh()
+    bridge.stop()
+    assert not bridge.available and bridge.last(SERIAL) is None and bridge.aliases is None
+    bridge._deliver("not a scan")  # ignored
+    registry = AliasRegistry()
+    assert len(registry) == 0

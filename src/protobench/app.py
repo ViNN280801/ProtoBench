@@ -7,11 +7,13 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
+from typing import Any
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QTimer
 from PySide6.QtWidgets import QApplication
 
+from protobench.application.devices.aliases import DEVICE_KEYS, AliasBook
 from protobench.application.i18n.catalogue import Catalogue, load_catalogue
 from protobench.application.i18n.translator import Translator, pick_language
 from protobench.application.licences import load_licences
@@ -22,7 +24,10 @@ from protobench.application.settings.memory_store import MemorySettingsStore
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import load_actions
 from protobench.application.themes import THEME_ORDER, SYSTEM, load_base_tokens, load_theme
+from protobench import lazy
 from protobench.domain.validation import Issue, issue
+from protobench.infrastructure.discovery.factory import build_discoveries
+from protobench.infrastructure.discovery.poller import DiscoveryPoller
 from protobench.infrastructure.paths import config_dir, settings_path
 from protobench.infrastructure.profile_ini import IniProfileFile, StartupCheck, check_settings_file
 from protobench.infrastructure.qt_guard import (
@@ -84,6 +89,13 @@ def open_store(path: Path, check: StartupCheck) -> SettingsStore:
     return QSettingsStore(path)
 
 
+def _libusb_backend() -> object | None:
+    """The libusb backend of libusb-package for pyusb (Windows, macOS)."""
+    module: Any = lazy.libusb_package()
+    backend: object | None = module.get_libusb1_backend()
+    return backend
+
+
 def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
     """Load resources and settings and build the presentation context."""
     del app
@@ -91,6 +103,8 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
     registry = build_registry(default_language, (s.id for s in specs))
+    for device_key in DEVICE_KEYS:
+        registry.register(device_key)
     check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
     settings = Settings(open_store(path, check), registry)
     settings.migrate()
@@ -113,6 +127,16 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
         manager.theme,
         icons,
     )
+    aliases = AliasBook(settings)
+    discovery = DiscoveryPoller(
+        build_discoveries(
+            lambda: aliases.registry,
+            lazy.usb,
+            lazy.hid,
+            sys.platform,
+            usb_backend=_libusb_backend,
+        )
+    )
     ctx = UiContext(
         translator=translator,
         settings=settings,
@@ -125,6 +149,8 @@ def build(app: QApplication, path: Path) -> tuple[UiContext, Splash]:
         settings_path=path,
         version=version(),
         startup_issues=startup_issues(check.dropped, check.format_error, check.unreadable),
+        discovery=discovery,
+        aliases=aliases,
     )
     return ctx, splash
 

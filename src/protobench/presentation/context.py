@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from protobench.application.devices.aliases import AliasBook
+from protobench.application.devices.ports import DiscoveryService
 from protobench.application.i18n.translator import Translator
 from protobench.application.licences import Component
 from protobench.application.settings.facade import Settings
@@ -31,6 +33,9 @@ class UiContext:
     settings_path: Path
     version: str
     startup_issues: tuple[Issue, ...] = field(default=())
+    #: Device discovery (A79) and the alias registry (A77); ``None`` in tests without them.
+    discovery: DiscoveryService | None = None
+    aliases: AliasBook | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

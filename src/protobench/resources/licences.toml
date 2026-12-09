@@ -693,3 +693,89 @@ used = "keyboard handling of Qt"
 text = "system-xkbcommon.txt"
 packages = []
 files = ["_internal/libxkbcommon.so*", "_internal/libxkbcommon-x11.so*"]
+
+# Device discovery (architecture 6.8). pyusb, libusb-package (with its bundled libusb) and
+# hidapi ship on Windows and macOS only; Linux reads USB and HID facts from sysfs.
+[[component]]
+id = "pyserial"
+name = "pySerial"
+group = "runtime"
+version = "3.5"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2001-2020 Chris Liechti"
+source = "https://github.com/pyserial/pyserial"
+used = "the list of serial ports"
+text = "pyserial-BSD-3-Clause.txt"
+packages = ["pyserial"]
+
+[[component]]
+id = "psutil"
+name = "psutil"
+group = "runtime"
+version = "7.2.2"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2009, Jay Loden, Dave Daeschler, Giampaolo Rodola"
+source = "https://github.com/giampaolo/psutil"
+used = "the list of network interfaces and their addresses"
+text = "psutil-BSD-3-Clause.txt"
+packages = ["psutil"]
+
+[[component]]
+id = "pyusb"
+name = "PyUSB"
+group = "runtime"
+version = "1.3.1"
+licence = "BSD-3-Clause"
+copyright = "Copyright 2009-2017 Wander Lairson Costa, 2009-2021 PyUSB contributors"
+source = "https://github.com/pyusb/pyusb"
+used = "the list of USB devices (Windows, macOS)"
+text = "pyusb-BSD-3-Clause.txt"
+packages = ["pyusb"]
+
+[[component]]
+id = "libusb-package"
+name = "libusb-package"
+group = "runtime"
+version = "1.0.30.1"
+licence = "Apache-2.0"
+copyright = "Copyright (c) the libusb-package authors"
+source = "https://github.com/pyocd/libusb-package"
+used = "ships the libusb library for PyUSB (Windows, macOS)"
+text = "Apache-2.0.txt"
+packages = ["libusb-package"]
+
+[[component]]
+id = "importlib-resources"
+name = "importlib_resources"
+group = "runtime"
+version = "7.1.0"
+licence = "Apache-2.0"
+copyright = "Copyright (c) Jason R. Coombs and contributors"
+source = "https://github.com/python/importlib_resources"
+used = "a dependency of libusb-package (Windows, macOS)"
+text = "Apache-2.0.txt"
+packages = ["importlib-resources"]
+
+[[component]]
+id = "libusb"
+name = "libusb"
+group = "runtime"
+version = "1.0.30"
+licence = "LGPL-2.1-or-later"
+copyright = "Copyright (C) the libusb authors"
+source = "https://github.com/libusb/libusb"
+used = "USB access library bundled in libusb-package (Windows, macOS)"
+text = "LGPL-2.1.txt"
+packages = []
+
+[[component]]
+id = "hidapi"
+name = "hidapi (cython-hidapi)"
+group = "runtime"
+version = "0.16.0"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2011, Gary Bishop; HIDAPI by Alan Ott and contributors"
+source = "https://github.com/trezor/cython-hidapi"
+used = "the list of USB HID devices (Windows, macOS); used under the BSD option of its three licences"
+text = "hidapi-BSD-3-Clause.txt"
+packages = ["hidapi"]

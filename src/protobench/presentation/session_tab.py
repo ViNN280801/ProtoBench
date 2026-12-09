@@ -1,6 +1,11 @@
-"""Content of a session tab. M0: the "where to start" card with language and theme (UX77)."""
+"""Content of a session tab (UX13 C): the side connection panel, the full device frame that
+opens beside it, and the work area with tabs. The "where to start" card with language and
+theme (UX77) sits above the terminal.
+"""
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -9,6 +14,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -16,6 +23,13 @@ from PySide6.QtWidgets import (
 from protobench.application.sessions import Session
 from protobench.application.settings.app_keys import THEME, language_key
 from protobench.application.themes import THEME_ORDER
+from protobench.presentation.areas.plots import PlotsArea
+from protobench.presentation.areas.programs import ProgramsArea
+from protobench.presentation.areas.protocol_editor import ProtocolArea
+from protobench.presentation.areas.terminal import TerminalArea
+from protobench.presentation.connection.connection_panel import ConnectionPanel
+from protobench.presentation.connection.device_details import DeviceDetailsFrame
+from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 from protobench.presentation.context import UiContext
 from protobench.presentation.undo_qt import QtHistory
 
@@ -23,12 +37,20 @@ from protobench.presentation.undo_qt import QtHistory
 class SessionTab(QWidget):
     """One session: its undo history and its work area."""
 
-    def __init__(self, ctx: UiContext, session: Session, history: QtHistory) -> None:
+    def __init__(
+        self,
+        ctx: UiContext,
+        session: Session,
+        history: QtHistory,
+        bridge: DiscoveryBridge | None = None,
+        on_not_implemented: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__()
         self._ctx = ctx
         self.session = session
         self.history = history
         self.setObjectName(f"session_{session.id}")
+        self.bridge = bridge or DiscoveryBridge(None, None, parent=self)
         card = QFrame(self)
         card.setProperty("role", "card")
         card.setFrameShape(QFrame.Shape.StyledPanel)
@@ -52,6 +74,17 @@ class SessionTab(QWidget):
         inner.addWidget(self._title)
         inner.addWidget(self._hint)
         inner.addLayout(self._form)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setObjectName("session_splitter")
+        self.splitter.setChildrenCollapsible(False)
+        self.panel = ConnectionPanel(ctx, self.bridge, on_not_implemented, parent=self.splitter)
+        self.details = DeviceDetailsFrame(ctx, self.hide_details, self.splitter)
+        self.details.hide()
+        self.work = QTabWidget(self.splitter)
+        self.work.setObjectName("work_tabs")
+        self.work.setDocumentMode(True)
+        terminal_page = QWidget(self.work)
+        self.terminal = TerminalArea(ctx, terminal_page, on_not_implemented)
         # No alignment flag on the card: a box layout honours the word-wrapped hint's
         # height-for-width only for items without alignment; side stretches centre it.
         card.setMaximumWidth(card.fontMetrics().averageCharWidth() * 64)
@@ -59,10 +92,23 @@ class SessionTab(QWidget):
         row.addStretch(1)
         row.addWidget(card, 3)
         row.addStretch(1)
+        page_layout = QVBoxLayout(terminal_page)
+        page_layout.addLayout(row)
+        page_layout.addWidget(self.terminal, 1)
+        self.protocol = ProtocolArea(ctx, self.work, on_not_implemented)
+        self.programs = ProgramsArea(ctx, self.work, on_not_implemented)
+        self.plots = PlotsArea(ctx, self.work, on_not_implemented)
+        for page in (terminal_page, self.protocol, self.programs, self.plots):
+            self.work.addTab(page, "")
+        self.splitter.setStretchFactor(2, 1)
+        em = self.fontMetrics().averageCharWidth()
+        self.panel.setMinimumWidth(em * 30)  # from the font, not pixels (quality gates 4)
+        self.splitter.setSizes([em * 40, em * 70, em * 110])
         outer = QVBoxLayout(self)
-        outer.addStretch(1)
-        outer.addLayout(row)
-        outer.addStretch(2)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.splitter)
+        self.panel.details_requested.connect(self.show_details)
+        self.panel.selection_changed.connect(self._on_selection)
         self.language.activated.connect(self._on_language)
         self.theme.activated.connect(self._on_theme)
         self.retranslate()
@@ -76,6 +122,15 @@ class SessionTab(QWidget):
             label = self._form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget()
             if isinstance(label, QLabel):
                 label.setText(t(key))
+        for index, key in enumerate(
+            ("work.terminal", "work.protocol", "work.programs", "work.plots")
+        ):
+            self.work.setTabText(index, t(key))
+        self.work.setAccessibleName(t("work.tabs"))
+        self.panel.retranslate()
+        self.details.retranslate()
+        for area in (self.terminal, self.protocol, self.programs, self.plots):
+            area.retranslate()
         self.language.setAccessibleName(t("start.language"))
         self.theme.setAccessibleName(t("start.theme"))
         self.sync_from_settings()
@@ -105,3 +160,16 @@ class SessionTab(QWidget):
         theme_id = self.theme.itemData(index)
         if isinstance(theme_id, str):
             self._ctx.settings.set(THEME, theme_id)
+
+    def show_details(self) -> None:
+        """Open the full device frame beside the panel (UX101)."""
+        self.details.show_entry(self.panel.current_entry())
+        self.details.show()
+
+    def hide_details(self) -> None:
+        """Close the full device frame."""
+        self.details.hide()
+
+    def _on_selection(self) -> None:
+        if self.details.isVisible():
+            self.details.show_entry(self.panel.current_entry())

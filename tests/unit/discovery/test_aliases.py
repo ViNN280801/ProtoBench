@@ -1,0 +1,244 @@
+"""The alias registry, its JSON text and the book over the settings facade (A77, A78)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from protobench.application.devices.aliases import (
+    ALIASES,
+    CANONICAL_VIEW,
+    DEVICE_KEYS,
+    ERROR_FULL,
+    ERROR_TAKEN,
+    ERROR_TOO_LONG,
+    MAX_ALIAS,
+    MAX_RECORDS,
+    AliasBook,
+    AliasError,
+    AliasFormatError,
+    AliasRegistry,
+    Fingerprint,
+)
+from protobench.application.ports import SyncStatus
+from protobench.application.settings.facade import Settings
+from protobench.application.settings.keys import SettingsRegistry
+from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, Prop
+
+pytestmark = pytest.mark.unit
+
+SERIAL = ChannelKind.SERIAL
+K1 = DeviceKey("serial", "usb:0403:6001:A1:if0")
+K2 = DeviceKey("location", "usb:1a86:7523@1-4:1.0")
+K3 = DeviceKey("path", "/dev/ttyS0")
+FP = Fingerprint(system_name="/dev/ttyUSB0", description="FT232R", vid="0403", pid="6001")
+
+
+class MemoryStore:
+    """In-memory ``SettingsStore`` counting writes."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+        self.writes = 0
+
+    def read(self, name: str) -> str | None:
+        return self.data.get(name)
+
+    def write(self, name: str, text: str) -> None:
+        self.data[name] = text
+        self.writes += 1
+
+    def remove(self, name: str) -> None:
+        self.data.pop(name, None)
+
+    def names(self) -> list[str]:
+        return list(self.data)
+
+    def sync(self) -> SyncStatus:
+        return SyncStatus.OK
+
+
+def settings(store: MemoryStore) -> Settings:
+    return Settings(store, SettingsRegistry(DEVICE_KEYS))
+
+
+def test_name_find_and_strongest_key_wins() -> None:
+    reg = AliasRegistry().with_alias(SERIAL, K2, "Bench", FP, 10)
+    reg = reg.with_alias(SERIAL, K1, "Photometer", FP, 11)
+    assert reg.find(SERIAL, [K3, K2, K1]).alias == "Photometer"  # type: ignore[union-attr]
+    assert reg.find(SERIAL, [K3]) is None
+    assert reg.find(ChannelKind.HID, [K1]) is None
+    assert len(reg) == 2
+
+
+def test_alias_is_unique_per_type_ignoring_case() -> None:
+    reg = AliasRegistry().with_alias(SERIAL, K1, "Bench", FP, 1)
+    with pytest.raises(AliasError) as err:
+        reg.with_alias(SERIAL, K2, "bench", FP, 2)
+    assert err.value.message_id == ERROR_TAKEN
+    other = reg.with_alias(ChannelKind.HID, K2, "Bench", FP, 2)
+    assert len(other) == 2
+    assert reg.with_alias(SERIAL, K1, "BENCH", FP, 3).get(SERIAL, K1).alias == "BENCH"  # type: ignore[union-attr]
+
+
+def test_empty_alias_removes_and_too_long_is_refused() -> None:
+    reg = AliasRegistry().with_alias(SERIAL, K1, "Bench", FP, 1)
+    assert len(reg.with_alias(SERIAL, K1, "   ", FP, 2)) == 0
+    with pytest.raises(AliasError) as err:
+        reg.with_alias(SERIAL, K1, "x" * (MAX_ALIAS + 1), FP, 2)
+    assert err.value.message_id == ERROR_TOO_LONG
+
+
+def test_registry_is_bounded() -> None:
+    reg = AliasRegistry()
+    for i in range(MAX_RECORDS):
+        reg = reg.with_alias(SERIAL, DeviceKey("path", f"/dev/x{i}"), f"a{i}", FP, 1)
+    with pytest.raises(AliasError) as err:
+        reg.with_alias(SERIAL, K1, "one more", FP, 1)
+    assert err.value.message_id == ERROR_FULL
+    assert (
+        len(reg.with_alias(SERIAL, DeviceKey("path", "/dev/x0"), "renamed", FP, 1)) == MAX_RECORDS
+    )
+
+
+def test_first_seen_kept_on_rename_and_touched_updates_last_seen() -> None:
+    reg = AliasRegistry().with_alias(SERIAL, K1, "A", FP, 100)
+    reg = reg.with_alias(SERIAL, K1, "B", FP, 200)
+    record = reg.get(SERIAL, K1)
+    assert record is not None and (record.first_seen, record.last_seen) == (100, 200)
+    touched = reg.touched(SERIAL, [K1, K2], 300)
+    assert touched.get(SERIAL, K1).last_seen == 300  # type: ignore[union-attr]
+    assert reg.touched(SERIAL, [K2], 300) is reg
+
+
+def test_without() -> None:
+    reg = AliasRegistry().with_alias(SERIAL, K1, "A", FP, 1)
+    assert len(reg.without(SERIAL, K1)) == 0
+    assert reg.without(SERIAL, K2) is reg
+
+
+def test_json_round_trip_keeps_everything() -> None:
+    reg = AliasRegistry().with_alias(SERIAL, K1, "Photometer " + chr(0x444), FP, 5)
+    reg = reg.with_alias(
+        ChannelKind.ETHERNET, DeviceKey("mac", "10:ff:e0:f4:63:be"), "Lab", Fingerprint(), 6
+    )
+    text = reg.to_json()
+    assert "/" in text  # keys with "/" live inside one value (pitfalls 2026-12-08)
+    assert AliasRegistry.from_json(text) == reg
+    assert hash(AliasRegistry.from_json(text)) == hash(reg)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[",
+        "[]",
+        '{"format": 2, "aliases": []}',
+        '{"format": 1}',
+        '{"format": 1, "aliases": {}}',
+        "x" * 70000,
+        "[" * 5000,
+    ],
+)
+def test_bad_documents_raise(text: str) -> None:
+    with pytest.raises(AliasFormatError):
+        AliasRegistry.from_json(text)
+
+
+def test_empty_text_is_an_empty_registry() -> None:
+    assert len(AliasRegistry.from_json("")) == 0
+
+
+def test_bad_records_are_skipped() -> None:
+    good = json.loads(AliasRegistry().with_alias(SERIAL, K1, "A", FP, 1).to_json())["aliases"][0]
+    bad = [
+        1,
+        {**good, "kind": "modem"},
+        {**good, "tier": "colour"},
+        {**good, "key": ""},
+        {**good, "key": "a\u0000b" * 300},
+        {**good, "alias": ""},
+        {**good, "alias": 5},
+        {**good, "last_seen": -1},
+        {**good, "first_seen": True},
+        {**good, "fingerprint": []},
+        {**good, "fingerprint": {"vid": 3}},
+        {**good, "alias": "a", "key": "/dev/other"},  # repeated alias of the type
+    ]
+    text = json.dumps({"format": 1, "aliases": [good, *bad]})
+    reg = AliasRegistry.from_json(text)
+    assert [r.alias for r in reg.records()] == ["A"]
+
+
+def test_fingerprint_of_device() -> None:
+    info = DeviceInfo(
+        SERIAL,
+        (K1,),
+        "/dev/ttyUSB0",
+        "/dev/ttyUSB0",
+        "FT232R",
+        (
+            Prop("identity", "vid", "0403", "pyserial"),
+            Prop("identity", "manufacturer", "FTDI", "pyserial"),
+        ),
+    )
+    fp = Fingerprint.of(info)
+    assert (fp.system_name, fp.description, fp.vid, fp.manufacturer, fp.pid) == (
+        "/dev/ttyUSB0",
+        "FT232R",
+        "0403",
+        "FTDI",
+        "",
+    )
+
+
+def test_settings_keys() -> None:
+    store = MemoryStore()
+    s = settings(store)
+    assert s.get(CANONICAL_VIEW) is True
+    assert s.get(ALIASES) == ""
+    store.data[ALIASES.name] = "{broken"
+    assert s.get(ALIASES) == ""  # invalid stored text falls back to the default
+    assert ALIASES.in_profile is False
+
+
+def test_book_rename_forget_persist_and_notify() -> None:
+    store = MemoryStore()
+    book = AliasBook(settings(store))
+    calls: list[int] = []
+    unsubscribe = book.subscribe(lambda: calls.append(1))
+    book.rename(SERIAL, K1, "Bench", FP, 1)
+    assert AliasRegistry.from_json(store.data[ALIASES.name]).get(SERIAL, K1) is not None
+    reloaded = AliasBook(settings(store))
+    assert reloaded.registry.get(SERIAL, K1).alias == "Bench"  # type: ignore[union-attr]
+    book.forget(SERIAL, K1)
+    assert len(AliasRegistry.from_json(store.data[ALIASES.name])) == 0
+    unsubscribe()
+    unsubscribe()
+    book.rename(SERIAL, K1, "Again", FP, 2)
+    assert calls == [1, 1]
+
+
+def test_book_observe_writes_only_on_presence_change() -> None:
+    store = MemoryStore()
+    book = AliasBook(settings(store))
+    book.rename(SERIAL, K1, "Bench", FP, 1)
+    writes = store.writes
+    book.observe(SERIAL, [K1, K3], 10)  # first scan: baseline, no write
+    book.observe(SERIAL, [K1, K3], 11)
+    book.observe(SERIAL, [K1], 12)
+    assert store.writes == writes
+    assert book.registry.get(SERIAL, K1).last_seen == 12  # type: ignore[union-attr]
+    book.observe(SERIAL, [K3], 13)  # the aliased device went away: written
+    assert store.writes == writes + 1
+    stored = AliasRegistry.from_json(store.data[ALIASES.name]).get(SERIAL, K1)
+    assert stored is not None and stored.last_seen == 12
+    book.flush()
+    assert store.writes == writes + 1  # same text: the facade skips the write
+
+
+def test_book_starts_empty_on_a_bad_stored_registry() -> None:
+    store = MemoryStore()
+    store.data[ALIASES.name] = '{"format": 9, "aliases": []}'
+    assert len(AliasBook(settings(store)).registry) == 0

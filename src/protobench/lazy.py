@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib
 from types import ModuleType
 
-LAZY_MODULES: tuple[str, ...] = ("pyqtgraph", "numpy", "usb", "hid", "yaml")
+LAZY_MODULES: tuple[str, ...] = ("pyqtgraph", "numpy", "usb", "hid", "yaml", "libusb_package")
 
 
 def load(name: str) -> ModuleType:
@@ -42,6 +42,11 @@ def usb() -> ModuleType:
 def hid() -> ModuleType:
     """hidapi (USB HID, M6)."""
     return load("hid")
+
+
+def libusb_package() -> ModuleType:
+    """libusb-package: the libusb library for pyusb on Windows and macOS (discovery)."""
+    return load("libusb_package")
 
 
 def yaml() -> ModuleType:

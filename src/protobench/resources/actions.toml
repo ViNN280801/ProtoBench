@@ -148,3 +148,99 @@ icon = "licences"
 group = "help"
 label = "action.help_about"
 icon = "about"
+
+# Mock-up actions of the GUI skeleton (UX design sections 03, 07, 12): present in the menus,
+# without behaviour except opening their windows; the milestones give them their work.
+
+[file_open_protocol]
+group = "file"
+label = "action.file_open_protocol"
+icon = "open"
+
+[file_save]
+group = "file"
+label = "action.file_save"
+icon = "save"
+
+[file_save_as]
+group = "file"
+label = "action.file_save_as"
+icon = "save-as"
+
+[file_import_protocol]
+group = "file"
+label = "action.file_import_protocol"
+icon = "import-protocol"
+
+[file_export_protocol]
+group = "file"
+label = "action.file_export_protocol"
+icon = "export-protocol"
+
+[view_layout_terminal]
+group = "view"
+label = "action.view_layout_terminal"
+
+[view_layout_protocol]
+group = "view"
+label = "action.view_layout_protocol"
+
+[view_layout_measure]
+group = "view"
+label = "action.view_layout_measure"
+
+[view_reset_layout]
+group = "view"
+label = "action.view_reset_layout"
+icon = "reset-layout"
+
+[view_exchange]
+group = "view"
+label = "action.view_exchange"
+icon = "dock-bottom"
+keys = ["Ctrl+J"]
+
+[view_connection_panel]
+group = "view"
+label = "action.view_connection_panel"
+icon = "ch-serial"
+
+[session_connect]
+group = "session"
+label = "action.session_connect"
+icon = "connect"
+
+[session_disconnect]
+group = "session"
+label = "action.session_disconnect"
+icon = "disconnect"
+
+[session_profiles]
+group = "session"
+label = "action.session_profiles"
+icon = "conn-profile"
+
+[session_devices]
+group = "session"
+label = "action.session_devices"
+icon = "discover"
+
+[program_run]
+group = "program"
+label = "action.program_run"
+icon = "run"
+
+[program_pause]
+group = "program"
+label = "action.program_pause"
+icon = "pause"
+
+[program_stop]
+group = "program"
+label = "action.program_stop"
+icon = "stop"
+
+[program_step]
+group = "program"
+label = "action.program_step"
+icon = "step"

@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
+from protobench.presentation.areas.exchange_dock import ExchangeDock
+from protobench.presentation.connection.discovery_qt import DiscoveryBridge
+
 from protobench.application.sessions import Session, SessionManager
 from protobench.application.settings import app_keys as keys
 from protobench.application.shortcut_settings import load_shortcuts
@@ -32,7 +35,25 @@ if TYPE_CHECKING:
     from protobench.presentation.settings_window import ProfileActions
 
 MIN_SIZE = QSize(960, 600)  # UX16
-_MENUS = ("file", "edit", "view", "session", "settings", "help")
+_MENUS = ("file", "edit", "view", "session", "program", "settings", "help")  # UX1
+#: Mock-up actions without behaviour yet: they show "not implemented" in the status bar.
+_MOCK_ACTIONS = (
+    "file_open_protocol",
+    "file_save",
+    "file_save_as",
+    "file_import_protocol",
+    "file_export_protocol",
+    "view_layout_terminal",
+    "view_layout_protocol",
+    "view_layout_measure",
+    "view_reset_layout",
+    "session_connect",
+    "session_disconnect",
+    "program_run",
+    "program_pause",
+    "program_stop",
+    "program_step",
+)
 
 
 class MainWindow(QMainWindow):
@@ -66,6 +87,10 @@ class MainWindow(QMainWindow):
         self.new_tab_button.setAutoRaise(True)
         self.tabs.setCornerWidget(self.new_tab_button, Qt.Corner.TopRightCorner)
         self.setCentralWidget(self.tabs)
+        self.bridge = DiscoveryBridge(ctx.discovery, ctx.aliases, parent=self)
+        self.exchange = ExchangeDock(ctx, self, self.not_implemented)
+        self.exchange.setObjectName("exchange_dock")
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.exchange)
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}
@@ -100,12 +125,22 @@ class MainWindow(QMainWindow):
         m = self._menus
         m["file"].addActions([a["file_new_session"], a["file_close_session"]])
         m["file"].addSeparator()
+        m["file"].addActions([a["file_open_protocol"], a["file_save"], a["file_save_as"]])
+        m["file"].addActions([a["file_import_protocol"], a["file_export_protocol"]])
+        m["file"].addSeparator()
         m["file"].addAction(a["file_exit"])
         m["edit"].addActions([a["edit_undo"], a["edit_redo"]])
         self._theme_menu = QMenu(m["view"])
         self._language_menu = QMenu(m["view"])
         m["view"].addMenu(self._theme_menu)
         m["view"].addMenu(self._language_menu)
+        m["view"].addSeparator()
+        m["view"].addActions([a["view_connection_panel"], a["view_exchange"]])
+        m["view"].addSeparator()
+        m["view"].addActions(
+            [a["view_layout_terminal"], a["view_layout_protocol"], a["view_layout_measure"]]
+        )
+        m["view"].addAction(a["view_reset_layout"])
         m["view"].addSeparator()
         m["view"].addAction(a["view_full_screen"])
         for theme_id in THEME_ORDER:
@@ -124,6 +159,17 @@ class MainWindow(QMainWindow):
         self._go_menu = go_menu
         go_menu.addActions([a[f"session_go_{i}"] for i in range(1, 10)])
         m["session"].addMenu(go_menu)
+        m["session"].addSeparator()
+        m["session"].addActions([a["session_connect"], a["session_disconnect"]])
+        m["session"].addSeparator()
+        m["session"].addActions([a["session_profiles"], a["session_devices"]])
+        m["program"].addActions(
+            [a["program_run"], a["program_pause"], a["program_stop"], a["program_step"]]
+        )
+        a["view_exchange"].setCheckable(True)
+        a["view_exchange"].setChecked(True)
+        a["view_connection_panel"].setCheckable(True)
+        a["view_connection_panel"].setChecked(True)
         m["settings"].addActions([a["settings_open"], a["settings_keys"]])
         m["settings"].addSeparator()
         m["settings"].addActions(
@@ -160,6 +206,13 @@ class MainWindow(QMainWindow):
         a["settings_reset_profile"].triggered.connect(lambda: self._profile_page().reset_profile())
         a["help_licences"].triggered.connect(self.open_licences)
         a["help_about"].triggered.connect(self.show_about)
+        for action_id in _MOCK_ACTIONS:
+            a[action_id].triggered.connect(self.not_implemented)
+        a["view_exchange"].toggled.connect(self.exchange.setVisible)
+        self.exchange.visibilityChanged.connect(self._on_exchange_visible)
+        a["view_connection_panel"].toggled.connect(self._show_connection_panels)
+        a["session_profiles"].triggered.connect(self.open_profiles)
+        a["session_devices"].triggered.connect(self.open_devices)
         self._theme_group.triggered.connect(self._on_theme_action)
         self._language_group.triggered.connect(self._on_language_action)
         self.tabs.tabCloseRequested.connect(self.close_session)
@@ -247,7 +300,8 @@ class MainWindow(QMainWindow):
 
     def _make_tab(self, session: Session) -> SessionTab:
         history = QtHistory(lambda key, args: self.ctx.t(key, **args), self)
-        tab = SessionTab(self.ctx, session, history)
+        tab = SessionTab(self.ctx, session, history, self.bridge, self.not_implemented)
+        tab.panel.setVisible(self.actions_["view_connection_panel"].isChecked())
         self._tab_of[session.id] = tab
         self.undo_group.addStack(history.stack)
         session.document.subscribe(lambda: self._on_session_changed(session))
@@ -300,6 +354,9 @@ class MainWindow(QMainWindow):
     def _on_theme_changed(self) -> None:
         self.ctx.icons.set_theme(self.ctx.themes.theme)
         self.actions_.refresh_icons()
+        self.exchange.retranslate()
+        for tab in self._tab_of.values():
+            tab.retranslate()
         self._check_current(self._theme_group, self.ctx.themes.choice)
         for tab in self._tab_of.values():
             tab.sync_from_settings()
@@ -320,6 +377,7 @@ class MainWindow(QMainWindow):
         self.actions_.retranslate()
         self.tabs.setAccessibleName(t("session.tabs"))
         self.new_tab_button.setAccessibleName(self.actions_.label("file_new_session"))
+        self.exchange.retranslate()
         for tab in self._tab_of.values():
             tab.history.retranslate()
             tab.retranslate()
@@ -370,7 +428,34 @@ class MainWindow(QMainWindow):
         else:
             self.showNormal()
 
+    def not_implemented(self) -> None:
+        """Neutral status message of a mock-up action (GUI skeleton)."""
+        self.show_status(issue("common.not_implemented"))
+
+    def _on_exchange_visible(self, visible: bool) -> None:
+        action = self.actions_["view_exchange"]
+        if action.isChecked() != visible and not self.isMinimized():
+            action.blockSignals(True)
+            action.setChecked(visible)
+            action.blockSignals(False)
+
+    def _show_connection_panels(self, on: bool) -> None:
+        for tab in self._tab_of.values():
+            tab.panel.setVisible(on)
+
     # ----- windows --------------------------------------------------------------------------
+    def open_profiles(self) -> None:
+        """Session, Profiles: the profile manager (mock-up)."""
+        from protobench.presentation.areas.profiles_window import ProfilesWindow
+
+        ProfilesWindow(self.ctx, self, self.not_implemented).exec()
+
+    def open_devices(self) -> None:
+        """Session, Devices: every alias of this PC (UX108)."""
+        from protobench.presentation.connection.devices_window import DevicesWindow
+
+        DevicesWindow(self.ctx, self.ctx.aliases, self).exec()
+
     def open_settings(self, page: str | None = None) -> None:
         """Open the settings window (Ctrl+,), optionally on ``page``."""
         from protobench.presentation.settings_window import SettingsWindow
@@ -469,6 +554,9 @@ class MainWindow(QMainWindow):
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe.clear()
+        self.bridge.stop()
+        if self.ctx.discovery is not None:
+            self.ctx.discovery.stop(1.0)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)
