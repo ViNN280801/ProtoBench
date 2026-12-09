@@ -11,11 +11,19 @@ the number of examples per test.
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":
+    # The offscreen plugin on Windows reads fonts only from QT_QPA_FONTDIR (by default Qt's
+    # lib/fonts, which the wheels lack); without fonts every glyph measures as a 12 px box
+    # and the layout and paint tests see text that is not there. Subprocesses inherit it.
+    os.environ.setdefault(
+        "QT_QPA_FONTDIR", str(Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts")
+    )
 
 from collections.abc import Callable, Iterator  # noqa: E402
-from pathlib import Path  # noqa: E402
 from typing import TYPE_CHECKING  # noqa: E402
 
 import pytest  # noqa: E402
