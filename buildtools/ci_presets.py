@@ -2,8 +2,8 @@
 
 The format follows LumTemplateEditor2: ``{"default": NAME, "presets": {NAME: {"description":
 ..., "args": [...]}}}``. A preset stands for the flags it lists, as if they were typed. Only
-the install and venv flags may be given next to a preset; a run without any other flag uses
-the default preset; ``--preset list`` prints the presets.
+the install and venv flags and ``--allow-os-skip`` may be given next to a preset; a run
+without any other flag uses the default preset; ``--preset list`` prints the presets.
 """
 
 from __future__ import annotations
@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import TextIO, cast
 
 LIST = "list"
-EXTRA_FLAGS = frozenset({"--skip-install", "--force-install", "--recreate-venv", "--no-venv"})
+EXTRA_FLAGS = frozenset(
+    {"--skip-install", "--force-install", "--recreate-venv", "--no-venv", "--allow-os-skip"}
+)
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 

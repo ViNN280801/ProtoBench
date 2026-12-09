@@ -6,7 +6,10 @@
 env, format, lint, types, i18n, test, coverage, fuzz, mutation, security, bench, exe,
 licences (CI spec section 3). It stops at the first failed stage; the last line is
 ``CI OK`` on success. A stage that cannot run on this OS (``OS_ONLY_STAGES``) is skipped
-with its reason printed, and the summary names it again.
+with its reason printed, and the summary names it again. Such a run did not check what was
+asked: it ends with ``CI INCOMPLETE`` and the skipped stages, exit code 3. With
+``--allow-os-skip`` it ends with ``CI OK`` (exit 0) and still names what was not checked.
+An empty stage selection is an error (exit 2).
 
 Without ``--no-venv`` the script creates ``venv312`` with uv (Python 3.12), installs the
 project from ``uv.lock`` and runs itself again inside it; an install stamp (hash of
@@ -62,6 +65,8 @@ OS_ONLY_STAGES = {
         "mutmut needs os.fork, which Windows lacks: run it on Linux or macOS (WSL works)",
     ),
 }
+INCOMPLETE_EXIT = 3
+"""Exit code of a run that skipped a selected stage for the OS without ``--allow-os-skip``."""
 
 
 def say(text: str) -> None:
@@ -106,6 +111,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--no-venv", action="store_true", help="use the running Python (CI runners)"
+    )
+    parser.add_argument(
+        "--allow-os-skip",
+        action="store_true",
+        help="exit 0 when a selected stage cannot run on this OS (it is still printed as not"
+        " checked); without it such a run ends with CI INCOMPLETE",
     )
     return parser
 
@@ -354,7 +365,8 @@ def run_stages(
     args: argparse.Namespace, stages: Sequence[str], platform: str = sys.platform
 ) -> int:
     """Run ``stages`` in order; stop at the first failure. A stage this OS cannot run is
-    skipped with its reason."""
+    skipped with its reason; the run then ends with ``CI INCOMPLETE`` (exit
+    :data:`INCOMPLETE_EXIT`) unless ``--allow-os-skip`` accepts it."""
     total = time.perf_counter()
     skipped: list[str] = []
     for stage in stages:
@@ -362,7 +374,7 @@ def run_stages(
         reason = unavailable_reason(stage, platform)
         if reason is not None:
             say(f"-- stage {stage} SKIPPED on {platform}: {reason}")
-            skipped.append(f"{stage} ({reason})")
+            skipped.append(stage)
             continue
         started = time.perf_counter()
         ok = STAGE_FUNCS[stage](args, stages)
@@ -372,10 +384,18 @@ def run_stages(
             say(f"\nCI FAILED at stage {stage}")
             return 1
         say(f"-- stage {stage} OK ({took:.1f} s)")
-    ran = [s for s in stages if unavailable_reason(s, platform) is None]
+    ran = [s for s in stages if s not in skipped]
     say(f"\nstages: {', '.join(ran) or 'none'} ({time.perf_counter() - total:.1f} s)")
-    for line in skipped:
-        say(f"skipped on {platform}: {line}")
+    for stage in skipped:
+        say(f"skipped on {platform}: {stage} ({unavailable_reason(stage, platform)})")
+    if skipped and not args.allow_os_skip:
+        say(
+            f"CI INCOMPLETE: not checked on {platform}: {', '.join(skipped)}"
+            " (--allow-os-skip accepts this)"
+        )
+        return INCOMPLETE_EXIT
+    if skipped:
+        say(f"not checked on {platform} (--allow-os-skip): {', '.join(skipped)}")
     say("CI OK")
     return 0
 
@@ -447,7 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.stages = flags[flags.index("--stages") + 1] if "--stages" in flags else ""
     stages = select_stages(args)
     if not stages:
-        say("no stages selected")
+        say("CI FAILED: no stages selected (--stages and the --skip-* flags leave none)")
         return 2
     if "env" not in stages and not args.skip_env and not stage_env(args, stages):
         say("\nCI FAILED at the install")

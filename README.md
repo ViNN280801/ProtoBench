@@ -67,7 +67,10 @@ licences; it stops at the first failure and ends with `CI OK`.
 | `gh-*` | the GitHub workflows (`--no-venv`) |
 
 `python ci.py --preset list` prints them; `--stages a,b` and `--skip-<stage>` pick stages by
-hand. The quality gates:
+hand, and a selection that leaves no stage is an error. A selected stage that this OS cannot
+run (mutation on Windows) is skipped with its reason, and the run ends with `CI INCOMPLETE`
+and a non-zero exit code; `--allow-os-skip` (also next to a preset) accepts the skip: the run
+then ends with `CI OK` and still names what was not checked. The quality gates:
 
 - `ruff format`, `ruff check`, import-linter layer contracts;
 - mypy and pyright, both strict;
