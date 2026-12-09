@@ -6,13 +6,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import logging
-import os
 import stat
 from collections.abc import Iterator
 
 import pytest
 from PySide6.QtCore import QSettings
-from support import MemoryStore
+from support import MemoryStore, needs_write_denial
 
 from protobench.application.ports import SyncStatus
 from protobench.application.settings import app_keys
@@ -418,7 +417,7 @@ def read_only_ini(tmp_path: Path) -> Iterator[Path]:
         leftover.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@needs_write_denial
 def test_qsettings_store_reports_a_read_only_file(read_only_ini: Path) -> None:
     store = QSettingsStore(read_only_ini)
     store.write("a/b", "1")
@@ -431,7 +430,7 @@ def test_qsettings_store_reports_a_read_only_file(read_only_ini: Path) -> None:
     assert store.read("a/c") == "2"  # but the session still has it
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@needs_write_denial
 def test_settings_facade_reports_a_read_only_file(read_only_ini: Path) -> None:
     store = QSettingsStore(read_only_ini)
     settings = Settings(store, app_keys.build_registry("en", []))

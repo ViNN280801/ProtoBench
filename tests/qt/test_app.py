@@ -14,6 +14,7 @@ import pytest
 from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
+from support import needs_read_denial
 
 from protobench import app as app_module
 from protobench.application.settings import app_keys
@@ -286,7 +287,7 @@ def test_main_version_without_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
     assert app_module.main(["--version"]) == 0
 
 
-@pytest.mark.parametrize("kind", ["directory", "unreadable"])
+@pytest.mark.parametrize("kind", ["directory", pytest.param("unreadable", marks=needs_read_denial)])
 def test_build_with_an_unusable_settings_path_starts_on_defaults(
     qtbot: QtBot, tmp_path: Path, kind: str
 ) -> None:
@@ -294,8 +295,6 @@ def test_build_with_an_unusable_settings_path_starts_on_defaults(
     if kind == "directory":
         path.mkdir()
     else:
-        if os.geteuid() == 0:
-            pytest.skip("root reads any file")
         path.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
         path.chmod(0)
     app = QApplication.instance()

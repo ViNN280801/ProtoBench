@@ -6,6 +6,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from support import linux_sysfs_tree
 
 from protobench.domain.devices import ChannelKind
 from protobench.infrastructure.discovery.common import ERROR_LIBRARY
@@ -55,6 +56,7 @@ def test_usb_ids_skips_a_huge_file(tree: Tree, monkeypatch: pytest.MonkeyPatch) 
     assert ids(tree).vendor(0x05E3) == ""
 
 
+@linux_sysfs_tree
 def test_linux_usb_device_with_descriptors(tree: Tree) -> None:
     tree.usb_device(
         "1-2",
@@ -109,6 +111,7 @@ def test_descriptor_parser_edges() -> None:
     assert bcd_text(0x0110) == "1.10"
 
 
+@linux_sysfs_tree
 def test_linux_hid_nodes(tree: Tree) -> None:
     usb = tree.usb_device(
         "1-1",

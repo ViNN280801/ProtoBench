@@ -2,7 +2,64 @@
 
 from __future__ import annotations
 
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
 from protobench.application.ports import SyncStatus
+
+
+def _is_root() -> bool:
+    """True for the POSIX superuser, who ignores file modes."""
+    if sys.platform == "win32":
+        return False
+    else:
+        return os.geteuid() == 0
+
+
+def _chmod_denies_reading() -> bool:
+    """True where ``chmod(0)`` makes a file unreadable for this process: POSIX, not root.
+    Windows has no POSIX modes: ``chmod`` sets only the read-only attribute."""
+    return sys.platform != "win32" and not _is_root()
+
+
+def _symlinks_allowed() -> bool:
+    """True when this process may create a symlink (Windows: Developer Mode or admin)."""
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            (Path(scratch) / "link").symlink_to(scratch, target_is_directory=True)
+        except OSError:
+            return False
+    return True
+
+
+#: Tests that make a file unreadable with ``chmod``.
+needs_read_denial = pytest.mark.skipif(
+    not _chmod_denies_reading(),
+    reason="chmod cannot make a file unreadable here (Windows has only the read-only "
+    "attribute; root ignores modes)",
+)
+
+#: Tests that make a settings file unwritable with ``chmod`` (on Windows the read-only
+#: attribute of the file is enough: the save cannot replace it).
+needs_write_denial = pytest.mark.skipif(_is_root(), reason="root ignores file modes")
+
+#: Tests that build a tree with symlinks.
+needs_symlinks = pytest.mark.skipif(
+    not _symlinks_allowed(),
+    reason="this process may not create symlinks (Windows without Developer Mode or admin)",
+)
+
+#: Tests of the Linux sysfs readers over a fake tree in ``tmp_path``. The tree has ``:`` in
+#: file names and symlinks, which Windows file systems refuse; the Windows branches of the
+#: same readers have their own tests.
+linux_sysfs_tree = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the fake sysfs tree needs ':' in file names and symlinks (refused on Windows)",
+)
 
 
 class MemoryStore:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
+from support import needs_read_denial
 
 from protobench.application.settings.profile import ProfileFormatError, ProfileImportError
 from protobench.infrastructure import profile_ini
@@ -227,10 +229,16 @@ def test_a_bom_after_the_file_bom_is_refused() -> None:
         assert info.value.issue.code == "profile.error.control_char"
 
 
-def test_unreadable_settings_paths_are_reported_not_raised(tmp_path: Path) -> None:
+def test_a_folder_as_the_settings_path_is_reported_not_raised(tmp_path: Path) -> None:
     folder = tmp_path / "s.ini"
     folder.mkdir()
-    assert isinstance(check_settings_file(folder, KNOWN).unreadable, IsADirectoryError)
+    # Opening a folder raises IsADirectoryError on POSIX and PermissionError on Windows.
+    expected = PermissionError if sys.platform == "win32" else IsADirectoryError
+    assert isinstance(check_settings_file(folder, KNOWN).unreadable, expected)
+
+
+@needs_read_denial
+def test_unreadable_settings_paths_are_reported_not_raised(tmp_path: Path) -> None:
     locked = tmp_path / "locked.ini"
     locked.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
     locked.chmod(0)
@@ -240,11 +248,10 @@ def test_unreadable_settings_paths_are_reported_not_raised(tmp_path: Path) -> No
     unknown.write_text("[ui]\ntheme=dark\nold=1\n", encoding="utf-8")
     readonly.chmod(0o555)
     try:
-        if os.geteuid() != 0:
-            assert isinstance(check_settings_file(locked, KNOWN).unreadable, PermissionError)
-            check = check_settings_file(unknown, KNOWN)
-            assert isinstance(check.unreadable, PermissionError)
-            assert unknown.read_text(encoding="utf-8") == "[ui]\ntheme=dark\nold=1\n"
+        assert isinstance(check_settings_file(locked, KNOWN).unreadable, PermissionError)
+        check = check_settings_file(unknown, KNOWN)
+        assert isinstance(check.unreadable, PermissionError)
+        assert unknown.read_text(encoding="utf-8") == "[ui]\ntheme=dark\nold=1\n"
     finally:
         locked.chmod(0o644)
         readonly.chmod(0o755)

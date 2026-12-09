@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from support import linux_sysfs_tree
 
 from protobench.infrastructure.discovery.common import ERROR_LIBRARY, ERROR_SCAN
 from protobench.infrastructure.discovery.serial_ports import (
@@ -75,6 +76,7 @@ def no_ids(tree: Tree) -> UsbIds:
     return UsbIds([path])
 
 
+@linux_sysfs_tree
 def test_linux_usb_port_has_every_field(tree: Tree) -> None:
     disc = SerialDiscovery(lambda: [ftdi(tree)], tree.sysfs, no_ids(tree), "linux", lambda _p: True)
     result = disc.scan()
@@ -97,6 +99,7 @@ def test_linux_usb_port_has_every_field(tree: Tree) -> None:
     assert info.warnings == ()
 
 
+@linux_sysfs_tree
 def test_built_in_port_and_access_warning(tree: Tree) -> None:
     port = FakePort(
         "/dev/ttyS0",

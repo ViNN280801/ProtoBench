@@ -10,6 +10,7 @@ import time
 from typing import NamedTuple
 
 import pytest
+from support import linux_sysfs_tree
 
 from protobench.application.devices.aliases import AliasRegistry, Fingerprint
 from protobench.application.devices.endpoints import EndpointDiscovery, parse_endpoint
@@ -96,6 +97,7 @@ def linux_tree(tree: Tree, cap_eff: str) -> None:
     tree.attrs("/sys/class/net/tun2", type="65534", address="02:00:00:00:00:01")
 
 
+@linux_sysfs_tree
 def test_interfaces_on_linux(tree: Tree) -> None:
     linux_tree(tree, "0000000000000000")
     result = NetworkDiscovery(snapshot, tree.sysfs, "linux").scan()
@@ -121,6 +123,7 @@ def test_interfaces_on_linux(tree: Tree) -> None:
     assert {p.key: p.value for p in tun.properties}["duplex"] == "half"
 
 
+@linux_sysfs_tree
 def test_raw_privilege_from_capabilities(tree: Tree) -> None:
     linux_tree(tree, "0000000000002000")
     result = NetworkDiscovery(snapshot, tree.sysfs, "linux").scan()

@@ -14,6 +14,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from support import needs_symlinks
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -80,7 +81,8 @@ def test_download_accepts_the_right_hash(monkeypatch: pytest.MonkeyPatch, tmp_pa
     done = package._download("https://example.invalid/tool", target, _GOOD)  # pyright: ignore[reportPrivateUsage]
     assert done == target
     assert target.read_bytes() == _PAYLOAD
-    assert target.stat().st_mode & 0o100
+    # Windows has no execute bit; the downloaded tools run on Linux only.
+    assert sys.platform == "win32" or target.stat().st_mode & 0o100
     assert not target.with_name("tool.part").exists()
     assert requested == ["https://example.invalid/tool"]
 
@@ -199,6 +201,7 @@ def macos_release(release: Path) -> Path:
     return folder
 
 
+@needs_symlinks
 def test_builds_include_the_frameworks_folder_of_an_app(tmp_path: Path) -> None:
     release = tmp_path / "release"
     app = macos_release(release)
@@ -218,6 +221,7 @@ def test_builds_include_the_frameworks_folder_of_an_app(tmp_path: Path) -> None:
     assert licences_check.find_builds(tmp_path / "missing") == []
 
 
+@needs_symlinks
 def test_check_of_a_macos_build_reports_distributions_without_a_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

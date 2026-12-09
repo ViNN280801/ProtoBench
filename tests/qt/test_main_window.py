@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -12,6 +11,7 @@ from PySide6.QtCore import QByteArray, QCoreApplication, QEvent, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QUndoStack
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QWidget
 from pytestqt.qtbot import QtBot
+from support import needs_write_denial
 
 from protobench.application.settings import app_keys as keys
 from protobench.domain.validation import issue
@@ -516,7 +516,7 @@ def test_dialogs_of_the_window_are_deleted_after_exec(
     assert not window.findChildren(QInputDialog)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@needs_write_denial
 @pytest.mark.parametrize("group", ["theme", "language"])
 def test_unwritable_settings_file_is_shown_in_the_status_bar(
     window: MainWindow, ui_ctx: UiContext, group: str
