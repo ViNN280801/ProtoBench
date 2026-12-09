@@ -712,6 +712,9 @@ type = "The value must be an integer."
 [expr.error]
 # Errors of the safe expression language (computed fields, conditions, series).
 unexpected_char = "The character \"{char}\" cannot be used in an expression."
+unexpected_char_code = "The character \"{char}\" (U+{code}) cannot be used in an expression."
+invisible_char = "The invisible character U+{code} cannot be used in an expression."
+use_equals = "\"=\" is not an operator: write \"==\" to compare."
 bad_number = "\"{text}\" is not a valid number."
 bad_escape = "Unknown escape sequence \"{text}\" in a string."
 unterminated_string = "The string or byte literal is not closed."

@@ -98,7 +98,7 @@ def test_char_class_non_ascii_is_zero() -> None:
     ("source", "code", "start", "end"),
     [
         ("1 $ 2", Code.UNEXPECTED_CHAR, 2, 3),
-        ("\u0436", Code.UNEXPECTED_CHAR, 0, 1),
+        ("\u0436", Code.UNEXPECTED_CHAR_CODE, 0, 1),
         ("012", Code.BAD_NUMBER, 0, 3),
         ("12ab", Code.BAD_NUMBER, 0, 4),
         ("1.2.3", Code.BAD_NUMBER, 0, 5),

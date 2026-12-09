@@ -8,6 +8,7 @@ A name segment that starts with ``_`` is refused, so no dunder can be written at
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -112,6 +113,22 @@ def surrogate_error(ch: str, start: int) -> ExprError:
     return ExprError(Code.SURROGATE, start, start + 1, code=f"{ord(ch):04X}")
 
 
+def _unexpected(ch: str, start: int) -> ExprError:
+    """The error of a character outside the language. A lone ``=`` gets the hint to write
+    ``==``; a control, space, format or combining character is named by its code point
+    only, any other non-ASCII character with it (a Cyrillic letter looks like a Latin one)."""
+    end = start + 1
+    if ch == "=":
+        return ExprError(Code.USE_EQUALS, start, end)
+    code = f"{ord(ch):04X}"
+    category = unicodedata.category(ch)
+    if category[0] in "CZ" or category in ("Mn", "Me"):
+        return ExprError(Code.INVISIBLE_CHAR, start, end, code=code)
+    if ch.isascii():
+        return ExprError(Code.UNEXPECTED_CHAR, start, end, char=ch)
+    return ExprError(Code.UNEXPECTED_CHAR_CODE, start, end, char=ch, code=code)
+
+
 def tokenize(source: str, limits: Limits = DEFAULT_LIMITS) -> tuple[Token, ...]:
     """Split ``source`` into tokens ending with :attr:`Tok.END`.
 
@@ -163,7 +180,7 @@ class _Lexer:
                 return Token(Tok.OP, start, self.pos, op)
         if is_surrogate(ch):
             raise surrogate_error(ch, start)
-        raise ExprError(Code.UNEXPECTED_CHAR, start, start + 1, char=ch)
+        raise _unexpected(ch, start)
 
     def _segment(self) -> None:
         src = self.src

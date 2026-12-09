@@ -16,6 +16,9 @@ class Code(StrEnum):
     # Lexer
     TOO_LONG = "expr.error.too_long"
     UNEXPECTED_CHAR = "expr.error.unexpected_char"
+    UNEXPECTED_CHAR_CODE = "expr.error.unexpected_char_code"
+    INVISIBLE_CHAR = "expr.error.invisible_char"
+    USE_EQUALS = "expr.error.use_equals"
     BAD_NUMBER = "expr.error.bad_number"
     BAD_ESCAPE = "expr.error.bad_escape"
     UNTERMINATED_STRING = "expr.error.unterminated_string"
