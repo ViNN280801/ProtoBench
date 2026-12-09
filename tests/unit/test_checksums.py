@@ -291,6 +291,22 @@ def test_unknown_names_are_refused() -> None:
     assert codes(catalogue_entry("SUM8")) == [("checksum.error.unknown", "algorithm")]
 
 
+def test_an_empty_name_has_its_own_refusal() -> None:
+    for got in (algorithm(""), catalogue_entry("")):
+        assert codes(got) == [("checksum.error.empty", "algorithm")]
+        assert isinstance(got, Rejected) and got.issues[0].arguments() == {}
+
+
+def test_every_range_refusal_names_its_field() -> None:
+    got = make_crc_params(4, 0x10, 0x10, False, False, 0x10)
+    assert isinstance(got, Rejected)
+    assert [(i.path, i.arguments()["field"]) for i in got.issues] == [
+        ("poly", "checksum.field.poly"),
+        ("init", "checksum.field.init"),
+        ("xorout", "checksum.field.xorout"),
+    ]
+
+
 def test_a_refusal_needs_an_issue() -> None:
     with pytest.raises(ValueError, match="issue"):
         Rejected(())
