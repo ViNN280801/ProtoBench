@@ -681,3 +681,11 @@ poly_even = "Polynomial {value} is even: a CRC polynomial always has the x^0 ter
 unknown = "Unknown checksum algorithm: {name}."
 word_size = "Word size {value} must be at least 1."
 word_length = "Data length {length} is not a multiple of the word size {word_size}."
+
+[escape.error]
+# Why byte stuffing settings or received bytes are refused; {offset} counts bytes from 0.
+dangling = "Byte {offset}: the data ends with the escape byte."
+substitute = "Byte {offset}: {value} cannot follow the escape byte."
+byte = "{value} is not a byte (0..255)."
+escape_not_escaped = "The escape byte {value} must be in the escaped set."
+shared_substitute = "Two bytes have the same substitute."
