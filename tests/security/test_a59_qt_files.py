@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -239,7 +240,8 @@ def test_a_guard_installed_too_late_says_so(home: Path) -> None:
 
 
 # ----- the native store of Windows ---------------------------------------------------------
-#: The tests' own registry key; nothing else of the registry is written.
+#: The tests' own registry key; nothing else of the registry is written (each test uses a
+#: key of its own below it).
 TEST_KEY = r"Software\ProtoBench-tests"
 
 NATIVE_WRITER = textwrap.dedent(
@@ -290,17 +292,23 @@ def _delete_tree(root: int, path: str) -> None:
 
 @pytest.fixture
 def registry_key() -> Iterator[str]:
-    """The tests' own key under ``HKEY_CURRENT_USER``, deleted before and after the test."""
+    """A key of this test alone, ``<TEST_KEY>\\<pid>-<uuid>`` under ``HKEY_CURRENT_USER``, so
+    that runs in two worktrees at once never touch each other's payload. Afterwards it is
+    deleted, and ``TEST_KEY`` too once no other run has a key in it."""
     if sys.platform != "win32":
         pytest.skip("the registry exists on Windows only")
     else:
         import winreg
 
-        _delete_tree(winreg.HKEY_CURRENT_USER, TEST_KEY)
+        own = f"{TEST_KEY}\\{os.getpid()}-{uuid.uuid4().hex}"
         try:
-            yield "HKEY_CURRENT_USER\\" + TEST_KEY
+            yield "HKEY_CURRENT_USER\\" + own
         finally:
-            _delete_tree(winreg.HKEY_CURRENT_USER, TEST_KEY)
+            _delete_tree(winreg.HKEY_CURRENT_USER, own)
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, TEST_KEY)
+            except OSError:
+                pass  # another run still has its key there, or the key is gone already
 
 
 def write_native_payload(key: str, marker: Path) -> None:
