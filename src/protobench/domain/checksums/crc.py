@@ -14,7 +14,14 @@ from collections.abc import Buffer
 from dataclasses import dataclass
 from functools import lru_cache
 
-from protobench.domain.checksums.base import Rejected, byte_size, format_hex, is_flag, is_int
+from protobench.domain.checksums.base import (
+    Rejected,
+    as_bytes,
+    byte_size,
+    format_hex,
+    is_flag,
+    is_int,
+)
 from protobench.domain.validation import issue
 
 MAX_CUSTOM_WIDTH = 64
@@ -134,7 +141,7 @@ def _table(params: CrcParams) -> tuple[tuple[int, ...], int]:
 def table_crc(params: CrcParams, data: Buffer) -> int:
     """The CRC of ``data`` by the byte-wise table engine (any width)."""
     table, shift = _table(params)
-    view = memoryview(data).cast("B")
+    view = as_bytes(data)
     if params.refin:
         reg = reflect(params.init, params.width)
         for byte in view:
@@ -183,7 +190,7 @@ class CrcHqx(Crc):
 
     def compute(self, data: Buffer) -> int:
         """The CRC of ``data``."""
-        return binascii.crc_hqx(data, self.params.init) ^ self.params.xorout
+        return binascii.crc_hqx(as_bytes(data), self.params.init) ^ self.params.xorout
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +201,7 @@ class Crc32Reflected(Crc):
     def compute(self, data: Buffer) -> int:
         """The CRC of ``data``."""
         start = reflect(self.params.init, 32) ^ 0xFFFFFFFF
-        return binascii.crc32(data, start) ^ 0xFFFFFFFF ^ self.params.xorout
+        return binascii.crc32(as_bytes(data), start) ^ 0xFFFFFFFF ^ self.params.xorout
 
 
 def crc_algorithm(params: CrcParams, name: str = "") -> Crc:

@@ -15,38 +15,34 @@ from collections.abc import Buffer, Callable
 from dataclasses import dataclass
 from functools import reduce
 
-from protobench.domain.checksums.base import byte_size
-
-
-def _view(data: Buffer) -> memoryview:
-    return memoryview(data).cast("B")
+from protobench.domain.checksums.base import as_bytes, byte_size
 
 
 def sum8(data: Buffer) -> int:
     """Sum of the bytes modulo 256."""
-    return sum(_view(data)) & 0xFF
+    return sum(as_bytes(data)) & 0xFF
 
 
 def sum16(data: Buffer) -> int:
     """Sum of the bytes modulo 65536."""
-    return sum(_view(data)) & 0xFFFF
+    return sum(as_bytes(data)) & 0xFFFF
 
 
 def xor8(data: Buffer) -> int:
     """XOR of the bytes."""
-    return reduce(int.__xor__, _view(data), 0)
+    return reduce(int.__xor__, as_bytes(data), 0)
 
 
 def lrc8(data: Buffer) -> int:
     """Two's complement of the byte sum modulo 256: the bytes and the LRC sum to zero.
 
     The checksum some documents call "two's complement" (of SUM8) is this LRC."""
-    return -sum(_view(data)) & 0xFF
+    return -sum(as_bytes(data)) & 0xFF
 
 
 def internet16(data: Buffer) -> int:
     """RFC 1071: one's complement of the one's complement sum of big-endian 16-bit words."""
-    view = _view(data)
+    view = as_bytes(data)
     total = (sum(view[0::2]) << 8) + sum(view[1::2])
     while total > 0xFFFF:
         total = (total & 0xFFFF) + (total >> 16)
@@ -56,7 +52,7 @@ def internet16(data: Buffer) -> int:
 def fletcher16(data: Buffer) -> int:
     """Fletcher-16: two sums modulo 255, the second of the first; ``second << 8 | first``."""
     first = second = 0
-    for byte in _view(data):
+    for byte in as_bytes(data):
         first = (first + byte) % 255
         second = (second + first) % 255
     return second << 8 | first
@@ -64,7 +60,7 @@ def fletcher16(data: Buffer) -> int:
 
 def adler32(data: Buffer) -> int:
     """Adler-32 (RFC 1950)."""
-    return zlib.adler32(data)
+    return zlib.adler32(as_bytes(data))
 
 
 @dataclass(frozen=True, slots=True)

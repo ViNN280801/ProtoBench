@@ -13,7 +13,7 @@ from collections.abc import Buffer, Container, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from protobench.domain.checksums.base import Rejected, format_hex, is_int
+from protobench.domain.checksums.base import Rejected, as_bytes, format_hex, is_int
 from protobench.domain.validation import issue
 
 
@@ -56,12 +56,12 @@ class EscapeScheme:
     def apply(self, data: Buffer) -> bytes:
         """``data`` with every escaped byte replaced by the escape byte and its substitute."""
         out = self._out
-        return b"".join([out[b] for b in memoryview(data).cast("B")])
+        return b"".join([out[b] for b in as_bytes(data)])
 
     def remove(self, data: Buffer) -> bytes | Rejected:
         """The bytes before :meth:`apply`; refused when an escape byte ends the data or is
         followed by a byte that is no substitute. Other bytes pass unchanged."""
-        view = memoryview(data).cast("B")
+        view = as_bytes(data)
         out = bytearray()
         i, n = 0, len(view)
         while i < n:

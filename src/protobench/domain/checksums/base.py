@@ -52,6 +52,15 @@ class Rejected:
         return cls((first, *more))
 
 
+def as_bytes(data: Buffer) -> memoryview | bytes:
+    """``data`` as a flat run of bytes: a byte view of a C-contiguous buffer, a copy of any
+    other (a strided view such as ``view[::2]`` cannot be cast or read by ``binascii``)."""
+    view = memoryview(data)
+    if not view.c_contiguous:
+        return view.tobytes()
+    return view.cast("B")
+
+
 def byte_size(width: int) -> int:
     """Bytes that hold ``width`` bits."""
     return (width + 7) // 8

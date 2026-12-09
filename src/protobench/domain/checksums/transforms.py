@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Buffer
 
-from protobench.domain.checksums.base import Rejected, is_int
+from protobench.domain.checksums.base import Rejected, as_bytes, is_int
 from protobench.domain.validation import issue
 
 
@@ -16,7 +16,7 @@ def reverse_words(data: Buffer, word_size: int = 4) -> bytes | Rejected:
     ``word_size``: a partial word has no defined order."""
     if not is_int(word_size):
         return Rejected.of(issue("checksum.error.type", "word_size"))
-    raw = bytes(memoryview(data).cast("B"))
+    raw = bytes(as_bytes(data))
     if word_size < 1:
         return Rejected.of(issue("checksum.error.word_size", "word_size", value=word_size))
     if len(raw) % word_size:
