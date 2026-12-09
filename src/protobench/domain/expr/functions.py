@@ -244,6 +244,14 @@ def _round(site: CallSite, args: tuple[Value, ...]) -> Value:
     if len(args) == 1:
         return site.int_result(round(value))
     digits = _int(site, args, 1)
+    if isinstance(value, int):
+        # As in Python, an int stays an int. Python computes 10 ** -digits, so the digits
+        # are bounded first: no int of the range has more than 20 digits.
+        if digits >= 0:
+            return value
+        if digits < -_INT_DIGITS:
+            return 0
+        return site.int_result(round(value, digits))
     # Python's round(x, n) with any int n is cheap and exact; the result is a float. Near the
     # float maximum a negative n rounds up past it, and Python raises OverflowError.
     try:
@@ -251,6 +259,10 @@ def _round(site: CallSite, args: tuple[Value, ...]) -> Value:
     except OverflowError:
         raise site.fail(Code.FLOAT_NOT_FINITE) from None
     return site.float_result(float(rounded))
+
+
+_INT_DIGITS = 20
+"""Decimal digits of the widest int of the language (2 ** 64 - 1 has 20)."""
 
 
 def _to_int(site: CallSite, args: tuple[Value, ...]) -> Value:
