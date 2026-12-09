@@ -711,7 +711,6 @@ type = "The value must be an integer."
 
 [expr.error]
 # Errors of the safe expression language (computed fields, conditions, series).
-too_long = "The expression is longer than {limit} characters."
 unexpected_char = "The character \"{char}\" cannot be used in an expression."
 bad_number = "\"{text}\" is not a valid number."
 bad_escape = "Unknown escape sequence \"{text}\" in a string."
@@ -722,8 +721,6 @@ expected_expression = "An expression is expected here."
 expected_closing = "\"{char}\" is expected here."
 unexpected_token = "\"{token}\" is not expected here."
 chained_comparison = "Comparisons cannot be chained: write \"a < b and b < c\"."
-too_many_nodes = "The expression has more than {limit} elements."
-too_deep = "The expression is nested deeper than {limit} levels."
 not_callable = "Only a function name can be called."
 unknown_name = "Unknown name \"{name}\"."
 unknown_name_hint = "Unknown name \"{name}\". Did you mean \"{hint}\"?"
@@ -739,16 +736,40 @@ float_not_finite = "The result is not a finite number."
 math_domain = "{name} is not defined for this value."
 exponent_too_large = "An integer exponent cannot exceed {limit}."
 shift_count = "The shift count {count} is out of range."
-value_too_large = "The value is larger than {limit} bytes."
-budget = "The expression takes more than {limit} steps."
 index_range = "Index {index} is out of range for length {length}."
-decode_size = "{name}() takes exactly {expected} bytes, got {actual}."
 byte_order = "Unknown byte order \"{order}\": use \"be\" or \"le\"."
 width = "The size {size} is out of range: from 1 to 8 bytes."
-encode_range = "The value {value} does not fit in {size} bytes."
 encoding = "Unknown encoding \"{encoding}\"."
 encode_failed = "The text cannot be encoded as {encoding}."
 provider_unavailable = "{name}() is not available here."
 checksum_unknown = "Unknown checksum \"{checksum}\"."
 surrogate = "The text contains U+{code}, an unpaired surrogate code that is not a character."
 internal = "Internal error of the expression engine. Please report it together with the expression."
+
+[expr.error.too_long]
+one = "The expression is longer than {count} character."
+other = "The expression is longer than {count} characters."
+
+[expr.error.too_many_nodes]
+one = "The expression has more than {count} element."
+other = "The expression has more than {count} elements."
+
+[expr.error.too_deep]
+one = "The expression is nested deeper than {count} level."
+other = "The expression is nested deeper than {count} levels."
+
+[expr.error.value_too_large]
+one = "The value is larger than {count} byte."
+other = "The value is larger than {count} bytes."
+
+[expr.error.budget]
+one = "The expression takes more than {count} step."
+other = "The expression takes more than {count} steps."
+
+[expr.error.decode_size]
+one = "{name}() takes exactly {count} byte, got {actual}."
+other = "{name}() takes exactly {count} bytes, got {actual}."
+
+[expr.error.encode_range]
+one = "The value {value} does not fit in {count} byte."
+other = "The value {value} does not fit in {count} bytes."

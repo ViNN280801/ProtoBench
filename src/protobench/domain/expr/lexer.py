@@ -118,7 +118,7 @@ def tokenize(source: str, limits: Limits = DEFAULT_LIMITS) -> tuple[Token, ...]:
     Raises :class:`ExprError` for a source over ``limits.max_chars``, a character outside the
     language, a malformed literal or a reserved name."""
     if len(source) > limits.max_chars:
-        raise ExprError(Code.TOO_LONG, 0, len(source), limit=limits.max_chars)
+        raise ExprError(Code.TOO_LONG, 0, len(source), count=limits.max_chars)
     return tuple(_Lexer(source).run())
 
 

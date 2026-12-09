@@ -125,10 +125,10 @@ class _Parser:
         """Count ``node`` and record its tree depth; enforce both limits."""
         self.nodes += 1
         if self.nodes > self.limits.max_nodes:
-            raise ExprError(Code.TOO_MANY_NODES, node.start, node.end, limit=self.limits.max_nodes)
+            raise ExprError(Code.TOO_MANY_NODES, node.start, node.end, count=self.limits.max_nodes)
         depth = 1 + max((self.depths[id(c)] for c in children(node)), default=0)
         if depth > self.limits.max_depth:
-            raise ExprError(Code.TOO_DEEP, node.start, node.end, limit=self.limits.max_depth)
+            raise ExprError(Code.TOO_DEEP, node.start, node.end, count=self.limits.max_depth)
         self.depths[id(node)] = depth
         return node
 
@@ -136,7 +136,7 @@ class _Parser:
         """Parse operators binding harder than ``min_bp``; ``nesting`` counts recursion."""
         if nesting > self.limits.max_depth:
             token = self.peek()
-            raise ExprError(Code.TOO_DEEP, token.start, token.end, limit=self.limits.max_depth)
+            raise ExprError(Code.TOO_DEEP, token.start, token.end, count=self.limits.max_depth)
         left = self.prefix(min_bp, nesting)
         while True:
             token = self.peek()

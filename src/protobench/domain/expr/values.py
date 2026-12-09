@@ -55,7 +55,7 @@ def check_size(size: int, limits: Limits, start: int, end: int) -> None:
     """Fail when a bytes or str value of ``size`` units would exceed the value limit; called
     before the value is built, so a repeat or a join never allocates past it."""
     if size > limits.max_value_bytes:
-        raise ExprError(Code.VALUE_TOO_LARGE, start, end, limit=limits.max_value_bytes)
+        raise ExprError(Code.VALUE_TOO_LARGE, start, end, count=limits.max_value_bytes)
 
 
 def check_text(text: str, start: int, end: int) -> None:

@@ -102,7 +102,7 @@ class Budget:
         budget runs out."""
         if steps > self._left:
             self._left = 0
-            raise ExprError(Code.BUDGET, start, end, limit=self.limit)
+            raise ExprError(Code.BUDGET, start, end, count=self.limit)
         self._left -= steps
 
     def charge_units(self, start: int, end: int, units: int) -> None:

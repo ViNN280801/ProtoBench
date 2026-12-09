@@ -341,7 +341,7 @@ def _fixed(width: int, signed: bool) -> Impl:
         first = args[0]
         if isinstance(first, bytes):
             if len(first) != size:
-                raise site.fail(Code.DECODE_SIZE, name=site.name, expected=size, actual=len(first))
+                raise site.fail(Code.DECODE_SIZE, name=site.name, count=size, actual=len(first))
             order = _order(site, args, 1)
             return int.from_bytes(first, "big" if order == "be" else "little", signed=signed)
         value = _int(site, args, 0)
@@ -366,7 +366,7 @@ def _encode(order: str) -> Impl:
             raise site.fail(Code.WIDTH, size=size)
         bits = 8 * size
         if not -(1 << (bits - 1)) <= value < (1 << bits):
-            raise site.fail(Code.ENCODE_RANGE, value=value, size=size)
+            raise site.fail(Code.ENCODE_RANGE, value=value, count=size)
         raw = value % (1 << bits)
         return raw.to_bytes(size, "big" if order == "be" else "little")
 

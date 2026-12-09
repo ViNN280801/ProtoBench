@@ -317,7 +317,7 @@ def test_budget_counts_every_visit() -> None:
     assert run("1 + 2", env) == 3
     error = fails("1 + 2 + 3", env)
     assert error.code is Code.BUDGET
-    assert error.arguments() == {"limit": "3"}
+    assert error.arguments() == {"count": "3"}
 
 
 def steps_of(source: str, scope: Mapping[str, Value], env: Environment | None = None) -> int:

@@ -71,7 +71,9 @@ class ExprError(Exception):
     """A lexing, parsing or evaluation failure.
 
     ``start`` and ``end`` are offsets into the source (end exclusive); ``args`` fill the
-    placeholders of the message ``code``. Nothing else ever leaves the package."""
+    placeholders of the message ``code``. The number a message agrees with is always the
+    argument ``count``, from which the translator picks the plural form. Nothing else ever
+    leaves the package."""
 
     __slots__ = ("args_", "code", "end", "start")
 
