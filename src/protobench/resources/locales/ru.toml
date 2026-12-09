@@ -682,12 +682,19 @@ window.column.identified_by = "Узнается по"
 window.column.system_name = "Системное имя"
 window.column.last_seen = "Последний раз видели"
 
+[checksum.field]
+# Параметры CRC в сообщениях об отказе.
+poly = "Полином"
+init = "Начальное значение"
+xorout = "Финальный XOR"
+
 [checksum.error]
 # Почему отклонена настройка контрольной суммы; {value} - отклоненное значение.
 width = "Разрядность CRC {value} вне диапазона 1..{max}."
-range = "Значение {value} шире разрядности CRC ({width})."
+range = "{field}: значение {value} не помещается в {width} бит."
 poly_even = "Полином {value} четный: у полинома CRC всегда есть член x^0 (младший бит 1)."
 unknown = "Неизвестный алгоритм контрольной суммы: {name}."
+empty = "Алгоритм контрольной суммы не указан."
 word_size = "Размер слова {value} должен быть не меньше 1."
 word_length = "Длина данных {length} не кратна размеру слова {word_size}."
 

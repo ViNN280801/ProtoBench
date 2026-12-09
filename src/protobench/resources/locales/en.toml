@@ -677,12 +677,19 @@ window.column.identified_by = "Identified by"
 window.column.system_name = "System name"
 window.column.last_seen = "Last seen"
 
+[checksum.field]
+# CRC parameters named in refusals.
+poly = "Polynomial"
+init = "Initial value"
+xorout = "Final XOR"
+
 [checksum.error]
 # Why a checksum setting is refused; {value} is the refused value.
 width = "CRC width {value} is outside 1..{max}."
-range = "Value {value} does not fit the CRC width ({width})."
+range = "{field}: {value} does not fit in {width} bits."
 poly_even = "Polynomial {value} is even: a CRC polynomial always has the x^0 term (lowest bit 1)."
 unknown = "Unknown checksum algorithm: {name}."
+empty = "No checksum algorithm is named."
 word_size = "Word size {value} must be at least 1."
 word_length = "Data length {length} is not a multiple of the word size {word_size}."
 

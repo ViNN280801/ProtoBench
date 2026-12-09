@@ -44,6 +44,13 @@ _BY_NAME: Mapping[str, Checksum] = MappingProxyType(
 )
 
 
+def _unknown(name: str) -> Rejected:
+    """The refusal of a name that is neither a catalogue CRC nor a sum."""
+    if not name:
+        return Rejected.of(issue("checksum.error.empty", "algorithm"))
+    return Rejected.of(issue("checksum.error.unknown", "algorithm", name=name))
+
+
 def names() -> tuple[str, ...]:
     """Every checksum name: the sums first, then the catalogue CRCs in catalogue order."""
     return (*(s.name for s in SUMS), *CATALOGUE)
@@ -53,7 +60,7 @@ def catalogue_entry(name: str) -> CatalogueEntry | Rejected:
     """The catalogue CRC called ``name`` (exact catalogue spelling)."""
     entry = CATALOGUE.get(name)
     if entry is None:
-        return Rejected.of(issue("checksum.error.unknown", "algorithm", name=name))
+        return _unknown(name)
     return entry
 
 
@@ -61,5 +68,5 @@ def algorithm(name: str) -> Checksum | Rejected:
     """The checksum called ``name``: a catalogue CRC or a sum (exact spelling)."""
     found = _BY_NAME.get(name)
     if found is None:
-        return Rejected.of(issue("checksum.error.unknown", "algorithm", name=name))
+        return _unknown(name)
     return found

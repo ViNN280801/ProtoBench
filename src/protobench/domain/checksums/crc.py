@@ -71,9 +71,14 @@ def make_crc_params(
         return Rejected.of(
             issue("checksum.error.width", "width", value=width, max=MAX_CUSTOM_WIDTH)
         )
+    # The field argument is a message key: issues carry keys, never text.
     found = [
-        issue("checksum.error.range", name, value=format_hex(value), width=width)
-        for name, value in (("poly", poly), ("init", init), ("xorout", xorout))
+        issue("checksum.error.range", name, field=key, value=format_hex(value), width=width)
+        for name, key, value in (
+            ("poly", "checksum.field.poly", poly),
+            ("init", "checksum.field.init", init),
+            ("xorout", "checksum.field.xorout", xorout),
+        )
         if not 0 <= value < 1 << width
     ]
     if 0 <= poly < 1 << width and poly & 1 == 0:

@@ -224,7 +224,11 @@ def test_custom_values_must_fit_the_width_and_the_poly_be_odd() -> None:
     assert params(8, 0xFF, 0xFF, False, False, 0xFF).init == 0xFF
     edge = make_crc_params(8, 0x07, 0x100, False, False, 0)
     assert isinstance(edge, Rejected)
-    assert edge.issues[0].arguments() == {"value": "0x100", "width": "8"}
+    assert edge.issues[0].arguments() == {
+        "field": "checksum.field.init",
+        "value": "0x100",
+        "width": "8",
+    }
 
 
 def test_refused_values_are_shown_in_hex_and_cut() -> None:
@@ -236,8 +240,8 @@ def test_refused_values_are_shown_in_hex_and_cut() -> None:
     huge = make_crc_params(8, 0x07, 1 << 10000, False, False, -0xAB)
     assert isinstance(huge, Rejected)
     assert [i.arguments() for i in huge.issues] == [
-        {"value": "0x1" + "0" * 19 + "...", "width": "8"},
-        {"value": "-0xAB", "width": "8"},
+        {"field": "checksum.field.init", "value": "0x1" + "0" * 19 + "...", "width": "8"},
+        {"field": "checksum.field.xorout", "value": "-0xAB", "width": "8"},
     ]
 
 
@@ -277,7 +281,7 @@ def test_names_list_sums_then_catalogue() -> None:
 
 def test_unknown_names_are_refused() -> None:
     assert isinstance(algorithm("TWOS-COMPLEMENT"), Rejected)  # LRC is the one name
-    for bad in ("CRC-16/NOPE", "crc-16/modbus", ""):
+    for bad in ("CRC-16/NOPE", "crc-16/modbus"):
         got = algorithm(bad)
         assert codes(got) == [("checksum.error.unknown", "algorithm")]
         assert isinstance(got, Rejected) and got.issues[0].arguments() == {"name": bad}
