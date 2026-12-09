@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QStackedWidget,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -258,7 +259,8 @@ class SettingsWindow(QDialog):
         layout.addWidget(path)
         layout.addWidget(self._label(page, "settings.profile.hint", "muted"))
         row = QHBoxLayout()
-        actions = ProfileActions(self._ctx, self)
+        # Kept on the window: PySide holds the connected bound methods weakly.
+        self.profile_actions = actions = ProfileActions(self._ctx, self)
         for name, key, handler in (
             ("export", "action.settings_export_profile", actions.export_profile),
             ("import", "action.settings_import_profile", actions.import_profile),
@@ -318,6 +320,15 @@ class SettingsWindow(QDialog):
         self.nav.setAccessibleName(t("settings.pages"))
         self.theme_list.setAccessibleName(t("settings.view.theme"))
         self.keys_page.retranslate()
+        self._fit_nav()
+
+    def _fit_nav(self) -> None:
+        """The page list is as wide as its longest entry in the current language."""
+        self.nav.setMinimumWidth(
+            self.nav.sizeHintForColumn(0)
+            + 2 * self.nav.frameWidth()
+            + self.nav.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) // 2
+        )
         self.sync_from_settings()
 
     def sync_from_settings(self) -> None:

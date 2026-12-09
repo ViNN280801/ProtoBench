@@ -179,7 +179,10 @@ def _is_log_call(node: ast.Call) -> bool:
 def scan_source(
     path: Path, source: str, scan: CodeScan, report: Report, check_widgets: bool
 ) -> None:
-    """Collect keys and widget-call defects of one file."""
+    """Collect keys and widget-call defects of one file.
+
+    ``check_widgets`` is true for the package: only there are message keys required to
+    exist (tests build their own dictionaries) and widget calls checked for letters."""
     where = path.relative_to(ROOT)
     for node in ast.walk(ast.parse(source, filename=str(path))):
         _collect_keys(node, scan)
@@ -188,7 +191,8 @@ def scan_source(
         name = _call_name(node)
         first = node.args[0] if node.args else None
         if (
-            name in ("t", "tn", "issue")
+            check_widgets
+            and name in ("t", "tn", "issue")
             and isinstance(first, ast.Constant)
             and isinstance(first.value, str)
         ):

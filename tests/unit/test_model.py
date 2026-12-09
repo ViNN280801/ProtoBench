@@ -1,0 +1,274 @@
+"""Undo model, sessions, shortcuts and their persistence."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import pytest
+from support import MemoryStore
+
+from protobench.application.edits import Document, EditCommand
+from protobench.application.sessions import MAX_NAME, MAX_SESSIONS, SessionManager, clean_name
+from protobench.application.settings.facade import Settings
+from protobench.application.shortcut_settings import load_shortcuts, save_shortcuts
+from protobench.application.shortcuts import (
+    MAX_KEYS_PER_ACTION,
+    ActionsError,
+    ActionSpec,
+    ShortcutConflict,
+    ShortcutMap,
+    load_actions,
+)
+
+type MakeSettings = Callable[..., tuple[Settings, MemoryStore]]
+
+
+# ----- documents and edits -----------------------------------------------------------------
+def modified(doc: Document[int]) -> bool:
+    """Read through a call: mypy would narrow the property between two asserts."""
+    return doc.modified
+
+
+def test_document_edit_undo_redo_and_saved_state() -> None:
+    doc = Document(1)
+    calls: list[int] = []
+    unsubscribe = doc.subscribe(lambda: calls.append(doc.snapshot))
+    edit = EditCommand(doc, 2, "undo.label.x", {"a": "b"})
+    assert (edit.before, edit.after, edit.label_args) == (1, 2, {"a": "b"})
+    assert not modified(doc)
+    edit.redo()
+    assert doc.snapshot == 2 and modified(doc)
+    doc.mark_saved()
+    assert not modified(doc)
+    edit.undo()
+    assert doc.snapshot == 1 and modified(doc)
+    unsubscribe()
+    unsubscribe()
+    edit.redo()
+    assert calls == [2, 2, 1]
+
+
+def test_edits_merge_only_when_they_continue() -> None:
+    doc = Document(0)
+    other_doc = Document(0)
+    first = EditCommand(doc, 1, "k", merge_key="spin")
+    first.redo()
+    second = EditCommand(doc, 2, "k", merge_key="spin")
+    assert first.merge(second)
+    assert first.after == 2
+    assert not first.merge(EditCommand(doc, 3, "k", merge_key="other"))
+    assert not first.merge(EditCommand(other_doc, 3, "k", merge_key="spin"))
+    stale = EditCommand(doc, 5, "k", merge_key="spin")
+    stale.before = 9
+    assert not first.merge(stale)
+    assert not EditCommand(doc, 1, "k").merge(second)
+
+    class Foreign:
+        label_key = "k"
+        label_args: dict[str, str] = {}
+        merge_key = "spin"
+
+        def redo(self) -> None: ...
+
+        def undo(self) -> None: ...
+
+        def merge(self, other: object) -> bool:
+            return False
+
+    assert not first.merge(Foreign())  # type: ignore[arg-type]
+
+
+# ----- sessions ----------------------------------------------------------------------------
+def manager() -> SessionManager:
+    return SessionManager(lambda n: f"Session {n}")
+
+
+def test_clean_name() -> None:
+    assert clean_name("  a\tb\x00c\n ") == "a b c"
+    assert clean_name("x" * 500) == "x" * MAX_NAME
+    assert clean_name("\x01\x02") == ""
+
+
+def test_sessions_add_close_select_step_move() -> None:
+    sessions = manager()
+    assert sessions.current() is None and sessions.current_index == -1
+    events: list[int] = []
+    unsubscribe = sessions.subscribe(lambda: events.append(sessions.current_index))
+    a = sessions.add()
+    b = sessions.add("  named  ")
+    c = sessions.add("\x01")
+    assert a is not None and b is not None and c is not None
+    assert sessions.names() == ("Session 1", "named", "Session 2")
+    assert len({a.id, b.id, c.id}) == 3
+    sessions.select(0)
+    sessions.select(0)
+    sessions.step(-1)
+    assert sessions.current() is c
+    sessions.step(1)
+    assert sessions.current() is a
+    sessions.move(0, 2)
+    assert sessions.names() == ("named", "Session 2", "Session 1")
+    assert sessions.current() is a
+    sessions.close(0)
+    assert sessions.current() is a
+    sessions.close(1)
+    assert sessions.current() is c
+    sessions.close(0)
+    assert len(sessions.sessions) == 1 and sessions.names() == ("Session 3",)
+    with pytest.raises(IndexError):
+        sessions.close(5)
+    with pytest.raises(IndexError):
+        sessions.select(-1)
+    with pytest.raises(IndexError):
+        sessions.move(0, 3)
+    count = len(events)
+    unsubscribe()
+    unsubscribe()
+    sessions.add()
+    assert len(events) == count
+
+
+def test_session_limit_and_restore() -> None:
+    sessions = manager()
+    for _ in range(MAX_SESSIONS):
+        assert sessions.add() is not None
+    assert sessions.add() is None
+    sessions.restore(("x", "y"), 1)
+    assert sessions.names() == ("x", "y") and sessions.current_index == 1
+    sessions.restore(("x",), 7)
+    assert sessions.current_index == 0
+    sessions.restore((), 0)
+    assert len(sessions.sessions) == 1
+    sessions.restore(tuple(f"n{i}" for i in range(100)), 0)
+    assert len(sessions.sessions) == MAX_SESSIONS
+
+
+def test_step_on_empty_manager_does_nothing() -> None:
+    sessions = manager()
+    sessions.step(1)
+    assert sessions.current() is None
+
+
+def test_rename_command() -> None:
+    sessions = manager()
+    session = sessions.add()
+    assert session is not None
+    assert session.rename_command("  ") is None
+    assert session.rename_command(session.name) is None
+    command = session.rename_command(" New\tname ")
+    assert command is not None
+    assert command.label_key == "undo.label.rename_session"
+    assert command.label_args == {"name": "New name"}
+    command.redo()
+    assert session.name == "New name"
+    command.undo()
+    assert session.name == "Session 1"
+
+
+# ----- shortcuts ---------------------------------------------------------------------------
+def spec(action_id: str, context: str = "window") -> ActionSpec:
+    return ActionSpec(action_id, "g", f"action.{action_id}", "", (), "", context)
+
+
+SPECS = (spec("a"), spec("b"), spec("c"), spec("w", "widget"))
+DEFAULTS = {"a": ("Ctrl+A",), "b": ("Ctrl+B", "F2"), "c": (), "w": ("Ctrl+A",)}
+
+
+def test_load_actions_shipped_and_refused(action_specs: tuple[ActionSpec, ...]) -> None:
+    assert len(action_specs) == 25
+    assert len({s.id for s in action_specs}) == 25
+    assert all(s.context in ("window", "widget") for s in action_specs)
+    for bad in (
+        b"\xff",
+        b"x = ",
+        b"Bad = {}",
+        b"a = 1",
+        b'a = {group = 1, label = "l"}',
+        b'a = {group = "g", label = "l", keys = "Ctrl+A"}',
+        b'a = {group = "g", label = "l", keys = [1]}',
+        b'a = {group = "g", label = "l", standard = 1}',
+        b'a = {group = "g", label = "l", context = "app"}',
+    ):
+        with pytest.raises(ActionsError):
+            load_actions(bad)
+    parsed = load_actions(b'a = {group = "g", label = "l", keys = ["F1"], context = "widget"}')
+    assert parsed == (ActionSpec("a", "g", "l", "", ("F1",), "", "widget"),)
+
+
+def test_shortcut_map_basics() -> None:
+    shortcuts = ShortcutMap(SPECS, DEFAULTS)
+    assert shortcuts.action_ids() == ("a", "b", "c", "w")
+    assert shortcuts.effective("b") == ("Ctrl+B", "F2")
+    assert shortcuts.default("a") == ("Ctrl+A",)
+    assert shortcuts.owner("Ctrl+A") == "a"
+    assert shortcuts.owner("Ctrl+A", context="widget") == "w"
+    assert shortcuts.owner("Ctrl+A", exclude="a") is None
+    shortcuts.assign("c", [" F5 ", "F5", "", "F6", "F7", "F8", "F9"])
+    assert shortcuts.effective("c") == ("F5", "F6", "F7", "F8")[:MAX_KEYS_PER_ACTION]
+    with pytest.raises(ShortcutConflict) as info:
+        shortcuts.assign("c", ["F2"])
+    assert (info.value.sequence, info.value.owner) == ("F2", "b")
+    shortcuts.assign("a", ["Ctrl+A"])
+    assert "a" not in shortcuts.overrides()
+    shortcuts.reset_all()
+    assert shortcuts.overrides() == {}
+
+
+def test_reassign_and_reset() -> None:
+    shortcuts = ShortcutMap(SPECS, DEFAULTS)
+    assert shortcuts.reassign("c", "F2") == "b"
+    assert shortcuts.effective("b") == ("Ctrl+B",)
+    assert shortcuts.effective("c") == ("F2",)
+    assert shortcuts.reassign("c", "F3") is None
+    shortcuts.reset("b")
+    assert shortcuts.effective("b") == ("Ctrl+B", "F2")
+    assert shortcuts.effective("c") == ("F3",)
+    shortcuts.reset("c")
+    assert shortcuts.overrides() == {}
+
+
+def test_overrides_are_loaded_together() -> None:
+    # A stored "reassign": F2 moved from b to c; c comes after b in file order and before
+    # it would be checked against b's defaults.
+    shortcuts = ShortcutMap(SPECS, DEFAULTS, {"c": ("F2",), "b": ("Ctrl+B",)})
+    assert shortcuts.effective("c") == ("F2",)
+    assert shortcuts.effective("b") == ("Ctrl+B",)
+
+
+def test_conflicting_overrides_are_dropped_until_none_is_left() -> None:
+    shortcuts = ShortcutMap(SPECS, DEFAULTS, {"a": ("F2",), "c": ("Ctrl+A",), "zz": ("X",)})
+    # a clashes with b's default F2 and is dropped; then a's default Ctrl+A is back and c
+    # clashes with it.
+    assert shortcuts.overrides() == {}
+    for seq in ("Ctrl+A", "Ctrl+B", "F2"):
+        holders = [i for i in ("a", "b", "c") if seq in shortcuts.effective(i)]
+        assert len(holders) <= 1
+
+
+def test_shortcut_persistence(
+    make_settings: MakeSettings, action_specs: tuple[ActionSpec, ...]
+) -> None:
+    settings, store = make_settings()
+    ids = [s.id for s in action_specs]
+    defaults: dict[str, tuple[str, ...]] = {i: () for i in ids}
+    defaults[ids[0]] = ("Ctrl+N",)
+    shortcuts = load_shortcuts(settings, action_specs, defaults)
+    shortcuts.reassign(ids[1], "Ctrl+N")
+    save_shortcuts(settings, shortcuts)
+    assert store.values[f"keys/{ids[1]}"] == '["Ctrl+N"]'
+    assert store.values[f"keys/{ids[0]}"] == "[]"
+    again = load_shortcuts(settings, action_specs, defaults)
+    assert again.overrides() == shortcuts.overrides()
+    again.reset_all()
+    save_shortcuts(settings, again)
+    assert not any(n.startswith("keys/") for n in store.values)
+
+
+def test_reassign_to_a_full_action_drops_its_oldest_key() -> None:
+    shortcuts = ShortcutMap(SPECS, DEFAULTS)
+    shortcuts.assign("c", ["F5", "F6", "F7", "F8"])
+    assert shortcuts.reassign("c", "F2") == "b"
+    assert shortcuts.effective("c") == ("F6", "F7", "F8", "F2")
+    assert shortcuts.effective("b") == ("Ctrl+B",)
+    assert shortcuts.reassign("c", "F7") is None
+    assert shortcuts.effective("c") == ("F6", "F8", "F2", "F7")

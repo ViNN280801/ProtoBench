@@ -84,7 +84,7 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 show_error_codes = true
-mypy_path = "src"
+mypy_path = "src:tests"
 files = ["src/protobench", "tests", "ci.py", "deploy.py", "buildtools"]
 explicit_package_bases = true
 
@@ -102,7 +102,7 @@ reportMissingTypeStubs = false
 
 [[tool.pyright.executionEnvironments]]
 root = "tests"
-extraPaths = ["src"]
+extraPaths = ["src", "tests"]
 reportPrivateUsage = false
 reportUnknownMemberType = false
 reportUnknownArgumentType = false
@@ -116,8 +116,9 @@ root = "src"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 qt_api = "pyside6"
-addopts = ["-ra", "--strict-markers", "--strict-config"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 markers = [
     "unit: Qt-free unit tests",

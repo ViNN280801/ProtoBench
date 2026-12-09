@@ -21,6 +21,7 @@ from protobench.application.settings import app_keys as keys
 from protobench.application.shortcut_settings import load_shortcuts
 from protobench.application.shortcuts import ShortcutMap
 from protobench.application.themes import THEME_ORDER
+from protobench.domain.validation import Issue, issue
 from protobench.presentation import messages
 from protobench.presentation.actions_qt import ActionManager, default_keys
 from protobench.presentation.context import UiContext
@@ -46,6 +47,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(MIN_SIZE)
         self._painted = False
         self._closing_confirmed = False
+        self._status: Issue = issue("status.ready")
         self._unsubscribe: list[Callable[[], None]] = []
         self.undo_group = QUndoGroup(self)
         self.actions_ = ActionManager(ctx.action_specs, ctx.translator, ctx.icons, self)
@@ -295,6 +297,8 @@ class MainWindow(QMainWindow):
         self.ctx.icons.set_theme(self.ctx.themes.theme)
         self.actions_.refresh_icons()
         self._check_current(self._theme_group, self.ctx.themes.choice)
+        for tab in self._tab_of.values():
+            tab.sync_from_settings()
 
     def retranslate(self) -> None:
         """Every text of the window in the current language."""
@@ -318,7 +322,7 @@ class MainWindow(QMainWindow):
         self._check_current(self._theme_group, self.ctx.themes.choice)
         self._check_current(self._language_group, self.ctx.translator.language)
         self._refresh_undo()
-        self.statusBar().showMessage(t("status.ready"))
+        self.statusBar().showMessage(self.ctx.issue_text(self._status))
 
     @staticmethod
     def _check_current(group: QActionGroup, value: str) -> None:
@@ -397,8 +401,14 @@ class MainWindow(QMainWindow):
             self.restoreState(state)
         names = settings.get(keys.SESSION_NAMES) if settings.get(keys.RESTORE_SESSIONS) else ()
         self.sessions.restore(names, settings.get(keys.SESSION_CURRENT))
-        for issue in self.ctx.startup_issues:
-            self.statusBar().showMessage(self.ctx.issue_text(issue))
+        if self.ctx.startup_issues:
+            self.show_status(self.ctx.startup_issues[-1])
+
+    def show_status(self, found: Issue) -> None:
+        """Show ``found`` in the status bar; it stays (and follows the language) until the
+        next status."""
+        self._status = found
+        self.statusBar().showMessage(self.ctx.issue_text(found))
 
     def save_window_state(self) -> None:
         """Store geometry, state and sessions."""
@@ -426,6 +436,15 @@ class MainWindow(QMainWindow):
         if not self._closing_confirmed and not self.confirm_exit():
             event.ignore()
             return
+        self.shutdown()
+        event.accept()
+
+    def shutdown(self) -> None:
+        """Save the window state and detach from the application and the services, without
+        asking (the close event calls it after the confirmation; ``--check-start`` directly).
+        Safe to call twice."""
+        if self._closing_confirmed:
+            return
         self._closing_confirmed = True
         self.save_window_state()
         app = QApplication.instance()
@@ -434,7 +453,6 @@ class MainWindow(QMainWindow):
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe.clear()
-        event.accept()
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)

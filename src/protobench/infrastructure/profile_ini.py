@@ -15,8 +15,9 @@ start with ``;``; a section ``[name]``; an entry ``key = value``. A value is unq
 
 Refused: a file over :data:`MAX_BYTES`, not UTF-8, with a NUL or another control character,
 a quote left open at the end of a line, a line continuation, a line without ``=``, a
-duplicate key. Refused per entry: a key outside the grammar ``section/sub/key`` of lowercase
-identifiers, an unknown escape, an unquoted ``,`` (``QSettings`` would read a list) and
+duplicate key, the section ``[general]`` (``QSettings`` reads its keys without the group).
+Refused per entry: a key outside the grammar ``section/sub/key`` of lowercase identifiers,
+an unknown escape, an unquoted ``,`` (``QSettings`` would read a list) and
 any value that starts with ``@`` after unescaping.
 """
 
@@ -42,6 +43,7 @@ _BAD_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
 _WRITE_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _HEADER = "; ProtoBench settings profile\n"
+_QT_GENERAL = "general"  # QSettings maps [General] (any case) to keys without a group
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +167,8 @@ def parse_ini(data: bytes) -> ParsedIni:
             match = _SECTION_RE.match(line)
             if match is None:
                 raise ProfileFormatError(issue("profile.error.bad_section", line=line_no))
+            if match.group(1) == _QT_GENERAL:
+                raise ProfileFormatError(issue("profile.error.bad_section", line=line_no))
             section = match.group(1)
             continue
         eq = line.find("=")
@@ -204,6 +208,8 @@ def render_ini(entries: Mapping[str, str]) -> str:
         if value.startswith("@"):
             raise ValueError("setting value starts with @")
         group, _, rest = name.partition("/")
+        if group == _QT_GENERAL:
+            raise ValueError("the group general is read by QSettings without its name")
         sections.setdefault(group, []).append((rest.replace("/", "\\"), value))
     parts = [_HEADER]
     for group, items in sections.items():

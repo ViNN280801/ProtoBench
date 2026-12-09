@@ -22,6 +22,16 @@ def pick_language(locale_name: str, available: frozenset[str]) -> str:
     return lang if lang in available else FALLBACK_LANGUAGE
 
 
+def _category(rule: str, count: object) -> str:
+    """Plural category of ``count``; anything that is not a finite number is ``other``."""
+    if isinstance(count, bool) or not isinstance(count, (int, float, str)):
+        return "other"
+    try:
+        return category(rule, count)
+    except ValueError:
+        return "other"
+
+
 class Translator:
     """Looks up messages in the current language, then English, then shows the key."""
 
@@ -74,9 +84,7 @@ class Translator:
             return key
         catalogue, message = found
         if not isinstance(message, str):
-            count = args.get("count", 0)
-            number = count if isinstance(count, (int, float, str)) else 0
-            message = message[category(catalogue.plural, number)]
+            message = message[_category(catalogue.plural, args.get("count", 0))]
         return format_text(message, args)
 
     def tn(self, key: str, count: int | float, /, **args: object) -> str:

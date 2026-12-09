@@ -100,6 +100,7 @@ class ShortcutEditor(QWidget):
         self.reset_all_button.clicked.connect(self.reset_all)
         self.reassign_button.clicked.connect(self.reassign_pending)
         self.cancel_button.clicked.connect(self.cancel_pending)
+        self._saving = False
         self._detach: list[Callable[[], None]] = [ctx.settings.subscribe(self._on_setting)]
         self._fill()
 
@@ -248,11 +249,17 @@ class ShortcutEditor(QWidget):
         self.record(sequence)
 
     def _commit(self) -> None:
-        save_shortcuts(self._ctx.settings, self.shortcuts)
+        # The keys are written one by one; reloading between two writes would read a
+        # half-saved state.
+        self._saving = True
+        try:
+            save_shortcuts(self._ctx.settings, self.shortcuts)
+        finally:
+            self._saving = False
         self._fill()
 
     def _on_setting(self, name: str) -> None:
-        if name.startswith("keys/"):
+        if name.startswith("keys/") and not self._saving:
             fresh = load_shortcuts(self._ctx.settings, self._ctx.action_specs, self._defaults)
             if fresh.overrides() != self.shortcuts.overrides():
                 self.shortcuts = fresh

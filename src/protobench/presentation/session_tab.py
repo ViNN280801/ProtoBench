@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFormLayout, QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
 from protobench.application.sessions import Session
 from protobench.application.settings.app_keys import THEME, language_key
@@ -44,9 +52,16 @@ class SessionTab(QWidget):
         inner.addWidget(self._title)
         inner.addWidget(self._hint)
         inner.addLayout(self._form)
+        # No alignment flag on the card: a box layout honours the word-wrapped hint's
+        # height-for-width only for items without alignment; side stretches centre it.
+        card.setMaximumWidth(card.fontMetrics().averageCharWidth() * 64)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(card, 3)
+        row.addStretch(1)
         outer = QVBoxLayout(self)
         outer.addStretch(1)
-        outer.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addLayout(row)
         outer.addStretch(2)
         self.language.activated.connect(self._on_language)
         self.theme.activated.connect(self._on_theme)

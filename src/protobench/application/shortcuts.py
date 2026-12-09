@@ -97,12 +97,25 @@ class ShortcutMap:
         self._actions = {a.id: a for a in actions}
         self._defaults = {i: _clean(defaults.get(i, ())) for i in self._actions}
         self._overrides: dict[str, tuple[str, ...]] = {}
+        # All overrides first, then conflicts: a stored "reassign" moved a key from one action
+        # to another, and checking one override against the other's defaults would drop it.
         for action_id, seqs in (overrides or {}).items():
             if action_id in self._actions:
-                try:
-                    self.assign(action_id, seqs)
-                except ShortcutConflict:
-                    continue
+                self._set(action_id, _clean(seqs))
+        self._drop_conflicting_overrides()
+
+    def _drop_conflicting_overrides(self) -> None:
+        """Drop overrides (in file order) that share a sequence with another action, until
+        none does; dropping one brings its defaults back, so the check repeats."""
+        changed = True
+        while changed:
+            changed = False
+            for action_id in [a for a in self._actions if a in self._overrides]:
+                context = self._actions[action_id].context
+                if any(self.owner(s, action_id, context) for s in self._overrides[action_id]):
+                    del self._overrides[action_id]
+                    changed = True
+                    break
 
     def action_ids(self) -> tuple[str, ...]:
         """All action ids in file order."""
@@ -144,13 +157,15 @@ class ShortcutMap:
     def reassign(self, action_id: str, sequence: str) -> str | None:
         """Take ``sequence`` from its owner and add it to ``action_id`` ("Reassign here").
 
-        Return the previous owner.
+        An action that already has :data:`MAX_KEYS_PER_ACTION` sequences gives up its oldest
+        one. Return the previous owner.
         """
         context = self._actions[action_id].context
         other = self.owner(sequence, action_id, context)
         if other is not None:
             self._set(other, tuple(s for s in self.effective(other) if s != sequence))
-        self.assign(action_id, (*self.effective(action_id), sequence))
+        kept = tuple(s for s in self.effective(action_id) if s != sequence)
+        self.assign(action_id, (*kept, sequence)[-MAX_KEYS_PER_ACTION:])
         return other
 
     def reset(self, action_id: str) -> None:

@@ -133,11 +133,11 @@ def run(args: argparse.Namespace, started: float) -> int:
                 app.exit(0)
 
             window.first_painted.connect(finish)
-            QTimer.singleShot(60_000, lambda: app.exit(3))
+            QTimer.singleShot(60_000, window, lambda: app.exit(3))
         window.show()
         code = app.exec()
-        if args.check_start:
-            window.hide()
+        window.shutdown()
+        window.hide()
         window.deleteLater()
         return code
 

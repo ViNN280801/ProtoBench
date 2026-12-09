@@ -6,6 +6,9 @@
   -<os>-<arch>``.
 - Packed per OS: AppImage on Linux (official appimagetool), zip on Windows, ``.app`` in a
   zip on macOS (DMG is a later step; Windows and macOS are checked by the user).
+- Linux: the GTK platform theme plugin is dropped together with the system libraries only it
+  needed (gtk, cairo, pango and the rest; decision on M0 point 13): the app draws its own
+  themes, and those libraries would need licence records.
 - ``--check-start`` of the built program (and of the AppImage). In M0 it paints the main
   window; the real exchange with the simulator joins with M1.
 """
@@ -34,6 +37,10 @@ APPIMAGETOOL_URL = "https://github.com/AppImage/appimagetool/releases/download/c
 #: Never in the build: test and development packages.
 EXCLUDES = ("tkinter", "pytest", "hypothesis", "mutmut", "_pytest", "pytestqt", "xdist", "coverage")
 CHECK_OK = "CHECK-START OK"
+DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
+"""Plugins removed from a Linux build (paths inside ``_internal``)."""
+OWN_LIBRARIES = ("libQt6", "libpyside6", "libshiboken6", "libpython")
+"""Top-level ``_internal`` libraries that are always kept (the rest must be needed)."""
 
 
 @dataclass(frozen=True)
@@ -100,7 +107,67 @@ def pyinstaller(target: Target) -> Path:
     shutil.copytree(
         built, folder / built.name if sys.platform == "darwin" else folder, symlinks=True
     )
+    if sys.platform.startswith("linux"):
+        dropped = prune_linux(folder)
+        print(f"pruned {len(dropped)} files: {' '.join(dropped)}")
     return folder
+
+
+def is_elf(path: Path) -> bool:
+    """True for a regular ELF file (symlinks are not followed)."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as handle:
+        return handle.read(4) == b"\x7fELF"
+
+
+def needed_libraries(path: Path) -> list[str]:
+    """DT_NEEDED names of an ELF file (``readelf -d``)."""
+    done = subprocess.run(
+        ["readelf", "-d", "--wide", str(path)], capture_output=True, text=True, check=True
+    )
+    names: list[str] = []
+    for line in done.stdout.splitlines():
+        if "(NEEDED)" in line and "[" in line:
+            names.append(line.rsplit("[", 1)[1].rstrip("]"))
+    return names
+
+
+def prune_linux(folder: Path) -> list[str]:
+    """Drop ``DROPPED_PLUGINS`` and every top-level ``_internal`` library nothing else needs.
+
+    Roots are the program, every ELF file below ``_internal``'s subfolders and the libraries
+    named by ``OWN_LIBRARIES``; a top-level library stays when a root needs it, directly or
+    through other kept libraries. Returns the removed names, sorted."""
+    internal = folder / "_internal"
+    removed: list[str] = []
+    for rel in DROPPED_PLUGINS:
+        plugin = internal / rel
+        if plugin.exists():
+            plugin.unlink()
+            removed.append(rel)
+    candidates = {
+        p.name: p
+        for p in internal.iterdir()
+        if (p.is_file() or p.is_symlink()) and ".so" in p.name
+        and not p.name.startswith(OWN_LIBRARIES)
+    }  # fmt: skip
+    roots = [folder / exe_name()]
+    roots += [p for p in internal.iterdir() if p.name.startswith(OWN_LIBRARIES) and is_elf(p)]
+    roots += [p for p in internal.rglob("*") if p.parent != internal and is_elf(p)]
+    kept: set[str] = set()
+    queue = list(roots)
+    while queue:
+        current = queue.pop()
+        for name in needed_libraries(current.resolve()):
+            if name in candidates and name not in kept:
+                kept.add(name)
+                queue.append(candidates[name])
+    for name, path in sorted(candidates.items()):
+        if name not in kept:
+            path.unlink()
+            removed.append(name)
+    return sorted(removed)
 
 
 def check_start(command: list[str], env_extra: dict[str, str] | None = None) -> str:

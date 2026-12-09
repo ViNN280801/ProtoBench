@@ -1,0 +1,105 @@
+"""M0 exit criterion: a restart restores the window geometry, the language and the theme.
+
+Two real processes share one settings file. The offscreen platform gets a 1920x1080 screen
+(its default 800x600 screen would clamp the restored geometry) without window frame margins:
+with the offscreen frame margins on, the restored window moves by the 2 px margin; a real
+desktop is checked by hand.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+from protobench.infrastructure.profile_ini import parse_ini
+
+SCRIPT = textwrap.dedent(
+    """
+    import json, sys
+    from pathlib import Path
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QApplication
+    from protobench.app import build
+    from protobench.application.settings import app_keys
+    from protobench.presentation.main_window import MainWindow
+
+    mode, path = sys.argv[1], Path(sys.argv[2])
+    app = QApplication(sys.argv[:1])
+    ctx, splash = build(app, path)
+    splash.close()
+    window = MainWindow(ctx)
+    window.show()
+    app.processEvents()
+    if mode == "first":
+        ctx.settings.set(app_keys.CONFIRM_EXIT, False)
+        ctx.settings.set(app_keys.language_key("en"), "ru")
+        ctx.settings.set(app_keys.THEME, "dark")
+        window.setGeometry(QRect(40, 50, 1010, 640))
+        window.new_session()
+        window.rename_session(window.sessions.sessions[1], "second")
+        window.sessions.select(1)
+        app.processEvents()
+    report = {
+        "language": ctx.translator.language,
+        "theme": ctx.themes.choice,
+        "applied": ctx.themes.theme.id,
+        "title": window.windowTitle(),
+        "title_key": ctx.t("app.name"),
+        "geometry": [window.x(), window.y(), window.width(), window.height()],
+        "sessions": list(window.sessions.names()),
+        "current": window.sessions.current_index,
+    }
+    closed = window.close()
+    sys.stdout.write("REPORT " + json.dumps({**report, "closed": closed}) + "\\n")
+    """
+)
+
+
+def run(mode: str, settings: Path, tmp_path: Path) -> dict[str, object]:
+    config = tmp_path / "screen.json"
+    config.write_text(
+        json.dumps(
+            {
+                "windowFrameMargins": False,
+                "screens": [{"name": "s", "x": 0, "y": 0, "width": 1920, "height": 1080, "dpr": 1}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = dict(os.environ, QT_QPA_PLATFORM=f"offscreen:configfile={config}")
+    done = subprocess.run(
+        [sys.executable, "-c", SCRIPT, mode, str(settings)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    line = next(ln for ln in done.stdout.splitlines() if ln.startswith("REPORT "))
+    report: dict[str, object] = json.loads(line.removeprefix("REPORT "))
+    return report
+
+
+def test_restart_restores_geometry_language_theme_and_sessions(
+    settings_file: Path, tmp_path: Path
+) -> None:
+    first = run("first", settings_file, tmp_path)
+    assert first["closed"] is True
+    assert (first["language"], first["theme"]) == ("ru", "dark")
+    stored = parse_ini(settings_file.read_bytes()).entries
+    assert (stored["ui/language"], stored["ui/theme"]) == ("ru", "dark")
+    assert stored["window/main/geometry"]
+
+    second = run("second", settings_file, tmp_path)
+    assert second["language"] == "ru"
+    assert second["theme"] == "dark"
+    assert second["applied"] == "dark"
+    assert second["title"] == second["title_key"]
+    assert second["geometry"] == first["geometry"] == [40, 50, 1010, 640]
+    assert second["sessions"] == first["sessions"]
+    assert second["current"] == 1

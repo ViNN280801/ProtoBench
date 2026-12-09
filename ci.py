@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--fuzz-seconds", type=positive_int, default=DEFAULT_FUZZ_SECONDS, help="fuzz stage cap"
     )
     parser.add_argument(
-        "--mutation-min-score", type=float, default=0.0, help="fail the mutation stage below it"
+        "--mutation-min-score", type=float, default=60.0, help="fail the mutation stage below it"
     )
     parser.add_argument(
         "--skip-install", action="store_true", help="do not install even if the stamp differs"
@@ -158,7 +158,7 @@ def qt_env() -> dict[str, str]:
 
 def extras_for(stages: Sequence[str]) -> str:
     """Extras the stages need; venv312 always gets both (``uv sync`` removes extras)."""
-    return "dev,standalone" if "exe" in stages or os.environ.get(INSIDE_ENV) else "dev"
+    return "dev,standalone" if "exe" in stages or inside() else "dev"
 
 
 def install_stamp(extras: str) -> str:
@@ -190,7 +190,9 @@ def stage_env(args: argparse.Namespace, stages: Sequence[str]) -> bool:
     if current == stamp and not args.force_install:
         say(f"install up to date ({extras})")
         return True
-    if os.environ.get(INSIDE_ENV) and shutil.which("uv"):
+    # venv312 (entered by ci.py or run directly) is synced from the lock; another Python
+    # (--no-venv, GitHub Actions) gets an editable pip install.
+    if inside() and shutil.which("uv"):
         flags = [f"--extra={e}" for e in extras.split(",")]
         env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(VENV))
         ok = run(["uv", "sync", "--locked", *flags], env)
@@ -277,8 +279,8 @@ def stage_fuzz(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
 
 
 def stage_mutation(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
-    """mutmut ([tool.mutmut]); reports the score, fails only when mutmut fails (as LTE2)
-    unless ``--mutation-min-score`` is given. Needs ``os.fork``: Linux and macOS only."""
+    """mutmut ([tool.mutmut]); fails when mutmut fails or the score is below
+    ``--mutation-min-score`` (60 % by the M0 decision). Needs ``os.fork``: Linux and macOS."""
     if sys.platform == "win32":
         say("mutation needs os.fork: run it on Linux or macOS")
         return False
