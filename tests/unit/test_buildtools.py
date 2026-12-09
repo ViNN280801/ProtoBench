@@ -7,6 +7,8 @@ from __future__ import annotations
 import subprocess
 import argparse
 import json
+import platform
+import re
 import shutil
 import sys
 from collections.abc import Callable, Sequence
@@ -620,3 +622,38 @@ def test_checksum_throughput_is_measured_and_recorded(
     lines = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
     assert [x["CRC-16/MODBUS"] for x in lines] == [1.5, 2.5]
     assert all("when" in x for x in lines)
+
+
+UTC_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
+def test_every_bench_line_names_the_python_the_commit_and_a_utc_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bench, "HISTORY_DIR", tmp_path)
+    checksums = bench.record_checksums({"SUM8": 9.0}, host="pc")
+    start = tmp_path / "pc.jsonl"
+    bench.record_sample(bench.Sample(bench.utc_now(), 10.0, 300.0, 200.0), start)
+    head = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    for path in (checksums, start):
+        (line,) = [json.loads(x) for x in path.read_text("utf-8").splitlines()]
+        assert line["python"] == platform.python_version()
+        assert line["commit"] == head and head
+        assert UTC_TIME.fullmatch(line["when"]), line["when"]
+    assert bench.load_history(start)[0].first_paint_ms == 10.0
+
+
+def test_the_commit_is_empty_when_git_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(*_args: object, **_kwargs: object) -> object:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert bench.commit() == ""
+
+    def failing(cmd: list[str], **_kwargs: object) -> object:
+        raise subprocess.CalledProcessError(128, cmd)
+
+    monkeypatch.setattr(subprocess, "run", failing)
+    assert bench.provenance()["commit"] == ""
