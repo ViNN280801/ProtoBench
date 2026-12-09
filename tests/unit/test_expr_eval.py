@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -24,7 +25,8 @@ from protobench.domain.expr import (
     evaluate,
     parse,
 )
-from protobench.domain.expr.evaluator import nearest
+from protobench.domain.expr import evaluator
+from protobench.domain.expr.evaluator import HINT_CANDIDATES, HINT_NAME_CHARS, nearest
 from protobench.domain.validation import Issue, Level
 
 SCOPE: dict[str, Value] = {
@@ -180,6 +182,21 @@ def test_errors(source: str, code: Code) -> None:
     assert fails(source).code is code
 
 
+def test_unknown_name_hint_is_fast_on_a_hostile_scope() -> None:
+    """Every key differs from the name only in its last four characters, so a full table
+    per key would be filled to the end; names over the hint length are not examined."""
+    near = {"a" * 60 + f"{i:04d}": 1 for i in range(20_000)}
+    started = time.perf_counter()
+    with pytest.raises(ExprError) as info:
+        run("a" * 60 + "zzzz", scope=near)
+    assert info.value.code is Code.UNKNOWN_NAME
+    long = {f"p{i:04d}" + "a" * 995: 1 for i in range(30)}
+    with pytest.raises(ExprError) as info:
+        run("z" * 1000, scope=long)
+    assert info.value.code is Code.UNKNOWN_NAME
+    assert time.perf_counter() - started < 0.2
+
+
 def test_error_arguments_and_issue() -> None:
     error = fails("frme")
     assert error.arguments() == {"hint": "frame", "name": "frme"}
@@ -243,6 +260,94 @@ def test_nearest() -> None:
     assert nearest("ab", ["abcd"]) is None
     assert nearest("frame1", ["frame", "frames"]) == "frame"
     assert nearest("abcd", ["wxyz"]) is None
+    assert nearest("abcd", ["abcd"]) == "abcd"
+
+
+@pytest.mark.parametrize(
+    ("name", "candidate", "found"),
+    [
+        # Up to 3 characters: one edit.
+        ("abc", "abd", True),
+        ("abc", "axy", False),
+        ("abc", "abcd", True),
+        ("abc", "abcde", False),
+        # 4 to 10 characters: two edits.
+        ("abcd", "abxy", True),
+        ("abcd", "axyz", False),
+        ("abcd", "abcdef", True),
+        ("abcd", "abcdefg", False),
+        ("abcdefghij", "abcdefghxy", True),
+        ("abcdefghij", "abcdefgxyz", False),
+        # 11 characters and more: three edits.
+        ("abcdefghijk", "abcdefghxyz", True),
+        ("abcdefghijk", "abcdefgwxyz", False),
+        ("abcdefghijk", "abcdefghijkxyz", True),
+        ("abcdefghijk", "abcdefghijkwxyz", False),
+        ("abcdefghijk", "bcdefghij", True),
+    ],
+)
+def test_nearest_cut_off_by_length(name: str, candidate: str, found: bool) -> None:
+    assert (nearest(name, [candidate]) == candidate) is found
+
+
+def test_nearest_skips_long_names() -> None:
+    longest = "a" * HINT_NAME_CHARS
+    assert nearest(longest[:-1] + "b", [longest]) == longest
+    assert nearest(longest + "b", [longest]) is None
+    assert nearest(longest, [longest + "b"]) is None
+
+
+def test_nearest_examines_a_bounded_number_of_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    distance = evaluator._distance  # pyright: ignore[reportPrivateUsage]
+
+    def counted(a: str, b: str, limit: int) -> int:
+        calls.append(b)
+        return distance(a, b, limit)
+
+    monkeypatch.setattr(evaluator, "_distance", counted)
+    far = [f"q{i:05d}" for i in range(HINT_CANDIDATES)]
+    assert nearest("abcdef", [*far, "abcdeg"]) is None
+    assert len(calls) == HINT_CANDIDATES
+    # Candidates of a far length cost no distance at all.
+    calls.clear()
+    assert nearest("abcdef", ["x" * 20] * 10_000 + ["abcdeg"]) == "abcdeg"
+    assert calls == ["abcdeg"]
+
+
+def _full_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        current = [i]
+        for j, cb in enumerate(b, start=1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("kitten", "sitting"),
+        ("abc", "abc"),
+        ("abc", ""),
+        ("", "abc"),
+        ("flaw", "lawn"),
+        ("abcdef", "badcfe"),
+        ("aaaa", "aaab"),
+        ("ab", "ba"),
+        ("abcdefgh", "xbcdefgy"),
+        ("a" * 10, "a" * 7),
+    ],
+)
+def test_nearest_distance_is_the_edit_distance_up_to_the_limit(a: str, b: str) -> None:
+    distance = evaluator._distance  # pyright: ignore[reportPrivateUsage]
+    full = _full_distance(a, b)
+    for limit in range(5):
+        assert distance(a, b, limit) == min(full, limit + 1), limit
+        assert distance(b, a, limit) == min(full, limit + 1), limit
 
 
 @pytest.mark.parametrize(

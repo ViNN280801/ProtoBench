@@ -190,3 +190,23 @@ def test_recursion_stays_far_below_the_interpreter_limit(source: str) -> None:
     except ExprError:
         return
     assert expression.depth <= limits.max_depth < sys.getrecursionlimit() // 8
+
+
+def _full_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        current = [i]
+        for j, cb in enumerate(b, start=1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+@given(st.text("abc", max_size=12), st.text("abc", max_size=12), st.integers(0, 4))
+@example("ab", "ba", 1)
+@example("", "abcd", 3)
+def test_banded_distance_agrees_with_the_full_table(a: str, b: str, limit: int) -> None:
+    from protobench.domain.expr import evaluator
+
+    distance = evaluator._distance  # pyright: ignore[reportPrivateUsage]
+    assert distance(a, b, limit) == min(_full_distance(a, b), limit + 1)
