@@ -38,6 +38,8 @@ from protobench.domain.expr.values import (
 CONSTANTS: Mapping[str, Value] = {"pi": math.pi, "e": math.e}
 """Constants of the language; they win over a scope key of the same name."""
 
+_SCOPE_TYPES: frozenset[type] = frozenset({bool, int, float, bytes, str})
+
 
 def evaluate(
     expression: Expression,
@@ -170,8 +172,11 @@ class _Evaluator:
             return CONSTANTS[node.name]
         if node.name in self.scope:
             value = cast(object, self.scope[node.name])
-            if not isinstance(value, bool | int | float | bytes | str):
+            # The exact type: a subclass such as a StrEnum member would compare unequal to
+            # its own text, since equality and order want operands of one type.
+            if type(value) not in _SCOPE_TYPES:
                 raise TypeError(f"scope value {node.name!r} is {type(value).__name__}")
+            assert isinstance(value, bool | int | float | bytes | str)
             return checked(value, self.limits, node.start, node.end)
         hint = nearest(node.name, [*CONSTANTS, *self.scope])
         if hint is None:
