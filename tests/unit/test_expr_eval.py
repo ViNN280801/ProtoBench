@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import math
+import pickle
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 
@@ -220,6 +222,25 @@ def test_error_arguments_and_issue() -> None:
         "cmd.a",
     )
     assert fails("x + s").arguments() == {"left": "int", "op": "+", "right": "str"}
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.copy, copy.deepcopy],
+    ids=["pickle", "copy", "deepcopy"],
+)
+def test_expr_error_survives_pickle_and_copy(duplicate: Callable[[ExprError], object]) -> None:
+    """An error crosses a process boundary (a process pool, pytest-xdist) intact."""
+    error = ExprError(Code.DECODE_SIZE, 3, 9, name="u16", count=2, actual=1)
+    twin = duplicate(error)
+    assert isinstance(twin, ExprError)
+    assert twin is not error
+    assert (twin.code, twin.start, twin.end) == (Code.DECODE_SIZE, 3, 9)
+    assert twin.code is Code.DECODE_SIZE
+    assert twin.args_ == error.args_
+    assert twin.arguments() == {"actual": "1", "count": "2", "name": "u16"}
+    assert twin.args == error.args
+    assert twin.to_issue("p") == error.to_issue("p")
 
 
 def test_value_limit_is_inclusive() -> None:
