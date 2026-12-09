@@ -9,7 +9,7 @@ import argparse
 import json
 import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -479,3 +479,36 @@ def test_lint_stage_runs_import_linter_from_the_environment(
     monkeypatch.setattr(ci, "run", fake_run)
     assert ci.stage_lint(make_args(), ["lint"])
     assert calls[-1] == ["/env/lint-imports"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "runs"), [("win32", False), ("linux", True), ("darwin", True)]
+)
+def test_mutation_is_skipped_with_its_reason_where_it_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], platform: str, runs: bool
+) -> None:
+    """A stage this OS cannot run is skipped, never failed or dropped silently: its reason
+    is printed at the stage and in the summary, and the other stages still run."""
+    ran: list[str] = []
+
+    def stage(name: str) -> Callable[[argparse.Namespace, Sequence[str]], bool]:
+        def fake(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+            ran.append(name)
+            return True
+
+        return fake
+
+    for name in ("lint", "mutation"):
+        monkeypatch.setitem(ci.STAGE_FUNCS, name, stage(name))
+    assert ci.run_stages(make_args(), ["lint", "mutation"], platform) == 0
+    out = capsys.readouterr().out
+    assert ran == (["lint", "mutation"] if runs else ["lint"])
+    assert ("os.fork" in out) is not runs
+    assert (f"-- stage mutation SKIPPED on {platform}" in out) is not runs
+    assert (f"skipped on {platform}: mutation" in out) is not runs
+    assert out.rstrip().endswith("CI OK")
+
+
+def test_only_mutation_depends_on_the_os() -> None:
+    assert [s for s in ci.STAGES if ci.unavailable_reason(s, "win32")] == ["mutation"]
+    assert not [s for s in ci.STAGES if ci.unavailable_reason(s, "linux")]
