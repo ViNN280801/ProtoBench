@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from protobench.domain.expr import Code, ExprError, Limits, parse
-from protobench.domain.expr.lexer import Tok, char_class, tokenize
+from protobench.domain.expr.lexer import RESERVED, Tok, char_class, tokenize
 from protobench.domain.expr.nodes import Binary, Call, Conditional, Index, Literal, Logic, Name
 from protobench.domain.expr.nodes import Node, Slice, Unary
 
@@ -352,3 +352,73 @@ def test_int_literal_range() -> None:
 
 def test_expression_keeps_source() -> None:
     assert parse("1+1").source == "1+1"
+
+
+# Killers of hand mutants that survived the unit suite (each row names what it pins).
+
+
+def test_a_dotted_segment_cannot_start_with_a_digit() -> None:
+    assert code_of("a.1b") == (Code.BAD_NUMBER, 1, 4)
+
+
+@pytest.mark.parametrize("word", sorted(RESERVED))
+def test_every_reserved_word_is_refused(word: str) -> None:
+    assert code_of(f"1 + {word}") == (Code.RESERVED_NAME, 4, 4 + len(word))
+
+
+@pytest.mark.parametrize(
+    ("source", "code", "start", "end"),
+    [
+        ("'a\rb'", Code.UNTERMINATED_STRING, 0, 2),
+        ('x"0A\tFF"', Code.BAD_BYTES_LITERAL, 4, 6),
+    ],
+)
+def test_line_breaks_and_tabs_end_literals(source: str, code: Code, start: int, end: int) -> None:
+    assert code_of(source) == (code, start, end)
+
+
+@pytest.mark.parametrize(
+    ("source", "value"), [('X"0a"', b"\n"), ("0X1f", 31), ("0B11", 3), ("0x1F", 31)]
+)
+def test_upper_case_prefixes(source: str, value: object) -> None:
+    assert tokenize(source)[0].value == value
+
+
+def test_message_arguments_from_the_source_are_cut() -> None:
+    with pytest.raises(ExprError) as info:
+        parse("'\\q" + "z" * 50 + "'")
+    assert info.value.arguments() == {"text": "\\q"}
+    with pytest.raises(ExprError) as info:
+        parse("1 '" + "y" * 900 + "'")
+    assert info.value.arguments() == {"token": "'" + "y" * 19}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("~2 * 3", ("*", ("~", 2), 3)),
+        ("-7 % 2", ("%", ("-", 7), 2)),
+        ("-7 // 2", ("//", ("-", 7), 2)),
+        ("a or b or c", ("or", ("or", "a", "b"), "c")),
+        ("a and b and c", ("and", ("and", "a", "b"), "c")),
+    ],
+)
+def test_unary_binds_harder_than_a_term_and_logic_is_left_associative(
+    source: str, expected: object
+) -> None:
+    assert tree(source) == expected
+
+
+def test_a_bare_conditional_cannot_be_a_condition() -> None:
+    assert code_of("1 if t if t else t else 2")[0] is Code.UNEXPECTED_TOKEN
+    assert tree("1 if (t if t else t) else 2") == ("if", 1, ("if", "t", "t", "t"), 2)
+
+
+def test_chained_comparison_span() -> None:
+    assert code_of("a < b < c") == (Code.CHAINED_COMPARISON, 0, 7)
+
+
+def test_int_literal_range_names_the_largest_int() -> None:
+    with pytest.raises(ExprError) as info:
+        parse(str(2**64))
+    assert info.value.arguments() == {"max": str(2**64 - 1), "min": str(-(2**63))}

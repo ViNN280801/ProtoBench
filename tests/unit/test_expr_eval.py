@@ -910,3 +910,138 @@ def test_parse_turns_a_python_failure_into_an_internal_error(
         parse("1 + 2")
     assert (info.value.code, info.value.start, info.value.end) == (Code.INTERNAL, 0, 5)
     assert isinstance(info.value.__cause__, ValueError)
+
+
+# One source per error code with the span it points at (start, end exclusive). The
+# internal error is pinned by the boundary tests above.
+_SURROGATE_SCOPE: dict[str, Value] = {**SCOPE, "v": "a\udc80"}
+SPANS: list[tuple[Code, str, Limits, int, int]] = [
+    (Code.TOO_LONG, "1" * 1001, Limits(), 0, 1001),
+    (Code.UNEXPECTED_CHAR, "x + $", Limits(), 4, 5),
+    (Code.UNEXPECTED_CHAR_CODE, "x + \u0441", Limits(), 4, 5),
+    (Code.INVISIBLE_CHAR, "x +\u00a01", Limits(), 3, 4),
+    (Code.USE_EQUALS, "x = 1", Limits(), 2, 3),
+    (Code.BAD_NUMBER, "x + 12ab", Limits(), 4, 8),
+    (Code.BAD_ESCAPE, "x + 'a\\q'", Limits(), 6, 8),
+    (Code.UNTERMINATED_STRING, "x + 'ab", Limits(), 4, 7),
+    (Code.BAD_BYTES_LITERAL, 'x + x"0g"', Limits(), 6, 8),
+    (Code.RESERVED_NAME, "x + is", Limits(), 4, 6),
+    (Code.EXPECTED_EXPRESSION, "x + ", Limits(), 4, 4),
+    (Code.EXPECTED_CLOSING, "x + (1 + 2", Limits(), 4, 10),
+    (Code.UNEXPECTED_TOKEN, "x + 1 2", Limits(), 6, 7),
+    (Code.CHAINED_COMPARISON, "x + 1 < 2 < 3", Limits(), 0, 11),
+    (Code.TOO_MANY_NODES, "1 + 2 + 3", Limits(max_nodes=4), 0, 9),
+    (Code.TOO_DEEP, "x + -(-1)", Limits(max_depth=3), 6, 7),
+    (Code.NOT_CALLABLE, "x + (1)(2)", Limits(), 5, 8),
+    (Code.UNKNOWN_NAME, "x + nothing", Limits(), 4, 11),
+    (Code.UNKNOWN_NAME_HINT, "x + xx", Limits(), 4, 6),
+    (Code.UNKNOWN_FUNCTION, "x + nosuch()", Limits(), 4, 12),
+    (Code.UNKNOWN_FUNCTION_HINT, "x + lenn(s)", Limits(), 4, 11),
+    (Code.ARG_COUNT, "x + min(1)", Limits(), 4, 10),
+    (Code.ARG_COUNT_EXACT, "x + len()", Limits(), 4, 9),
+    (Code.OPERAND_TYPE, "x + -s", Limits(), 4, 6),
+    (Code.CONDITION_TYPE, "x + (1 if x else 2)", Limits(), 10, 11),
+    (Code.OPERAND_TYPES, "x + s", Limits(), 0, 5),
+    (Code.ARG_TYPE, "x + len(1)", Limits(), 4, 10),
+    (Code.INT_RANGE, "x + 0xFFFFFFFFFFFFFFFF", Limits(), 0, 22),
+    (Code.DIVISION_BY_ZERO, "x + 1 / 0", Limits(), 4, 9),
+    (Code.FLOAT_NOT_FINITE, "x + 1e300 * 1e300", Limits(), 4, 17),
+    (Code.MATH_DOMAIN, "x + sqrt(-1)", Limits(), 4, 12),
+    (Code.POWER_DOMAIN, "x + (-8) ** 0.5", Limits(), 5, 15),
+    (Code.EXPONENT_TOO_LARGE, "x + 2 ** 65", Limits(), 4, 11),
+    (Code.SHIFT_COUNT, "x + (1 << 65)", Limits(), 5, 12),
+    (Code.VALUE_TOO_LARGE, "len(s * 30000)", Limits(), 4, 13),
+    (Code.BUDGET, "x + 1 + 2", Limits(max_steps=4), 8, 9),
+    (Code.INDEX_RANGE, "x + b[3]", Limits(), 4, 8),
+    (Code.DECODE_SIZE, 'x + u16(x"01")', Limits(), 4, 14),
+    (Code.BYTE_ORDER, "x + u16(b[:2], 'xx')", Limits(), 4, 20),
+    (Code.BYTE_ORDER_INT, "x + u8(1, 'be')", Limits(), 4, 15),
+    (Code.WIDTH, "len(be(1, 9))", Limits(), 4, 12),
+    (Code.ENCODE_RANGE, "len(be(256, 1))", Limits(), 4, 14),
+    (Code.ENCODING, "len(bytes_of(s, 'koi8'))", Limits(), 4, 23),
+    (Code.ENCODE_FAILED, "len(bytes_of('\\xe9', 'ascii'))", Limits(), 4, 29),
+    (Code.PROVIDER_UNAVAILABLE, "x + counter()", Limits(), 4, 13),
+    (Code.CHECKSUM_UNKNOWN, "x + crc('NOPE', b)", Limits(), 4, 18),
+    (Code.SURROGATE, "len(v)", Limits(), 4, 5),
+]
+
+
+def test_the_span_table_covers_every_code() -> None:
+    assert {row[0] for row in SPANS} | {Code.INTERNAL} == set(Code)
+    assert len(SPANS) == len(Code) - 1
+
+
+@pytest.mark.parametrize(
+    ("code", "source", "limits", "start", "end"), SPANS, ids=[row[0].name for row in SPANS]
+)
+def test_every_error_code_has_its_span(
+    code: Code, source: str, limits: Limits, start: int, end: int
+) -> None:
+    env = Environment(limits=limits, checksums=Table())
+    with pytest.raises(ExprError) as info:
+        evaluate(parse(source, limits), _SURROGATE_SCOPE, env)
+    assert (info.value.code, info.value.start, info.value.end) == (code, start, end)
+
+
+# Killers of hand mutants that survived the unit suite.
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("~2 * 3", -9),
+        ("-7 % 2", 1),
+        ("b[-3]", 1),
+        ("x >= 7", True),
+        ("x >= 7.5", False),
+        ("sqrt(0)", 0.0),
+        ("ln(e)", 1.0),
+        ("ln(e ** 3)", 3.0),
+        ("bytes_of('\\xe9')", b"\xc3\xa9"),
+        ("bytes_of('\u0416', 'cp1251')", b"\xc6"),
+    ],
+)
+def test_boundary_values(source: str, value: Value) -> None:
+    result = run(source)
+    assert result == value
+    assert type(result) is type(value)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["~0xFFFFFFFFFFFFFFFF", "-0xFFFFFFFFFFFFFFFF", "-(0x8000000000000001)"],
+)
+def test_unary_results_are_range_checked(source: str) -> None:
+    assert fails(source).code is Code.INT_RANGE
+
+
+@pytest.mark.parametrize("source", ["'ab' * True", "True & 1", "1 | False", "b[True]", "b[True:]"])
+def test_bool_is_not_an_int_operand(source: str) -> None:
+    assert fails(source).code is Code.OPERAND_TYPES
+
+
+def test_int_range_names_the_largest_int() -> None:
+    assert fails("2 ** 64").arguments() == {"max": str(2**64 - 1), "min": str(-(2**63))}
+
+
+def test_names_from_the_text_are_cut_in_arguments() -> None:
+    env = Environment(checksums=Table())
+    order = fails('u16(x"01 02", "' + "y" * 900 + '")').arguments()["order"]
+    assert order == "y" * 20
+    checksum = fails("crc('" + "N" * 100 + "', b)", env).arguments()["checksum"]
+    assert checksum == "N" * 40
+    assert fails("bytes_of('a', '" + "k" * 100 + "')").arguments()["encoding"] == "k" * 20
+
+
+def test_now_ms_is_read_once_per_evaluation() -> None:
+    class Moving:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def now_ms(self) -> int:
+            self.reads += 1
+            return 1000 * self.reads
+
+    clock = Moving()
+    assert run("now_ms() + now_ms() * 2", Environment(Mode.SEND, clock=clock)) == 3000
+    assert clock.reads == 1
