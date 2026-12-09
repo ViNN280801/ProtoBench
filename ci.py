@@ -5,7 +5,8 @@
 ``mutation``); ``--preset NAME`` runs another, ``--preset list`` prints them. Stages:
 env, format, lint, types, i18n, test, coverage, fuzz, mutation, security, bench, exe,
 licences (CI spec section 3). It stops at the first failed stage; the last line is
-``CI OK`` on success.
+``CI OK`` on success. A stage that cannot run on this OS (``OS_ONLY_STAGES``) is skipped
+with its reason printed, and the summary names it again.
 
 Without ``--no-venv`` the script creates ``venv312`` with uv (Python 3.12), installs the
 project from ``uv.lock`` and runs itself again inside it; an install stamp (hash of
@@ -54,6 +55,13 @@ COVERAGE_JSON = ROOT / "build" / "coverage" / "coverage.json"
 DEFAULT_FUZZ_EXAMPLES = {"quick": 200, "full": 2000}
 DEFAULT_FUZZ_SECONDS = 900
 MAX_WORKERS = 8
+#: Stages that exist only on some OSes: stage -> (``sys.platform`` prefixes, why not here).
+OS_ONLY_STAGES = {
+    "mutation": (
+        ("linux", "darwin"),
+        "mutmut needs os.fork, which Windows lacks: run it on Linux or macOS (WSL works)",
+    ),
+}
 
 
 def say(text: str) -> None:
@@ -117,6 +125,14 @@ def select_stages(args: argparse.Namespace) -> list[str]:
     if unknown:
         raise SystemExit(f"unknown stages: {', '.join(unknown)}")
     return [s for s in STAGES if s in wanted and not getattr(args, f"skip_{s}")]
+
+
+def unavailable_reason(stage: str, platform: str = sys.platform) -> str | None:
+    """Why ``stage`` cannot run on ``platform``, or ``None`` when it can."""
+    if stage not in OS_ONLY_STAGES:
+        return None
+    platforms, reason = OS_ONLY_STAGES[stage]
+    return None if platform.startswith(platforms) else reason
 
 
 def run(
@@ -290,10 +306,8 @@ def stage_fuzz(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
 
 def stage_mutation(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
     """mutmut ([tool.mutmut]); fails when mutmut fails or the score is below
-    ``--mutation-min-score`` (60 % by the M0 decision). Needs ``os.fork``: Linux and macOS."""
-    if sys.platform == "win32":
-        say("mutation needs os.fork: run it on Linux or macOS")
-        return False
+    ``--mutation-min-score`` (60 % by the M0 decision). Needs ``os.fork``: Linux and macOS
+    (``OS_ONLY_STAGES``)."""
     return run(
         py("-m", "buildtools.mutation", "--min-score", str(args.mutation_min_score)), qt_env()
     )
@@ -336,11 +350,20 @@ STAGE_FUNCS: dict[str, Callable[[argparse.Namespace, Sequence[str]], bool]] = {
 }
 
 
-def run_stages(args: argparse.Namespace, stages: Sequence[str]) -> int:
-    """Run ``stages`` in order; stop at the first failure."""
+def run_stages(
+    args: argparse.Namespace, stages: Sequence[str], platform: str = sys.platform
+) -> int:
+    """Run ``stages`` in order; stop at the first failure. A stage this OS cannot run is
+    skipped with its reason."""
     total = time.perf_counter()
+    skipped: list[str] = []
     for stage in stages:
         say(f"\n== stage {stage} ==")
+        reason = unavailable_reason(stage, platform)
+        if reason is not None:
+            say(f"-- stage {stage} SKIPPED on {platform}: {reason}")
+            skipped.append(f"{stage} ({reason})")
+            continue
         started = time.perf_counter()
         ok = STAGE_FUNCS[stage](args, stages)
         took = time.perf_counter() - started
@@ -349,7 +372,10 @@ def run_stages(args: argparse.Namespace, stages: Sequence[str]) -> int:
             say(f"\nCI FAILED at stage {stage}")
             return 1
         say(f"-- stage {stage} OK ({took:.1f} s)")
-    say(f"\nstages: {', '.join(stages)} ({time.perf_counter() - total:.1f} s)")
+    ran = [s for s in stages if unavailable_reason(s, platform) is None]
+    say(f"\nstages: {', '.join(ran) or 'none'} ({time.perf_counter() - total:.1f} s)")
+    for line in skipped:
+        say(f"skipped on {platform}: {line}")
     say("CI OK")
     return 0
 
