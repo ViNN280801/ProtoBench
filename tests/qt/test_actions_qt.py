@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QWidget
@@ -129,3 +131,38 @@ def test_manager_refresh_icons_after_theme_change(
     ui_ctx.icons.set_theme(ui_ctx.themes.theme)
     manager.refresh_icons()
     assert manager["file_exit"].icon().cacheKey() != old
+
+
+def test_every_key_of_actions_toml_is_effective(ui_ctx: UiContext) -> None:
+    """Defaults are never cut: each key the file names works (Ctrl+PgUp of session_previous
+    was the fifth key on Linux and was lost)."""
+    defaults = {s.id: default_keys(s) for s in ui_ctx.action_specs}
+    shortcuts = ShortcutMap(ui_ctx.action_specs, defaults)
+    for spec in ui_ctx.action_specs:
+        for key in spec.keys:
+            assert normalise(key) in shortcuts.effective(spec.id), (spec.id, key)
+
+
+def test_an_imported_profile_is_normalised_and_checked(ui_ctx: UiContext, tmp_path: Path) -> None:
+    from protobench.application.shortcut_settings import load_shortcuts
+    from protobench.infrastructure.profile_ini import render_ini
+
+    profile = tmp_path / "p.ini"
+    profile.write_text(
+        render_ini(
+            {
+                "keys/session_rename": '["ctrl+t"]',
+                "keys/file_exit": '["ctrl+alt+shift+q"]',
+                "keys/help_about": '["F12", "not a key at all"]',
+            }
+        ),
+        encoding="utf-8",
+    )
+    ui_ctx.profiles.apply(ui_ctx.profiles.plan_import(profile))
+    defaults = {s.id: default_keys(s) for s in ui_ctx.action_specs}
+    shortcuts = load_shortcuts(ui_ctx.settings, ui_ctx.action_specs, defaults, normalise)
+    # "ctrl+t" is Ctrl+T of file_new_session: no duplicate binding, the override is dropped.
+    assert shortcuts.effective("session_rename") == defaults["session_rename"]
+    assert shortcuts.owner("Ctrl+T") == "file_new_session"
+    assert shortcuts.effective("file_exit") == ("Ctrl+Alt+Shift+Q",)
+    assert shortcuts.effective("help_about") == defaults["help_about"]

@@ -219,3 +219,42 @@ def test_refill_keeps_the_selected_row(editor: ShortcutEditor, ui_ctx: UiContext
     editor.select_action("session_next")
     ui_ctx.settings.set(keys.shortcut_key("session_rename"), ("Ctrl+Alt+Shift+K",))
     assert editor.current_action() == "session_next"
+
+
+def test_leaving_the_recorder_keeps_every_key(editor: ShortcutEditor, ui_ctx: UiContext) -> None:
+    editor.select_action("edit_redo")
+    before = editor.shortcuts.effective("edit_redo")
+    assert len(before) > 1
+    editor.recorder.setFocus()
+    editor.recorder.editingFinished.emit()  # what a focus-out sends
+    assert editor.shortcuts.effective("edit_redo") == before
+    assert saved(ui_ctx, "edit_redo") == ()
+
+
+def test_recording_replaces_only_the_shown_key(editor: ShortcutEditor, ui_ctx: UiContext) -> None:
+    editor.select_action("edit_redo")
+    first, *rest = editor.shortcuts.effective("edit_redo")
+    assert editor.recorder.keySequence().toString() == QKeySequence(first).toString()
+    editor.record("Ctrl+Alt+Shift+Y")
+    assert editor.shortcuts.effective("edit_redo") == ("Ctrl+Alt+Shift+Y", *rest)
+    assert saved(ui_ctx, "edit_redo") == ("Ctrl+Alt+Shift+Y", *rest)
+
+
+def test_recording_adds_a_key_to_an_action_without_keys(
+    editor: ShortcutEditor, ui_ctx: UiContext
+) -> None:
+    editor.select_action("help_about")
+    editor.remove_current()
+    editor.record("Ctrl+Alt+Shift+A")
+    assert saved(ui_ctx, "help_about") == ("Ctrl+Alt+Shift+A",)
+
+
+def test_reassign_keeps_the_other_keys(editor: ShortcutEditor) -> None:
+    owner = "file_close_session"
+    sequence = editor.shortcuts.effective(owner)[0]
+    editor.select_action("edit_redo")
+    first, *rest = editor.shortcuts.effective("edit_redo")
+    editor.record(sequence)
+    editor.reassign_button.click()
+    assert set(editor.shortcuts.effective("edit_redo")) == {sequence, *rest}
+    assert first not in editor.shortcuts.effective("edit_redo")

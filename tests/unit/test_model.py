@@ -252,12 +252,12 @@ def test_shortcut_persistence(
     ids = [s.id for s in action_specs]
     defaults: dict[str, tuple[str, ...]] = {i: () for i in ids}
     defaults[ids[0]] = ("Ctrl+N",)
-    shortcuts = load_shortcuts(settings, action_specs, defaults)
+    shortcuts = load_shortcuts(settings, action_specs, defaults, str.strip)
     shortcuts.reassign(ids[1], "Ctrl+N")
     save_shortcuts(settings, shortcuts)
     assert store.values[f"keys/{ids[1]}"] == '["Ctrl+N"]'
     assert store.values[f"keys/{ids[0]}"] == "[]"
-    again = load_shortcuts(settings, action_specs, defaults)
+    again = load_shortcuts(settings, action_specs, defaults, str.strip)
     assert again.overrides() == shortcuts.overrides()
     again.reset_all()
     save_shortcuts(settings, again)
@@ -272,3 +272,46 @@ def test_reassign_to_a_full_action_drops_its_oldest_key() -> None:
     assert shortcuts.effective("b") == ("Ctrl+B",)
     assert shortcuts.reassign("c", "F7") is None
     assert shortcuts.effective("c") == ("F6", "F8", "F2", "F7")
+
+
+def test_defaults_are_never_cut_to_the_cap() -> None:
+    many = ("F1", "F2", "F3", "F4", "F5", "F6")
+    spec = ActionSpec("m", "g", "l", "", many, "", "window")
+    shortcuts = ShortcutMap((spec,), {"m": many})
+    assert shortcuts.default("m") == many
+    assert shortcuts.effective("m") == many
+
+
+def test_the_cap_counts_only_keys_the_user_adds() -> None:
+    many = ("F1", "F2", "F3", "F4", "F5")
+    spec = ActionSpec("m", "g", "l", "", many, "", "window")
+    shortcuts = ShortcutMap((spec,), {"m": many})
+    for key in ("A", "B", "C", "D", "E"):
+        shortcuts.reassign("m", key)
+    assert shortcuts.effective("m") == (*many, "B", "C", "D", "E")
+    shortcuts.assign("m", (*many, "P", "Q", "R", "S", "T"))
+    assert shortcuts.effective("m") == (*many, "P", "Q", "R", "S")
+    stored = ShortcutMap((spec,), {"m": many}, {"m": ("F1", "X1", "X2", "X3", "X4", "X5")})
+    assert stored.effective("m") == ("F1", "X1", "X2", "X3", "X4")
+
+
+def test_stored_overrides_are_normalised_and_unparsable_ones_refused(
+    make_settings: Callable[..., tuple[Settings, MemoryStore]],
+    action_specs: tuple[ActionSpec, ...],
+) -> None:
+    def normalise(text: str) -> str:
+        return {"ctrl+t": "Ctrl+T", "ctrl+alt+q": "Ctrl+Alt+Q"}.get(text, "")
+
+    defaults = {s.id: s.keys for s in action_specs}
+    settings, _ = make_settings(
+        {
+            "keys/session_rename": '["ctrl+t"]',
+            "keys/file_exit": '["ctrl+alt+q"]',
+            "keys/help_about": '["ctrl+alt+q", "not a key at all"]',
+        }
+    )
+    shortcuts = load_shortcuts(settings, action_specs, defaults, normalise)
+    # "ctrl+t" is Ctrl+T, which file_new_session holds: the override is dropped.
+    assert shortcuts.effective("session_rename") == defaults["session_rename"]
+    assert shortcuts.effective("file_exit") == ("Ctrl+Alt+Q",)
+    assert shortcuts.effective("help_about") == defaults["help_about"]

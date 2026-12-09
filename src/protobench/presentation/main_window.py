@@ -23,7 +23,7 @@ from protobench.application.shortcuts import ShortcutMap
 from protobench.application.themes import THEME_ORDER
 from protobench.domain.validation import Issue, issue
 from protobench.presentation import messages
-from protobench.presentation.actions_qt import ActionManager, default_keys
+from protobench.presentation.actions_qt import ActionManager, default_keys, normalise
 from protobench.presentation.context import UiContext
 from protobench.presentation.session_tab import SessionTab
 from protobench.presentation.undo_qt import QtHistory, UndoShortcutFilter
@@ -87,7 +87,7 @@ class MainWindow(QMainWindow):
     # ----- construction -------------------------------------------------------------------
     def _load_shortcuts(self) -> ShortcutMap:
         defaults = {s.id: default_keys(s) for s in self.ctx.action_specs}
-        return load_shortcuts(self.ctx.settings, self.ctx.action_specs, defaults)
+        return load_shortcuts(self.ctx.settings, self.ctx.action_specs, defaults, normalise)
 
     def _build_menus(self) -> None:
         bar = self.menuBar()

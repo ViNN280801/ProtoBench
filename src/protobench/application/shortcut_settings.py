@@ -2,23 +2,39 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from protobench.application.settings.app_keys import shortcut_key
 from protobench.application.settings.facade import Settings
 from protobench.application.shortcuts import ActionSpec, ShortcutMap
 
 
+type Normaliser = Callable[[str], str]
+"""Key sequence text to its portable form; empty when the text is not a key sequence."""
+
+
 def load_shortcuts(
-    settings: Settings, specs: Iterable[ActionSpec], defaults: Mapping[str, tuple[str, ...]]
+    settings: Settings,
+    specs: Iterable[ActionSpec],
+    defaults: Mapping[str, tuple[str, ...]],
+    normalise: Normaliser,
 ) -> ShortcutMap:
-    """Defaults plus the overrides stored in ``settings`` (absent key = defaults)."""
+    """Defaults plus the overrides stored in ``settings`` (absent key = defaults).
+
+    Stored and imported text is passed through ``normalise`` so that ``ctrl+t`` and
+    ``Ctrl+T`` are one key for the conflict check; an override with a sequence that cannot
+    be parsed is refused as a whole (the action keeps its defaults).
+    """
     spec_list = tuple(specs)
-    overrides = {
-        s.id: settings.get(shortcut_key(s.id))
-        for s in spec_list
-        if settings.has(shortcut_key(s.id))
-    }
+    overrides: dict[str, tuple[str, ...]] = {}
+    for spec in spec_list:
+        key = shortcut_key(spec.id)
+        if not settings.has(key):
+            continue
+        stored = settings.get(key)
+        clean = tuple(normalise(seq) for seq in stored)
+        if all(clean):
+            overrides[spec.id] = clean
     return ShortcutMap(spec_list, defaults, overrides)
 
 

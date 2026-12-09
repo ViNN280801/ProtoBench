@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 MAX_KEYS_PER_ACTION = 4
+"""How many keys the user may add to an action besides its defaults (defaults are never cut)."""
 _ID_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CONTEXTS = frozenset({"window", "widget"})
 
@@ -96,12 +97,13 @@ class ShortcutMap:
     ) -> None:
         self._actions = {a.id: a for a in actions}
         self._defaults = {i: _clean(defaults.get(i, ())) for i in self._actions}
+        # Defaults come from actions.toml and the platform's standard keys: never cut.
         self._overrides: dict[str, tuple[str, ...]] = {}
         # All overrides first, then conflicts: a stored "reassign" moved a key from one action
         # to another, and checking one override against the other's defaults would drop it.
         for action_id, seqs in (overrides or {}).items():
             if action_id in self._actions:
-                self._set(action_id, _clean(seqs))
+                self._set(action_id, self._limit(action_id, _clean(seqs)))
         self._drop_conflicting_overrides()
 
     def _drop_conflicting_overrides(self) -> None:
@@ -146,7 +148,7 @@ class ShortcutMap:
 
     def assign(self, action_id: str, sequences: Iterable[str]) -> None:
         """Set the sequences of ``action_id``; raise :class:`ShortcutConflict` on a clash."""
-        seqs = _clean(sequences)
+        seqs = self._limit(action_id, _clean(sequences))
         context = self._actions[action_id].context
         for seq in seqs:
             other = self.owner(seq, action_id, context)
@@ -157,15 +159,19 @@ class ShortcutMap:
     def reassign(self, action_id: str, sequence: str) -> str | None:
         """Take ``sequence`` from its owner and add it to ``action_id`` ("Reassign here").
 
-        An action that already has :data:`MAX_KEYS_PER_ACTION` sequences gives up its oldest
-        one. Return the previous owner.
+        An action that already has :data:`MAX_KEYS_PER_ACTION` keys besides its defaults gives
+        up the oldest of those. Return the previous owner.
         """
         context = self._actions[action_id].context
         other = self.owner(sequence, action_id, context)
         if other is not None:
             self._set(other, tuple(s for s in self.effective(other) if s != sequence))
-        kept = tuple(s for s in self.effective(action_id) if s != sequence)
-        self.assign(action_id, (*kept, sequence)[-MAX_KEYS_PER_ACTION:])
+        kept = [s for s in self.effective(action_id) if s != sequence]
+        defaults = self._defaults[action_id]
+        added = [s for s in (*kept, sequence) if s not in defaults]
+        for oldest in added[: max(0, len(added) - MAX_KEYS_PER_ACTION)]:
+            kept.remove(oldest)
+        self.assign(action_id, (*kept, sequence))
         return other
 
     def reset(self, action_id: str) -> None:
@@ -180,6 +186,14 @@ class ShortcutMap:
         """Drop every override."""
         self._overrides.clear()
 
+    def _limit(self, action_id: str, seqs: tuple[str, ...]) -> tuple[str, ...]:
+        """``seqs`` with at most :data:`MAX_KEYS_PER_ACTION` keys that are not defaults of
+        ``action_id`` (the first ones)."""
+        defaults = self._defaults[action_id]
+        added = [s for s in seqs if s not in defaults]
+        cut = set(added[MAX_KEYS_PER_ACTION:])
+        return tuple(s for s in seqs if s not in cut)
+
     def _set(self, action_id: str, seqs: tuple[str, ...]) -> None:
         if seqs == self._defaults[action_id]:
             self._overrides.pop(action_id, None)
@@ -193,4 +207,4 @@ def _clean(sequences: Iterable[str]) -> tuple[str, ...]:
         text = seq.strip()
         if text and text not in out:
             out.append(text)
-    return tuple(out[:MAX_KEYS_PER_ACTION])
+    return tuple(out)

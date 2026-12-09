@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.shortcut_settings import load_shortcuts, save_shortcuts
 from protobench.application.shortcuts import ShortcutConflict, ShortcutMap
-from protobench.presentation.actions_qt import default_keys, native
+from protobench.presentation.actions_qt import default_keys, native, normalise
 from protobench.presentation.context import UiContext
 
 
@@ -40,8 +40,11 @@ class ShortcutEditor(QWidget):
         self._ctx = ctx
         self.setObjectName("shortcut_editor")
         self._defaults = {s.id: default_keys(s) for s in ctx.action_specs}
-        self.shortcuts: ShortcutMap = load_shortcuts(ctx.settings, ctx.action_specs, self._defaults)
-        self._pending: tuple[str, str] | None = None
+        self.shortcuts: ShortcutMap = load_shortcuts(
+            ctx.settings, ctx.action_specs, self._defaults, normalise
+        )
+        self._pending: tuple[str, str, str] | None = None
+        self._shown = ""  # the key the recorder shows for the selected action
         self.search = QLineEdit(self)
         self.search.setObjectName("keys_search")
         self.search.setClearButtonEnabled(True)
@@ -125,14 +128,21 @@ class ShortcutEditor(QWidget):
                 return
 
     def record(self, sequence: str) -> None:
-        """Assign ``sequence`` (portable text) to the selected action, or show the conflict."""
+        """Put ``sequence`` (portable text) in place of the key the recorder showed for the
+        selected action, or add it when none was shown; the other keys stay. Show the
+        conflict when another action holds it."""
         action_id = self.current_action()
         if action_id is None or not sequence:
             return
+        keys = self.shortcuts.effective(action_id)
+        replaced = self._shown if self._shown in keys else ""
+        new = (
+            tuple(sequence if s == replaced else s for s in keys) if replaced else (*keys, sequence)
+        )
         try:
-            self.shortcuts.assign(action_id, (sequence,))
+            self.shortcuts.assign(action_id, new)
         except ShortcutConflict as exc:
-            self._pending = (action_id, sequence)
+            self._pending = (action_id, sequence, replaced)
             owner = self._label(exc.owner)
             self.banner_text.setText(
                 self._ctx.t("keys.conflict", key=native(sequence), action=owner)
@@ -145,9 +155,11 @@ class ShortcutEditor(QWidget):
         """ "Reassign here": take the pending sequence from its owner."""
         if self._pending is None:
             return
-        action_id, sequence = self._pending
-        self.shortcuts.assign(action_id, ())
+        action_id, sequence, replaced = self._pending
         self.shortcuts.reassign(action_id, sequence)
+        if replaced and replaced != sequence:
+            kept = tuple(s for s in self.shortcuts.effective(action_id) if s != replaced)
+            self.shortcuts.assign(action_id, kept)
         self._pending = None
         self.banner.hide()
         self._commit()
@@ -237,6 +249,7 @@ class ShortcutEditor(QWidget):
         action_id = self.current_action()
         self.recorder.blockSignals(True)
         keys = self.shortcuts.effective(action_id) if action_id else ()
+        self._shown = keys[0] if keys else ""
         self.recorder.setKeySequence(
             QKeySequence(keys[0], QKeySequence.SequenceFormat.PortableText)
             if keys
@@ -246,6 +259,8 @@ class ShortcutEditor(QWidget):
 
     def _on_recorded(self) -> None:
         sequence = self.recorder.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+        if sequence == self._shown:
+            return  # focus left the recorder without a new key
         self.record(sequence)
 
     def _commit(self) -> None:
@@ -260,7 +275,9 @@ class ShortcutEditor(QWidget):
 
     def _on_setting(self, name: str) -> None:
         if name.startswith("keys/") and not self._saving:
-            fresh = load_shortcuts(self._ctx.settings, self._ctx.action_specs, self._defaults)
+            fresh = load_shortcuts(
+                self._ctx.settings, self._ctx.action_specs, self._defaults, normalise
+            )
             if fresh.overrides() != self.shortcuts.overrides():
                 self.shortcuts = fresh
                 self._fill()
