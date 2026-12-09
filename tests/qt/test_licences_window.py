@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
-from protobench.app import build
 from protobench.presentation.context import UiContext
 from protobench.presentation.licences_window import LicencesWindow
 
@@ -16,12 +13,10 @@ pytestmark = pytest.mark.qt
 
 
 @pytest.fixture
-def ctx(qtbot: QtBot, tmp_path: Path) -> UiContext:
-    app = QApplication.instance()
-    assert isinstance(app, QApplication)
-    context, splash = build(app, tmp_path / "s.ini")
-    splash.close()
-    return context
+def ctx(qtbot: QtBot, ui_ctx: UiContext) -> UiContext:
+    """English and Light whatever the host locale: the tests compare with the English
+    title (a fresh profile would follow the system language)."""
+    return ui_ctx
 
 
 @pytest.fixture
