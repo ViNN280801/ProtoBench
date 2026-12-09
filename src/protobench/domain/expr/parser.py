@@ -221,7 +221,8 @@ class _Parser:
             # Parentheses make no node.
             self.expect(Tok.RPAREN, token)
             return inner
-        if kind is Tok.NOT and min_bp < BP_NOT:
+        # "not" may follow "not" ("not not x", as in Python) but no operator that binds harder.
+        if kind is Tok.NOT and min_bp <= BP_NOT:
             operand = self.expression(BP_NOT, nesting + 1)
             return self.node(Unary("not", operand, token.start, operand.end))
         if kind is Tok.OP and token.value in ("-", "+", "~"):
