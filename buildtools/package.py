@@ -51,8 +51,12 @@ APPIMAGETOOL_SHA256 = {
 """appimagetool release and the SHA-256 of its AppImage per architecture (the digests GitHub
 publishes for the release assets, equal to the files downloaded and hashed by hand). The tool is
 executed in every build, so only this release is accepted; a new release changes both here."""
-#: Never in the build: test and development packages.
-EXCLUDES = ("tkinter", "pytest", "hypothesis", "mutmut", "_pytest", "pytestqt", "xdist", "coverage")
+#: Never in the build: test and development packages, and the packaging tools (the Windows
+#: analysis pulled setuptools in although no module of the program imports it).
+EXCLUDES = (
+    "tkinter", "pytest", "hypothesis", "mutmut", "_pytest", "pytestqt", "xdist", "coverage",
+    "setuptools", "_distutils_hack", "pkg_resources", "distutils",
+)  # fmt: skip
 RUNTIME_VERSION = "20251108"
 RUNTIME_URL = (
     "https://github.com/AppImage/type2-runtime/releases/download/"
