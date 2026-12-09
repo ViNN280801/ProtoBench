@@ -5,8 +5,9 @@ Nothing in :data:`LAZY_MODULES` may be imported before the main window paints; a
 hidden behind ``TYPE_CHECKING``). The libraries join with the milestones that use them.
 
 :func:`load` imports by name, so PyInstaller does not see these modules: the build must list
-them as hidden imports, and ``buildtools.package.check_lazy_modules`` fails the build when
-an installed dependency of this list is missing from the built program.
+them as hidden imports (``buildtools.package.HIDDEN_IMPORTS``), and
+``buildtools.package.check_lazy_modules`` fails the build when a module of this list has no
+hidden import or a hidden import is missing from the built program.
 """
 
 from __future__ import annotations

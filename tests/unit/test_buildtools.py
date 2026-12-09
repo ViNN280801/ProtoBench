@@ -149,28 +149,64 @@ def test_run_ldd_reports_a_real_missing_library(tmp_path: Path) -> None:
     assert "libc.so" in out
 
 
-def test_lazy_problems_split_missing_skipped_and_absent() -> None:
-    missing, notes = package.lazy_problems(
-        ("pyqtgraph", "numpy", "usb", "hid", "yaml"),
-        installed={"numpy", "usb", "hid", "yaml"},
-        declared={"numpy", "usb", "hid"},
-        bundled={"numpy", "hid"},
+def test_lazy_problems_are_strict() -> None:
+    problems, notes = package.lazy_problems(
+        ("pyqtgraph", "serial", "usb", "psutil", "extra"),
+        hidden=("serial.tools.list_ports", "psutil"),
+        elsewhere=("serial.tools.list_ports", "psutil", "usb"),
+        bundled={"serial", "serial.tools", "psutil"},
     )
-    assert missing == ["usb"]  # installed, declared, not in the program
+    assert problems == [
+        "extra: a lazy module without a hidden import",
+        "serial.tools.list_ports: MISSING from the program",  # dotted names are checked
+    ]
     text = " ".join(notes)
-    assert "pyqtgraph" in text and "not installed" in text
-    assert "yaml" in text and "not a dependency" in text
+    assert "pyqtgraph: a later milestone" in text
+    assert "usb: not used on this platform" in text
+    assert "psutil: in the program" in text
+
+
+def test_lazy_problems_pass_a_complete_build() -> None:
+    problems, _ = package.lazy_problems(
+        ("serial", "psutil"),
+        hidden=("serial.tools.list_ports", "psutil"),
+        elsewhere=(),
+        bundled={"serial", "serial.tools", "serial.tools.list_ports", "psutil"},
+    )
+    assert problems == []
+
+
+@pytest.mark.parametrize(("platform", "usb"), [("linux", False), ("win32", True), ("darwin", True)])
+def test_hidden_imports_per_platform(platform: str, usb: bool) -> None:
+    found = package.hidden_imports(platform)
+    assert set(package.HIDDEN_IMPORTS) <= set(found)
+    assert ("usb" in found) is usb
+
+
+def test_check_lazy_modules_fails_a_build_without_a_hidden_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = synthetic_tree(tmp_path, {}, monkeypatch)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(package, "pyz_module_names", lambda exe: {"psutil"})
+    with pytest.raises(RuntimeError, match="serial.tools.list_ports: MISSING"):
+        package.check_lazy_modules(folder)
+    monkeypatch.setattr(
+        package, "pyz_module_names", lambda exe: {"psutil", "serial.tools.list_ports"}
+    )
+    assert "psutil: in the program" in package.check_lazy_modules(folder)
 
 
 def test_bundled_modules_reads_folders_extensions_and_the_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = synthetic_tree(tmp_path, {}, monkeypatch)
-    (folder / "_internal" / "numpy").mkdir()
-    monkeypatch.setattr(package, "pyz_module_names", lambda exe: {"yaml", "yaml.loader"})
+    (folder / "_internal" / "numpy" / "core").mkdir(parents=True)
+    (folder / "_internal" / "numpy" / "core" / "_m.cpython-312-x86_64-linux-gnu.so").touch()
+    monkeypatch.setattr(package, "pyz_module_names", lambda exe: {"yaml.loader"})
     found = package.bundled_modules(folder)
-    assert {"numpy", "hid", "_speedups", "yaml"} <= found
-    assert "yaml.loader" not in found  # top-level names only
+    assert {"numpy", "numpy.core", "numpy.core._m", "hid", "_speedups"} <= found
+    assert {"yaml", "yaml.loader"} <= found  # parents of archive names too
 
 
 def test_pyz_module_names_of_a_real_archive(tmp_path: Path) -> None:

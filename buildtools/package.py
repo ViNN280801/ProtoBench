@@ -21,7 +21,6 @@ import hashlib
 import importlib
 import os
 import platform
-import re
 import shutil
 import stat
 import subprocess
@@ -30,7 +29,7 @@ import tempfile
 import urllib.request
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass
-from importlib import metadata, util
+from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,6 +70,8 @@ CHECK_OK = "CHECK-START OK"
 #: does not see: device discovery on every OS, plus USB and HID outside Linux.
 HIDDEN_IMPORTS = ("serial.tools.list_ports", "psutil")
 HIDDEN_IMPORTS_NOT_LINUX = ("usb", "usb.backend.libusb1", "hid", "libusb_package")
+NOT_SHIPPED_YET = ("pyqtgraph", "numpy", "yaml")
+"""Lazy modules of later milestones: not dependencies yet, so no build carries them."""
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
 """Plugins removed from a Linux build (paths inside ``_internal``)."""
 HOST_LIBRARIES = (
@@ -134,6 +135,13 @@ def exe_name() -> str:
     return f"{NAME}.exe" if sys.platform == "win32" else NAME
 
 
+def hidden_imports(platform: str) -> tuple[str, ...]:
+    """The hidden imports of a build on ``platform`` (a ``sys.platform`` value)."""
+    if platform.startswith("linux"):
+        return HIDDEN_IMPORTS
+    return (*HIDDEN_IMPORTS, *HIDDEN_IMPORTS_NOT_LINUX)
+
+
 def pyinstaller(target: Target) -> Path:
     """Build the one-folder program; return the release folder."""
     WORK.mkdir(parents=True, exist_ok=True)
@@ -147,10 +155,8 @@ def pyinstaller(target: Target) -> Path:
         "--add-data", f"{RESOURCES}{sep}protobench/resources",
         "--copy-metadata", "protobench",
         *(f"--exclude-module={m}" for m in EXCLUDES),
-        *(f"--hidden-import={m}" for m in HIDDEN_IMPORTS),
+        *(f"--hidden-import={m}" for m in hidden_imports(sys.platform)),
     ]  # fmt: skip
-    if not sys.platform.startswith("linux"):
-        cmd.extend(f"--hidden-import={m}" for m in HIDDEN_IMPORTS_NOT_LINUX)
     if sys.platform in ("win32", "darwin"):
         cmd.append("--windowed")
     cmd.append(str(entry))
@@ -305,49 +311,49 @@ def pyz_module_names(program: Path) -> set[str]:
 
 
 def bundled_modules(folder: Path) -> set[str]:
-    """Top-level module names in the built program: the PYZ archive, the folders of
-    ``_internal`` and its extension modules and ``.py`` files."""
-    names = {name.split(".")[0] for name in pyz_module_names(folder / exe_name())}
-    for path in (folder / "_internal").iterdir():
+    """Module names in the built program, dotted: the PYZ archive with every parent package
+    of its names, and the folders, extension modules and ``.py`` files under ``_internal``."""
+    names: set[str] = set()
+    for name in pyz_module_names(folder / exe_name()):
+        parts = name.split(".")
+        names.update(".".join(parts[: i + 1]) for i in range(len(parts)))
+    internal = folder / "_internal"
+    for path in internal.rglob("*"):
         if path.is_dir() or path.suffix in (".so", ".pyd", ".py"):
-            names.add(path.name.split(".")[0])
+            *parents, last = path.relative_to(internal).parts
+            names.add(".".join([*parents, last.split(".")[0]]))
     return names
 
 
-def declared_modules(modules: Sequence[str]) -> set[str]:
-    """Those of ``modules`` that a runtime dependency of ``protobench`` provides."""
-
-    def normal(name: str) -> str:
-        return re.sub(r"[-_.]+", "-", name).lower()
-
-    required = {
-        normal(re.split(r"[\s;<>=!~\[(]", line, maxsplit=1)[0])
-        for line in metadata.requires("protobench") or []
-        if "extra ==" not in line
-    }
-    owners = metadata.packages_distributions()
-    return {m for m in modules if any(normal(d) in required for d in owners.get(m, []))}
-
-
 def lazy_problems(
-    modules: Sequence[str], installed: set[str], declared: set[str], bundled: set[str]
+    modules: Sequence[str],
+    hidden: Sequence[str],
+    elsewhere: Sequence[str],
+    bundled: set[str],
 ) -> tuple[list[str], list[str]]:
-    """Lazy modules (``protobench.lazy``) that the program must carry but does not, and a
-    note per module. Only a module that is installed and a dependency is required: the
-    application finds it by name at run time, so PyInstaller does not see it by itself."""
-    missing: list[str] = []
+    """Problems of the lazy modules (``protobench.lazy``) in a build, and a note per name.
+
+    The application finds these modules by name at run time, so PyInstaller carries one only
+    as a hidden import. Each lazy module must be a later milestone's (``NOT_SHIPPED_YET``),
+    the root of a hidden import of this build (``hidden``) or of another platform's build
+    only (``elsewhere``); each hidden import of this build must be in the program."""
+    problems: list[str] = []
     notes: list[str] = []
+    roots = {name.split(".")[0] for name in hidden}
+    other = {name.split(".")[0] for name in elsewhere} - roots
     for name in modules:
-        if name not in installed:
-            notes.append(f"{name}: not installed here, not checked")
-        elif name not in declared:
-            notes.append(f"{name}: installed but not a dependency of protobench yet, not checked")
-        elif name not in bundled:
-            missing.append(name)
-            notes.append(f"{name}: MISSING from the program")
-        else:
+        if name in NOT_SHIPPED_YET:
+            notes.append(f"{name}: a later milestone, not in the build yet")
+        elif name in other:
+            notes.append(f"{name}: not used on this platform")
+        elif name not in roots:
+            problems.append(f"{name}: a lazy module without a hidden import")
+    for name in hidden:
+        if name in bundled:
             notes.append(f"{name}: in the program")
-    return missing, notes
+        else:
+            problems.append(f"{name}: MISSING from the program")
+    return problems, notes
 
 
 def check_lazy_modules(folder: Path) -> list[str]:
@@ -355,14 +361,13 @@ def check_lazy_modules(folder: Path) -> list[str]:
     sys.path.insert(0, str(ROOT / "src"))
     from protobench.lazy import LAZY_MODULES
 
-    installed = {m for m in LAZY_MODULES if util.find_spec(m) is not None}
-    missing, notes = lazy_problems(
-        LAZY_MODULES, installed, declared_modules(LAZY_MODULES), bundled_modules(folder)
-    )
-    if missing:
+    hidden = hidden_imports(sys.platform)
+    everywhere = (*HIDDEN_IMPORTS, *HIDDEN_IMPORTS_NOT_LINUX)
+    problems, notes = lazy_problems(LAZY_MODULES, hidden, everywhere, bundled_modules(folder))
+    if problems:
         raise RuntimeError(
-            f"lazy modules missing from the program: {' '.join(missing)} (add them to the"
-            f" PyInstaller hidden imports); {'; '.join(notes)}"
+            f"lazy modules: {'; '.join(problems)} (the PyInstaller hidden imports must name"
+            f" them); {'; '.join(notes)}"
         )
     return notes
 
