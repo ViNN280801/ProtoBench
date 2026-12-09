@@ -6,6 +6,8 @@ over the reference are recorded. A regression is believed only when a repeated m
 confirms it: the median over :data:`ROUNDS` must exceed the history median by
 :data:`REGRESSION_FACTOR` twice in a row. History: ``build/bench/<host>.jsonl``.
 
+Every record line names when (UTC), the Python version and the commit it was measured on.
+
 Checksum throughput (MB/s of the table engine, the stdlib fast paths, two sums and byte
 stuffing) is recorded beside it in ``build/bench/<host>-checksums.jsonl``; it has no
 threshold yet.
@@ -52,6 +54,32 @@ class Sample:
         return self.wall_ms - self.reference_ms
 
 
+def utc_now() -> str:
+    """The time of a record line, in UTC."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def commit() -> str:
+    """The short hash of the checked-out commit; empty when git fails."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip()
+
+
+def provenance() -> dict[str, str]:
+    """What a record line holds besides its numbers: the Python version and the commit."""
+    return {"python": platform.python_version(), "commit": commit()}
+
+
 def _timed(cmd: list[str]) -> tuple[float, str]:
     started = time.perf_counter()
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
@@ -77,7 +105,7 @@ def measure(rounds: int = ROUNDS) -> Sample:
             walls.append(wall_ms)
             paints.append(float(match.group(1)))
     return Sample(
-        time.strftime("%Y-%m-%dT%H:%M:%S"),
+        utc_now(),
         statistics.median(paints),
         statistics.median(walls),
         statistics.median(refs),
@@ -207,8 +235,15 @@ def record_checksums(rates: dict[str, float], host: str | None = None) -> Path:
     path = history_file(host).with_name(history_file(host).stem + "-checksums.jsonl")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), **rates}) + "\n")
+        handle.write(json.dumps({"when": utc_now(), **provenance(), **rates}) + "\n")
     return path
+
+
+def record_sample(sample: Sample, path: Path) -> None:
+    """Append ``sample`` to the start-time history ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**asdict(sample), **provenance()}) + "\n")
 
 
 def main() -> int:
@@ -224,9 +259,7 @@ def main() -> int:
     if found:
         print("REGRESSION: " + "; ".join(found))
         return 1
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(asdict(sample)) + "\n")
+    record_sample(sample, path)
     print(f"history: {path} ({len(history) + 1} samples)")
     return 0
 
