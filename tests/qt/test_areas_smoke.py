@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QAbstractItemModel, QAbstractListModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
+    QToolButton,
     QAbstractButton,
     QAbstractItemView,
     QApplication,
@@ -138,3 +139,51 @@ def test_not_implemented_callback(qtbot: QtBot, ctx: UiContext) -> None:
     plots.action.click()
     silent.action.click()
     assert calls == [1]
+
+
+def test_terminal_repeat_toggle_is_one_button_that_releases_itself(
+    qtbot: QtBot, ctx: UiContext
+) -> None:
+    calls: list[int] = []
+    terminal = TerminalArea(ctx, on_not_implemented=lambda: calls.append(1))
+    qtbot.addWidget(terminal)
+    toggle = terminal.repeat_toggle
+    assert toggle.objectName() == "terminal_repeat_toggle"
+    assert toggle.isCheckable() and not toggle.isChecked()
+    assert toggle.text() == ctx.t("terminal.repeat.start")
+    assert terminal.findChild(QWidget, "terminal_repeat_start") is None
+    assert terminal.findChild(QWidget, "terminal_repeat_stop") is None
+    toggle.click()
+    assert calls == [1] and not toggle.isChecked()
+    toggle.setChecked(True)
+    assert toggle.text() == ctx.t("terminal.repeat.stop")
+    assert terminal.mode.itemText(0) == "HEX"
+
+
+def test_exchange_dock_buttons_and_detail_pane(qtbot: QtBot, ctx: UiContext) -> None:
+    calls: list[int] = []
+    dock = ExchangeDock(ctx, on_not_implemented=lambda: calls.append(1))
+    qtbot.addWidget(dock)
+    dock.show()
+    names = ("exchange_filter", "exchange_copy", "exchange_save", "exchange_float")
+    for name in names:
+        button = dock.findChild(QToolButton, name)
+        assert button is not None
+        assert button.toolTip() and button.accessibleName() and not button.icon().isNull()
+        button.click()
+    assert calls == [1] * len(names)
+    assert dock.detail.isVisible() and dock.decode.isChecked()
+    assert dock.detail_title.text() == ctx.t("exchange.detail.title")
+    dock.decode.setChecked(False)
+    assert not dock.detail.isVisible()
+    dock.decode.setChecked(True)
+    assert dock.detail.isVisible()
+    dock.detail_copy.click()
+    assert calls[-1] == 1 and len(calls) == len(names) + 1
+
+
+def test_protocol_status_header_has_a_tooltip_and_no_text(qtbot: QtBot, ctx: UiContext) -> None:
+    area = ProtocolArea(ctx)
+    qtbot.addWidget(area)
+    item = area.model.horizontalHeaderItem(0)
+    assert item.text() == "" and item.toolTip() == ctx.t("protocol.column.problem")

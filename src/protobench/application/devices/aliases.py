@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import cast
 
+from protobench.application.edits import Edit
 from protobench.application.settings.facade import Settings
 from protobench.application.settings.keys import (
     MAX_TEXT,
@@ -158,6 +159,18 @@ class AliasRegistry:
             **{n: clean_text(getattr(fingerprint, n), _MAX_FIELD) for n in _FP_FIELDS}
         )
         record = AliasRecord(kind, key, text, clean, first, now)
+        records = dict(self._records)
+        records[(kind, key)] = record
+        return AliasRegistry(records.values())
+
+    def with_record(
+        self, kind: ChannelKind, key: DeviceKey, record: AliasRecord | None
+    ) -> AliasRegistry:
+        """Put ``record`` at ``key`` as it is (``None`` removes it); the other records stay."""
+        if record is None:
+            return self.without(kind, key)
+        if self._records.get((kind, key)) == record:
+            return self
         records = dict(self._records)
         records[(kind, key)] = record
         return AliasRegistry(records.values())
@@ -349,6 +362,36 @@ class AliasBook:
         """Remove the alias of ``key``."""
         self._store(self._registry.without(kind, key))
 
+    def put(self, kind: ChannelKind, key: DeviceKey, record: AliasRecord | None) -> None:
+        """Put one record back as it was (``None`` removes it); the other records stay."""
+        self._store(self._registry.with_record(kind, key, record))
+
+    def rename_command(
+        self, kind: ChannelKind, key: DeviceKey, alias: str, fingerprint: Fingerprint, now: int
+    ) -> AliasEdit | None:
+        """The undoable form of :meth:`rename`; ``None`` when the alias stays the same.
+
+        Raises :class:`AliasError` exactly as :meth:`rename` does.
+        """
+        after = self._registry.with_alias(kind, key, alias, fingerprint, now).get(kind, key)
+        before = self._registry.get(kind, key)
+        if before is None and after is None:
+            return None
+        if before is not None and after is not None:
+            if replace(after, last_seen=before.last_seen) == before:
+                return None
+        if after is None:
+            assert before is not None
+            return AliasEdit(self, kind, key, before, None, "forget_device", before.alias)
+        return AliasEdit(self, kind, key, before, after, "rename_device", after.alias)
+
+    def forget_command(self, kind: ChannelKind, key: DeviceKey) -> AliasEdit | None:
+        """The undoable form of :meth:`forget`; ``None`` when there is no alias."""
+        before = self._registry.get(kind, key)
+        if before is None:
+            return None
+        return AliasEdit(self, kind, key, before, None, "forget_device", before.alias)
+
     def observe(self, kind: ChannelKind, present: Iterable[DeviceKey], now: int) -> None:
         """Note which keys of ``kind`` a scan saw; persist when the aliased set changes."""
         keys = frozenset(present)
@@ -385,3 +428,39 @@ class AliasBook:
         self._settings.set(ALIASES, registry.to_json())
         for listener in tuple(self._listeners):
             listener()
+
+
+class AliasEdit:
+    """One undoable alias change: puts ONE record back, so the other records stay as they are."""
+
+    merge_key: str | None = None
+
+    def __init__(
+        self,
+        book: AliasBook,
+        kind: ChannelKind,
+        key: DeviceKey,
+        before: AliasRecord | None,
+        after: AliasRecord | None,
+        label: str,
+        name: str,
+    ) -> None:
+        self._book = book
+        self._kind = kind
+        self._key = key
+        self._before = before
+        self._after = after
+        self.label_key = f"undo.label.{label}"
+        self.label_args: dict[str, str] = {"name": name}
+
+    def redo(self) -> None:
+        """Apply the change."""
+        self._book.put(self._kind, self._key, self._after)
+
+    def undo(self) -> None:
+        """Put the record back as it was."""
+        self._book.put(self._kind, self._key, self._before)
+
+    def merge(self, other: Edit) -> bool:
+        """Alias changes never merge."""
+        return False

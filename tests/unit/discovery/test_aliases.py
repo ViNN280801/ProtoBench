@@ -258,3 +258,59 @@ def test_flush_writes_only_changed_last_seen_times() -> None:
     assert stored is not None and stored.last_seen == 10
     book.flush()
     assert store.writes == writes + 1
+
+
+def test_commands_undo_redo_put_one_record_back() -> None:
+    book = AliasBook(settings(MemoryStore()))
+    book.rename(SERIAL, K2, "Other", FP, 1)
+    command = book.rename_command(SERIAL, K1, "Bench", FP, 5)
+    assert command is not None and command.label_key == "undo.label.rename_device"
+    assert command.label_args == {"name": "Bench"} and command.merge_key is None
+    assert book.registry.get(SERIAL, K1) is None  # a command does nothing until pushed
+    command.redo()
+    assert book.registry.get(SERIAL, K1).alias == "Bench"  # type: ignore[union-attr]
+    book.observe(SERIAL, [K2], 99)  # the poller touches another record meanwhile
+    other = book.registry.get(SERIAL, K2)
+    command.undo()
+    assert book.registry.get(SERIAL, K1) is None
+    assert book.registry.get(SERIAL, K2) == other
+    command.redo()
+    assert book.registry.get(SERIAL, K1).alias == "Bench"  # type: ignore[union-attr]
+    assert not command.merge(command)
+
+
+def test_rename_command_none_when_nothing_changes_and_errors_as_rename() -> None:
+    book = AliasBook(settings(MemoryStore()))
+    assert book.rename_command(SERIAL, K1, "", FP, 1) is None  # nothing to remove
+    book.rename(SERIAL, K1, "Bench", FP, 1)
+    assert book.rename_command(SERIAL, K1, "Bench", FP, 9) is None
+    book.rename(SERIAL, K2, "Other", FP, 1)
+    with pytest.raises(AliasError):
+        book.rename_command(SERIAL, K1, "other", FP, 2)
+    with pytest.raises(AliasError):
+        book.rename_command(SERIAL, K1, "x" * 500, FP, 2)
+    rename = book.rename_command(SERIAL, K1, "Renamed", FP, 2)
+    assert rename is not None
+    rename.redo()
+    rename.undo()
+    assert book.registry.get(SERIAL, K1).alias == "Bench"  # type: ignore[union-attr]
+
+
+def test_forget_command_and_empty_rename_restore_the_record() -> None:
+    book = AliasBook(settings(MemoryStore()))
+    assert book.forget_command(SERIAL, K1) is None
+    book.rename(SERIAL, K1, "Bench", FP, 1)
+    record = book.registry.get(SERIAL, K1)
+    forget = book.forget_command(SERIAL, K1)
+    assert forget is not None and forget.label_key == "undo.label.forget_device"
+    assert forget.label_args == {"name": "Bench"}
+    forget.redo()
+    assert len(book.registry) == 0
+    forget.undo()
+    assert book.registry.get(SERIAL, K1) == record
+    clear = book.rename_command(SERIAL, K1, "", FP, 3)
+    assert clear is not None and clear.label_key == "undo.label.forget_device"
+    clear.redo()
+    assert len(book.registry) == 0
+    clear.undo()
+    assert book.registry.get(SERIAL, K1) == record

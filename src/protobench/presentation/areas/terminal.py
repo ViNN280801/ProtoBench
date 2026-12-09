@@ -98,18 +98,16 @@ class TerminalArea(QWidget):
         self._count_label = QLabel(self)
         self._count_hint = QLabel(self)
         self._count_hint.setProperty("role", "muted")
-        self.start = QPushButton(self)
-        self.start.setObjectName("terminal_repeat_start")
-        self.start.clicked.connect(self._not_implemented)
-        self.stop = QPushButton(self)
-        self.stop.setObjectName("terminal_repeat_stop")
-        self.stop.setEnabled(False)
+        self.repeat_toggle = QPushButton(self)
+        self.repeat_toggle.setObjectName("terminal_repeat_toggle")
+        self.repeat_toggle.setCheckable(True)
+        self.repeat_toggle.toggled.connect(self._update_repeat_toggle)
+        self.repeat_toggle.clicked.connect(self._on_repeat_clicked)
         repeat_row = QHBoxLayout()
         for widget in (self.repeat, self.period, self._count_label, self.count, self._count_hint):
             repeat_row.addWidget(widget)
         repeat_row.addStretch(1)
-        repeat_row.addWidget(self.start)
-        repeat_row.addWidget(self.stop)
+        repeat_row.addWidget(self.repeat_toggle)
 
         self._stats: dict[str, QLabel] = {name: QLabel(self) for name in STATS}
         self.reset = QPushButton(self)
@@ -145,6 +143,19 @@ class TerminalArea(QWidget):
         if self._on_not_implemented is not None:
             self._on_not_implemented()
 
+    def _on_repeat_clicked(self) -> None:
+        # The repeat does not run in the skeleton: say so and release the button.
+        self._not_implemented()
+        self.repeat_toggle.setChecked(False)
+
+    def _update_repeat_toggle(self) -> None:
+        t = self._ctx.t
+        checked = self.repeat_toggle.isChecked()
+        self.repeat_toggle.setText(
+            t("terminal.repeat.stop" if checked else "terminal.repeat.start")
+        )
+        self.repeat_toggle.setIcon(self._ctx.icons.icon("stop" if checked else "play"))
+
     def _update_placeholder(self) -> None:
         mode = self.mode.currentData()
         if isinstance(mode, str):
@@ -175,11 +186,7 @@ class TerminalArea(QWidget):
         self._count_label.setText(t("terminal.repeat.times"))
         self.count.setAccessibleName(t("terminal.repeat.count"))
         self._count_hint.setText(t("terminal.repeat.endless"))
-        self.start.setText(t("terminal.repeat.start"))
-        self.start.setIcon(self._ctx.icons.icon("play"))
-        self.stop.setText(t("terminal.repeat.stop"))
-        self.stop.setIcon(self._ctx.icons.icon("stop"))
-        self.stop.setToolTip(t("terminal.repeat.stop_reason"))
+        self._update_repeat_toggle()
         for name, label in self._stats.items():
             label.setText(t(f"terminal.stats.{name}", **STATS[name]))
         self.reset.setText(t("terminal.stats.reset"))

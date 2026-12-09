@@ -19,6 +19,7 @@ from protobench.presentation.connection.device_details import DeviceDetailsFrame
 from protobench.presentation.connection.devices_window import DevicesWindow
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 from protobench.presentation.context import UiContext
+from protobench.presentation.undo_qt import QtHistory
 
 pytestmark = pytest.mark.qt
 
@@ -241,3 +242,57 @@ def test_bridge_without_service(ctx: UiContext) -> None:
     bridge._deliver("not a scan")  # ignored
     registry = AliasRegistry()
     assert len(registry) == 0
+
+
+def test_panel_rename_and_forget_are_undoable(
+    qtbot: QtBot, ctx: UiContext, service: FakeService, book: AliasBook
+) -> None:
+    history = QtHistory(lambda key, args: key)
+    bridge = DiscoveryBridge(service, book, clock=lambda: 1000.0)
+    panel = ConnectionPanel(ctx, bridge, clock=lambda: 1000.0, push=history.push)
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.set_kind(SERIAL)
+    service.refresh()
+    for text in ("First", "Second"):
+        panel.start_rename()
+        panel.alias_edit.setText(text)
+        panel.finish_rename()
+    assert book.registry.find(SERIAL, ftdi().keys).alias == "Second"  # type: ignore[union-attr]
+    assert history.stack.undoText() == "undo.label.rename_device"
+    history.stack.undo()
+    assert book.registry.find(SERIAL, ftdi().keys).alias == "First"  # type: ignore[union-attr]
+    history.stack.redo()
+    assert book.registry.find(SERIAL, ftdi().keys).alias == "Second"  # type: ignore[union-attr]
+    history.stack.undo()
+    history.stack.undo()
+    assert len(book.registry) == 0
+    service.devices[SERIAL] = ()
+    history.stack.redo()
+    service.refresh()
+    panel.forget()
+    assert len(book.registry) == 0
+    assert history.stack.undoText() == "undo.label.forget_device"
+    history.stack.undo()
+    assert len(book.registry) == 1  # the panel refreshes itself from the book
+
+
+def test_devices_window_pushes_undoable_edits(
+    qtbot: QtBot, ctx: UiContext, book: AliasBook
+) -> None:
+    from protobench.application.devices.aliases import Fingerprint
+
+    history = QtHistory(lambda key, args: key)
+    window = DevicesWindow(ctx, book, clock=lambda: 5.0, push=history.push)
+    qtbot.addWidget(window)
+    book.rename(SERIAL, ftdi().keys[0], "Bench", Fingerprint("/dev/ttyUSB0"), 1)
+    window.table.item(0, 1).setText("Renamed")  # type: ignore[union-attr]
+    assert book.registry.records()[0].alias == "Renamed"
+    history.stack.undo()
+    assert book.registry.records()[0].alias == "Bench"
+    assert window.table.item(0, 1).text() == "Bench"  # type: ignore[union-attr]
+    window.table.setCurrentCell(0, 0)
+    window.forget_selected()
+    assert len(book.registry) == 0 and window.table.rowCount() == 0
+    history.stack.undo()
+    assert len(book.registry) == 1 and window.table.rowCount() == 1

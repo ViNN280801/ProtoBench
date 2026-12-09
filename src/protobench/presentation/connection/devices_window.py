@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.application.devices.aliases import AliasBook, AliasError, AliasRecord
+from protobench.application.edits import Edit
 from protobench.presentation.connection.device_text import seen_text
 from protobench.presentation.context import UiContext
 
@@ -40,10 +41,12 @@ class DevicesWindow(QDialog):
         book: AliasBook | None,
         parent: QWidget | None = None,
         clock: Callable[[], float] = time.time,
+        push: Callable[[Edit], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
         self._book = book
+        self._push = push
         self._clock = clock
         self._records: tuple[AliasRecord, ...] = ()
         self._filling = False
@@ -124,16 +127,28 @@ class DevicesWindow(QDialog):
         row = self.table.currentRow()
         if self._book is not None and 0 <= row < len(self._records):
             record = self._records[row]
-            self._book.forget(record.kind, record.key)
+            if self._push is None:
+                self._book.forget(record.kind, record.key)
+            else:
+                command = self._book.forget_command(record.kind, record.key)
+                if command is not None:
+                    self._push(command)
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._filling or self._book is None or item.column() != 1:
             return
         record = self._records[item.row()]
         try:
-            self._book.rename(
-                record.kind, record.key, item.text(), record.fingerprint, int(self._clock())
-            )
+            if self._push is None:
+                self._book.rename(
+                    record.kind, record.key, item.text(), record.fingerprint, int(self._clock())
+                )
+            else:
+                command = self._book.rename_command(
+                    record.kind, record.key, item.text(), record.fingerprint, int(self._clock())
+                )
+                if command is not None:
+                    self._push(command)
         except AliasError as exc:
             self.error.setText(self._ctx.t(exc.message_id))
             self.error.show()

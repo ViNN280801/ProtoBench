@@ -37,7 +37,9 @@ DASHES = ("\u2013", "\u2014")
 YO = ("\u0451", "\u0401")
 DECIMAL_COMMA = re.compile(r"\d,\d")
 #: Values that are the same in every language (names, symbols).
-SAME_EVERYWHERE = frozenset({"app.name", "languages.en", "languages.ru", "profile.change_line"})
+SAME_EVERYWHERE = frozenset(
+    {"app.name", "languages.en", "languages.ru", "profile.change_line", "terminal.mode.hex"}
+)
 WIDGET_METHODS = frozenset(
     {
         "setText", "setWindowTitle", "setToolTip", "setStatusTip", "setWhatsThis",

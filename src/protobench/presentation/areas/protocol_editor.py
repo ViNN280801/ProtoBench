@@ -187,7 +187,10 @@ class ProtocolArea(QWidget):
         self.remove.setToolTip(t("protocol.remove_reason"))
         self.filter.setPlaceholderText(t("protocol.filter"))
         self.filter.setAccessibleName(t("protocol.filter"))
-        self.model.setHorizontalHeaderLabels([t(f"protocol.column.{c}") for c in COLUMNS])
+        self.model.setHorizontalHeaderLabels(
+            ["" if c == "problem" else t(f"protocol.column.{c}") for c in COLUMNS]
+        )
+        self.model.horizontalHeaderItem(0).setToolTip(t("protocol.column.problem"))
         self.table.setAccessibleName(t("protocol.table"))
         self._empty.setText(t("protocol.empty"))
         self.empty_add.setText(t("protocol.empty_add"))

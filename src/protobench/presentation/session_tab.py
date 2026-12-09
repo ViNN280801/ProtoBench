@@ -77,7 +77,9 @@ class SessionTab(QWidget):
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setObjectName("session_splitter")
         self.splitter.setChildrenCollapsible(False)
-        self.panel = ConnectionPanel(ctx, self.bridge, on_not_implemented, parent=self.splitter)
+        self.panel = ConnectionPanel(
+            ctx, self.bridge, on_not_implemented, parent=self.splitter, push=self.history.push
+        )
         self.details = DeviceDetailsFrame(ctx, self.hide_details, self.splitter)
         self.details.hide()
         self.work = QTabWidget(self.splitter)

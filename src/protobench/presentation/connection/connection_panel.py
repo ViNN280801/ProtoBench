@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.devices.aliases import CANONICAL_VIEW, AliasError
 from protobench.application.devices.device_list import DeviceEntry, DeviceListModel
+from protobench.application.edits import Edit
 from protobench.domain.devices import KIND_ORDER, ChannelKind, ScanResult
 from protobench.presentation.connection.device_text import entry_lines, key_text
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
@@ -83,10 +84,12 @@ class ConnectionPanel(QWidget):
         on_not_implemented: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.time,
         parent: QWidget | None = None,
+        push: Callable[[Edit], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
         self._bridge = bridge
+        self._push = push
         self._not_implemented = on_not_implemented
         self._clock = clock
         self._kind: ChannelKind | None = None
@@ -394,9 +397,24 @@ class ConnectionPanel(QWidget):
             self.cancel_rename()
             return
         try:
-            book.rename(
-                entry.kind, entry.key, self.alias_edit.text(), entry.fingerprint, int(self._clock())
-            )
+            if self._push is None:
+                book.rename(
+                    entry.kind,
+                    entry.key,
+                    self.alias_edit.text(),
+                    entry.fingerprint,
+                    int(self._clock()),
+                )
+            else:
+                command = book.rename_command(
+                    entry.kind,
+                    entry.key,
+                    self.alias_edit.text(),
+                    entry.fingerprint,
+                    int(self._clock()),
+                )
+                if command is not None:
+                    self._push(command)
         except AliasError as exc:
             self.alias_error.setText(self._ctx.t(exc.message_id))
             self.alias_error.show()
@@ -414,7 +432,12 @@ class ConnectionPanel(QWidget):
         entry = self.current_entry()
         book = self._bridge.aliases
         if entry is not None and entry.key is not None and book is not None and entry.alias:
-            book.forget(entry.kind, entry.key)
+            if self._push is None:
+                book.forget(entry.kind, entry.key)
+            else:
+                command = book.forget_command(entry.kind, entry.key)
+                if command is not None:
+                    self._push(command)
 
     # ----- presentation -----------------------------------------------------------------------
     def retranslate(self) -> None:

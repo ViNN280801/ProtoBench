@@ -459,7 +459,9 @@ class MainWindow(QMainWindow):
         """Session, Devices: every alias of this PC (UX108)."""
         from protobench.presentation.connection.devices_window import DevicesWindow
 
-        DevicesWindow(self.ctx, self.ctx.aliases, self).exec()
+        tab = self.tabs.currentWidget()
+        push = tab.history.push if isinstance(tab, SessionTab) else None
+        DevicesWindow(self.ctx, self.ctx.aliases, self, push=push).exec()
 
     def open_settings(self, page: str | None = None) -> None:
         """Open the settings window (Ctrl+,), optionally on ``page``."""

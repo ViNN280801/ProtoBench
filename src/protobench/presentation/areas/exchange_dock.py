@@ -11,9 +11,11 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDockWidget,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSplitter,
     QTableView,
     QTabWidget,
     QToolButton,
@@ -49,6 +51,17 @@ class _EmptyList(QWidget):
         self.box.addWidget(self.view, 1)
         self.box.addWidget(self._empty)
 
+    def add_side_pane(self, pane: QWidget) -> None:
+        """Put ``pane`` to the right of the table, in a splitter."""
+        self.box.removeWidget(self.view)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.addWidget(self.view)
+        self.splitter.addWidget(pane)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setChildrenCollapsible(False)
+        self.box.insertWidget(self.box.indexOf(self._empty), self.splitter, 1)
+
     def set_texts(self, headers: list[str], empty: str, name: str) -> None:
         """Header labels, the empty-state line and the accessible name."""
         self.model.setHorizontalHeaderLabels(headers)
@@ -78,6 +91,9 @@ class ExchangeDock(QDockWidget):
         self.events_list = _EmptyList(len(EVENT_COLUMNS))
         self.problems_list = _EmptyList(len(PROBLEM_COLUMNS))
         self.exchange_list.box.insertLayout(0, self._build_toolbar())
+        self.exchange_list.add_side_pane(self._build_detail())
+        self.decode.toggled.connect(self.detail.setVisible)
+        self.detail.setVisible(self.decode.isChecked())
         self.tabs.addTab(self.exchange_list, "")
         self.tabs.addTab(self.events_list, "")
         self.tabs.addTab(self.problems_list, "")
@@ -97,6 +113,7 @@ class ExchangeDock(QDockWidget):
         self.pause.setObjectName("exchange_pause")
         self.pause.setCheckable(True)
         self.pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.filter = self._icon_button("exchange_filter")
         self.search = QLineEdit(self)
         self.search.setObjectName("exchange_search")
         self.search.setClearButtonEnabled(True)
@@ -104,16 +121,56 @@ class ExchangeDock(QDockWidget):
         self.clear.setObjectName("exchange_clear")
         self.collapse = QToolButton(self)
         self.collapse.setObjectName("exchange_collapse")
+        self.copy = self._icon_button("exchange_copy")
+        self.save = self._icon_button("exchange_save")
+        self.float = self._icon_button("exchange_float")
         for button in (self.clear, self.collapse):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.clicked.connect(self._not_implemented)
         row.addWidget(self.scope)
         row.addWidget(self.decode)
         row.addWidget(self.pause)
+        row.addWidget(self.filter)
         row.addWidget(self.search, 1)
+        row.addWidget(self.copy)
+        row.addWidget(self.save)
         row.addWidget(self.clear)
+        row.addWidget(self.float)
         row.addWidget(self.collapse)
         return row
+
+    def _icon_button(self, name: str) -> QToolButton:
+        """An icon-only tool button that reports "not implemented" (the skeleton)."""
+        button = QToolButton(self)
+        button.setObjectName(name)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        button.clicked.connect(self._not_implemented)
+        return button
+
+    def _build_detail(self) -> QFrame:
+        """The record decoding pane beside the list, shown while decoding is on."""
+        self.detail = QFrame(self)
+        self.detail.setObjectName("exchange_detail")
+        self.detail.setFrameShape(QFrame.Shape.StyledPanel)
+        self.detail.setMinimumWidth(self.detail.fontMetrics().averageCharWidth() * 24)
+        self.detail_title = QLabel(self.detail)
+        self.detail_title.setObjectName("exchange_detail_title")
+        self.detail_title.setWordWrap(True)
+        self.detail_copy = self._icon_button("exchange_detail_copy")
+        self.detail_copy.setParent(self.detail)
+        self.detail_hint = QLabel(self.detail)
+        self.detail_hint.setObjectName("exchange_detail_hint")
+        self.detail_hint.setProperty("role", "muted")
+        self.detail_hint.setWordWrap(True)
+        self.detail_hint.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        head = QHBoxLayout()
+        head.addWidget(self.detail_title, 1)
+        head.addWidget(self.detail_copy)
+        box = QVBoxLayout(self.detail)
+        box.setContentsMargins(4, 2, 4, 2)
+        box.addLayout(head)
+        box.addWidget(self.detail_hint, 1)
+        return self.detail
 
     def _not_implemented(self) -> None:
         if self._on_not_implemented is not None:
@@ -136,6 +193,23 @@ class ExchangeDock(QDockWidget):
         self.pause.setText(t("exchange.pause"))
         self.pause.setIcon(icons.icon("pause"))
         self.pause.setToolTip(t("exchange.pause_tip"))
+        self.filter.setIcon(icons.icon("filter"))
+        self.filter.setToolTip(t("exchange.filter_tip"))
+        self.filter.setAccessibleName(t("exchange.filter"))
+        self.copy.setIcon(icons.icon("copy"))
+        self.copy.setToolTip(t("exchange.copy_tip"))
+        self.copy.setAccessibleName(t("exchange.copy"))
+        self.save.setIcon(icons.icon("save"))
+        self.save.setToolTip(t("exchange.save_tip"))
+        self.save.setAccessibleName(t("exchange.save"))
+        self.float.setIcon(icons.icon("float"))
+        self.float.setToolTip(t("exchange.float_tip"))
+        self.float.setAccessibleName(t("exchange.float"))
+        self.detail_title.setText(t("exchange.detail.title"))
+        self.detail_hint.setText(t("exchange.detail.hint"))
+        self.detail_copy.setIcon(icons.icon("copy"))
+        self.detail_copy.setToolTip(t("exchange.detail.copy_tip"))
+        self.detail_copy.setAccessibleName(t("exchange.detail.copy"))
         self.search.setPlaceholderText(t("exchange.search_placeholder"))
         self.search.setAccessibleName(t("exchange.search"))
         self.clear.setText(t("exchange.clear"))
