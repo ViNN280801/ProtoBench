@@ -3,6 +3,10 @@
 Nothing in :data:`LAZY_MODULES` may be imported before the main window paints; a test checks
 ``sys.modules`` after the first paint, and the packager reads the list (Nuitka drops imports
 hidden behind ``TYPE_CHECKING``). The libraries join with the milestones that use them.
+
+:func:`load` imports by name, so PyInstaller does not see these modules: the build must list
+them as hidden imports, and ``buildtools.package.check_lazy_modules`` fails the build when
+an installed dependency of this list is missing from the built program.
 """
 
 from __future__ import annotations

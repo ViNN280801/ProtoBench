@@ -17,6 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from buildtools import package  # noqa: E402
 
 
+def check_appimage(image: Path) -> str:
+    """``--check-start`` of the AppImage. ``APPIMAGE_EXTRACT_AND_RUN=1`` unpacks it into
+    ``TMPDIR`` and leaves it there (160 MiB), so the call gets a folder under ``build/`` that
+    is removed afterwards, also when the check fails."""
+    with package.appimage_scratch() as scratch:
+        return package.check_start(
+            [str(image)], {"APPIMAGE_EXTRACT_AND_RUN": "1", "TMPDIR": str(scratch)}
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -27,12 +37,14 @@ def main(argv: list[str] | None = None) -> int:
     program = folder / package.exe_name()
     if sys.platform == "darwin":
         program = folder / f"{package.NAME}.app" / "Contents" / "MacOS" / package.NAME
+    for note in package.check_build(folder):
+        print(note)
     print(package.check_start([str(program)]))
     packages: list[Path] = []
     if not args.no_package:
         if sys.platform.startswith("linux"):
             image = package.appimage(folder, target)
-            print(package.check_start([str(image)], {"APPIMAGE_EXTRACT_AND_RUN": "1"}))
+            print(check_appimage(image))
             packages.append(image)
         else:
             packages.append(package.zip_folder(folder))

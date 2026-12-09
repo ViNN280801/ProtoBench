@@ -34,7 +34,12 @@ class Tally:
 
 def layer_of(path: str) -> str:
     """``core`` or ``presentation`` for a file path of the report."""
-    rel = path.replace("\\", "/").split("protobench/", 1)[-1]
+    norm = path.replace("\\", "/")
+    rel = (
+        norm.rpartition("src/protobench/")[2]
+        if "src/protobench/" in norm
+        else norm.rpartition("protobench/")[2]
+    )
     return "presentation" if rel.startswith(_PRESENTATION) else "core"
 
 
@@ -59,6 +64,9 @@ def check(report: dict[str, object]) -> list[str]:
     for name, t in tally(report).items():
         line, branch = t.percent()
         need_line, need_branch = THRESHOLDS[name]
+        if t.lines == 0:
+            lines.append(f"FAIL {name}: no statements in the report (nothing was measured)")
+            continue
         ok = line >= need_line and branch >= need_branch
         lines.append(
             f"{'ok  ' if ok else 'FAIL'} {name}: lines {line:.2f} % (min {need_line}), "

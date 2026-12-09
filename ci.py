@@ -262,8 +262,13 @@ def stage_test(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
 
 
 def stage_coverage(args: argparse.Namespace, stages: Sequence[str]) -> bool:
-    """Per-layer gate on the data of the test stage (runs the tests when it has none)."""
-    if not COVERAGE_JSON.exists() and not stage_test(args, stages):
+    """Per-layer gate on the data of the test stage of this run. Without that stage in the
+    run the tests run here: a report left by an earlier run (of other code) is never used."""
+    tested_here = "test" in stages and stages.index("test") < stages.index("coverage")
+    if not tested_here and not stage_test(args, stages):
+        return False
+    if not COVERAGE_JSON.exists():
+        say(f"no coverage report at {COVERAGE_JSON}")
         return False
     return run(py("-m", "buildtools.coverage_gate", str(COVERAGE_JSON)))
 

@@ -102,7 +102,7 @@ reportMissingTypeStubs = false
 
 [[tool.pyright.executionEnvironments]]
 root = "tests"
-extraPaths = ["src", "tests"]
+extraPaths = ["src", "tests", "."]
 reportPrivateUsage = false
 reportUnknownMemberType = false
 reportUnknownArgumentType = false

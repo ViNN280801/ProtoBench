@@ -14,14 +14,32 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STATS = ROOT / "mutants" / "mutmut-cicd-stats.json"
+MUTANTS = ROOT / "mutants"
+STATS = MUTANTS / "mutmut-cicd-stats.json"
 
 
 def score(stats: dict[str, int]) -> tuple[float, int, int]:
-    """Score in percent, killed and tested mutants (timeouts count as killed)."""
+    """Score in percent, killed and tested mutants. Timeouts count as killed; a mutant
+    no test reaches (``no_tests``) and a suspicious one count as survived; nothing tested
+    scores 0."""
     killed = stats.get("killed", 0) + stats.get("timeout", 0)
-    tested = killed + stats.get("survived", 0) + stats.get("suspicious", 0)
-    return (100.0 * killed / tested if tested else 100.0), killed, tested
+    tested = (
+        killed + stats.get("survived", 0) + stats.get("suspicious", 0) + stats.get("no_tests", 0)
+    )
+    return (100.0 * killed / tested if tested else 0.0), killed, tested
+
+
+def verdict(stats: dict[str, int], min_score: float) -> tuple[int, str]:
+    """Exit status and the line to print for the exported statistics."""
+    percent, killed, tested = score(stats)
+    if stats.get("total", 0) == 0:
+        return 1, f"no mutant was generated; stats {stats}"
+    if tested == 0:
+        return 1, f"no mutant was tested (the clean test run failed?); stats {stats}"
+    text = f"mutation score {percent:.1f} % ({killed} of {tested} mutants killed); stats {stats}"
+    if percent < min_score:
+        return 1, f"{text}\nbelow the minimum {min_score} %"
+    return 0, text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,24 +49,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     mutmut = Path(sys.executable).with_name("mutmut")
     command = str(mutmut) if mutmut.exists() else (shutil.which("mutmut") or "mutmut")
+    # mutmut copies a source file only when its copy is missing, so a copy left by an earlier
+    # run can be stale; its old results would also be exported if this run failed.
+    shutil.rmtree(MUTANTS, ignore_errors=True)
     run = subprocess.run([command, "run"], cwd=ROOT, check=False)
-    if run.returncode not in (0, 1):
+    if run.returncode != 0:
         print(f"mutmut run failed with exit status {run.returncode}")
         return 1
     if subprocess.run([command, "export-cicd-stats"], cwd=ROOT, check=False).returncode != 0:
         return 1
+    if not STATS.exists():
+        print("mutmut exported no statistics (no mutation data)")
+        return 1
     stats = {
         k: int(v) for k, v in json.loads(STATS.read_text("utf-8")).items() if isinstance(v, int)
     }
-    percent, killed, tested = score(stats)
-    if tested == 0 and stats.get("total", 0) > 0:
-        print(f"no mutant was tested (the clean test run failed?); stats {stats}")
-        return 1
-    print(f"mutation score {percent:.1f} % ({killed} of {tested} mutants killed); stats {stats}")
-    if percent < args.min_score:
-        print(f"below the minimum {args.min_score} %")
-        return 1
-    return 0
+    code, text = verdict(stats, args.min_score)
+    print(text)
+    return code
 
 
 if __name__ == "__main__":

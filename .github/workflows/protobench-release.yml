@@ -5,7 +5,15 @@
 # name: protobench-release
 #
 # # A tag v* builds the release preset (full minus mutation, plus exe) on every OS
-# # and attaches the builds to a DRAFT GitHub Release for the maintainer to publish.
+# # and attaches the packed builds (AppImage, zip) to a DRAFT GitHub Release for the
+# # maintainer to publish. Installers join the two patterns of the upload and of the
+# # release files when a milestone makes them.
+# #
+# # Architecture decision A62: the Linux build runs on PySide6 6.9.x on glibc 2.28 (Astra
+# # Linux), so the Linux job runs in a glibc 2.28 container, not on ubuntu-latest (its glibc
+# # is much newer, and a build made there would not start on Astra). No hosted Ubuntu runner
+# # has glibc 2.28, hence the container. Windows and macOS build on their runners with the
+# # newer PySide6 line.
 #
 # on:
 #   push:
@@ -20,27 +28,44 @@
 #
 # jobs:
 #   build:
-#     name: build (${{ matrix.os }}, py3.12)
+#     name: build (${{ matrix.name }}, py3.12)
 #     runs-on: ${{ matrix.os }}
+#     # Set for the Linux entry only; the others run on the runner itself.
+#     container: ${{ matrix.container }}
 #     timeout-minutes: 90
 #     strategy:
 #       fail-fast: false
 #       matrix:
-#         os: [ubuntu-latest, windows-latest, macos-latest]
+#         include:
+#           - name: linux-glibc-2.28
+#             os: ubuntu-latest
+#             container: quay.io/pypa/manylinux_2_28_x86_64
+#           - name: windows
+#             os: windows-latest
+#           - name: macos
+#             os: macos-latest
 #     steps:
 #       - uses: actions/checkout@v4
 #         with:
 #           persist-credentials: false
 #       - uses: actions/setup-python@v5
+#         if: runner.os != 'Linux'
 #         with:
 #           python-version: "3.12"
 #           cache: pip
 #           cache-dependency-path: pyproject.toml
-#       - name: Install Qt and AppImage system libraries
+#       # The manylinux interpreters are static; PyInstaller needs a shared libpython, so the
+#       # Linux job takes the standalone Python 3.12 of uv (shared, glibc 2.17 or newer).
+#       # UNVERIFIED (the workflow has not run yet): check the package names and this step on
+#       # a fork. A library missing for the Qt platform plugin fails the build in
+#       # buildtools.package.check_platform_plugin, not at the user.
+#       - name: Python 3.12 and Qt system libraries (glibc 2.28 container)
 #         if: runner.os == 'Linux'
 #         run: |
-#           sudo apt-get update -q
-#           sudo apt-get install -y libgl1 libglib2.0-0 libegl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libfuse2
+#           dnf install -y mesa-libGL mesa-libEGL libxkbcommon libxkbcommon-x11 dbus-libs fontconfig glib2 libxcb xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm xcb-util-cursor
+#           curl -LsSf https://astral.sh/uv/install.sh | sh
+#           "$HOME/.local/bin/uv" venv --seed --python 3.12 /opt/ci-venv
+#           echo "/opt/ci-venv/bin" >> "$GITHUB_PATH"
 #       - run: python -m pip install --upgrade pip
 #       - name: CI preset release
 #         env:
@@ -49,7 +74,10 @@
 #       - uses: actions/upload-artifact@v4
 #         with:
 #           name: release-${{ runner.os }}
-#           path: build/release/
+#           # The archives only: the unpacked release folder is not a release file.
+#           path: |
+#             build/release/*.AppImage
+#             build/release/*.zip
 #           if-no-files-found: error
 #           retention-days: 7
 #
@@ -66,5 +94,9 @@
 #       - uses: softprops/action-gh-release@v2
 #         with:
 #           draft: true
-#           files: dist/**/*
+#           # One folder per artifact (dist/release-<OS>/); the archive names carry the OS
+#           # and the architecture, so they do not clash.
+#           files: |
+#             dist/*/*.AppImage
+#             dist/*/*.zip
 #           fail_on_unmatched_files: true

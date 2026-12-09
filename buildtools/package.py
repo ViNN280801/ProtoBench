@@ -15,15 +15,22 @@
 
 from __future__ import annotations
 
+import contextlib
+import fnmatch
+import hashlib
+import importlib
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import urllib.request
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
-from importlib import metadata
+from importlib import metadata, util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,12 +40,32 @@ RELEASE = BUILD / "release"
 TOOLS = BUILD / "tools"
 NAME = "ProtoBench"
 RESOURCES = ROOT / "src" / "protobench" / "resources"
-APPIMAGETOOL_URL = "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{arch}.AppImage"
+APPIMAGETOOL_VERSION = "1.9.1"
+APPIMAGETOOL_URL = (
+    "https://github.com/AppImage/appimagetool/releases/download/"
+    f"{APPIMAGETOOL_VERSION}/appimagetool-{{arch}}.AppImage"
+)
+APPIMAGETOOL_SHA256 = {
+    "x86_64": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
+    "aarch64": "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158",
+}
+"""appimagetool release and the SHA-256 of its AppImage per architecture (the digests GitHub
+publishes for the release assets, equal to the files downloaded and hashed by hand). The tool is
+executed in every build, so only this release is accepted; a new release changes both here."""
 #: Never in the build: test and development packages.
 EXCLUDES = ("tkinter", "pytest", "hypothesis", "mutmut", "_pytest", "pytestqt", "xdist", "coverage")
+RUNTIME_VERSION = "20251108"
 RUNTIME_URL = (
-    "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-{arch}"
+    "https://github.com/AppImage/type2-runtime/releases/download/"
+    f"{RUNTIME_VERSION}/runtime-{{arch}}"
 )
+RUNTIME_SHA256 = {
+    "x86_64": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+    "aarch64": "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444",
+}
+"""AppImage type2 runtime release and the SHA-256 of the file per architecture (the digests
+GitHub publishes; for x86_64 the release's detached signature also verifies). The runtime is
+embedded in every AppImage; its licences are the record ``appimage-runtime``."""
 CHECK_OK = "CHECK-START OK"
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
 """Plugins removed from a Linux build (paths inside ``_internal``)."""
@@ -55,6 +82,14 @@ HOST_LIBRARIES = (
 is used. Everything they alone needed is dropped by the reachability walk."""
 OWN_LIBRARIES = ("libQt6", "libpyside6", "libshiboken6", "libpython")
 """Top-level ``_internal`` libraries that are always kept (the rest must be needed)."""
+EXTENSION_MODULES = ("*.cpython-*.so", "*.abi3.so")
+"""Top-level ``_internal`` files that are Python extension modules (the file name patterns):
+the interpreter imports them by name, no ELF file lists them as needed, so they are roots."""
+CTYPES_LIBRARIES = ("libusb-1.0.so",)
+"""Top-level ``_internal`` libraries loaded at run time by name (name prefixes), so no ELF
+file lists them as needed; they are roots. ``libusb-1.0.so``: pyusb finds it with
+``ctypes.util.find_library`` and ``ctypes.CDLL``. A library the program loads with ctypes or
+dlopen joins this list with the milestone that adds it."""
 
 
 @dataclass(frozen=True)
@@ -147,13 +182,23 @@ def needed_libraries(path: Path) -> list[str]:
     return names
 
 
+def is_loaded_by_name(name: str) -> bool:
+    """True for a top-level ``_internal`` file the program loads by name: an extension module
+    or a ``CTYPES_LIBRARIES`` library."""
+    return name.startswith(CTYPES_LIBRARIES) or any(
+        fnmatch.fnmatch(name, pattern) for pattern in EXTENSION_MODULES
+    )
+
+
 def prune_linux(folder: Path) -> list[str]:
     """Drop ``DROPPED_PLUGINS``, ``HOST_LIBRARIES`` and every top-level ``_internal`` library
     nothing else needs.
 
-    Roots are the program, every ELF file below ``_internal``'s subfolders and the libraries
-    named by ``OWN_LIBRARIES``; a top-level library stays when a root needs it, directly or
-    through other kept libraries. Returns the removed names, sorted."""
+    Roots are the program, every ELF file below ``_internal``'s subfolders, the libraries
+    named by ``OWN_LIBRARIES``, the top-level extension modules (``EXTENSION_MODULES``) and
+    the libraries loaded by name (``CTYPES_LIBRARIES``); a top-level library stays when a
+    root needs it, directly or through other kept libraries. Returns the removed names,
+    sorted."""
     internal = folder / "_internal"
     removed: list[str] = []
     for rel in DROPPED_PLUGINS:
@@ -169,10 +214,11 @@ def prune_linux(folder: Path) -> list[str]:
         p.name: p
         for p in internal.iterdir()
         if (p.is_file() or p.is_symlink()) and ".so" in p.name
-        and not p.name.startswith(OWN_LIBRARIES)
+        and not p.name.startswith(OWN_LIBRARIES) and not is_loaded_by_name(p.name)
     }  # fmt: skip
     roots = [folder / exe_name()]
     roots += [p for p in internal.iterdir() if p.name.startswith(OWN_LIBRARIES) and is_elf(p)]
+    roots += [p for p in internal.iterdir() if is_loaded_by_name(p.name) and is_elf(p)]
     roots += [p for p in internal.rglob("*") if p.parent != internal and is_elf(p)]
     kept: set[str] = set()
     queue = list(roots)
@@ -187,6 +233,143 @@ def prune_linux(folder: Path) -> list[str]:
             path.unlink()
             removed.append(name)
     return sorted(removed)
+
+
+def run_ldd(plugin: Path, dirs: Sequence[Path]) -> str:
+    """Output of ``ldd`` on ``plugin`` with ``LD_LIBRARY_PATH`` set to ``dirs`` only."""
+    env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(str(d) for d in dirs))
+    done = subprocess.run(
+        ["ldd", str(plugin)], capture_output=True, text=True, env=env, check=False
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"ldd {plugin.name} failed (exit {done.returncode}): {done.stderr}")
+    return done.stdout
+
+
+def missing_libraries(ldd_output: str) -> list[str]:
+    """Names ``ldd`` could not find (the ``=> not found`` lines)."""
+    return [
+        line.split("=>")[0].strip()
+        for line in ldd_output.splitlines()
+        if line.rstrip().endswith("=> not found")
+    ]
+
+
+def library_dirs(folder: Path) -> list[Path]:
+    """``_internal`` and every folder below it that holds a shared library."""
+    internal = folder / "_internal"
+    below = [
+        d
+        for d in sorted(internal.rglob("*"))
+        if d.is_dir() and any(".so" in f.name for f in d.iterdir() if f.is_file())
+    ]
+    return [internal, *below]
+
+
+def check_platform_plugin(folder: Path) -> None:
+    """Fail when the xcb platform plugin needs a library found neither in the folder nor on
+    the system (``ldd`` with the folder's library folders as ``LD_LIBRARY_PATH``): the prune
+    must not have removed it, and a bundled library must not need a missing one."""
+    plugin = folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms" / "libqxcb.so"
+    if not plugin.is_file():
+        raise RuntimeError(f"the platform plugin is not in the build: {plugin}")
+    missing = missing_libraries(run_ldd(plugin, library_dirs(folder)))
+    if missing:
+        raise RuntimeError(f"{plugin.name} needs libraries that are not found: {' '.join(missing)}")
+
+
+def pyz_names(pyz: Path) -> set[str]:
+    """Module names in a PyInstaller ``PYZ`` archive file."""
+    readers = importlib.import_module("PyInstaller.archive.readers")  # PyInstaller has no stubs
+    return {str(name) for name in readers.ZlibArchiveReader(str(pyz), 0).toc}
+
+
+def pyz_module_names(program: Path) -> set[str]:
+    """Module names in the PYZ archive packed into the built program."""
+    readers = importlib.import_module("PyInstaller.archive.readers")
+    archive = readers.CArchiveReader(str(program))
+    entry = next((name for name in archive.toc if str(name).endswith(".pyz")), None)
+    if entry is None:
+        return set()
+    with tempfile.TemporaryDirectory(prefix="protobench-pyz-") as scratch:
+        pyz = Path(scratch) / "PYZ.pyz"
+        pyz.write_bytes(archive.extract(entry))
+        return pyz_names(pyz)
+
+
+def bundled_modules(folder: Path) -> set[str]:
+    """Top-level module names in the built program: the PYZ archive, the folders of
+    ``_internal`` and its extension modules and ``.py`` files."""
+    names = {name.split(".")[0] for name in pyz_module_names(folder / exe_name())}
+    for path in (folder / "_internal").iterdir():
+        if path.is_dir() or path.suffix in (".so", ".pyd", ".py"):
+            names.add(path.name.split(".")[0])
+    return names
+
+
+def declared_modules(modules: Sequence[str]) -> set[str]:
+    """Those of ``modules`` that a runtime dependency of ``protobench`` provides."""
+
+    def normal(name: str) -> str:
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    required = {
+        normal(re.split(r"[\s;<>=!~\[(]", line, maxsplit=1)[0])
+        for line in metadata.requires("protobench") or []
+        if "extra ==" not in line
+    }
+    owners = metadata.packages_distributions()
+    return {m for m in modules if any(normal(d) in required for d in owners.get(m, []))}
+
+
+def lazy_problems(
+    modules: Sequence[str], installed: set[str], declared: set[str], bundled: set[str]
+) -> tuple[list[str], list[str]]:
+    """Lazy modules (``protobench.lazy``) that the program must carry but does not, and a
+    note per module. Only a module that is installed and a dependency is required: the
+    application finds it by name at run time, so PyInstaller does not see it by itself."""
+    missing: list[str] = []
+    notes: list[str] = []
+    for name in modules:
+        if name not in installed:
+            notes.append(f"{name}: not installed here, not checked")
+        elif name not in declared:
+            notes.append(f"{name}: installed but not a dependency of protobench yet, not checked")
+        elif name not in bundled:
+            missing.append(name)
+            notes.append(f"{name}: MISSING from the program")
+        else:
+            notes.append(f"{name}: in the program")
+    return missing, notes
+
+
+def check_lazy_modules(folder: Path) -> list[str]:
+    """Check the program carries every lazy module it needs; return one note per module."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from protobench.lazy import LAZY_MODULES
+
+    installed = {m for m in LAZY_MODULES if util.find_spec(m) is not None}
+    missing, notes = lazy_problems(
+        LAZY_MODULES, installed, declared_modules(LAZY_MODULES), bundled_modules(folder)
+    )
+    if missing:
+        raise RuntimeError(
+            f"lazy modules missing from the program: {' '.join(missing)} (add them to the"
+            f" PyInstaller hidden imports); {'; '.join(notes)}"
+        )
+    return notes
+
+
+def check_build(folder: Path) -> list[str]:
+    """Checks of the built folder before it is started (Windows and Linux; on macOS the
+    program sits inside the ``.app``): the lazy modules, and on Linux the platform plugin."""
+    if sys.platform == "darwin":
+        return ["build checks skipped on macOS"]
+    notes = check_lazy_modules(folder)
+    if sys.platform.startswith("linux"):
+        check_platform_plugin(folder)
+        notes.append("libqxcb.so: every library found")
+    return notes
 
 
 def check_start(command: list[str], env_extra: dict[str, str] | None = None) -> str:
@@ -216,28 +399,56 @@ def appimagetool() -> Path:
     found = shutil.which("appimagetool")
     if found:
         return Path(found)
+    arch = _pinned_arch(APPIMAGETOOL_SHA256)
+    return _download(
+        APPIMAGETOOL_URL.format(arch=arch),
+        TOOLS / f"appimagetool-{arch}.AppImage",
+        APPIMAGETOOL_SHA256[arch],
+    )
+
+
+def _pinned_arch(hashes: dict[str, str]) -> str:
+    """This machine's architecture; refused when no hash is pinned for it."""
     arch = platform.machine()
-    return _download(APPIMAGETOOL_URL.format(arch=arch), TOOLS / f"appimagetool-{arch}.AppImage")
+    if arch not in hashes:
+        raise RuntimeError(
+            f"no pinned download for architecture {arch} (pinned: {', '.join(sorted(hashes))})"
+        )
+    return arch
 
 
-def _download(url: str, target: Path) -> Path:
-    """Fetch ``url`` into ``target`` (made executable) unless it is already there."""
+def _download(url: str, target: Path, sha256: str) -> Path:
+    """Fetch ``url`` into ``target`` (made executable) unless it is already there with the
+    SHA-256 ``sha256``. A cached file with another hash (the old unpinned download) is
+    deleted and fetched again; a download with another hash is deleted and refused."""
+    if target.exists() and _sha256(target) != sha256:
+        print(f"{target.name}: not the pinned release, fetching it again")
+        target.unlink()
     if not target.exists():
         TOOLS.mkdir(parents=True, exist_ok=True)
         print(f"downloading {url}")
         partial = target.with_name(target.name + ".part")
         with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - fixed https URL
             partial.write_bytes(response.read())
+        found = _sha256(partial)
+        if found != sha256:
+            partial.unlink()
+            raise RuntimeError(f"{url}: SHA-256 {found} differs from the pinned {sha256}")
         partial.replace(target)
         target.chmod(target.stat().st_mode | stat.S_IXUSR)
     return target
 
 
+def _sha256(path: Path) -> str:
+    """SHA-256 of a file, as lower-case hex."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def appimage_runtime() -> Path:
     """The AppImage type2 runtime from the tools cache, downloaded once into it (otherwise
     appimagetool downloads it on every build)."""
-    arch = platform.machine()
-    return _download(RUNTIME_URL.format(arch=arch), TOOLS / f"runtime-{arch}")
+    arch = _pinned_arch(RUNTIME_SHA256)
+    return _download(RUNTIME_URL.format(arch=arch), TOOLS / f"runtime-{arch}", RUNTIME_SHA256[arch])
 
 
 def write_icon(path: Path) -> None:
@@ -266,6 +477,20 @@ def write_icon(path: Path) -> None:
     del app
 
 
+@contextlib.contextmanager
+def appimage_scratch() -> Generator[Path, None, None]:
+    """A fresh folder under ``build/`` for ``TMPDIR`` of a run with
+    ``APPIMAGE_EXTRACT_AND_RUN=1``: the runtime leaves ``appimage_extracted_<hash>``
+    (160 MiB) there for good; the folder is removed afterwards, also on failure."""
+    scratch = BUILD / "appimage-check-tmp"
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
+    try:
+        yield scratch
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def appimage(folder: Path, target: Target) -> Path:
     """Pack the release folder as ``<folder>.AppImage``."""
     appdir = WORK / "AppDir"
@@ -286,9 +511,12 @@ def appimage(folder: Path, target: Target) -> Path:
     write_icon(appdir / "protobench.png")
     output = RELEASE / f"{target.folder}.AppImage"
     output.unlink(missing_ok=True)
-    env = dict(os.environ, APPIMAGE_EXTRACT_AND_RUN="1", ARCH=platform.machine())
     command = [str(appimagetool()), "--runtime-file", str(appimage_runtime())]
-    subprocess.run([*command, str(appdir), str(output)], env=env, check=True)
+    with appimage_scratch() as scratch:  # appimagetool is an AppImage: it extracts itself
+        env = dict(
+            os.environ, APPIMAGE_EXTRACT_AND_RUN="1", ARCH=platform.machine(), TMPDIR=str(scratch)
+        )
+        subprocess.run([*command, str(appdir), str(output)], env=env, check=True)
     return output
 
 

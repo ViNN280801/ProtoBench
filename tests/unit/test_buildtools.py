@@ -1,0 +1,412 @@
+"""The build tooling (``buildtools/``, ``ci.py``, ``deploy.py``): the gates must not pass on
+nothing, the Linux prune must keep what is loaded at run time, the benchmark gates on both
+of its numbers."""
+
+from __future__ import annotations
+
+import subprocess
+import argparse
+import json
+import shutil
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+import ci  # noqa: E402
+import deploy  # noqa: E402
+from buildtools import bench, coverage_gate, mutation, package  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+# ----- F10: prune_linux, the platform plugin and the lazy modules --------------------------
+HID = "hid.cpython-312-x86_64-linux-gnu.so"
+
+
+def synthetic_tree(
+    root: Path, needs: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """A release folder of empty files; ``needs`` gives the DT_NEEDED names per file name."""
+    folder = root / "release"
+    internal = folder / "_internal"
+    (internal / "lib-dynload").mkdir(parents=True)
+    names = [
+        package.NAME,
+        "_internal/lib-dynload/_ssl.cpython-312-x86_64-linux-gnu.so",
+        f"_internal/{HID}",
+        "_internal/_speedups.abi3.so",
+        "_internal/libusb-1.0.so.0",
+        "_internal/libNeeded.so.1",
+        "_internal/libOnlyHid.so.2",
+        "_internal/libUnneeded.so.3",
+        "_internal/libQt6Core.so.6",
+    ]
+    for name in names:
+        (folder / name).write_bytes(b"\x7fELF")
+    monkeypatch.setattr(package, "is_elf", lambda p: p.is_file() and not p.is_symlink())
+    monkeypatch.setattr(package, "needed_libraries", lambda p: needs.get(p.name, []))
+    return folder
+
+
+def kept(folder: Path) -> set[str]:
+    return {p.name for p in (folder / "_internal").iterdir()}
+
+
+def test_prune_keeps_top_level_extension_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """hidapi's module sits at the top of ``_internal``; nothing links to it."""
+    folder = synthetic_tree(tmp_path, {HID: ["libOnlyHid.so.2"]}, monkeypatch)
+    removed = package.prune_linux(folder)
+    assert HID in kept(folder), removed
+    assert "_speedups.abi3.so" in kept(folder)
+    assert "libOnlyHid.so.2" in kept(folder)  # needed by a kept extension module
+
+
+def test_prune_keeps_ctypes_loaded_libraries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pyusb loads libusb with ctypes, so no ELF file lists it as needed."""
+    folder = synthetic_tree(tmp_path, {}, monkeypatch)
+    removed = package.prune_linux(folder)
+    assert "libusb-1.0.so.0" in kept(folder), removed
+
+
+def test_prune_still_drops_what_nothing_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = synthetic_tree(tmp_path, {package.NAME: ["libNeeded.so.1"]}, monkeypatch)
+    removed = package.prune_linux(folder)
+    assert removed == ["libOnlyHid.so.2", "libUnneeded.so.3"]
+    assert {"libNeeded.so.1", "libQt6Core.so.6"} <= kept(folder)
+
+
+def test_ctypes_libraries_are_documented_prefixes() -> None:
+    assert package.CTYPES_LIBRARIES == ("libusb-1.0.so",)
+
+
+LDD_OK = (
+    "\tlibQt6Core.so.6 => /x/_internal/libQt6Core.so.6 (0x1)\n\tlibc.so.6 => /lib/libc.so.6 (0x2)\n"
+)
+LDD_BAD = LDD_OK + "\tlibxcb-cursor.so.0 => not found\n\tlibfoo.so.1 => not found\n"
+
+
+def make_plugin(root: Path) -> Path:
+    folder = root / "release"
+    plugins = folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms"
+    plugins.mkdir(parents=True)
+    (plugins / "libqxcb.so").write_bytes(b"\x7fELF")
+    (folder / "_internal" / "PySide6" / "Qt" / "lib").mkdir()
+    (folder / "_internal" / "PySide6" / "Qt" / "lib" / "libQt6Core.so.6").write_bytes(b"x")
+    (folder / "_internal" / "libX.so.1").write_bytes(b"x")
+    return folder
+
+
+def test_missing_libraries_parses_ldd() -> None:
+    assert package.missing_libraries(LDD_OK) == []
+    assert package.missing_libraries(LDD_BAD) == ["libxcb-cursor.so.0", "libfoo.so.1"]
+
+
+def test_platform_plugin_check_fails_on_a_missing_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = make_plugin(tmp_path)
+    seen: list[list[Path]] = []
+
+    def fake(plugin: Path, dirs: list[Path]) -> str:
+        seen.append(dirs)
+        return LDD_BAD
+
+    monkeypatch.setattr(package, "run_ldd", fake)
+    with pytest.raises(RuntimeError, match=r"libxcb-cursor\.so\.0"):
+        package.check_platform_plugin(folder)
+    internal = folder / "_internal"
+    assert internal in seen[0] and internal / "PySide6" / "Qt" / "lib" in seen[0]
+
+
+def test_platform_plugin_check_passes_and_demands_the_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = make_plugin(tmp_path)
+    monkeypatch.setattr(package, "run_ldd", lambda plugin, dirs: LDD_OK)
+    package.check_platform_plugin(folder)
+    (folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms" / "libqxcb.so").unlink()
+    with pytest.raises(RuntimeError, match="libqxcb"):
+        package.check_platform_plugin(folder)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="ldd")
+def test_run_ldd_reports_a_real_missing_library(tmp_path: Path) -> None:
+    """The real ``ldd`` on the interpreter lists the C library."""
+    if shutil.which("ldd") is None:
+        pytest.skip("no ldd")
+    out = package.run_ldd(Path(sys.executable).resolve(), [tmp_path])
+    assert "libc.so" in out
+
+
+def test_lazy_problems_split_missing_skipped_and_absent() -> None:
+    missing, notes = package.lazy_problems(
+        ("pyqtgraph", "numpy", "usb", "hid", "yaml"),
+        installed={"numpy", "usb", "hid", "yaml"},
+        declared={"numpy", "usb", "hid"},
+        bundled={"numpy", "hid"},
+    )
+    assert missing == ["usb"]  # installed, declared, not in the program
+    text = " ".join(notes)
+    assert "pyqtgraph" in text and "not installed" in text
+    assert "yaml" in text and "not a dependency" in text
+
+
+def test_bundled_modules_reads_folders_extensions_and_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = synthetic_tree(tmp_path, {}, monkeypatch)
+    (folder / "_internal" / "numpy").mkdir()
+    monkeypatch.setattr(package, "pyz_module_names", lambda exe: {"yaml", "yaml.loader"})
+    found = package.bundled_modules(folder)
+    assert {"numpy", "hid", "_speedups", "yaml"} <= found
+    assert "yaml.loader" not in found  # top-level names only
+
+
+def test_pyz_module_names_of_a_real_archive(tmp_path: Path) -> None:
+    """A PYZ written by PyInstaller, read back the way the build check reads the program."""
+    writers = pytest.importorskip("PyInstaller.archive.writers")
+    code = compile("x = 1", "m.py", "exec")
+    pyz = tmp_path / "PYZ.pyz"
+    writers.ZlibArchiveWriter(str(pyz), [("yaml", "yaml/__init__.py", "PYMODULE")], {"yaml": code})
+    assert package.pyz_names(pyz) == {"yaml"}
+
+
+# ----- F12 / M24: gates ----------------------------------------------------------------------
+def test_mutation_score_of_nothing_is_not_a_pass() -> None:
+    assert mutation.score({}) == (0.0, 0, 0)
+    code, text = mutation.verdict({"total": 0}, 60.0)
+    assert code == 1 and "no mutant" in text
+    assert mutation.verdict({}, 60.0)[0] == 1
+
+
+def test_mutation_counts_no_tests_as_survived() -> None:
+    stats = {"killed": 6, "survived": 0, "no_tests": 4, "total": 10}
+    assert mutation.score(stats) == (60.0, 6, 10)
+    assert mutation.verdict(stats, 61.0)[0] == 1
+    assert mutation.verdict(stats, 60.0)[0] == 0
+
+
+def report_of(files: dict[str, tuple[int, int]]) -> dict[str, object]:
+    return {
+        "files": {
+            path: {"summary": {"num_statements": n, "covered_lines": hit}}
+            for path, (n, hit) in files.items()
+        }
+    }
+
+
+def test_coverage_gate_fails_a_layer_without_statements() -> None:
+    only_core = report_of({"src/protobench/domain/x.py": (100, 100)})
+    lines = coverage_gate.check(only_core)
+    assert any(ln.startswith("FAIL presentation") and "no statements" in ln for ln in lines)
+    assert any(ln.startswith("ok") and "core" in ln for ln in lines)
+    assert coverage_gate.check(report_of({})) != [] and all(
+        ln.startswith("FAIL") for ln in coverage_gate.check(report_of({}))
+    )
+
+
+def test_coverage_gate_passes_both_layers_with_statements() -> None:
+    both = report_of(
+        {"src/protobench/domain/x.py": (100, 100), "src/protobench/presentation/y.py": (10, 10)}
+    )
+    assert not any(ln.startswith("FAIL") for ln in coverage_gate.check(both))
+
+
+@pytest.mark.parametrize(
+    ("path", "layer"),
+    [
+        ("src/protobench/presentation/x.py", "presentation"),
+        ("src/protobench/app.py", "presentation"),
+        ("src/protobench/domain/x.py", "core"),
+        ("/home/u/protobench/src/protobench/presentation/x.py", "presentation"),
+        ("/home/u/protobench/src/protobench/domain/x.py", "core"),
+        ("C:\\work\\protobench\\src\\protobench\\presentation\\x.py", "presentation"),
+        ("/home/u/protobench/src/protobench/__main__.py", "presentation"),
+        ("/home/u/protobench/src/protobench/lazy.py", "core"),
+    ],
+)
+def test_layer_of_relative_and_absolute_paths(path: str, layer: str) -> None:
+    assert coverage_gate.layer_of(path) == layer
+
+
+def make_args(**kw: object) -> argparse.Namespace:
+    return argparse.Namespace(**kw)
+
+
+def test_coverage_stage_reruns_the_tests_when_the_test_stage_is_not_in_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A coverage.json left by an older run must not pass the gate."""
+    report = tmp_path / "coverage.json"
+    report.write_text("{}", "utf-8")  # stale
+    monkeypatch.setattr(ci, "COVERAGE_JSON", report)
+    calls: list[str] = []
+
+    def fake_test(args: argparse.Namespace, stages: Sequence[str]) -> bool:
+        calls.append("test")
+        return True
+
+    monkeypatch.setattr(ci, "stage_test", fake_test)
+
+    def fake_run(cmd: Sequence[str], *a: object, **k: object) -> bool:
+        calls.append("gate")
+        return True
+
+    monkeypatch.setattr(ci, "run", fake_run)
+    assert ci.stage_coverage(make_args(), ["coverage"])
+    assert calls == ["test", "gate"]
+    calls.clear()
+    assert ci.stage_coverage(make_args(), ["test", "coverage"])
+    assert calls == ["gate"]  # the test stage of this run produced the data
+
+
+def test_coverage_stage_fails_when_the_report_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ci, "COVERAGE_JSON", tmp_path / "none.json")
+    monkeypatch.setattr(ci, "stage_test", lambda a, s: True)
+    monkeypatch.setattr(ci, "run", lambda *a, **k: True)
+    assert not ci.stage_coverage(make_args(), ["test", "coverage"])
+
+
+# ----- M14: the benchmark gates on both numbers -------------------------------------------
+def sample(paint: float, over: float, ref: float = 100.0) -> bench.Sample:
+    return bench.Sample("t", paint, ref + over, ref)
+
+
+HISTORY = [sample(100.0, 200.0) for _ in range(5)]
+
+
+def test_regressed_metrics_names_each_slow_number() -> None:
+    assert bench.regressed_metrics(sample(100.0, 200.0), HISTORY) == []
+    assert bench.regressed_metrics(sample(100.0, 301.0), HISTORY) == ["over_reference_ms"]
+    assert bench.regressed_metrics(sample(151.0, 200.0), HISTORY) == ["first_paint_ms"]
+    assert len(bench.regressed_metrics(sample(151.0, 301.0), HISTORY)) == 2
+    assert not bench.regressed(sample(100.0, 200.0), HISTORY)
+    assert bench.regressed(sample(100.0, 301.0), HISTORY)
+    assert bench.regressed_metrics(sample(1e6, 1e6), []) == []
+
+
+def test_over_reference_without_a_positive_base_is_not_gated() -> None:
+    """Wall time within noise of the reference gives a base near zero: no verdict from it."""
+    quiet = [sample(100.0, -5.0) for _ in range(5)]
+    assert bench.regressed_metrics(sample(100.0, 50.0), quiet) == []
+
+
+def test_regression_needs_the_repeat_to_confirm_the_same_metric() -> None:
+    slow = sample(100.0, 400.0)
+    assert bench.regression(slow, HISTORY, lambda: sample(100.0, 200.0)) == []
+    again = bench.regression(slow, HISTORY, lambda: sample(100.0, 390.0))
+    assert len(again) == 1 and "over reference" in again[0]
+    assert bench.regression(slow, HISTORY, lambda: sample(500.0, 200.0)) == []
+    fine = sample(100.0, 200.0)
+
+    def never() -> bench.Sample:
+        raise AssertionError("no repeat without a first suspicion")
+
+    assert bench.regression(fine, HISTORY, never) == []
+
+
+def test_old_history_lines_still_load(tmp_path: Path) -> None:
+    path = tmp_path / "h.jsonl"
+    full = {"when": "a", "first_paint_ms": 90.0, "wall_ms": 300.0, "reference_ms": 100.0}
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(full),
+                json.dumps({"when": "b", "first_paint_ms": 95.0}),  # no wall / reference
+                json.dumps({**full, "over_reference_ms": 1.0, "extra": 1}),
+                "not json",
+            ]
+        ),
+        "utf-8",
+    )
+    history = bench.load_history(path)
+    assert [s.first_paint_ms for s in history] == [90.0, 95.0, 90.0]
+    assert bench.regressed_metrics(sample(100.0, 200.0), history) == []
+    # the line without wall time does not drag the over-reference median
+    assert bench.regressed_metrics(sample(100.0, 301.0), history) == ["over_reference_ms"]
+
+
+# ----- M17: the AppImage start check keeps its temporary files under build/ ---------------
+def test_check_appimage_uses_its_own_tmpdir_and_removes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package, "BUILD", tmp_path)
+    seen: list[dict[str, str]] = []
+
+    def fake_check(command: list[str], env_extra: dict[str, str] | None = None) -> str:
+        env = env_extra or {}
+        seen.append(env)
+        scratch = Path(env["TMPDIR"])
+        assert scratch.is_dir() and scratch.parent == tmp_path
+        (scratch / "appimage_extracted_x").mkdir()
+        return "CHECK-START OK"
+
+    monkeypatch.setattr(package, "check_start", fake_check)
+    assert deploy.check_appimage(tmp_path / "x.AppImage") == "CHECK-START OK"
+    assert seen[0]["APPIMAGE_EXTRACT_AND_RUN"] == "1"
+    assert not Path(seen[0]["TMPDIR"]).exists()
+
+
+def test_check_appimage_removes_its_tmpdir_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package, "BUILD", tmp_path)
+    used: list[str] = []
+
+    def failing(command: list[str], env_extra: dict[str, str] | None = None) -> str:
+        used.append((env_extra or {})["TMPDIR"])
+        (Path(used[0]) / "appimage_extracted_x").mkdir()
+        raise RuntimeError("--check-start failed")
+
+    monkeypatch.setattr(package, "check_start", failing)
+    with pytest.raises(RuntimeError):
+        deploy.check_appimage(tmp_path / "x.AppImage")
+    assert not Path(used[0]).exists()
+
+
+def test_appimage_scratch_is_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(package, "BUILD", tmp_path)
+    seen: list[Path] = []
+    with pytest.raises(ValueError), package.appimage_scratch() as scratch:
+        assert scratch.is_dir() and scratch.parent == tmp_path
+        (scratch / "appimage_extracted_y").mkdir()
+        seen.append(scratch)
+        raise ValueError
+    assert not seen[0].exists()
+
+
+def test_mutation_stage_fails_when_mutmut_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """mutmut exits 1 when its clean test run fails; the statistics it would then export
+    come from an earlier run and must not pass the stage."""
+    calls: list[list[str]] = []
+
+    class Done:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+
+    def fake_run(command: list[str], **_kwargs: object) -> Done:
+        calls.append(command)
+        return Done(1 if command[-1] == "run" else 0)
+
+    old = tmp_path / "mutants"
+    (old / "src").mkdir(parents=True)
+    monkeypatch.setattr(mutation, "MUTANTS", old)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert mutation.main([]) == 1
+    assert [c[-1] for c in calls] == ["run"]
+    assert not old.exists(), "every run starts from a fresh copy of the sources"
