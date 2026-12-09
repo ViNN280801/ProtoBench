@@ -188,6 +188,11 @@ reset = "Reset"
 one = "The profile changes {count} setting:"
 other = "The profile changes {count} settings:"
 
+[profile.import_skipped]
+# Note under the import summary: keys of a copied settings file that are not in the profile.
+one = "{count} setting that is not part of the profile (sessions, window layout) was skipped."
+other = "{count} settings that are not part of the profile (sessions, window layout) were skipped."
+
 [profile.error]
 # Why a profile file is refused; {line} is the line number in the file.
 format_version = "The profile is from a newer version of ProtoBench (format {value})."

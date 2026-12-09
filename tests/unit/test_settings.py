@@ -259,6 +259,8 @@ def test_reset_profile_keeps_non_profile_keys(make_settings: MakeSettings) -> No
         app_keys.MAIN_GEOMETRY,
         app_keys.SETTINGS_GEOMETRY,
         app_keys.LICENCES_GEOMETRY,
+        app_keys.MAIN_STATE,
+        app_keys.SETTINGS_PAGE,
     ],
     ids=lambda k: k.name,
 )
@@ -382,6 +384,38 @@ def test_import_of_unchanged_values_has_no_changes(
     assert ProfileService(settings, IniProfileFile()).plan_import(path).changes == ()
 
 
+def test_import_skips_the_keys_that_are_not_in_the_profile(
+    make_settings: MakeSettings, tmp_path: Path
+) -> None:
+    """A copy of the settings file holds sessions and the window layout: an import skips
+    them, lists them in the plan and leaves the stored values alone."""
+    settings, store = make_settings()
+    settings.set(app_keys.MAIN_STATE, b"live")
+    path = tmp_path / "copy.ini"
+    entries = {
+        "ui/theme": "dark",
+        "session/names": '["A", "B"]',
+        "session/current": "1",
+        "window/main/state": "AAAA",
+        "window/settings/page": "keys",
+        "meta/format": "1",
+    }
+    path.write_text(render_ini(entries), encoding="utf-8")
+    service = ProfileService(settings, IniProfileFile())
+    plan = service.plan_import(path)
+    assert [c.name for c in plan.changes] == ["ui/theme"]
+    assert plan.skipped == (
+        "session/current",
+        "session/names",
+        "window/main/state",
+        "window/settings/page",
+    )
+    service.apply(plan)
+    assert settings.get(app_keys.MAIN_STATE) == b"live"
+    assert settings.get(app_keys.SETTINGS_PAGE) == "view"
+    assert "session/names" not in store.values
+
+
 def test_general_is_allowed_below_the_top_group() -> None:
     assert SettingKey("ui/general", "", StrCodec()).name == "ui/general"
     assert SettingKey("generalities/x", "", StrCodec()).name == "generalities/x"
@@ -467,6 +501,12 @@ def test_qsettings_status_maps_to_sync_status(
 
         def status(self) -> QSettings.Status:
             return qt_status
+
+        def allKeys(self) -> list[str]:  # noqa: N802 - Qt name
+            return ["a/b"]  # the file is missing, so it does not hold this
+
+        def value(self, _name: str) -> str:
+            return "1"
 
     monkeypatch.setattr(store, "_qs", Stub())
     assert store.sync() is expected

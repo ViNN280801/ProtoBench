@@ -39,6 +39,8 @@ def _label_problem(label: QLabel) -> str | None:
     text = label.text()
     if not text or label.textFormat() == Qt.TextFormat.RichText:
         return None
+    if label.inherits("PathLabel") or type(label).__name__ == "PathLabel":
+        return None  # elides itself in the middle; the full text is its tooltip
     rect = label.contentsRect().adjusted(
         label.margin(), label.margin(), -label.margin(), -label.margin()
     )
