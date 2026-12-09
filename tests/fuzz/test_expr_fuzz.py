@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 
 from protobench.domain.expr import (
     Budget,
+    Code,
     Environment,
     ExprError,
     FixedClock,
@@ -81,13 +82,16 @@ def _check(source: str, limits: Limits = SMALL) -> None:
     env = Environment(Mode.PREVIEW, counter=counter, clock=clock, limits=limits)
     try:
         expression = parse(source, limits)
-    except ExprError:
+    except ExprError as error:
+        assert error.code is not Code.INTERNAL, source
         return
     assert expression.node_count <= limits.max_nodes
     assert expression.depth <= limits.max_depth
     try:
         value = evaluate(expression, SCOPE, env)
-    except ExprError:
+    except ExprError as error:
+        # The boundary guard hides a Python failure from the caller, not from the fuzz.
+        assert error.code is not Code.INTERNAL, source
         value = None
     if isinstance(value, bytes | str):
         assert len(value) <= limits.max_value_bytes

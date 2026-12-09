@@ -446,3 +446,41 @@ def test_type_name_of_a_foreign_object() -> None:
     from protobench.domain.expr.values import type_name
 
     assert type_name([1]) == "list"
+
+
+@pytest.mark.parametrize("raised", [ArithmeticError, OverflowError, ValueError, MemoryError])
+def test_evaluate_turns_a_python_failure_into_an_internal_error(
+    raised: type[Exception],
+) -> None:
+    def broken(_site: CallSite, _args: tuple[Value, ...]) -> Value:
+        raise raised("boom")
+
+    env = Environment(functions=BUILTINS.extended(Function("broken", 0, 0, broken)))
+    error = fails("1 + broken()", env)
+    assert (error.code, error.start, error.end) == (Code.INTERNAL, 0, 12)
+    assert error.arguments() == {}
+    assert isinstance(error.__cause__, raised)
+
+
+def test_evaluate_lets_a_type_error_through() -> None:
+    def broken(_site: CallSite, _args: tuple[Value, ...]) -> Value:
+        raise TypeError("caller bug")
+
+    env = Environment(functions=BUILTINS.extended(Function("broken", 0, 0, broken)))
+    with pytest.raises(TypeError):
+        run("broken()", env)
+
+
+def test_parse_turns_a_python_failure_into_an_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import protobench.domain.expr.parser as parser_module
+
+    def broken(_source: str, _limits: Limits) -> object:
+        raise ValueError("boom")
+
+    monkeypatch.setattr(parser_module, "tokenize", broken)
+    with pytest.raises(ExprError) as info:
+        parse("1 + 2")
+    assert (info.value.code, info.value.start, info.value.end) == (Code.INTERNAL, 0, 5)
+    assert isinstance(info.value.__cause__, ValueError)
