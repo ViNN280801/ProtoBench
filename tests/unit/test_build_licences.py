@@ -279,3 +279,17 @@ def test_every_licence_text_is_used_by_a_record_or_is_the_gpl() -> None:
     used = {c.text for c in shipped()}
     folder = Path(str(_RESOURCES / "licences"))
     assert {p.name for p in folder.glob("*.txt")} - used == {"GPL-3.0.txt"}
+
+
+def test_check_of_a_windows_build_says_the_file_check_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only Linux builds have per-file records; another build is checked by distribution
+    and the output says that the file check did not run."""
+    name = "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-windows-x86_64"
+    (tmp_path / "release" / name / "_internal").mkdir(parents=True)
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path / "release")
+    assert licences_check.main() == 0
+    out = capsys.readouterr().out
+    assert f"build {name}: per-file records skipped" in out
+    assert f"build {name}: 0 distributions" in out
