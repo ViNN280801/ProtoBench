@@ -13,13 +13,19 @@ class Limits:
     """Every bound the lexer, parser and evaluator enforce.
 
     ``int_min`` is inclusive and ``int_max`` exclusive: every int a literal, an operation or a
-    function yields lies in ``[int_min, int_max)``, else the evaluation fails (A24)."""
+    function yields lies in ``[int_min, int_max)``, else the evaluation fails (A24).
+
+    ``max_steps`` bounds the work of one evaluation: a step per node visit plus a step per
+    :data:`UNITS_PER_STEP` bytes or characters that an operation walks or builds. With the
+    default one full pass over a value of ``max_value_bytes`` costs 1024 steps, so an
+    expression may walk its largest values about 19 times; 20000 steps of the slowest
+    built-in, ``xor8``, take about 21 ms on the reference PC."""
 
     max_chars: int = 1000
     max_nodes: int = 256
     max_depth: int = 32
     max_value_bytes: int = 64 * 1024
-    max_steps: int = 10_000
+    max_steps: int = 20_000
     max_int_exponent: int = 64
     max_shift: int = 64
     int_min: int = -(2**63)
@@ -70,8 +76,13 @@ MAX_BITS = 1024
 DEFAULT_LIMITS = Limits()
 
 
+UNITS_PER_STEP = 64
+"""Bytes of a bytes value, or characters of a str, that cost one step of the budget."""
+
+
 class Budget:
-    """Steps left for one evaluation; every node visit charges one step.
+    """Steps left for one evaluation; every node visit charges one step, and work over bytes
+    or text one step per :data:`UNITS_PER_STEP` units (:meth:`charge_units`).
 
     Mutable on purpose: one budget object travels through one evaluation and is not shared."""
 
@@ -93,3 +104,8 @@ class Budget:
             self._left = 0
             raise ExprError(Code.BUDGET, start, end, limit=self.limit)
         self._left -= steps
+
+    def charge_units(self, start: int, end: int, units: int) -> None:
+        """Charge the work over ``units`` bytes or characters, rounded down to whole steps,
+        before the work is done."""
+        self.charge(start, end, units // UNITS_PER_STEP)

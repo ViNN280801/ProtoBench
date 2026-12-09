@@ -227,6 +227,7 @@ class _Evaluator:
     def binary(self, node: Binary, left: Value, right: Value) -> Value:
         op = node.op
         if op in ("==", "!="):
+            self.charge_compare(node, left, right)
             same = _equal(left, right)
             return same if op == "==" else not same
         if op in ("<", "<=", ">", ">="):
@@ -234,6 +235,7 @@ class _Evaluator:
         if op == "+" and isinstance(left, bytes | str) and type(left) is type(right):
             assert isinstance(right, bytes | str)
             check_size(len(left) + len(right), self.limits, node.start, node.end)
+            self.budget.charge_units(node.start, node.end, len(left) + len(right))
             return left + right  # type: ignore[operator]
         if op == "*" and (isinstance(left, bytes | str) or isinstance(right, bytes | str)):
             return self.repeat(node, left, right)
@@ -250,6 +252,7 @@ class _Evaluator:
         )
         if not comparable:
             raise self.types_error(node, left, right)
+        self.charge_compare(node, left, right)
         match node.op:
             case "<":
                 return left < right  # type: ignore[operator]
@@ -259,6 +262,11 @@ class _Evaluator:
                 return left > right  # type: ignore[operator]
             case _:
                 return left >= right  # type: ignore[operator]
+
+    def charge_compare(self, node: Binary, left: Value, right: Value) -> None:
+        """A comparison of two bytes or two str values walks the shorter one."""
+        if isinstance(left, bytes | str) and isinstance(right, bytes | str):
+            self.budget.charge_units(node.start, node.end, min(len(left), len(right)))
 
     def repeat(self, node: Binary, left: Value, right: Value) -> Value:
         """``bytes * int`` and ``str * int`` (either order): the size is checked first."""
@@ -274,6 +282,7 @@ class _Evaluator:
             # empty value times 2 ** 63 would overflow although the result is empty.
             return seq[:0]
         check_size(len(seq) * count, self.limits, node.start, node.end)
+        self.budget.charge_units(node.start, node.end, len(seq) * count)
         return seq * count
 
     def bitwise(self, node: Binary, left: Value, right: Value) -> Value:
@@ -365,7 +374,7 @@ class _Evaluator:
                 max=function.max_args,
             )
         args = tuple(self.run(arg) for arg in node.args)
-        site = CallSite(node.name, node.start, node.end, self.env, self.readings)
+        site = CallSite(node.name, node.start, node.end, self.env, self.budget, self.readings)
         return checked(function.impl(site, args), self.limits, node.start, node.end)
 
     def index(self, node: Index) -> Value:
@@ -415,6 +424,9 @@ class _Evaluator:
                 left=type_name(target),
                 right="int",
             )
+        # The length of the copy, from a range: no copy is made before the charge.
+        size = len(range(len(target))[bounds[0] : bounds[1]])
+        self.budget.charge_units(node.start, node.end, size)
         return target[bounds[0] : bounds[1]]
 
 

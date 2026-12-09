@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Protocol
 
 from protobench.domain.expr.errors import Code, ExprError
-from protobench.domain.expr.limits import DEFAULT_LIMITS, Limits
+from protobench.domain.expr.limits import DEFAULT_LIMITS, Budget, Limits
 from protobench.domain.expr.nodes import Value
 from protobench.domain.expr.values import (
     check_size,
@@ -108,19 +108,27 @@ class Environment:
 
 @dataclass(slots=True)
 class CallSite:
-    """One call being evaluated: its span, the environment and the per-evaluation cache of
-    stateful readings."""
+    """One call being evaluated: its span, the environment, the budget of the evaluation and
+    the per-evaluation cache of stateful readings.
+
+    A function whose work grows with a bytes or str argument calls :meth:`charge` with the
+    number of units before it does the work; the evaluator charges the call itself."""
 
     name: str
     start: int
     end: int
     env: Environment
+    budget: Budget
     readings: dict[str, int] = field(default_factory=lambda: dict[str, int]())
 
     @property
     def limits(self) -> Limits:
         """Limits of the evaluation."""
         return self.env.limits
+
+    def charge(self, units: int) -> None:
+        """Charge the work over ``units`` bytes or characters to the budget."""
+        self.budget.charge_units(self.start, self.end, units)
 
     def fail(self, code: Code, **args: object) -> ExprError:
         """An error pointing at this call."""
@@ -296,12 +304,16 @@ def _math(fn: Callable[[float], float], valid: Callable[[float], bool]) -> Impl:
 
 
 def _sum8(site: CallSite, args: tuple[Value, ...]) -> Value:
-    return sum(_bytes(site, args, 0)) & 0xFF
+    data = _bytes(site, args, 0)
+    site.charge(len(data))
+    return sum(data) & 0xFF
 
 
 def _xor8(site: CallSite, args: tuple[Value, ...]) -> Value:
+    data = _bytes(site, args, 0)
+    site.charge(len(data))
     acc = 0
-    for byte in _bytes(site, args, 0):
+    for byte in data:
         acc ^= byte
     return acc
 
@@ -312,6 +324,7 @@ def _crc(site: CallSite, args: tuple[Value, ...]) -> Value:
     hook = site.env.checksums
     if hook is None:
         raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name)
+    site.charge(len(data))
     value = hook.checksum(name, data)
     if value is None:
         raise site.fail(Code.CHECKSUM_UNKNOWN, checksum=name[:40])
@@ -376,11 +389,13 @@ def _bytes_of(site: CallSite, args: tuple[Value, ...]) -> Value:
     codec = ENCODINGS.get(encoding)
     if codec is None:
         raise site.fail(Code.ENCODING, encoding=encoding[:20])
+    site.charge(len(text))
     try:
         data = text.encode(codec)
     except UnicodeEncodeError:
         raise site.fail(Code.ENCODE_FAILED, encoding=encoding) from None
     check_size(len(data), site.limits, site.start, site.end)
+    site.charge(len(data))
     return data
 
 

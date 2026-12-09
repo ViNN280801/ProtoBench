@@ -25,7 +25,7 @@ from protobench.domain.expr.functions import (
     Mode,
     StepCounter,
 )
-from protobench.domain.expr.limits import DEFAULT_LIMITS, Budget, Limits
+from protobench.domain.expr.limits import DEFAULT_LIMITS, UNITS_PER_STEP, Budget, Limits
 from protobench.domain.expr.nodes import Node, Value
 from protobench.domain.expr.parser import Expression, parse
 
@@ -49,6 +49,7 @@ __all__ = [
     "Mode",
     "Node",
     "StepCounter",
+    "UNITS_PER_STEP",
     "Value",
     "evaluate",
     "parse",
