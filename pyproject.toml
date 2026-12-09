@@ -177,15 +177,16 @@ forbidden_modules = ["PySide6", "shiboken6"]
 
 [tool.mutmut]
 # Quality gates section 1: the frame engine, checksums, overrides, serializers and i18n are
-# mutated: the i18n engine, the profile INI serializer, the checksums and the byte stuffing so
-# far. The rest of the package is copied into mutants/ unchanged, so the tests import it from
-# there.
+# mutated: so far that is the i18n engine, the profile INI serializer, the checksums, the byte
+# stuffing and the expression language. The rest of the package is copied into mutants/
+# unchanged, so the tests import it from there.
 source_paths = ["src/protobench/"]
 only_mutate = [
     "src/protobench/application/i18n/*",
     "src/protobench/infrastructure/profile_ini.py",
     "src/protobench/domain/checksums/*",
     "src/protobench/domain/frame/escape.py",
+    "src/protobench/domain/expr/*",
 ]
 also_copy = ["buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
 pytest_add_cli_args = ["-p", "no:cacheprovider", "-p", "no:xdist"]
