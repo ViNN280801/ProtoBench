@@ -30,7 +30,7 @@ from protobench.domain.checksums import (
     names,
     reverse_words,
 )
-from protobench.domain.checksums.base import Checksum
+from protobench.domain.checksums.base import Checksum, format_hex
 from protobench.domain.checksums.crc import Crc, Crc32Reflected, CrcHqx, reflect, table_crc
 from protobench.domain.checksums.sums import SUMS
 from protobench.domain.validation import Issue
@@ -225,6 +225,20 @@ def test_custom_values_must_fit_the_width_and_the_poly_be_odd() -> None:
     edge = make_crc_params(8, 0x07, 0x100, False, False, 0)
     assert isinstance(edge, Rejected)
     assert edge.issues[0].arguments() == {"value": "0x100", "width": "8"}
+
+
+def test_refused_values_are_shown_in_hex_and_cut() -> None:
+    assert format_hex(0) == "0x0"
+    assert format_hex(0x1FF) == "0x1FF"
+    assert format_hex(-1) == "-0x1"
+    assert format_hex((1 << 80) - 1) == "0x" + "F" * 20
+    assert format_hex(1 << 80) == "0x1" + "0" * 19 + "..."
+    huge = make_crc_params(8, 0x07, 1 << 10000, False, False, -0xAB)
+    assert isinstance(huge, Rejected)
+    assert [i.arguments() for i in huge.issues] == [
+        {"value": "0x1" + "0" * 19 + "...", "width": "8"},
+        {"value": "-0xAB", "width": "8"},
+    ]
 
 
 @pytest.mark.parametrize(

@@ -80,6 +80,18 @@ def test_remove_refusals() -> None:
     assert SLIP.remove(memoryview(H("DBDDDBDC"))) == H("DBC0")
 
 
+def test_refused_bytes_are_shown_in_hex() -> None:
+    got = make_escape_scheme(300, {300: -1})
+    assert isinstance(got, Rejected)
+    assert [i.arguments() for i in got.issues] == [
+        {"value": "0x12C"},
+        {"value": "0x12C"},
+        {"value": "-0x1"},
+    ]
+    wire = SLIP.remove(H("DBFF"))
+    assert isinstance(wire, Rejected) and wire.issues[0].arguments()["value"] == "0xFF"
+
+
 def test_make_escape_scheme_refusals() -> None:
     assert codes(make_escape_scheme(0x10, {0x02: 0x02})) == [
         ("escape.error.escape_not_escaped", "table")
