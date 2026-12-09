@@ -3,6 +3,10 @@
 Core (domain, application, infrastructure and the Qt-free top-level modules): 95 % lines,
 90 % branches. Presentation (``presentation``, ``app.py``, ``__main__.py``): 85 % / 75 %.
 Reads the JSON report of ``pytest --cov-report=json``.
+
+Modules that run on one OS only (``OS_ONLY_FILES``) are measured on that OS: their tests
+need its file system (the fake sysfs trees have ``:`` in names and symlinks). On another
+OS they are left out of the tally and the gate names them.
 """
 
 from __future__ import annotations
@@ -14,6 +18,14 @@ from pathlib import Path
 
 THRESHOLDS = {"core": (95.0, 90.0), "presentation": (85.0, 75.0)}
 _PRESENTATION = ("presentation/", "app.py", "__main__.py")
+#: ``sys.platform`` prefix -> modules (paths below ``protobench/``) used on that OS only.
+OS_ONLY_FILES = {
+    "linux": (
+        "infrastructure/discovery/sysfs.py",
+        "infrastructure/discovery/usb_linux.py",
+        "infrastructure/discovery/hid_linux.py",
+    ),
+}
 
 
 @dataclass
@@ -32,23 +44,38 @@ class Tally:
         return line, branch
 
 
-def layer_of(path: str) -> str:
-    """``core`` or ``presentation`` for a file path of the report."""
+def package_path(path: str) -> str:
+    """A file path of the report relative to the ``protobench`` package, with ``/``."""
     norm = path.replace("\\", "/")
-    rel = (
+    return (
         norm.rpartition("src/protobench/")[2]
         if "src/protobench/" in norm
         else norm.rpartition("protobench/")[2]
     )
-    return "presentation" if rel.startswith(_PRESENTATION) else "core"
 
 
-def tally(report: dict[str, object]) -> dict[str, Tally]:
-    """Sum the report's files per layer."""
+def layer_of(path: str) -> str:
+    """``core`` or ``presentation`` for a file path of the report."""
+    return "presentation" if package_path(path).startswith(_PRESENTATION) else "core"
+
+
+def other_os_files(platform: str = sys.platform) -> frozenset[str]:
+    """Modules of ``OS_ONLY_FILES`` that ``platform`` does not run."""
+    return frozenset(
+        f for os_name, files in OS_ONLY_FILES.items() if not platform.startswith(os_name)
+        for f in files
+    )  # fmt: skip
+
+
+def tally(report: dict[str, object], platform: str = sys.platform) -> dict[str, Tally]:
+    """Sum the report's files per layer, without the modules of other OSes."""
     out = {name: Tally() for name in THRESHOLDS}
     files = report.get("files", {})
     assert isinstance(files, dict)
+    skipped = other_os_files(platform)
     for path, data in files.items():  # pyright: ignore[reportUnknownVariableType]
+        if package_path(str(path)) in skipped:  # pyright: ignore[reportUnknownArgumentType]
+            continue
         summary = data["summary"]  # pyright: ignore[reportUnknownVariableType]
         t = out[layer_of(str(path))]  # pyright: ignore[reportUnknownArgumentType]
         t.lines += int(summary["num_statements"])  # pyright: ignore[reportUnknownArgumentType]
@@ -58,10 +85,13 @@ def tally(report: dict[str, object]) -> dict[str, Tally]:
     return out
 
 
-def check(report: dict[str, object]) -> list[str]:
+def check(report: dict[str, object], platform: str = sys.platform) -> list[str]:
     """Lines describing each layer; failures start with ``FAIL``."""
-    lines: list[str] = []
-    for name, t in tally(report).items():
+    lines = [
+        f"not measured on {platform} (measured on their own OS): {name}"
+        for name in sorted(other_os_files(platform))
+    ]
+    for name, t in tally(report, platform).items():
         line, branch = t.percent()
         need_line, need_branch = THRESHOLDS[name]
         if t.lines == 0:
