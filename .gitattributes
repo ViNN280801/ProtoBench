@@ -1,0 +1,3 @@
+# Shipped resources keep LF on every checkout, so a build made on Windows ships the same
+# bytes as one made on Linux or macOS (core.autocrlf would turn them into CRLF).
+src/protobench/resources/** text=auto eol=lf
