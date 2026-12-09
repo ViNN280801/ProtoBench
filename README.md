@@ -12,8 +12,8 @@ editor, terminal, program or plot yet; those come with the next milestones. The 
 ## Requirements
 
 - Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
-- Linux: PySide6 6.9.x (pinned in `pyproject.toml`, architecture A62). Windows and macOS:
-  PySide6 6.12 or later.
+- PySide6 6.9.x on every OS (pinned in `pyproject.toml`, architecture A62: Astra Linux
+  with glibc 2.28; the pickle guard is proven on this line).
 - For the AppImage: `readelf` (binutils); appimagetool and its runtime are fetched into
   `build/tools` once.
 

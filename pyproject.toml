@@ -15,12 +15,11 @@ classifiers = [
     "Operating System :: MacOS",
 ]
 # Runtime dependencies of what exists now; the channel, plot and format libraries of the
-# product spec join with the milestone that uses them. Linux stays on PySide6 6.9.x
-# (Astra Linux with glibc 2.28 is supported; 6.10+ wheels need a newer glibc), Windows and
-# macOS take the current line.
+# product spec join with the milestone that uses them. Every OS stays on PySide6 6.9.x:
+# Astra Linux with glibc 2.28 is supported (6.10+ wheels need a newer glibc), and the
+# pickle guard of infrastructure/qt_guard.py is proven on that line only.
 dependencies = [
-    "PySide6-Essentials>=6.9.3,<6.10; sys_platform == 'linux'",
-    "PySide6-Essentials>=6.12.1; sys_platform != 'linux'",
+    "PySide6-Essentials>=6.9.3,<6.10",
     # Device discovery (architecture 6.8): serial ports on every OS, network interfaces (A85).
     # Linux reads USB and HID facts from sysfs; Windows and macOS use pyusb (descriptors
     # only, through the bundled libusb) and hidapi.
