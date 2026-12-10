@@ -99,7 +99,9 @@ class Budget:
 
     def charge(self, start: int, end: int, steps: int = 1) -> None:
         """Take ``steps``; fail with :attr:`Code.BUDGET` at the node ``start..end`` when the
-        budget runs out."""
+        budget runs out. A negative provider charge is a ``ValueError``."""
+        if steps < 0:
+            raise ValueError("budget steps must not be negative")
         if steps > self._left:
             self._left = 0
             raise ExprError(Code.BUDGET, start, end, count=self.limit)
