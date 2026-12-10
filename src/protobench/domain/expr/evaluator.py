@@ -78,16 +78,19 @@ def nearest(name: str, candidates: Iterable[str]) -> str | None:
     """The closest candidate, ties broken alphabetically, or ``None``.
 
     The cut-off grows with the length of ``name`` (GCC ``spellcheck.cc``): one edit up to 3
-    characters, two up to 10, three above. The work is bounded whatever the scope: names
-    over :data:`HINT_NAME_CHARS` are skipped, a candidate whose length alone puts it past
-    the cut-off costs one comparison, at most :data:`HINT_CANDIDATES` others are compared,
-    and each comparison fills only a band of the edit-distance table."""
+    characters, two up to 10, three above. Candidates are ASCII names of the language. The
+    work is bounded whatever the scope: names over :data:`HINT_NAME_CHARS` are skipped, a
+    candidate whose length alone puts it past the cut-off costs one comparison, at most
+    :data:`HINT_CANDIDATES` others are compared, and each comparison fills only a band of
+    the edit-distance table."""
     if len(name) > HINT_NAME_CHARS:
         return None
     limit = 1 if len(name) <= 3 else 2 if len(name) <= 10 else 3
     best: tuple[int, str] | None = None
     examined = 0
     for candidate in candidates:
+        if not candidate.isascii():
+            continue
         if abs(len(candidate) - len(name)) > limit or len(candidate) > HINT_NAME_CHARS:
             continue
         if examined == HINT_CANDIDATES:

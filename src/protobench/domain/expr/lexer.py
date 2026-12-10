@@ -279,6 +279,8 @@ class _Lexer:
                 self.pos += 1
                 continue
             esc = src[self.pos + 1 : self.pos + 2]
+            if esc and is_surrogate(esc):
+                raise surrogate_error(esc, self.pos + 1)
             if esc in _ESCAPES:
                 out.append(_ESCAPES[esc])
                 self.pos += 2
