@@ -254,10 +254,11 @@ def _round(site: CallSite, args: tuple[Value, ...]) -> Value:
     digits = _int(site, args, 1)
     if isinstance(value, int):
         # As in Python, an int stays an int. Python computes 10 ** -digits, so the digits
-        # are bounded first: no int of the range has more than 20 digits.
+        # are bounded first. The bit length bounds the decimal digits of the active range.
         if digits >= 0:
             return value
-        if digits < -_INT_DIGITS:
+        int_digits = max(site.limits.int_max, -site.limits.int_min).bit_length()
+        if digits < -int_digits:
             return 0
         return site.int_result(round(value, digits))
     # Python's round(x, n) with any int n is cheap and exact; the result is a float. Near the
@@ -267,10 +268,6 @@ def _round(site: CallSite, args: tuple[Value, ...]) -> Value:
     except OverflowError:
         raise site.fail(Code.FLOAT_NOT_FINITE) from None
     return site.float_result(float(rounded))
-
-
-_INT_DIGITS = 20
-"""Decimal digits of the widest int of the language (2 ** 64 - 1 has 20)."""
 
 
 def _to_int(site: CallSite, args: tuple[Value, ...]) -> Value:
