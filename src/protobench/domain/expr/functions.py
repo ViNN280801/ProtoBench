@@ -284,15 +284,18 @@ def _to_float(site: CallSite, args: tuple[Value, ...]) -> Value:
     value = args[0]
     if isinstance(value, bool):
         return float(value)
-    return float(_num(site, args, 0))
+    try:
+        return float(_num(site, args, 0))
+    except OverflowError:
+        raise site.fail(Code.FLOAT_NOT_FINITE) from None
 
 
 def _math(fn: Callable[[float], float], valid: Callable[[float], bool]) -> Impl:
     def impl(site: CallSite, args: tuple[Value, ...]) -> Value:
-        x = float(_num(site, args, 0))
-        if not valid(x):
-            raise site.fail(Code.MATH_DOMAIN, name=site.name)
         try:
+            x = float(_num(site, args, 0))
+            if not valid(x):
+                raise site.fail(Code.MATH_DOMAIN, name=site.name)
             return site.float_result(fn(x))
         except OverflowError:
             raise site.fail(Code.FLOAT_NOT_FINITE) from None

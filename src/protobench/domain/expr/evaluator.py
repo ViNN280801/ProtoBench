@@ -314,21 +314,24 @@ class _Evaluator:
         op = node.op
         if op in ("/", "//", "%") and right == 0:
             raise ExprError(Code.DIVISION_BY_ZERO, node.start, node.end)
-        match op:
-            case "+":
-                result = left + right
-            case "-":
-                result = left - right
-            case "*":
-                result = left * right
-            case "/":
-                result = left / right
-            case "//":
-                result = left // right
-            case "%":
-                result = left % right
-            case _:
-                result = self.power(node, left, right)
+        try:
+            match op:
+                case "+":
+                    result = left + right
+                case "-":
+                    result = left - right
+                case "*":
+                    result = left * right
+                case "/":
+                    result = left / right
+                case "//":
+                    result = left // right
+                case "%":
+                    result = left % right
+                case _:
+                    result = self.power(node, left, right)
+        except OverflowError:
+            raise ExprError(Code.FLOAT_NOT_FINITE, node.start, node.end) from None
         return self.number(node, result)
 
     def power(self, node: Binary, base: int | float, exponent: int | float) -> int | float:
