@@ -1113,6 +1113,8 @@ def test_names_from_the_text_are_cut_in_arguments() -> None:
     checksum = fails("crc('" + "N" * 100 + "', b)", env).arguments()["checksum"]
     assert checksum == "N" * 40
     assert fails("bytes_of('a', '" + "k" * 100 + "')").arguments()["encoding"] == "k" * 20
+    assert fails("n" * 100).arguments()["name"] == "n" * 20
+    assert fails("n" * 100 + "()").arguments()["name"] == "n" * 20
 
 
 def test_now_ms_is_read_once_per_evaluation() -> None:
