@@ -417,7 +417,7 @@ source = "https://www.python.org"
 used = "the interpreter and the standard library"
 text = "PSF-2.0.txt"
 packages = []
-files = ["_internal/libpython3*", "_internal/base_library.zip", "_internal/lib-dynload/*"]
+files = ["_internal/libpython3*", "_internal/base_library.zip", "_internal/lib-dynload/*", "_internal/python3.12/lib-dynload/*"]
 
 [[component]]
 id = "icons"
@@ -526,6 +526,45 @@ packages = []
 files = ["_internal/libffi.so*"]
 
 [[component]]
+id = "system-bzip2"
+name = "bzip2"
+group = "system"
+version = "from the build system"
+licence = "LicenseRef-BSD-variant"
+copyright = "Copyright (c) 1996-2010 Julian R Seward"
+source = "http://www.bzip.org/"
+used = "compression needed by the Python bz2 module on Ubuntu"
+text = "system-bzip2.txt"
+packages = []
+files = ["_internal/libbz2.so*"]
+
+[[component]]
+id = "system-openssl"
+name = "OpenSSL"
+group = "system"
+version = "from the build system"
+licence = "Apache-2.0"
+copyright = "Copyright (c) 1995-2020 The OpenSSL Project Authors and others"
+source = "https://www.openssl.org"
+used = "cryptography needed by the Python ssl and hashlib modules on Ubuntu"
+text = "Apache-2.0.txt"
+packages = []
+files = ["_internal/libcrypto.so*"]
+
+[[component]]
+id = "system-liblzma"
+name = "XZ Utils liblzma"
+group = "system"
+version = "from the build system"
+licence = "LicenseRef-public-domain"
+copyright = "Public domain (Lasse Collin and other XZ Utils authors)"
+source = "https://tukaani.org/xz"
+used = "compression needed by the Python lzma module on Ubuntu"
+text = "system-liblzma.txt"
+packages = []
+files = ["_internal/liblzma.so*"]
+
+[[component]]
 id = "system-pcre"
 name = "PCRE"
 group = "system"
@@ -537,6 +576,19 @@ used = "needed by GLib"
 text = "system-pcre.txt"
 packages = []
 files = ["_internal/libpcre.so*"]
+
+[[component]]
+id = "system-pcre2"
+name = "PCRE2"
+group = "system"
+version = "from the build system"
+licence = "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
+copyright = "Copyright (c) 1997-2022 University of Cambridge; Copyright (c) Zoltan Herczeg"
+source = "https://github.com/PCRE2Project/pcre2/releases"
+used = "regular expressions needed by GLib on Ubuntu"
+text = "system-pcre2.txt"
+packages = []
+files = ["_internal/libpcre2-8.so*"]
 
 [[component]]
 id = "system-selinux"

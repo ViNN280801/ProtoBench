@@ -1,0 +1,34 @@
+Package liblzma5 (Ubuntu copyright file)
+Upstream-Name: XZ Utils
+Source: https://tukaani.org/xz
+Licence: public domain
+
+The Ubuntu copyright file states: liblzma is in the public domain.
+
+Copyright: 2006-2018 Lasse Collin
+           1999-2008 Igor Pavlov
+           2006 Ville Koskinen
+           1998 Steve Reid
+           2000 Wei Dai
+           2003 Kevin Springle
+           2009 Jonathan Nieder
+           2010 Anders F Björklund
+
+This file has been put in the public domain.
+You can do whatever you want with this file.
+
+You can do whatever you want with the files that have been put into
+the public domain. If you find public domain legally problematic,
+take the previous sentence as a license grant. If you still find
+the lack of copyright legally problematic, you have too many
+lawyers.
+
+As usual, this software is provided "as is", without any warranty.
+
+If you copy significant amounts of public domain code from XZ Utils
+into your project, acknowledging this somewhere in your software is
+polite (especially if it is proprietary, non-free software), but
+naturally it is not legally required. Here is an example of a good
+notice to put into "about box" or into documentation:
+
+    This software includes code from XZ Utils <http://tukaani.org/xz/>.
