@@ -12,6 +12,13 @@ every field, because the page itself did not answer:
   https://github.com/madler/crcany/blob/20aa3c34eb0b1af7ec9a7edfdc34c796956c2054/allcrcs.txt
   https://github.com/akhilles/crc-catalog/blob/68383903c9ed3441b436b8b32395774fadf6d14f/src/algorithm.rs
 
+The primary catalogue was rechecked successfully on 2026-12-10:
+
+  https://reveng.sourceforge.io/crc-catalogue/all.htm
+
+The comparison covered 113/113 entries with 0 mismatches. The preserved primary text SHA-256 is
+3e719a62f15aa149bea199e815d914f06d94b48d4861233e9197f021f9373f6d.
+
 These are facts about published algorithms; no code of the catalogue, of these copies or of
 the CRC RevEng program is included. The CRC engine that computes them is ProtoBench's own
 (MIT).

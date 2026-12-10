@@ -4,6 +4,9 @@
 # were taken from two independent copies of it, identical in every field:
 #   https://github.com/madler/crcany/blob/20aa3c34eb0b1af7ec9a7edfdc34c796956c2054/allcrcs.txt
 #   https://github.com/akhilles/crc-catalog/blob/68383903c9ed3441b436b8b32395774fadf6d14f/src/algorithm.rs
+# Primary recheck on 2026-12-10: 113/113 entries, 0 mismatches.
+# https://reveng.sourceforge.io/crc-catalogue/all.htm
+# Preserved primary text SHA-256: 3e719a62f15aa149bea199e815d914f06d94b48d4861233e9197f021f9373f6d
 # Each line is the catalogue's own parameter line; check = CRC of ASCII "123456789".
 width=3 poly=0x3 init=0x0 refin=false refout=false xorout=0x7 check=0x4 residue=0x2 name="CRC-3/GSM"
 width=3 poly=0x3 init=0x7 refin=true refout=true xorout=0x0 check=0x6 residue=0x0 name="CRC-3/ROHC"
