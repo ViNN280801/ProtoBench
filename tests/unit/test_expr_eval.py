@@ -624,6 +624,26 @@ def test_function_errors(source: str, code: Code) -> None:
     assert fails(source).code is code
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x + 0.5",
+        "x * 1.0",
+        "x / 1",
+        "x // 1.0",
+        "x % 2.0",
+        "float(x)",
+        "sqrt(x)",
+        "round(x + 0.0)",
+    ],
+)
+def test_wide_int_float_overflow_is_an_expression_error(source: str) -> None:
+    wide = Limits(int_max=2**1024, int_min=-(2**1024))
+    with pytest.raises(ExprError) as info:
+        evaluate(parse(source, wide), {"x": 2**1024 - 1}, Environment(limits=wide))
+    assert info.value.code is Code.FLOAT_NOT_FINITE
+
+
 def test_arg_type_names_the_argument() -> None:
     assert fails("be(1, s)").arguments() == {"index": "2", "name": "be", "type": "str"}
 
