@@ -34,6 +34,7 @@ _LICENCE_REF_KEYS = {
     (
         "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
     ): "licences.ref.pcre2_bsd",
+    "CC0-1.0 AND LicenseRef-SHA1-Public-Domain": "licences.ref.cc0_sha1_public_domain",
 }
 _PRIMARY_RECHECK = (
     "https://reveng.sourceforge.io/crc-catalogue/all.htm",
@@ -145,7 +146,7 @@ def test_shipped_text_resources_have_lf_line_ends() -> None:
 def test_every_licence_ref_has_a_label_in_both_locales(
     catalogues: dict[str, Catalogue],
 ) -> None:
-    licences = sorted({c.licence for c in shipped() if c.licence.startswith("LicenseRef-")})
+    licences = sorted({c.licence for c in shipped() if "LicenseRef-" in c.licence})
     assert licences
     assert set(licences) == set(_LICENCE_REF_KEYS)
     for language in ("en", "ru"):

@@ -125,3 +125,27 @@ def test_a_licence_ref_is_shown_by_its_translated_label(
     assert window.values["licence"].text() == ctx.t("licences.ref.facts")
     assert "LicenseRef" not in row().text(1)
     ctx.translator.set_language("en")
+
+
+def test_a_compound_licence_ref_is_shown_by_its_translated_label(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    def row() -> QTreeWidgetItem:
+        found = window.tree.findItems(
+            "MD4, MD5, SHA-1 and SipHash code",
+            Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive,
+        )
+        assert len(found) == 1
+        return found[0]
+
+    window.select_component("qt-hash-code")
+    ctx.translator.set_language("en")
+    assert row().text(1) == "CC0-1.0 AND SHA1 Public Domain"
+    assert window.values["licence"].text() == "CC0-1.0 AND SHA1 Public Domain"
+    ctx.translator.set_language("ru")
+    expected = ctx.t("licences.ref.cc0_sha1_public_domain")
+    assert row().text(1) == expected != "CC0-1.0 AND SHA1 Public Domain"
+    assert window.values["licence"].text() == expected
+    assert "LicenseRef" not in row().text(1)
+    assert "LicenseRef" not in window.values["licence"].text()
+    ctx.translator.set_language("en")
