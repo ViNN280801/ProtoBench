@@ -901,7 +901,9 @@ def test_type_name_of_a_foreign_object() -> None:
     assert type_name([1]) == "list"
 
 
-@pytest.mark.parametrize("raised", [ArithmeticError, OverflowError, ValueError, MemoryError])
+@pytest.mark.parametrize(
+    "raised", [ArithmeticError, OverflowError, ValueError, MemoryError, RecursionError]
+)
 def test_evaluate_turns_a_python_failure_into_an_internal_error(
     raised: type[Exception],
 ) -> None:
