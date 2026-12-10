@@ -424,6 +424,15 @@ def test_nearest() -> None:
     assert nearest("abcd", ["abcd"]) == "abcd"
 
 
+@pytest.mark.parametrize("name", ["x", "n", "q", "i"])
+def test_one_letter_names_have_no_whole_name_hint(name: str) -> None:
+    assert nearest(name, ["e", "id"]) is None
+    with pytest.raises(ExprError) as info:
+        run(name, scope={"id": 1})
+    assert info.value.code is Code.UNKNOWN_NAME
+    assert info.value.arguments() == {"name": name}
+
+
 @pytest.mark.parametrize(
     ("name", "candidate", "found"),
     [
