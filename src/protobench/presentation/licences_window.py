@@ -32,6 +32,7 @@ _LICENCE_REF_KEYS = {
     (
         "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
     ): "pcre2_bsd",
+    "CC0-1.0 AND LicenseRef-SHA1-Public-Domain": "cc0_sha1_public_domain",
 }
 _COMPONENT_ROLE = Qt.ItemDataRole.UserRole
 
@@ -186,7 +187,7 @@ class LicencesWindow(QDialog):
 
     def _licence_label(self, licence: str) -> str:
         """An SPDX expression as it is; a ``LicenseRef-`` licence by its translated label."""
-        if licence.startswith(_LICENSE_REF):
+        if _LICENSE_REF in licence:
             key = _LICENCE_REF_KEYS.get(licence, licence.removeprefix(_LICENSE_REF).lower())
             return self._ctx.t(f"licences.ref.{key}")
         return licence
