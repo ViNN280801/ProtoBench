@@ -69,7 +69,7 @@ class Code(StrEnum):
     INTERNAL = "expr.error.internal"
 
 
-INTERNAL_FAILURES = (ArithmeticError, ValueError, MemoryError)
+INTERNAL_FAILURES = (ArithmeticError, ValueError, MemoryError, RecursionError)
 """Python exceptions that :func:`parse` and :func:`evaluate` turn into :attr:`Code.INTERNAL`
 at their boundary."""
 

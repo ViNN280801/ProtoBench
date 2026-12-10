@@ -55,9 +55,10 @@ def evaluate(
     for a well-typed scope (values of :data:`Value`); a scope value of another Python type is
     a caller bug (``TypeError``).
 
-    An ``ArithmeticError``, ``ValueError`` or ``MemoryError`` that no check of the package
-    caught becomes :attr:`Code.INTERNAL` over the whole source, with the Python exception as
-    its ``__cause__``: a backstop for a missed check, not a way to report text errors."""
+    An ``ArithmeticError``, ``ValueError``, ``MemoryError`` or ``RecursionError`` that no
+    check of the package caught becomes :attr:`Code.INTERNAL` over the whole source, with
+    the Python exception as its ``__cause__``: a backstop for a missed check, not a way to
+    report text errors."""
     environment = env if env is not None else Environment()
     if budget is None:
         budget = Budget(environment.limits.max_steps)
