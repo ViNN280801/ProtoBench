@@ -265,6 +265,9 @@ copied = "Скопировано"
 [licences.ref]
 # Подписи лицензий LicenseRef-, у которых нет идентификатора SPDX.
 facts = "Факты, без лицензии"
+icc_license = "Лицензия ICC"
+public_domain = "Общественное достояние"
+pcre2_bsd = "BSD-3-Clause с исключением PCRE2 Binary-Like Packages Exception и BSD-2-Clause"
 
 [licences.group]
 program = "Программа"
