@@ -6,6 +6,7 @@ import dataclasses
 
 import pytest
 
+from protobench.domain.checksums import Rejected, make_crc_params
 from protobench.domain.validation import issue
 from protobench.presentation.context import UiContext
 
@@ -34,6 +35,21 @@ def test_issue_text_follows_language(ui_ctx: UiContext) -> None:
     english = ui_ctx.issue_text(found)
     ui_ctx.translator.set_language("ru")
     assert ui_ctx.issue_text(found) != english
+
+
+def test_issue_text_translates_the_crc_range_field_key(ui_ctx: UiContext) -> None:
+    found = make_crc_params(8, 0x07, 0x100, False, False, 0)
+    assert isinstance(found, Rejected)
+    stored = found.issues[0]
+    ui_ctx.translator.set_language("en")
+    english = ui_ctx.issue_text(stored)
+    assert "Initial value" in english
+    assert "checksum.field." not in english
+    ui_ctx.translator.set_language("ru")
+    russian = ui_ctx.issue_text(stored)
+    assert ui_ctx.t("checksum.field.init") in russian
+    assert "checksum.field." not in russian
+    assert stored.arguments()["field"] == "checksum.field.init"
 
 
 def test_context_can_be_replaced_field_wise(ui_ctx: UiContext) -> None:
