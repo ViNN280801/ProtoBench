@@ -435,6 +435,22 @@ def test_failed_charge_consumes_the_remaining_shared_budget() -> None:
     assert budget.used == 10
 
 
+def test_negative_budget_charges_are_refused() -> None:
+    budget = Budget(10)
+    with pytest.raises(ValueError, match="negative"):
+        budget.charge(0, 1, -1)
+    assert budget.used == 0
+
+    def negative(site: CallSite, _args: tuple[Value, ...]) -> Value:
+        site.charge(-64_000_000)
+        return 0
+
+    env = Environment(functions=BUILTINS.extended(Function("negative", 0, 0, negative)))
+    error = fails("negative()", env)
+    assert error.code is Code.INTERNAL
+    assert isinstance(error.__cause__, ValueError)
+
+
 def test_nearest() -> None:
     assert nearest("lne", ["len", "ln"]) == "ln"
     assert nearest("ab", ["abc", "xyz"]) == "abc"
