@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import urllib.request
+from fnmatch import fnmatchcase
 from importlib import resources
 from pathlib import Path
 
@@ -303,3 +304,55 @@ def test_packaging_tools_never_enter_the_build() -> None:
     """setuptools is a build tool: a Windows analysis pulled it in without any importer, and
     it then had no licences record."""
     assert {"setuptools", "_distutils_hack", "pkg_resources", "distutils"} <= set(package.EXCLUDES)
+
+
+UBUNTU_STDLIB_MODULES = (
+    "_bz2",
+    "_codecs_cn",
+    "_codecs_hk",
+    "_codecs_iso2022",
+    "_codecs_jp",
+    "_codecs_kr",
+    "_codecs_tw",
+    "_contextvars",
+    "_ctypes",
+    "_decimal",
+    "_hashlib",
+    "_json",
+    "_lzma",
+    "_multibytecodec",
+    "resource",
+    "termios",
+    "xxsubtype",
+)
+UBUNTU_FILE_RECORDS = {
+    "_internal/libbz2.so.1.0": "system-bzip2",
+    "_internal/libcrypto.so.3": "system-openssl",
+    "_internal/liblzma.so.5": "system-liblzma",
+    "_internal/libpcre2-8.so.0": "system-pcre2",
+    **{
+        f"_internal/python3.12/lib-dynload/{name}.cpython-312-x86_64-linux-gnu.so": "python"
+        for name in UBUNTU_STDLIB_MODULES
+    },
+}
+
+
+def test_ubuntu_pyinstaller_files_map_to_their_records(tmp_path: Path) -> None:
+    """The 21 files of the Ubuntu WSL licences failure map to their intended records."""
+    components = shipped()
+    assert len(UBUNTU_FILE_RECORDS) == 21
+    for relative, expected in UBUNTU_FILE_RECORDS.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+        matching = [
+            component.id
+            for component in components
+            if any(fnmatchcase(relative, pattern) for pattern in component.files)
+        ]
+        assert matching == [expected], relative
+    assert licences_check.uncovered_files(tmp_path, components) == []
+
+    python = next(component for component in components if component.id == "python")
+    legacy = "_internal/lib-dynload/_ssl.cpython-312-x86_64-linux-gnu.so"
+    assert any(fnmatchcase(legacy, pattern) for pattern in python.files)
