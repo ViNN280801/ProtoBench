@@ -196,8 +196,10 @@ class _Evaluator:
             return value
         hint = nearest(node.name, [*CONSTANTS, *self.scope])
         if hint is None:
-            raise ExprError(Code.UNKNOWN_NAME, node.start, node.end, name=node.name)
-        raise ExprError(Code.UNKNOWN_NAME_HINT, node.start, node.end, name=node.name, hint=hint)
+            raise ExprError(Code.UNKNOWN_NAME, node.start, node.end, name=node.name[:20])
+        raise ExprError(
+            Code.UNKNOWN_NAME_HINT, node.start, node.end, name=node.name[:20], hint=hint
+        )
 
     def unary(self, node: Unary) -> Value:
         value = self.run(node.operand)
@@ -313,7 +315,7 @@ class _Evaluator:
                         Code.SHIFT_COUNT,
                         node.start,
                         node.end,
-                        count=right,
+                        shift=right,
                         limit=self.limits.max_shift,
                     )
                 result = left << right if node.op == "<<" else left >> right
@@ -380,9 +382,9 @@ class _Evaluator:
         if function is None:
             hint = nearest(node.name, list(registry))
             if hint is None:
-                raise ExprError(Code.UNKNOWN_FUNCTION, node.start, node.end, name=node.name)
+                raise ExprError(Code.UNKNOWN_FUNCTION, node.start, node.end, name=node.name[:20])
             raise ExprError(
-                Code.UNKNOWN_FUNCTION_HINT, node.start, node.end, name=node.name, hint=hint
+                Code.UNKNOWN_FUNCTION_HINT, node.start, node.end, name=node.name[:20], hint=hint
             )
         if function.min_args == function.max_args != len(node.args):
             raise ExprError(

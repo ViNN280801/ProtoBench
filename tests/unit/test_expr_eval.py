@@ -907,7 +907,7 @@ def test_russian_byte_counts_agree_with_the_number(
             "1 << 65",
             Code.SHIFT_COUNT,
             (0, 7),
-            {"count": "65", "limit": "64"},
+            {"shift": "65", "limit": "64"},
             "The shift count 65 is out of range: from 0 to 64.",
         ),
     ],
