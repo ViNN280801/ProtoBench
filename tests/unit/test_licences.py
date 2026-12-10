@@ -27,6 +27,13 @@ _ENTRY = (
     'id = "x"\nname = "X"\ngroup = "program"\nversion = "1"\nlicence = "MIT"\n'
     'copyright = "c"\nsource = "s"\nused = "u"\ntext = "MIT.txt"\n'
 )
+_PRIMARY_RECHECK = (
+    "https://reveng.sourceforge.io/crc-catalogue/all.htm",
+    "2026-12-10",
+    "113/113 entries",
+    "0 mismatches",
+    "3e719a62f15aa149bea199e815d914f06d94b48d4861233e9197f021f9373f6d",
+)
 
 
 def shipped() -> tuple[Component, ...]:
@@ -150,3 +157,6 @@ def test_the_crc_catalogue_data_has_a_provenance_record() -> None:
     assert "akhilles/crc-catalog/blob/6838390" in record.source
     text = (_RESOURCES / "licences" / record.text).read_text(encoding="utf-8")
     assert "Greg Cook" in text and "113 entries" in text
+    for value in _PRIMARY_RECHECK:
+        assert value in record.source
+        assert value in text
