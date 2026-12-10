@@ -37,6 +37,8 @@ tag, published builds). The version lives only in `pyproject.toml`.
   written but commented out.
 - Release build with PyInstaller (one folder, program files in `_internal`) and an AppImage
   on Linux, both checked with `--check-start`.
+- Licence records for Ubuntu's PyInstaller standard-library layout and the bundled bzip2,
+  OpenSSL, XZ Utils liblzma and PCRE2 libraries.
 
 ### Changed
 
