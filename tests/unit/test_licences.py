@@ -27,6 +27,14 @@ _ENTRY = (
     'id = "x"\nname = "X"\ngroup = "program"\nversion = "1"\nlicence = "MIT"\n'
     'copyright = "c"\nsource = "s"\nused = "u"\ntext = "MIT.txt"\n'
 )
+_LICENCE_REF_KEYS = {
+    "LicenseRef-Facts": "licences.ref.facts",
+    "LicenseRef-ICC-License": "licences.ref.icc_license",
+    "LicenseRef-public-domain": "licences.ref.public_domain",
+    (
+        "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
+    ): "licences.ref.pcre2_bsd",
+}
 _PRIMARY_RECHECK = (
     "https://reveng.sourceforge.io/crc-catalogue/all.htm",
     "2026-12-10",
@@ -139,12 +147,12 @@ def test_every_licence_ref_has_a_label_in_both_locales(
 ) -> None:
     licences = sorted({c.licence for c in shipped() if c.licence.startswith("LicenseRef-")})
     assert licences
+    assert set(licences) == set(_LICENCE_REF_KEYS)
     for language in ("en", "ru"):
         missing = [
-            licence
+            _LICENCE_REF_KEYS[licence]
             for licence in licences
-            if f"licences.ref.{licence.removeprefix('LicenseRef-').lower()}"
-            not in catalogues[language].messages
+            if _LICENCE_REF_KEYS[licence] not in catalogues[language].messages
         ]
         assert not missing, (language, missing)
 
