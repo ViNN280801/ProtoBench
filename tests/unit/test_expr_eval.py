@@ -624,6 +624,13 @@ def test_function_errors(source: str, code: Code) -> None:
     assert fails(source).code is code
 
 
+def test_round_int_digit_bound_follows_active_limits() -> None:
+    env = Environment(limits=Limits(int_max=2**128))
+    result = run("round(10 ** 30, -25)", env)
+    assert result == 10**30
+    assert type(result) is int
+
+
 @pytest.mark.parametrize(
     "source",
     [
