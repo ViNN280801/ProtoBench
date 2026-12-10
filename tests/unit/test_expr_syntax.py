@@ -129,6 +129,7 @@ def test_lexer_errors(source: str, code: Code, start: int, end: int) -> None:
     ("source", "start", "code"),
     [
         ("'a\ud800b'", 2, "D800"),
+        ("'\\\ud800'", 2, "D800"),
         ('"\udfff"', 1, "DFFF"),
         ("\udc00", 0, "DC00"),
         ("1 + \udbff", 4, "DBFF"),

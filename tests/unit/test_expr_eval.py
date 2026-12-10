@@ -314,6 +314,13 @@ def test_scope_text_with_a_lone_surrogate_is_refused() -> None:
     assert info.value.code is Code.VALUE_TOO_LARGE
 
 
+def test_unknown_name_skips_non_ascii_candidates() -> None:
+    with pytest.raises(ExprError) as info:
+        run("abc", scope={"ab\ud800": 1})
+    assert info.value.code is Code.UNKNOWN_NAME
+    assert info.value.arguments() == {"name": "abc"}
+
+
 def test_constants_win_over_scope() -> None:
     assert run("pi", scope={"pi": 3}) == math.pi
 
