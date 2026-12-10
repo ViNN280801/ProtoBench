@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
+from protobench.application.i18n.catalogue import Catalogue
 from protobench.application.licences import (
     GROUPS,
     Component,
@@ -125,6 +126,21 @@ def test_shipped_text_resources_have_lf_line_ends() -> None:
         if p.is_file() and p.suffix in {".toml", ".txt"} and b"\r\n" in p.read_bytes()
     )
     assert crlf == []
+
+def test_every_licence_ref_has_a_label_in_both_locales(
+    catalogues: dict[str, Catalogue],
+) -> None:
+    licences = sorted({c.licence for c in shipped() if c.licence.startswith("LicenseRef-")})
+    assert licences
+    for language in ("en", "ru"):
+        missing = [
+            licence
+            for licence in licences
+            if f"licences.ref.{licence.removeprefix('LicenseRef-').lower()}"
+            not in catalogues[language].messages
+        ]
+        assert not missing, (language, missing)
+
 
 def test_the_crc_catalogue_data_has_a_provenance_record() -> None:
     record = {c.id: c for c in shipped()}["reveng-crc-catalogue"]
