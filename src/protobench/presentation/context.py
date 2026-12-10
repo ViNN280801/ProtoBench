@@ -17,6 +17,10 @@ from protobench.domain.validation import Issue
 from protobench.presentation.icons import IconProvider
 from protobench.presentation.theme_qt import ThemeManager
 
+_CHECKSUM_FIELD_KEYS = frozenset(
+    {"checksum.field.poly", "checksum.field.init", "checksum.field.xorout"}
+)
+
 
 @dataclass
 class UiContext:
@@ -43,4 +47,8 @@ class UiContext:
 
     def issue_text(self, found: Issue) -> str:
         """Translated text of a validation issue."""
-        return self.translator.t(found.code, **found.arguments())
+        args = found.arguments()
+        field = args.get("field")
+        if found.code == "checksum.error.range" and field in _CHECKSUM_FIELD_KEYS:
+            args["field"] = self.translator.t(field)
+        return self.translator.t(found.code, **args)
