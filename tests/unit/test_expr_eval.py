@@ -5,10 +5,10 @@ from __future__ import annotations
 import copy
 import math
 import pickle
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
+from typing import SupportsIndex
 
 import pytest
 
@@ -204,19 +204,29 @@ def test_errors(source: str, code: Code) -> None:
     assert fails(source).code is code
 
 
-def test_unknown_name_hint_is_fast_on_a_hostile_scope() -> None:
-    """Every key differs from the name only in its last four characters, so a full table
-    per key would be filled to the end; names over the hint length are not examined."""
-    near = {"a" * 60 + f"{i:04d}": 1 for i in range(20_000)}
-    started = time.perf_counter()
-    with pytest.raises(ExprError) as info:
-        run("a" * 60 + "zzzz", scope=near)
-    assert info.value.code is Code.UNKNOWN_NAME
-    long = {f"p{i:04d}" + "a" * 995: 1 for i in range(30)}
-    with pytest.raises(ExprError) as info:
-        run("z" * 1000, scope=long)
-    assert info.value.code is Code.UNKNOWN_NAME
-    assert time.perf_counter() - started < 0.2
+class _CountedText(str):
+    def __init__(self, value: str) -> None:
+        self.reads = 0
+
+    def __getitem__(
+        self,
+        index: SupportsIndex
+        | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None],
+    ) -> str:
+        self.reads += 1
+        return super().__getitem__(index)
+
+
+def test_unknown_name_hint_has_counted_work_bounds() -> None:
+    """The band never becomes a full row, and a row past the limit stops the walk."""
+    candidate = _CountedText("a" * 60 + "0000")
+    distance = evaluator._distance  # pyright: ignore[reportPrivateUsage]
+    assert distance("a" * 60 + "zzzz", candidate, 3) == 4
+    assert candidate.reads <= 64 * (2 * 3 + 1)
+
+    early = _CountedText("wxyzab")
+    assert distance("abcdef", early, 1) == 2
+    assert early.reads == 5
 
 
 def test_error_arguments_and_issue() -> None:
@@ -415,9 +425,20 @@ def test_budget_object() -> None:
     assert budget.used == 2
 
 
+def test_failed_charge_consumes_the_remaining_shared_budget() -> None:
+    budget = Budget(10)
+    with pytest.raises(ExprError):
+        budget.charge(0, 1, 20)
+    assert budget.used == 10
+    with pytest.raises(ExprError):
+        budget.charge(0, 1)
+    assert budget.used == 10
+
+
 def test_nearest() -> None:
     assert nearest("lne", ["len", "ln"]) == "ln"
     assert nearest("ab", ["abc", "xyz"]) == "abc"
+    assert nearest("ab", ["az", "ac"]) == "ac"
     assert nearest("ab", ["abcd"]) is None
     assert nearest("frame1", ["frame", "frames"]) == "frame"
     assert nearest("abcd", ["wxyz"]) is None
