@@ -68,8 +68,8 @@ tag, published builds). The version lives only in `pyproject.toml`.
   by `eval`, `exec` or Python's `ast`. There is no attribute access, names starting with `_`
   are refused, and every evaluation is bounded: 1000 characters, 256 nodes, depth 32, 64 KiB
   values, 20000 steps (work over bytes and text costs one step per 64 bytes), int
-  exponents up to 64 and shifts up to 64. A Python failure the checks missed becomes an
-  internal expression error instead of an exception.
+  exponents up to 64 and shifts up to 64. An arithmetic, value, memory or recursion failure
+  the checks missed becomes an internal expression error instead of an exception.
 
 - The settings file and imported profiles are read by a strict parser before `QSettings`
   sees them: PySide6 `QSettings` unpickles `@Variant(...)` values when it opens an INI file
