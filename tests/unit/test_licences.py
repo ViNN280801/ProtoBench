@@ -35,6 +35,7 @@ _LICENCE_REF_KEYS = {
         "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
     ): "licences.ref.pcre2_bsd",
     "CC0-1.0 AND LicenseRef-SHA1-Public-Domain": "licences.ref.cc0_sha1_public_domain",
+    "LicenseRef-BSD-variant": "licences.ref.bsd_variant",
 }
 _PRIMARY_RECHECK = (
     "https://reveng.sourceforge.io/crc-catalogue/all.htm",
