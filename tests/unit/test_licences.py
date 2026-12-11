@@ -144,6 +144,7 @@ def test_shipped_text_resources_have_lf_line_ends() -> None:
     )
     assert crlf == []
 
+
 def test_every_licence_ref_has_a_label_in_both_locales(
     catalogues: dict[str, Catalogue],
 ) -> None:

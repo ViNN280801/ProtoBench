@@ -608,6 +608,7 @@ def test_only_mutation_depends_on_the_os() -> None:
     assert [s for s in ci.STAGES if ci.unavailable_reason(s, "win32")] == ["mutation"]
     assert not [s for s in ci.STAGES if ci.unavailable_reason(s, "linux")]
 
+
 # ----- checksum throughput is recorded beside the start time ------------------------------
 def test_checksum_throughput_is_measured_and_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
