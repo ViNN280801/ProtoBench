@@ -269,6 +269,7 @@ icc_license = "Лицензия ICC"
 public_domain = "Общественное достояние"
 pcre2_bsd = "BSD-3-Clause с исключением PCRE2 Binary-Like Packages Exception и BSD-2-Clause"
 cc0_sha1_public_domain = "CC0-1.0 и общественное достояние SHA1"
+bsd_variant = "Вариант BSD"
 
 [licences.group]
 program = "Программа"

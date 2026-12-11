@@ -33,6 +33,7 @@ _LICENCE_REF_KEYS = {
         "LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception AND BSD-2-Clause"
     ): "pcre2_bsd",
     "CC0-1.0 AND LicenseRef-SHA1-Public-Domain": "cc0_sha1_public_domain",
+    "LicenseRef-BSD-variant": "bsd_variant",
 }
 _COMPONENT_ROLE = Qt.ItemDataRole.UserRole
 

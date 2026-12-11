@@ -264,6 +264,7 @@ icc_license = "ICC License"
 public_domain = "Public domain"
 pcre2_bsd = "BSD-3-Clause with PCRE2 Binary-Like Packages Exception AND BSD-2-Clause"
 cc0_sha1_public_domain = "CC0-1.0 AND SHA1 Public Domain"
+bsd_variant = "BSD variant"
 
 [licences.group]
 program = "Program"
