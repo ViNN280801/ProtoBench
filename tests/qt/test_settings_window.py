@@ -233,17 +233,15 @@ def test_a_long_settings_path_does_not_widen_the_window(
     assert label.text() == label.toolTip() == str(long_path)
     shown = label.shown_text()
     assert "\u2026" in shown
-    assert shown.startswith("/home/u") and shown.endswith("settings.ini")
+    expected_start = Path(long_path.anchor) / "home" / "u"
+    assert shown.startswith(str(expected_start))
+    assert shown.endswith(long_path.name)
     assert label.fontMetrics().horizontalAdvance(shown) <= label.contentsRect().width()
 
 
 def test_close_saves_geometry_and_detaches(qtbot: QtBot, ui_ctx: UiContext) -> None:
     win = SettingsWindow(ui_ctx)
     qtbot.addWidget(win)
-    if win.minimumSizeHint().width() > 790:
-        # The profile path is shown in full, so a long path (the pytest folder on Windows)
-        # makes the window wider than 790 and the restore cannot give 790 back.
-        pytest.xfail("until the profile path label is elided (M0 follow-up package)")
     win.resize(790, 520)
     win.show()
     win.close_button.click()

@@ -39,7 +39,7 @@ SCRIPT = textwrap.dedent(
         window.setGeometry(QRect(40, 50, 1010, 640))
         app.processEvents()
         window.new_session()
-        window.rename_session(window.sessions.sessions[1], "second")
+        window.rename_session(window.sessions.sessions[1], "Session 1")
         window.sessions.select(1)
         app.processEvents()
     report = {
@@ -51,8 +51,14 @@ SCRIPT = textwrap.dedent(
         "geometry": [window.geometry().getRect()],
         "frame": [window.frameGeometry().getRect()],
         "sessions": list(window.sessions.names()),
+        "auto_numbers": list(window.sessions.auto_numbers()),
         "current": window.sessions.current_index,
     }
+    if mode == "second":
+        ctx.translator.set_language("en")
+        report["retranslated_sessions"] = list(window.sessions.names())
+        report["retranslated_auto_numbers"] = list(window.sessions.auto_numbers())
+        report["english_default_name"] = ctx.t("session.default_name", number=1)
     closed = window.close()
     sys.stdout.write("REPORT " + json.dumps({**report, "closed": closed}) + "\\n")
     """
@@ -93,6 +99,7 @@ def test_restart_restores_geometry_language_theme_and_sessions(
 ) -> None:
     first = run("first", settings_file, tmp_path)
     assert first["closed"] is True
+    assert first["auto_numbers"] == [1, None]
     assert (first["language"], first["theme"]) == ("ru", "dark")
     stored = parse_ini(settings_file.read_bytes()).entries
     assert (stored["ui/language"], stored["ui/theme"]) == ("ru", "dark")
@@ -108,4 +115,12 @@ def test_restart_restores_geometry_language_theme_and_sessions(
     frame = first["frame"]
     assert isinstance(frame, list) and frame != first["geometry"]
     assert second["sessions"] == first["sessions"]
+    assert second["auto_numbers"] == [1, None]
+    assert second["retranslated_auto_numbers"] == [1, None]
+    before = second["sessions"]
+    after = second["retranslated_sessions"]
+    assert isinstance(before, list) and isinstance(after, list)
+    assert before[1] == after[1] == "Session 1"
+    assert before[0] != after[0]
+    assert after[0] == second["english_default_name"]
     assert second["current"] == 1

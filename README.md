@@ -42,9 +42,12 @@ program reads the file with its own strict parser first
 bar says so. A profile import (Settings, page Profile) is refused whole when any entry is
 refused. `tests/security/test_a59_pickle.py` proves the attack and the protection.
 
-`QSettings` also reads Qt's own settings, so before the first `QSettings` exists the program
-replaces `pickle.loads` for the whole process (the pickle guard) and refuses to start when
-PySide does not use the stand-in. On Linux, Qt's own settings files (`QtProject.conf` of the
+`QSettings` also reads Qt's own settings. Before the first `QSettings` exists, the program
+runs an in-memory probe with a refusing stand-in for `pickle.loads`; PySide6 keeps that
+stand-in, and a `finally` block immediately restores the real `pickle.loads`. Python code
+outside Qt, including `multiprocessing` and libraries that unpickle, therefore keeps the real
+function. The program refuses to start when PySide6 does not use the stand-in. On Linux, Qt's
+own settings files (`QtProject.conf` of the
 file dialog among them) are kept in a private folder that is scanned at start like the
 settings file. On Windows and macOS the file dialog keeps its state in the native store (the
 `HKEY_CURRENT_USER` registry, CFPreferences), which neither `QSettings.setPath` nor
