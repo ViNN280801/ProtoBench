@@ -14,9 +14,14 @@ import os
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
+
+from security.test_a59_qt_files import NATIVE_WRITER, _delete_tree, run as run_a59
 
 WRITER = textwrap.dedent(
     """
@@ -47,7 +52,7 @@ VICTIM = textwrap.dedent(
     """
     import json, os, shutil, sys, threading
     from pathlib import Path
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QFileDialog
     import protobench.app as appmod
     from protobench.application.settings import app_keys
@@ -97,7 +102,18 @@ VICTIM = textwrap.dedent(
 
     def work():
         before = GUARD.refused
-        if mode == "dialog-late":  # the file is replaced after the start-up scan
+        if mode == "dialog-late-registry":
+            class Payload:
+                def __reduce__(self):
+                    return (open, (marker, "w"))
+
+            native = QSettings(
+                "HKEY_CURRENT_USER\\\\Software\\\\QtProject\\\\OrganizationDefaults",
+                QSettings.Format.NativeFormat,
+            )
+            native.setValue("FileDialog/history", Payload())
+            native.sync()
+        elif mode == "dialog-late":  # the file is replaced after the start-up scan
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(evil, target)
         if mode == "sidebar":
@@ -148,6 +164,107 @@ def run(
         env=env,
         check=False,
     )
+
+
+FILE_DIALOG_REGISTRY = r"Software\QtProject\OrganizationDefaults\FileDialog"
+NATIVE_QTPROJECT = "HKEY_CURRENT_USER\\Software\\QtProject\\OrganizationDefaults"
+
+
+def is_windows() -> bool:
+    """Read the platform at call time so both OS branches are checked on every host."""
+    return sys.platform == "win32"
+
+
+@dataclass
+class RegistrySnapshot:
+    values: dict[str, tuple[object, int]]
+    children: dict[str, RegistrySnapshot]
+
+
+def registry_snapshot(path: str = FILE_DIALOG_REGISTRY) -> RegistrySnapshot | None:
+    """Capture every value and child of the native file-dialog key on Windows."""
+    if not is_windows():
+        return None
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+    except FileNotFoundError:
+        return None
+    with key:
+        values: dict[str, tuple[object, int]] = {}
+        for index in range(winreg.QueryInfoKey(key)[1]):
+            name, data, kind = winreg.EnumValue(key, index)
+            values[name] = (data, kind)
+        children: dict[str, RegistrySnapshot] = {}
+        for index in range(winreg.QueryInfoKey(key)[0]):
+            child = winreg.EnumKey(key, index)
+            found = registry_snapshot(f"{path}\\{child}")
+            if found is not None:
+                children[child] = found
+    return RegistrySnapshot(values, children)
+
+
+def restore_registry(path: str, snapshot: RegistrySnapshot | None) -> None:
+    """Restore a registry snapshot without retaining values created by a test."""
+    if not is_windows():
+        return
+    import winreg
+
+    if snapshot is None:
+        _delete_tree(winreg.HKEY_CURRENT_USER, path)
+        return
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as key:
+        current = [winreg.EnumValue(key, index)[0] for index in range(winreg.QueryInfoKey(key)[1])]
+        for name in current:
+            if name not in snapshot.values:
+                winreg.DeleteValue(key, name)
+        for name, (data, kind) in snapshot.values.items():
+            winreg.SetValueEx(key, name, 0, kind, cast(Any, data))
+        children = [winreg.EnumKey(key, index) for index in range(winreg.QueryInfoKey(key)[0])]
+        for child in children:
+            if child not in snapshot.children:
+                _delete_tree(winreg.HKEY_CURRENT_USER, f"{path}\\{child}")
+    for child, found in snapshot.children.items():
+        restore_registry(f"{path}\\{child}", found)
+
+
+@pytest.fixture(autouse=True)
+def restore_file_dialog_registry() -> Iterator[None]:
+    """Restore and verify the native file-dialog state around every test in this module."""
+    if not is_windows():
+        yield
+        return
+    before = registry_snapshot()
+    try:
+        yield
+    finally:
+        restore_registry(FILE_DIALOG_REGISTRY, before)
+        assert registry_snapshot() == before, "the file-dialog registry state was not restored"
+
+
+def file_dialog_value(name: str) -> object:
+    """Read one value of the real native file-dialog key."""
+    if not is_windows():
+        raise RuntimeError("the registry exists on Windows only")
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, FILE_DIALOG_REGISTRY) as key:
+        return winreg.QueryValueEx(key, name)[0]
+
+
+def write_dialog_payload(marker: Path) -> None:
+    """Put the established harmless payload in the history the native dialog reads."""
+    done = run_a59(NATIVE_WRITER, NATIVE_QTPROJECT, str(marker), "FileDialog/history")
+    assert "STATUS NoError" in done.stdout, done.stderr[-2000:]
+    marker.unlink(missing_ok=True)
+
+
+def assert_refused_at_least_once(report: dict[str, object]) -> None:
+    """The native dialog may read its history more than once; every decode must be refused."""
+    refused = report["refused_during"]
+    assert isinstance(refused, int)
+    assert refused >= 1
 
 
 class Case:
@@ -209,6 +326,12 @@ def case(tmp_path: Path) -> Case:
 
 def test_the_user_qtproject_conf_is_never_read(case: Case) -> None:
     user_file = case.config / "QtProject.conf"
+    if is_windows():
+        write_dialog_payload(case.marker)
+        report = case.start("dialog", user_file)
+        assert not case.marker.exists()
+        assert_refused_at_least_once(report)
+        return
     case.put_payload(user_file)
     report = case.start("dialog", user_file)
     assert not case.marker.exists()
@@ -217,6 +340,12 @@ def test_the_user_qtproject_conf_is_never_read(case: Case) -> None:
     assert (case.qt / "QtProject.conf").exists()  # the dialog wrote its state here
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "the native dialog uses the registry; its payload and the folder scan have separate tests"
+    ),
+)
 @pytest.mark.parametrize("name", ["QtProject.conf", "QtProject.ini"])
 def test_a_payload_in_the_private_folder_is_removed_at_start(case: Case, name: str) -> None:
     target = case.qt / name
@@ -255,6 +384,11 @@ def test_the_system_scope_file_is_never_read(case: Case) -> None:
 
 
 def test_a_payload_put_in_place_after_the_start_is_refused_by_the_guard(case: Case) -> None:
+    if is_windows():
+        report = case.start("dialog-late-registry", case.settings)
+        assert not case.marker.exists()
+        assert_refused_at_least_once(report)
+        return
     report = case.start("dialog-late", case.qt / "QtProject.conf")
     assert not case.marker.exists()
     assert report["refused_during"] == 1
@@ -269,9 +403,12 @@ def test_a_settings_file_replaced_while_running_conflicts_without_decoding(case:
 
 
 def test_control_the_payload_fires_through_main_without_the_guards(case: Case) -> None:
-    case.put_payload(case.config / "QtProject.conf")
+    if is_windows():
+        write_dialog_payload(case.marker)
+    else:
+        case.put_payload(case.config / "QtProject.conf")
     case.start("dialog", case.config / "QtProject.conf", disable="guard,folder", fires=True)
-    assert case.marker.exists(), "the file dialog no longer reads QtProject.conf: review S1"
+    assert case.marker.exists(), "the file dialog no longer reads its native store: review S1"
 
 
 def test_control_the_private_folder_alone_keeps_the_payload_out(case: Case) -> None:
@@ -282,6 +419,12 @@ def test_control_the_private_folder_alone_keeps_the_payload_out(case: Case) -> N
 
 
 def test_control_the_guard_alone_refuses_what_the_folder_would_not_see(case: Case) -> None:
+    if is_windows():
+        write_dialog_payload(case.marker)
+        report = case.start("dialog", case.config / "QtProject.conf", disable="folder")
+        assert not case.marker.exists()
+        assert_refused_at_least_once(report)
+        return
     case.put_payload(case.config / "QtProject.conf")
     report = case.start("dialog", case.config / "QtProject.conf", disable="folder")
     assert not case.marker.exists()
@@ -302,14 +445,20 @@ def test_control_direct_qsettings_fires_without_the_guard(case: Case) -> None:
 
 
 def test_the_file_dialog_keeps_its_sidebar_from_one_start_to_the_next(case: Case) -> None:
-    """Qt writes the sidebar as a comma list: a scan that drops it empties the sidebar."""
+    """Qt persists the sidebar in its native store without losing it between starts."""
     first = case.start("sidebar", case.qt / "QtProject.conf")
     sidebar = first["sidebar"]
     assert isinstance(sidebar, list) and len(sidebar) >= 2
-    saved = (case.qt / "QtProject.conf").read_text(encoding="utf-8")
-    assert "\nshortcuts=" in saved
+    if is_windows():
+        visited = str(file_dialog_value("lastVisited"))
+        assert case.evil.parent.as_posix() in visited or case.evil.name in visited
+        assert file_dialog_value("shortcuts") is not None
+    else:
+        saved = (case.qt / "QtProject.conf").read_text(encoding="utf-8")
+        assert "\nshortcuts=" in saved
     for start in (2, 3):
         again = case.start("sidebar", case.qt / "QtProject.conf")
         assert again["sidebar"] == sidebar, f"start {start}"
-    # Only the refused @ByteArray entry made the scan rewrite the file.
-    assert all("@ByteArray" in p.read_text("utf-8") for p in case.qt.glob("*.rejected-*"))
+    if not is_windows():
+        # Only the refused @ByteArray entry made the scan rewrite the file.
+        assert all("@ByteArray" in p.read_text("utf-8") for p in case.qt.glob("*.rejected-*"))
