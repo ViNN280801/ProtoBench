@@ -206,3 +206,44 @@ def test_atomic_rename_replaces_a_final_window_fifo_without_opening_it(tmp_path:
         """,
         tmp_path / "settings.ini",
     )
+
+
+def test_post_rename_failure_still_rejects_a_fifo_on_retry(tmp_path: Path) -> None:
+    run_with_watchdog(
+        """
+        import os
+        import stat
+        import sys
+        from pathlib import Path
+        from protobench.application.ports import SyncStatus
+        from protobench.infrastructure import settings_qt
+        from protobench.infrastructure.settings_qt import QSettingsStore
+
+        path = Path(sys.argv[1])
+        path.write_text("[ui]\\ntheme=dark\\n", encoding="utf-8")
+        store = QSettingsStore(path)
+        store.write("ui/language", "en")
+        original_write = settings_qt.atomic_write
+        original_read = settings_qt._read_source
+        pending = {"fail": False}
+
+        def write_then_fail(target: Path, data: bytes) -> None:
+            original_write(target, data)
+            pending["fail"] = True
+
+        def read_with_one_failure(candidate: Path):
+            if pending["fail"]:
+                pending["fail"] = False
+                raise PermissionError(13, "transient post-rename read failure")
+            return original_read(candidate)
+
+        settings_qt.atomic_write = write_then_fail
+        settings_qt._read_source = read_with_one_failure
+        assert store.sync() is SyncStatus.ACCESS_ERROR
+        path.unlink()
+        os.mkfifo(path)
+        assert store.sync() is SyncStatus.ACCESS_ERROR
+        assert stat.S_ISFIFO(path.stat().st_mode)
+        """,
+        tmp_path / "settings.ini",
+    )

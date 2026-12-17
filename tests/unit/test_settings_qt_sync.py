@@ -15,7 +15,7 @@ from protobench.application.ports import SyncStatus
 from protobench.application.settings import app_keys
 from protobench.application.settings.facade import Settings
 from protobench.infrastructure import settings_qt
-from protobench.infrastructure.profile_ini import parse_ini
+from protobench.infrastructure.profile_ini import FileSnapshot, atomic_write, parse_ini
 from protobench.infrastructure.settings_qt import QSettingsStore
 
 
@@ -172,6 +172,88 @@ def test_a_good_status_still_validates_the_source(
     (tmp_path / "s.ini").write_bytes(b"\x00 not even text")
     store = failed_store(tmp_path, monkeypatch, {"ui/theme": "dark"}, QSettings.Status.NoError)
     assert store.sync() is SyncStatus.ACCESS_ERROR
+
+
+def fail_once_after_rename(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail only the source verification immediately after a successful atomic rename."""
+    original_write = atomic_write
+    original_read = settings_qt._read_source
+    pending = {"armed": True, "fail": False}
+
+    def write_then_fail(path: Path, data: bytes) -> None:
+        original_write(path, data)
+        if pending["armed"]:
+            pending["armed"] = False
+            pending["fail"] = True
+
+    def read_with_one_failure(path: Path) -> FileSnapshot | None:
+        if pending["fail"]:
+            pending["fail"] = False
+            raise PermissionError(13, "transient post-rename read failure")
+        return original_read(path)
+
+    monkeypatch.setattr(settings_qt, "atomic_write", write_then_fail)
+    monkeypatch.setattr(settings_qt, "_read_source", read_with_one_failure)
+
+
+def test_one_shot_post_rename_read_failure_recovers_and_saves_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    store = QSettingsStore(ini)
+    store.write("ui/language", "en")
+    fail_once_after_rename(monkeypatch)
+
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+    assert parse_ini(ini.read_bytes()).entries == {"ui/theme": "dark", "ui/language": "en"}
+    assert store.sync() is SyncStatus.OK
+
+    store.write("ui/theme", "nord")
+    assert store.sync() is SyncStatus.OK
+
+    restarted = QSettingsStore(ini)
+    assert restarted.read("ui/theme") == "nord"
+    assert restarted.read("ui/language") == "en"
+
+
+def test_post_rename_failure_does_not_accept_external_mismatched_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    store = QSettingsStore(ini)
+    store.write("ui/language", "en")
+    fail_once_after_rename(monkeypatch)
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+    ini.write_text("[ui]\ntheme=light\n", encoding="utf-8")
+
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+
+    assert parse_ini(ini.read_bytes()).entries == {"ui/theme": "light"}
+
+
+@needs_symlinks
+def test_post_rename_failure_does_not_accept_the_same_bytes_on_another_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "real.ini"
+    real.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    other = tmp_path / "other.ini"
+    link = tmp_path / "link.ini"
+    link.symlink_to(real)
+    store = QSettingsStore(link)
+    store.write("ui/language", "en")
+    fail_once_after_rename(monkeypatch)
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+    other.write_bytes(real.read_bytes())
+    link.unlink()
+    link.symlink_to(other)
+
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+
+    assert link.resolve() == other
+    assert parse_ini(other.read_bytes()).entries == {"ui/theme": "dark", "ui/language": "en"}
 
 
 def test_external_modification_conflicts_without_overwriting_the_source(tmp_path: Path) -> None:

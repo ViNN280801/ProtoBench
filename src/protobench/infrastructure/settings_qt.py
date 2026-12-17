@@ -54,6 +54,7 @@ class QSettingsStore:
             self._write_path = path.absolute()
         self._source: FileSnapshot | None = None
         self._source_valid = False
+        self._pending_output: tuple[Path, bytes] | None = None
         data = b""
         try:
             source = _read_source(path)
@@ -104,7 +105,11 @@ class QSettingsStore:
 
         An arbitrary external write in the final instruction window before the atomic rename
         can be overwritten. The atomic rename itself never opens or follows a swapped FIFO.
+        After a post-rename read failure, a retry accepts only the intended bytes on the same
+        target.
         """
+        if self._accept_intended_output():
+            return SyncStatus.OK
         if not self._source_matches():
             return SyncStatus.ACCESS_ERROR
         self._qs.sync()
@@ -119,14 +124,35 @@ class QSettingsStore:
             if parsed.refused:
                 return SyncStatus.ACCESS_ERROR
             atomic_write(self._write_path, data)
+            self._pending_output = (self._write_path, data)
             current = _read_source(self._path)
             if current is None or current.data != data or current.target != self._write_path:
+                self._pending_output = None
                 return SyncStatus.ACCESS_ERROR
         except (OSError, ProfileFormatError):
             return SyncStatus.ACCESS_ERROR
         self._source = current
         self._source_valid = True
+        self._pending_output = None
         return SyncStatus.OK
+
+    def _accept_intended_output(self) -> bool:
+        """Adopt a successfully renamed output after a transient verification failure."""
+        pending = self._pending_output
+        if pending is None:
+            return False
+        target, data = pending
+        try:
+            current = _read_source(self._path)
+        except OSError:
+            return False
+        if current is None or current.target != target or current.data != data:
+            self._pending_output = None
+            return False
+        self._source = current
+        self._source_valid = True
+        self._pending_output = None
+        return True
 
     def _source_matches(self) -> bool:
         if not self._source_valid:
