@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
@@ -460,6 +461,109 @@ def test_gpl_text_ships_with_every_lgpl_3_text() -> None:
     assert "Version 3, 29 June 2007" in gpl.read_text(encoding="utf-8")
     for component in lgpl:
         assert (folder / component.text).is_file()
+        assert "GPL-3.0.txt" in component.extra_texts
+
+
+def licence_resources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    resources = tmp_path / "resources"
+    folder = resources / "licences"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(licences_check, "RESOURCES", resources)
+    return folder
+
+
+def test_check_accepts_an_existing_extra_text_inside_the_licence_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "MIT.txt").write_text("MIT", encoding="utf-8")
+    (folder / "nested").mkdir()
+    (folder / "nested" / "GPL-3.0.txt").write_text("GPL", encoding="utf-8")
+    component = replace(shipped()[0], extra_texts=("nested/GPL-3.0.txt",))
+
+    assert licences_check.check((component,), set()) == []
+
+
+def test_check_reports_a_missing_extra_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "MIT.txt").write_text("MIT", encoding="utf-8")
+    component = replace(shipped()[0], extra_texts=("GPL-3.0.txt",))
+
+    assert licences_check.check((component,), set()) == [
+        "protobench: extra licence text GPL-3.0.txt missing"
+    ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../outside.txt",
+        "nested/../../outside.txt",
+        "/outside.txt",
+        "..\\outside.txt",
+        "C:/outside.txt",
+        "C:\\outside.txt",
+        "GPL-3.0.txt:stream",
+    ],
+)
+def test_check_refuses_an_extra_text_outside_the_licence_root(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "MIT.txt").write_text("MIT", encoding="utf-8")
+    component = replace(shipped()[0], extra_texts=(name,))
+
+    assert licences_check.check((component,), set()) == [
+        f"protobench: extra licence text {name} is unsafe"
+    ]
+
+
+def test_check_refuses_extra_text_resolution_that_leaves_the_licence_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "MIT.txt").write_text("MIT", encoding="utf-8")
+    candidate = folder / "GPL-3.0.txt"
+    outside = tmp_path / "outside.txt"
+    original_resolve = Path.resolve
+
+    def resolve(path: Path, strict: bool = False) -> Path:
+        if path == candidate:
+            return outside
+        return original_resolve(path, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    component = replace(shipped()[0], extra_texts=("GPL-3.0.txt",))
+
+    assert licences_check.check((component,), set()) == [
+        "protobench: extra licence text GPL-3.0.txt is unsafe"
+    ]
+
+
+def test_check_reports_a_licence_text_without_a_component_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "MIT.txt").write_text("MIT", encoding="utf-8")
+    (folder / "GPL-3.0.txt").write_text("GPL", encoding="utf-8")
+
+    assert licences_check.check((shipped()[0],), set()) == [
+        "licence text GPL-3.0.txt has no licences record"
+    ]
+
+
+def test_check_requires_the_gpl_text_on_lgpl_3_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "LGPL-3.0.txt").write_text("LGPL", encoding="utf-8")
+    component = replace(shipped()[0], licence="LGPL-3.0-only", text="LGPL-3.0.txt")
+
+    assert licences_check.check((component,), set()) == [
+        "protobench: LGPL-3.0 component must declare extra text GPL-3.0.txt"
+    ]
 
 
 QT_THIRD_PARTY = (
@@ -494,7 +598,7 @@ def test_qt_third_party_records_exist_and_ride_on_the_qt6_record() -> None:
     assert by_id["qt-pcre2"].version == "10.46"
 
 
-def test_every_licence_text_is_used_by_a_record_or_is_the_gpl() -> None:
-    used = {c.text for c in shipped()}
+def test_every_licence_text_is_used_by_a_record() -> None:
+    used = {text for c in shipped() for text in (c.text, *c.extra_texts)}
     folder = Path(str(_RESOURCES / "licences"))
-    assert {p.name for p in folder.glob("*.txt")} - used == {"GPL-3.0.txt"}
+    assert {p.name for p in folder.glob("*.txt")} - used == set()

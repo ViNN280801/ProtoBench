@@ -18,8 +18,8 @@ class LicencesError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Component:
     """One component: ``packages`` are the Python distributions it covers, ``files`` the
-    files of a Linux release folder (fnmatch patterns), ``text`` the licence text file under
-    ``resources/licences``."""
+    files of a Linux release folder (fnmatch patterns), ``text`` and ``extra_texts`` licence
+    text files under ``resources/licences``."""
 
     id: str
     name: str
@@ -32,6 +32,7 @@ class Component:
     text: str
     packages: tuple[str, ...]
     files: tuple[str, ...] = ()
+    extra_texts: tuple[str, ...] = ()
 
 
 def load_licences(data: bytes) -> tuple[Component, ...]:
@@ -52,11 +53,14 @@ def load_licences(data: bytes) -> tuple[Component, ...]:
         values = [table.get(f) for f in _FIELDS]
         packages = table.get("packages", [])
         files = table.get("files", [])
+        extra_texts = table.get("extra_texts", [])
         if (
             not all(isinstance(v, str) and v for v in values)
             or not isinstance(packages, list)
             or not isinstance(files, list)
             or not all(isinstance(f, str) and f for f in files)  # pyright: ignore[reportUnknownVariableType]
+            or not isinstance(extra_texts, list)
+            or not all(isinstance(t, str) and t for t in extra_texts)  # pyright: ignore[reportUnknownVariableType]
         ):
             raise LicencesError(str(table.get("id", "?")))
         texts = [str(v) for v in values]
@@ -68,9 +72,21 @@ def load_licences(data: bytes) -> tuple[Component, ...]:
         names = tuple(str(p).lower() for p in packages)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         cid, name, group, version, licence, holder, source, used, text = texts
         patterns = tuple(str(f) for f in files)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        extras = tuple(str(t) for t in extra_texts)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
         out.append(
             Component(
-                cid, name, group, version, licence, holder, source, used, text, names, patterns
+                cid,
+                name,
+                group,
+                version,
+                licence,
+                holder,
+                source,
+                used,
+                text,
+                names,
+                patterns,
+                extras,
             )
         )
     return tuple(out)

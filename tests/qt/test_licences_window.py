@@ -20,6 +20,7 @@ def ctx(qtbot: QtBot, tmp_path: Path) -> UiContext:
     app = QApplication.instance()
     assert isinstance(app, QApplication)
     context = build(app, tmp_path / "s.ini")
+    context.translator.set_language("en")
     return context
 
 
@@ -35,6 +36,10 @@ def groups(window: LicencesWindow) -> list[QTreeWidgetItem]:
     """Top-level group items of the tree."""
     items = (window.tree.topLevelItem(i) for i in range(window.tree.topLevelItemCount()))
     return [i for i in items if i is not None]
+
+
+def resource_text(ctx: UiContext, name: str) -> str:
+    return ctx.licence_text(name).replace("\r\n", "\n")
 
 
 def test_first_component_selected(window: LicencesWindow, ctx: UiContext) -> None:
@@ -76,7 +81,7 @@ def test_qt_note_only_for_qt(window: LicencesWindow, ctx: UiContext) -> None:
 def test_full_text_toggle_and_copy(window: LicencesWindow, ctx: UiContext, qtbot: QtBot) -> None:
     current = window.selected()
     assert current is not None
-    expected = ctx.licence_text(current.text)
+    expected = resource_text(ctx, current.text)
     assert not window.text_view.isVisible()
     window.full_text_button.click()
     assert window.text_view.isVisible()
@@ -86,6 +91,38 @@ def test_full_text_toggle_and_copy(window: LicencesWindow, ctx: UiContext, qtbot
     assert window.copied_label.text() == ctx.t("licences.copied")
     window.full_text_button.click()
     assert not window.text_view.isVisible()
+
+
+def test_extra_texts_are_appended_and_retranslated(window: LicencesWindow, ctx: UiContext) -> None:
+    window.select_component("pyside6")
+    current = window.selected()
+    assert current is not None
+    assert current.extra_texts == ("GPL-3.0.txt",)
+    expected = [resource_text(ctx, current.text)]
+    expected.extend(
+        f"{ctx.t('licences.extra_text', name=name)}\n\n{resource_text(ctx, name)}"
+        for name in current.extra_texts
+    )
+    assert window.text_view.toPlainText() == "\n\n".join(expected)
+    en_heading = ctx.t("licences.extra_text", name="GPL-3.0.txt")
+
+    ctx.translator.set_language("ru")
+
+    ru_heading = ctx.t("licences.extra_text", name="GPL-3.0.txt")
+    assert ru_heading != en_heading
+    assert ru_heading in window.text_view.toPlainText()
+    assert en_heading not in window.text_view.toPlainText()
+    assert window.text_view.toPlainText().endswith(resource_text(ctx, "GPL-3.0.txt"))
+
+
+def test_component_without_extra_texts_keeps_only_its_main_text(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    window.select_component("protobench")
+    current = window.selected()
+    assert current is not None
+    assert current.extra_texts == ()
+    assert window.text_view.toPlainText() == resource_text(ctx, current.text)
 
 
 def test_language_switch(window: LicencesWindow, ctx: UiContext) -> None:
