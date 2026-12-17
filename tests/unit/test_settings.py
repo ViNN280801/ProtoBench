@@ -239,12 +239,14 @@ def test_reset_profile_keeps_non_profile_keys(make_settings: MakeSettings) -> No
     settings.migrate()
     settings.set(app_keys.THEME, "dark")
     settings.set(app_keys.SESSION_NAMES, ("a",))
+    settings.set(app_keys.SESSION_AUTO_NUMBERS, ("1",))
     settings.set(app_keys.SESSION_CURRENT, 0)
     settings.set(app_keys.MAIN_GEOMETRY, b"geo")
     settings.reset_profile()
     assert "ui/theme" not in store.values
     # Sessions and window geometry are the user's data, not the look (UX73).
     assert store.values["session/names"] == '["a"]'
+    assert store.values["session/auto_numbers"] == '["1"]'
     assert store.values["window/main/geometry"] == "Z2Vv"
     assert store.values[FORMAT_KEY.name] == str(CURRENT_FORMAT)
     assert store.syncs >= 2
@@ -254,6 +256,7 @@ def test_reset_profile_keeps_non_profile_keys(make_settings: MakeSettings) -> No
     "key",
     [
         app_keys.SESSION_NAMES,
+        app_keys.SESSION_AUTO_NUMBERS,
         app_keys.SESSION_CURRENT,
         app_keys.MAIN_GEOMETRY,
         app_keys.SETTINGS_GEOMETRY,

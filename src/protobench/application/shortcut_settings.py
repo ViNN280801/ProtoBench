@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Mapping
 from protobench.application.settings.app_keys import shortcut_key
 from protobench.application.settings.facade import Settings
 from protobench.application.shortcuts import ActionSpec, ShortcutMap
+from protobench.domain.validation import Issue
 
 
 type Normaliser = Callable[[str], str]
@@ -38,8 +39,8 @@ def load_shortcuts(
     return ShortcutMap(spec_list, defaults, overrides)
 
 
-def save_shortcuts(settings: Settings, shortcuts: ShortcutMap) -> None:
-    """Store the overrides of ``shortcuts``; actions back at their defaults lose their key."""
+def save_shortcuts(settings: Settings, shortcuts: ShortcutMap) -> Issue | None:
+    """Store the overrides and return the sync issue; default actions lose their key."""
     overrides = shortcuts.overrides()
     for action_id in shortcuts.action_ids():
         key = shortcut_key(action_id)
@@ -47,4 +48,4 @@ def save_shortcuts(settings: Settings, shortcuts: ShortcutMap) -> None:
             settings.set(key, overrides[action_id])
         else:
             settings.reset(key)
-    settings.sync()
+    return settings.sync()

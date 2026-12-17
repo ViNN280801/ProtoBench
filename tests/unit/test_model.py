@@ -8,6 +8,7 @@ import pytest
 from support import MemoryStore
 
 from protobench.application.edits import Document, EditCommand
+from protobench.application.ports import SyncStatus
 from protobench.application.sessions import MAX_NAME, MAX_SESSIONS, SessionManager, clean_name
 from protobench.application.settings.facade import Settings
 from protobench.application.shortcut_settings import load_shortcuts, save_shortcuts
@@ -151,7 +152,7 @@ def test_a_new_session_fills_the_gap_below_the_open_numbers() -> None:
     assert sessions.names()[-1] == "Session 4"
 
 
-def test_a_renamed_session_does_not_reserve_its_number() -> None:
+def test_undo_of_an_auto_rename_allocates_the_lowest_free_number_on_a_collision() -> None:
     sessions = manager()
     first = sessions.add()
     second = sessions.add()
@@ -161,20 +162,83 @@ def test_a_renamed_session_does_not_reserve_its_number() -> None:
     command.redo()
     assert sessions.add() is not None
     assert sessions.names() == ("Boiler", "Session 2", "Session 1")
-    command.undo()  # the name is given back as it was (not a new default name)
-    assert first.name == "Session 1"
+
+    command.undo()
+
+    assert first.name == "Session 3"
+    assert sessions.auto_numbers() == (3, 2, 1)
+    command.redo()
+    assert first.name == "Boiler"
+    assert sessions.auto_numbers() == (None, 2, 1)
 
 
-def test_restore_keeps_the_given_names_and_numbers_the_empty_ones_from_one() -> None:
-    sessions = manager()
-    for _ in range(4):
-        sessions.add()
-    sessions.restore(("Session 3", "x", "", "Session 4"), 0)
-    assert sessions.names() == ("Session 3", "x", "Session 1", "Session 4")
-    sessions.restore((), 0)
-    assert sessions.names() == ("Session 1",)
+def test_restore_uses_auto_metadata_and_keeps_legacy_names_custom() -> None:
+    language = {"value": "en"}
+
+    def default_name(number: int) -> str:
+        return f"{'Session' if language['value'] == 'en' else 'Sessiya'} {number}"
+
+    sessions = SessionManager(default_name)
+    sessions.restore(("Session 1", "custom", "Session 2"), 0, (1, None, 2))
+    assert sessions.auto_numbers() == (1, None, 2)
+
+    language["value"] = "ru"
+    assert sessions.names() == ("Sessiya 1", "custom", "Sessiya 2")
+
     sessions.restore(("Session 1", "  "), 0)
+    assert sessions.auto_numbers() == (None, 1)
+    assert sessions.names() == ("Session 1", "Sessiya 1")
+    sessions.restore((), 0)
+    assert sessions.names() == ("Sessiya 1",)
+
+
+def test_duplicate_restored_auto_numbers_are_made_unique() -> None:
+    sessions = manager()
+
+    sessions.restore(("Session 1", "Session 1"), 0, (1, 1))
+
     assert sessions.names() == ("Session 1", "Session 2")
+    assert sessions.auto_numbers() == (1, 2)
+
+
+def test_hand_entered_default_names_are_custom_and_do_not_reserve_numbers() -> None:
+    sessions = manager()
+    manual = sessions.add("Session 1")
+    automatic = sessions.add()
+    duplicate = sessions.add("Session 1")
+    assert manual is not None and automatic is not None and duplicate is not None
+
+    assert sessions.names() == ("Session 1", "Session 1", "Session 1")
+    assert sessions.auto_numbers() == (None, 1, None)
+    command = automatic.rename_command("Session 1")
+    assert command is not None
+    command.redo()
+    assert automatic.auto_number is None
+    command.undo()
+    assert automatic.auto_number == 1
+
+
+def test_auto_names_follow_the_language_but_custom_names_never_change() -> None:
+    language = {"value": "en"}
+    sessions = SessionManager(
+        lambda n: f"{'Session' if language['value'] == 'en' else 'Sessiya'} {n}"
+    )
+    automatic = sessions.add()
+    custom = sessions.add("Session 1")
+    assert automatic is not None and custom is not None
+
+    language["value"] = "ru"
+
+    assert automatic.name == "Sessiya 1"
+    assert custom.name == "Session 1"
+
+
+def test_duplicate_custom_names_are_allowed() -> None:
+    sessions = manager()
+    sessions.add("same")
+    sessions.add("same")
+    assert sessions.names() == ("same", "same")
+    assert sessions.auto_numbers() == (None, None)
 
 
 def test_the_number_comes_from_the_translated_default_name() -> None:
@@ -211,7 +275,12 @@ def test_rename_command() -> None:
     session = sessions.add()
     assert session is not None
     assert session.rename_command("  ") is None
-    assert session.rename_command(session.name) is None
+    automatic = session.rename_command(session.name)
+    assert automatic is not None
+    automatic.redo()
+    assert sessions.auto_numbers() == (None,)
+    automatic.undo()
+    assert sessions.auto_numbers() == (1,)
     command = session.rename_command(" New\tname ")
     assert command is not None
     assert command.label_key == "undo.label.rename_session"
@@ -331,6 +400,22 @@ def test_shortcut_persistence(
     again.reset_all()
     save_shortcuts(settings, again)
     assert not any(n.startswith("keys/") for n in store.values)
+
+
+def test_shortcut_save_returns_the_sync_issue_and_recovers(
+    make_settings: MakeSettings, action_specs: tuple[ActionSpec, ...]
+) -> None:
+    settings, store = make_settings()
+    ids = [s.id for s in action_specs]
+    shortcuts = ShortcutMap(action_specs, {action_id: () for action_id in ids})
+    shortcuts.assign(ids[0], ("Ctrl+Alt+Shift+R",))
+    store.sync_status = SyncStatus.ACCESS_ERROR
+
+    found = save_shortcuts(settings, shortcuts)
+
+    assert found is not None and found.code == "settings.save_failed"
+    store.sync_status = SyncStatus.OK
+    assert save_shortcuts(settings, shortcuts) is None
 
 
 def test_reassign_to_a_full_action_drops_its_oldest_key() -> None:

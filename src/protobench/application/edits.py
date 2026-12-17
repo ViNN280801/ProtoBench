@@ -79,7 +79,11 @@ class EditCommand[T]:
 
     def undo(self) -> None:
         """Revert the change."""
-        self.document._replace(self.before)  # pyright: ignore[reportPrivateUsage]
+        self.document._replace(self._snapshot_for_undo())  # pyright: ignore[reportPrivateUsage]
+
+    def _snapshot_for_undo(self) -> T:
+        """The snapshot to restore; commands with contextual undo can refine it."""
+        return self.before
 
     def merge(self, other: Edit) -> bool:
         """Absorb ``other`` (a later edit of the same kind): consecutive spin clicks merge."""

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.shortcut_settings import load_shortcuts, save_shortcuts
 from protobench.application.shortcuts import ShortcutConflict, ShortcutMap
+from protobench.domain.validation import Issue
 from protobench.presentation.actions_qt import default_keys, native, normalise
 from protobench.presentation.context import UiContext
 
@@ -45,6 +46,7 @@ class ShortcutEditor(QWidget):
         )
         self._pending: tuple[str, str, str] | None = None
         self._shown = ""  # the key the recorder shows for the selected action
+        self._save_issue: Issue | None = None
         self.search = QLineEdit(self)
         self.search.setObjectName("keys_search")
         self.search.setClearButtonEnabled(True)
@@ -79,6 +81,12 @@ class ShortcutEditor(QWidget):
         banner_row.addWidget(self.reassign_button)
         banner_row.addWidget(self.cancel_button)
         self.banner.hide()
+        self.save_error = QLabel(self)
+        self.save_error.setObjectName("keys_save_error")
+        self.save_error.setProperty("role", "danger")
+        self.save_error.setWordWrap(True)
+        self.save_error.setTextFormat(Qt.TextFormat.PlainText)
+        self.save_error.hide()
         self.hint = QLabel(self)
         self.hint.setWordWrap(True)
         self.hint.setProperty("role", "muted")
@@ -94,6 +102,7 @@ class ShortcutEditor(QWidget):
         layout.addWidget(self.table, 1)
         layout.addLayout(edit_row)
         layout.addWidget(self.banner)
+        layout.addWidget(self.save_error)
         layout.addWidget(self.hint)
         self.search.textChanged.connect(self._filter)
         self.table.currentCellChanged.connect(self._on_cell)
@@ -205,6 +214,7 @@ class ShortcutEditor(QWidget):
         self.table.setHorizontalHeaderLabels(
             [t("keys.column.action"), t("keys.column.keys"), t("keys.column.default")]
         )
+        self._show_save_issue()
         self._fill()
 
     def _label(self, action_id: str) -> str:
@@ -263,14 +273,21 @@ class ShortcutEditor(QWidget):
             return  # focus left the recorder without a new key
         self.record(sequence)
 
+    def _show_save_issue(self) -> None:
+        found = self._save_issue
+        self.save_error.setVisible(found is not None)
+        if found is not None:
+            self.save_error.setText(self._ctx.issue_text(found))
+
     def _commit(self) -> None:
         # The keys are written one by one; reloading between two writes would read a
         # half-saved state.
         self._saving = True
         try:
-            save_shortcuts(self._ctx.settings, self.shortcuts)
+            self._save_issue = save_shortcuts(self._ctx.settings, self.shortcuts)
         finally:
             self._saving = False
+        self._show_save_issue()
         self._fill()
 
     def _on_setting(self, name: str) -> None:
