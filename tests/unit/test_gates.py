@@ -63,15 +63,38 @@ def test_outcomes_above_the_total_fail_the_stage() -> None:
 def test_a_healthy_run_passes_with_the_exact_percentage() -> None:
     code, text = mutation.verdict(HEALTHY, 60.0)
     assert code == 0
-    assert text.startswith("mutation score 83.4 % (814 of 976 mutants killed); stats ")
-    assert mutation.score(HEALTHY) == (100.0 * 814 / 976, 814, 976)
-    assert mutation.verdict(HEALTHY, 83.5)[0] == 1
+    assert text.startswith("mutation score 82.3 % (803 of 976 mutants killed)")
+    assert "timeout share 1.1 % (11 of 976 mutants timed out)" in text
+    assert mutation.score(HEALTHY) == (100.0 * 803 / 976, 803, 976)
+    assert mutation.verdict(HEALTHY, 82.3)[0] == 1
 
 
-def test_timeouts_still_count_as_killed() -> None:
-    stats = {"total": 10, "timeout": 10}
-    assert mutation.score(stats) == (100.0, 10, 10)
+def test_timeouts_are_reported_apart_and_do_not_count_as_killed() -> None:
+    stats = {"total": 20, "killed": 19, "timeout": 1}
+    assert mutation.score(stats) == (95.0, 19, 20)
+    code, text = mutation.verdict(stats, 60.0)
+    assert code == 0
+    assert "95.0 % (19 of 20 mutants killed)" in text
+    assert "timeout share 5.0 % (1 of 20 mutants timed out)" in text
+
+
+def test_exactly_five_percent_timeouts_passes() -> None:
+    stats = {"total": 20, "killed": 19, "timeout": 1}
     assert mutation.verdict(stats, 60.0)[0] == 0
+
+
+def test_above_five_percent_timeouts_fails_even_with_a_passing_score() -> None:
+    stats = {"total": 20, "killed": 18, "timeout": 2}
+    code, text = mutation.verdict(stats, 60.0)
+    assert code == 1
+    assert "90.0 % (18 of 20 mutants killed)" in text
+    assert "timeout share 10.0 % (2 of 20 mutants timed out)" in text
+    assert "above the maximum 5.0 %" in text
+
+
+def test_zero_total_with_no_timeouts_fails_without_a_division() -> None:
+    code, text = mutation.verdict({"total": 0, "timeout": 0}, 60.0)
+    assert code == 1 and "no mutant" in text
 
 
 def test_nothing_killed_of_a_complete_run_fails_on_the_score() -> None:

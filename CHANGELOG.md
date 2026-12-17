@@ -37,6 +37,39 @@ tag, published builds). The version lives only in `pyproject.toml`.
   written but commented out.
 - Release build with PyInstaller (one folder, program files in `_internal`) and an AppImage
   on Linux, both checked with `--check-start`.
+- Optional `extra_texts` in licence records, validated during the build and shown in full in
+  the Licences window for components that require additional licence texts.
+
+### Changed
+
+- Automatic session names use the lowest free number and follow the current language. Custom
+  names, including names that look automatic, stay unchanged and do not reserve an automatic
+  number; undo and redo allocate a fresh automatic number when needed to avoid duplicates.
+- Profile exports leave out transient window state and the last Settings page. Imports skip
+  only known non-profile keys and continue to reject unknown keys.
+- The mutation score counts only killed mutants over all generated mutants. Timeouts are
+  reported separately and fail the gate above 5 % of the total; zero totals and inconsistent
+  outcomes fail closed. Coverage reports must contain branch data.
+
+### Fixed
+
+- Failed settings saves are reported on the Keys page and when the application closes. A
+  sticky `QSettings` status no longer hides a successful write, and `--check-start` stays
+  non-interactive.
+- Shortcut input rejects sequences that Qt parses only in part, and the four-key cap keeps
+  the user's newest keys during both assignment and reassignment.
+- The splash uses the stored language and theme, appears before application loading and
+  processes events and repaints immediately.
+- Profile import rejects named pipes and other non-regular files before opening them. Format
+  numbers accept ASCII digits only, rejected-copy pruning treats file names literally, and
+  the Settings window elides a long settings path while keeping the full path in its tooltip.
+- Qt settings scans preserve safe comma lists, `@Invalid()` and digit key segments, redirect
+  both user and system scopes, and move symbolic links aside without touching their targets.
+- Build checks cover Wayland and unexpected host-library resolution, including the approved
+  glibc loaders. AppImage tools and the runtime use pinned hashes, and the source offer,
+  licence records and approved deployment package set cover the bundled components.
+- Added direct writer coverage for refusing U+FEFF, an explicit Splash `processEvents`
+  regression assertion, and architecture documentation for the Qt stream data contract.
 
 ### Security
 
@@ -45,7 +78,8 @@ tag, published builds). The version lives only in `pyproject.toml`.
   (A59). A refused settings file is kept as `<name>.rejected-<UTC time>` and the program
   starts with what was valid.
 - Dictionary texts are filled in by an own `{name}` formatter, never by `str.format`.
-- `pickle.loads` is replaced for the whole process before the first `QSettings` exists, so no
-  settings file (Qt's own `QtProject.conf`, or a file changed while the program runs) can
-  run code; Qt's own settings files live in a private folder that is scanned at start.
+- Before the first `QSettings` exists, a guarded decoder is bound with an in-memory probe and
+  the real `pickle.loads` is restored immediately afterwards. Settings files, including Qt's
+  own `QtProject.conf` and files changed while the program runs, cannot execute pickled code;
+  Qt's own settings files live in a private folder that is scanned at start.
 - A U+FEFF inside a settings value is refused (Qt drops it and would then decode `@...`).

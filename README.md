@@ -68,8 +68,9 @@ hand. The quality gates:
   presentation 85 % and 75 %;
 - fuzz (hypothesis): profile `quick` (fixed seed, 200 examples) or `full` (2000), including
   stateful machines and a differential test of the INI parser against `QSettings`;
-- mutation (mutmut, Linux and macOS): at least 60 % of the mutants of the i18n engine and the
-  INI parser killed;
+- mutation (mutmut, Linux and macOS): at least 60 % of all generated mutants of the i18n
+  engine and the INI parser killed, with timeouts reported separately and capped at 5 % of
+  the total; missing or inconsistent outcomes fail the stage;
 - bench: start-up time against a bare `import PySide6.QtWidgets`;
 - exe: the release build starts (`--check-start`), the folder and the AppImage;
 - licences: a record for every shipped package and, in a Linux build, for every file.
@@ -99,6 +100,10 @@ Clean Architecture, checked by import-linter and `tests/unit/test_layers.py`:
   library only, no Qt;
 - `infrastructure`: files and `QSettings` (QtCore only);
 - `presentation`: PySide6 windows; `app.py` builds everything.
+
+No Python objects travel through Qt streams. Item data, clipboard and drag-and-drop payloads,
+and `QDataStream` content carry plain values such as `str`, `int` and `bytes`. With the pickle
+guard, drag and drop of a Python object gives `None` by design.
 
 User-visible text comes only from `src/protobench/resources/locales/{en,ru}.toml`; colours only
 from the theme files in `resources/themes`.
