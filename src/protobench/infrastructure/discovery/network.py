@@ -3,7 +3,8 @@
 psutil gives names, addresses, MTU, state, speed and duplex on all three OS; on Linux sysfs
 adds the interface index, hardware type, carrier, driver and how the MAC was assigned. No
 socket is opened and nothing is sent (no network scanning, A81). The raw-frame privilege is
-read from the process capabilities on Linux (``CapEff`` bit 13, ``CAP_NET_RAW``).
+read from the process capabilities on Linux (``CapEff`` bit 13, ``CAP_NET_RAW``); other systems
+do not emit that privilege fact because it is not checked here.
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class NetSnapshot:
 
     addrs: Mapping[str, Sequence[AddrInfo]]
     stats: Mapping[str, StatsInfo]
+    link_family: int | None = None
 
 
 def psutil_snapshot(load: Callable[[], ModuleType]) -> Callable[[], NetSnapshot]:
@@ -75,7 +77,7 @@ def psutil_snapshot(load: Callable[[], ModuleType]) -> Callable[[], NetSnapshot]
         psutil = load()
         addrs: Mapping[str, Sequence[AddrInfo]] = psutil.net_if_addrs()
         stats: Mapping[str, StatsInfo] = psutil.net_if_stats()
-        return NetSnapshot(addrs, stats)
+        return NetSnapshot(addrs, stats, psutil.AF_LINK)
 
     return snapshot
 
@@ -85,13 +87,13 @@ def _link_families() -> frozenset[int]:
     return frozenset(f for f in families if f != -1)
 
 
-def family_name(family: int) -> str:
+def family_name(family: int, link_family: int | None = None) -> str:
     """``ipv4``, ``ipv6``, ``mac`` or an empty string."""
     if family == socket.AF_INET:
         return "ipv4"
     if family == socket.AF_INET6:
         return "ipv6"
-    if family in _link_families():
+    if family == link_family or (link_family is None and family in _link_families()):
         return "mac"
     return ""
 
@@ -134,21 +136,21 @@ class NetworkDiscovery(_Base):
 
     def _scan(self) -> tuple[list[DeviceInfo], list[str]]:
         snap = self._snapshot()
-        raw_ok = True
+        raw_ok: bool | None = None
         if self._linux:
             status = self._sysfs.lines(self._sysfs.path("/proc/self/status"))
             raw_ok = has_raw_capability("\n".join(status))
         names = sorted(set(snap.addrs) | set(snap.stats))
         return [self.describe(name, snap, raw_ok) for name in names], []
 
-    def describe(self, name: str, snap: NetSnapshot, raw_ok: bool) -> DeviceInfo:
+    def describe(self, name: str, snap: NetSnapshot, raw_ok: bool | None) -> DeviceInfo:
         """One interface as a record."""
         props = PropList(SOURCE)
         props.add("identity", "if_name", name)
         mac = ""
         addresses: list[str] = []
         for addr in snap.addrs.get(name, ()):
-            fam = family_name(addr.family)
+            fam = family_name(addr.family, snap.link_family)
             if fam == "mac":
                 mac = normalise_mac(addr.address)
                 props.add("identity", "mac", mac)
@@ -182,7 +184,7 @@ class NetworkDiscovery(_Base):
             open_target=name,
             description=", ".join(addresses[:2]),
             properties=props.items(),
-            warnings=() if raw_ok else (WARNING_NO_RAW,),
+            warnings=(WARNING_NO_RAW,) if raw_ok is False else (),
         )
 
     def _linux_props(self, props: PropList, name: str) -> str:
@@ -235,7 +237,7 @@ class LocalAddressDiscovery(_Base):
         devices = [self._any("0.0.0.0", "ipv4"), self._any("::", "ipv6")]
         for name in sorted(snap.addrs):
             for addr in snap.addrs[name]:
-                fam = family_name(addr.family)
+                fam = family_name(addr.family, snap.link_family)
                 if fam in ("ipv4", "ipv6"):
                     devices.append(self._address(name, fam, addr))
         return devices, []

@@ -1,6 +1,7 @@
 """Read-only access to Linux sysfs and ``/dev`` under a root folder (tests pass a fake tree).
 
-Only attribute files are read, and only up to a size limit; no device node is opened (A84).
+Only regular attribute files are read, and only up to a size limit. Opens are nonblocking and
+the descriptor type is checked again before reading; discovered device nodes are not opened (A84).
 On Linux the USB strings are world-readable here (mode 0444), while libusb needs write
 access to ``/dev/bus/usb`` to read them (pitfalls 2026-12-08).
 """
@@ -9,12 +10,33 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from pathlib import Path
 
 from protobench.domain.devices import clean_text
 
 MAX_ATTR = 4096
 MAX_BINARY = 65536
+
+
+def _read_regular(path: Path, limit: int) -> bytes:
+    fd: int | None = None
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return b""
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b""
+        return os.read(fd, limit)
+    except (OSError, RuntimeError):
+        return b""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 class Sysfs:
@@ -34,30 +56,16 @@ class Sysfs:
 
     def text(self, path: Path) -> str:
         """The stripped text of an attribute file, or an empty string."""
-        try:
-            with path.open("rb") as handle:
-                data = handle.read(MAX_ATTR)
-        except OSError:
-            return ""
-        return clean_text(data, MAX_ATTR)
+        return clean_text(_read_regular(path, MAX_ATTR), MAX_ATTR)
 
     def lines(self, path: Path) -> list[str]:
         """The lines of a multi-line attribute (``uevent``), each cleaned; empty on error."""
-        try:
-            with path.open("rb") as handle:
-                data = handle.read(MAX_ATTR)
-        except OSError:
-            return []
-        text = data.decode("utf-8", errors="replace")
+        text = _read_regular(path, MAX_ATTR).decode("utf-8", errors="replace")
         return [clean_text(line, MAX_ATTR) for line in text.splitlines()]
 
     def binary(self, path: Path) -> bytes:
         """The bytes of a binary attribute (descriptors), or empty bytes."""
-        try:
-            with path.open("rb") as handle:
-                return handle.read(MAX_BINARY)
-        except OSError:
-            return b""
+        return _read_regular(path, MAX_BINARY)
 
     def link_name(self, path: Path) -> str:
         """The last part of a symlink target (a driver name), or an empty string."""

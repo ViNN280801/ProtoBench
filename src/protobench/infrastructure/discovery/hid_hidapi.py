@@ -1,8 +1,9 @@
 """USB HID devices from hidapi ``enumerate()`` (Windows and macOS).
 
 On Windows hidapi reads the facts through SetupAPI and HidD calls on a handle without read
-or write access; on macOS through IOKit properties; neither sends anything to the device.
-On Linux :mod:`.hid_linux` is used instead (the PyPI wheel's libusb backend opens devices).
+or write access. When strings are not cached, the HidD string calls may make the HID class
+driver issue GET_DESCRIPTOR control requests. On macOS hidapi reads IOKit properties. On Linux
+:mod:`.hid_linux` is used instead (the PyPI wheel's libusb backend opens devices).
 The hidapi path depends on the backend and the OS: it is shown and used to open the device,
 never as an alias key (architecture 6.8).
 """

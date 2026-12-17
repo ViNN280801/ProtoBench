@@ -109,8 +109,8 @@ class DiscoveryPoller:
             with self._lock:
                 if self._is_stopping():
                     return
+                self._wake.clear()
                 kinds = [k for k in KIND_ORDER if k in self._active]
-            self._wake.clear()
             for kind in kinds:
                 result = self.scan_once(kind)
                 with self._lock:

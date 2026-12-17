@@ -14,7 +14,7 @@ from support import linux_sysfs_tree
 
 from protobench.application.devices.aliases import AliasRegistry, Fingerprint
 from protobench.application.devices.endpoints import EndpointDiscovery, parse_endpoint
-from protobench.domain.devices import ChannelKind, DeviceKey, ScanResult, endpoint_key
+from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult, endpoint_key
 from protobench.infrastructure.discovery.common import ERROR_SCAN
 from protobench.infrastructure.discovery.factory import build_discoveries
 from protobench.infrastructure.discovery.network import (
@@ -128,13 +128,20 @@ def test_raw_privilege_from_capabilities(tree: Tree) -> None:
     linux_tree(tree, "0000000000002000")
     result = NetworkDiscovery(snapshot, tree.sysfs, "linux").scan()
     assert all(d.warnings == () for d in result.devices)
+
+
+def test_raw_capability_parser_is_portable() -> None:
     assert has_raw_capability("CapEff:\t000001ffffffffff\n")
     assert not has_raw_capability("CapEff:\tzz\n") and not has_raw_capability("")
 
 
-def test_interfaces_on_windows_have_no_sysfs_facts() -> None:
-    result = NetworkDiscovery(snapshot, platform="win32").scan()
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_interfaces_outside_linux_have_no_sysfs_facts_or_raw_privilege_claim(
+    platform: str,
+) -> None:
+    result = NetworkDiscovery(snapshot, platform=platform).scan()
     assert all(p.source == "psutil" for d in result.devices for p in d.properties)
+    assert all("raw_frames" not in {p.key for p in d.properties} for d in result.devices)
     assert all(d.warnings == () for d in result.devices)
 
 
@@ -196,6 +203,7 @@ def test_factory_builds_every_type(tree: Tree) -> None:
     linux = build_discoveries(AliasRegistry, none, none, none, none, "linux", tree.sysfs)
     assert set(linux) == set(ChannelKind)
     assert type(linux[ChannelKind.USB]).__name__ == "LinuxUsbDiscovery"
+    assert type(linux[ChannelKind.HID]).__name__ == "LinuxHidDiscovery"
     win = build_discoveries(AliasRegistry, none, none, none, none, "win32")
     assert type(win[ChannelKind.HID]).__name__ == "HidapiDiscovery"
     assert all(k == d.kind for k, d in linux.items())
@@ -219,6 +227,50 @@ class FakeDiscovery:
         return ScanResult(self.kind, (), (), self.calls)
 
 
+class RacyWake(threading.Event):
+    """Inject the panel-show call at the empty-poll wake clear."""
+
+    def __init__(self, poller: DiscoveryPoller, kind: ChannelKind) -> None:
+        super().__init__()
+        self._poller = poller
+        self._kind = kind
+        self._armed = False
+        self.setter: threading.Thread | None = None
+
+    def arm(self) -> None:
+        self._armed = True
+
+    def clear(self) -> None:
+        if self._armed:
+            self._armed = False
+            if self._poller._lock.locked():
+                self.setter = threading.Thread(
+                    target=self._poller.set_active,
+                    args=(frozenset({self._kind}),),
+                    daemon=True,
+                )
+                self.setter.start()
+            else:
+                self._poller.set_active(frozenset({self._kind}))
+        super().clear()
+
+
+class IdleWait(Exception):
+    pass
+
+
+class IdleWake:
+    def __init__(self) -> None:
+        self.timeouts: list[float | None] = []
+
+    def clear(self) -> None:
+        pass
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.timeouts.append(timeout)
+        raise IdleWait
+
+
 def alive(poller: DiscoveryPoller) -> bool:
     return poller.running
 
@@ -230,6 +282,37 @@ def wait_for(cond: object, timeout: float = 3.0) -> bool:
             return True
         time.sleep(0.005)
     return False
+
+
+def test_panel_show_during_empty_clear_is_not_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    serial = FakeDiscovery(ChannelKind.SERIAL)
+    poller = DiscoveryPoller({serial.kind: serial}, interval=60)
+    wake = RacyWake(poller, serial.kind)
+    monkeypatch.setattr(poller, "_wake", wake)
+    poller.set_active(frozenset({serial.kind}))
+    assert wait_for(lambda: serial.calls == 1)
+
+    wake.arm()
+    poller.set_active(frozenset())
+    try:
+        assert wait_for(lambda: serial.calls == 2, timeout=1.0), "the panel-show wake was lost"
+    finally:
+        poller.refresh()
+        assert poller.stop(1.0)
+        if wake.setter is not None:
+            wake.setter.join(1.0)
+
+
+def test_idle_poller_waits_without_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    serial = FakeDiscovery(ChannelKind.SERIAL)
+    poller = DiscoveryPoller({serial.kind: serial})
+    wake = IdleWake()
+    monkeypatch.setattr(poller, "_wake", wake)
+
+    with pytest.raises(IdleWait):
+        poller._run()
+
+    assert wake.timeouts == [None]
 
 
 def test_poller_scans_active_types_and_refreshes() -> None:
@@ -301,7 +384,29 @@ def test_stop_without_start() -> None:
 
 def test_psutil_snapshot_uses_the_loader() -> None:
     fake = ModuleType("psutil")
+    fake.AF_LINK = 17  # type: ignore[attr-defined]
     fake.net_if_addrs = lambda: {"lo": []}  # type: ignore[attr-defined]
     fake.net_if_stats = lambda: {}  # type: ignore[attr-defined]
     snap = psutil_snapshot(lambda: fake)()
     assert dict(snap.addrs) == {"lo": []} and dict(snap.stats) == {}
+    assert snap.link_family == 17
+
+
+def test_windows_psutil_link_family_keeps_mac_identity_across_rename() -> None:
+    def scan(name: str) -> DeviceInfo:
+        fake = ModuleType("psutil")
+        fake.AF_LINK = -1  # type: ignore[attr-defined]
+        fake.net_if_addrs = lambda: {  # type: ignore[attr-defined]
+            name: [Addr(-1, "10-FF-E0-F4-63-BE", None, None, None)]
+        }
+        fake.net_if_stats = lambda: {name: Stats(True, 2, 100, 1500, "up")}  # type: ignore[attr-defined]
+        snap = psutil_snapshot(lambda: fake)()
+        return NetworkDiscovery(lambda: snap, platform="win32").scan().devices[0]
+
+    first = scan("Ethernet")
+    renamed = scan("Renamed by user")
+
+    mac_key = DeviceKey("mac", "10:ff:e0:f4:63:be")
+    assert first.keys[0] == renamed.keys[0] == mac_key
+    assert first.keys[1] != renamed.keys[1]
+    assert {p.key: p.value for p in first.properties}["mac"] == mac_key.value
