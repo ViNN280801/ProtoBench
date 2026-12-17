@@ -172,6 +172,8 @@ def test_the_crc_catalogue_data_has_a_provenance_record() -> None:
     for value in _PRIMARY_RECHECK:
         assert value in record.source
         assert value in text
+
+
 def test_extra_texts_are_parsed_and_optional() -> None:
     (component,) = load_licences(
         b"[[component]]\n" + _ENTRY.encode() + b'extra_texts = ["GPL-3.0.txt"]\n'

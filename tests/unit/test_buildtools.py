@@ -675,6 +675,8 @@ def test_the_commit_is_empty_when_git_fails(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(subprocess, "run", failing)
     assert bench.provenance()["commit"] == ""
+
+
 # ----- R15: a library of the folder must not lean on the build computer --------------------
 def ldd_text(folder: Path, inside: dict[str, str], outside: dict[str, str]) -> str:
     """``ldd`` output: ``inside`` names to files below ``folder``, ``outside`` names to paths."""
