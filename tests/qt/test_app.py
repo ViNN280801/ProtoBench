@@ -389,6 +389,10 @@ def test_splash_choices_read_the_stored_language_and_theme(tmp_path: Path) -> No
     assert app_module.splash_choices(path) == (None, None)
     assert app_module.splash_choices(tmp_path / "missing.ini") == (None, None)
     assert app_module.splash_choices(tmp_path) == (None, None)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
+def test_splash_choices_refuse_a_fifo(tmp_path: Path) -> None:
     fifo = tmp_path / "pipe.ini"
     os.mkfifo(fifo)
     assert app_module.splash_choices(fifo) == (None, None)

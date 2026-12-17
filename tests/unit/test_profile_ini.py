@@ -148,6 +148,9 @@ def test_read_limited(tmp_path: Path) -> None:
     path = tmp_path / "f"
     path.write_bytes(b"x" * 20)
     assert read_limited(path, 5) == b"x" * 6
+    with pytest.raises(OSError) as found:
+        read_limited(tmp_path / "missing")
+    assert found.value.errno == errno.EINVAL
 
 
 def test_atomic_write_replaces_and_cleans_up(
@@ -239,9 +242,7 @@ def test_a_bom_after_the_file_bom_is_refused() -> None:
 def test_a_folder_as_the_settings_path_is_reported_not_raised(tmp_path: Path) -> None:
     folder = tmp_path / "s.ini"
     folder.mkdir()
-    # Opening a folder raises IsADirectoryError on POSIX and PermissionError on Windows.
-    expected = PermissionError if sys.platform == "win32" else IsADirectoryError
-    assert isinstance(check_settings_file(folder, KNOWN).unreadable, expected)
+    assert isinstance(check_settings_file(folder, KNOWN).unreadable, IsADirectoryError)
 
 
 @needs_read_denial
@@ -545,7 +546,25 @@ def test_a_newer_format_is_not_decided_without_a_current_format(tmp_path: Path) 
     assert [i.code for i in check.dropped] == ["profile.error.unknown_key"]
 
 
-@pytest.mark.parametrize("name", ["a[1].ini", "s*.ini", "q?.ini", "[x].ini"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a[1].ini",
+        pytest.param(
+            "s*.ini",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="Windows forbids '*' in file names"
+            ),
+        ),
+        pytest.param(
+            "q?.ini",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="Windows forbids '?' in file names"
+            ),
+        ),
+        "[x].ini",
+    ],
+)
 def test_prune_reads_the_file_name_literally(tmp_path: Path, name: str) -> None:
     path = tmp_path / name
     other = tmp_path / "sother.ini.rejected-20200101T000000000000Z"

@@ -1,20 +1,28 @@
-"""``QSettings`` store: the production :class:`~protobench.application.ports.SettingsStore`.
+"""``QSettings`` store over a private, validated regular-file snapshot.
 
-Open it only on a file that :func:`protobench.infrastructure.profile_ini.check_settings_file`
-has checked: ``QSettings`` unpickles ``@Variant`` values while it loads the file. Creating a
-store also installs the pickle guard, so a store made without ``protobench.app.run`` is
-guarded too.
+The user path is read with the nonblocking descriptor reader in ``profile_ini``. ``QSettings``
+only ever opens the private snapshot, including when the user path changes after a start-up
+check. Sync compares the current source identity and bytes with the snapshot baseline, writes
+the resolved target atomically, and reports replacement or external modification as a conflict.
 """
 
 from __future__ import annotations
 
+import errno
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QSettings
 
 from protobench.application.ports import SyncStatus
 from protobench.application.settings.profile import ProfileFormatError
-from protobench.infrastructure.profile_ini import parse_ini, read_limited
+from protobench.infrastructure.profile_ini import (
+    FileSnapshot,
+    atomic_write,
+    parse_ini,
+    read_limited,
+    read_snapshot,
+)
 from protobench.infrastructure.qt_guard import install_pickle_guard
 
 _STATUS = {
@@ -24,17 +32,58 @@ _STATUS = {
 }
 
 
+def _read_source(path: Path) -> FileSnapshot | None:
+    """A validated source snapshot, or ``None`` when the path does not exist."""
+    try:
+        return read_snapshot(path)
+    except FileNotFoundError:
+        if not path.exists() and not path.is_symlink():
+            return None
+        raise
+
+
 class QSettingsStore:
     """Text values in an INI file through ``QSettings`` (IniFormat)."""
 
     def __init__(self, path: Path) -> None:
         install_pickle_guard()
         self._path = path
-        self._qs = QSettings(str(path), QSettings.Format.IniFormat)
+        try:
+            self._write_path = path.resolve()
+        except OSError:
+            self._write_path = path.absolute()
+        self._source: FileSnapshot | None = None
+        self._source_valid = False
+        data = b""
+        try:
+            source = _read_source(path)
+            data = source.data if source is not None else b""
+            parsed = parse_ini(data)
+            if parsed.refused:
+                raise OSError(errno.EINVAL, "refused settings entry", str(path))
+            self._source = source
+            self._source_valid = True
+            if source is not None:
+                self._write_path = source.target
+        except (OSError, ProfileFormatError):
+            data = b""
+        self._scratch = tempfile.TemporaryDirectory(prefix="protobench-qsettings-")
+        self._snapshot_path = Path(self._scratch.name) / "settings.ini"
+        self._snapshot_path.write_bytes(data)
+        self._qs = QSettings(str(self._snapshot_path), QSettings.Format.IniFormat)
+
+    def __del__(self) -> None:
+        """Release Qt before removing its private file."""
+        try:
+            self._qs.sync()
+            del self._qs
+            self._scratch.cleanup()
+        except Exception:
+            pass
 
     @property
     def path(self) -> Path:
-        """The INI file."""
+        """The user's INI path, kept for display and conflict checks."""
         return self._path
 
     def read(self, name: str) -> str | None:
@@ -51,24 +100,50 @@ class QSettingsStore:
         return list(self._qs.allKeys())
 
     def sync(self) -> SyncStatus:
+        """Save atomically and report conflicts detected before or during sync.
+
+        An arbitrary external write in the final instruction window before the atomic rename
+        can be overwritten. The atomic rename itself never opens or follows a swapped FIFO.
+        """
+        if not self._source_matches():
+            return SyncStatus.ACCESS_ERROR
         self._qs.sync()
         status = _STATUS[self._qs.status()]
-        if status is SyncStatus.OK or self._file_holds_all():
-            return SyncStatus.OK
-        return status
+        if status is not SyncStatus.OK and not self._snapshot_holds_all():
+            return status
+        if not self._source_matches():
+            return SyncStatus.ACCESS_ERROR
+        try:
+            data = read_limited(self._snapshot_path)
+            parsed = parse_ini(data)
+            if parsed.refused:
+                return SyncStatus.ACCESS_ERROR
+            atomic_write(self._write_path, data)
+            current = _read_source(self._path)
+            if current is None or current.data != data or current.target != self._write_path:
+                return SyncStatus.ACCESS_ERROR
+        except (OSError, ProfileFormatError):
+            return SyncStatus.ACCESS_ERROR
+        self._source = current
+        self._source_valid = True
+        return SyncStatus.OK
 
-    def _file_holds_all(self) -> bool:
-        """Whether the file holds exactly what ``QSettings`` holds.
-
-        ``QSettings`` keeps the first error until the object is destroyed, so after one
-        failure every later ``sync`` reports it too, even when the file works again; the file
-        decides then. A missing file holds no keys.
-        """
-        path = self._path
-        if path.exists() and not path.is_file():
+    def _source_matches(self) -> bool:
+        if not self._source_valid:
             return False
         try:
-            stored = parse_ini(read_limited(path) if path.exists() else b"")
+            return _read_source(self._path) == self._source
+        except OSError:
+            return False
+
+    def _snapshot_holds_all(self) -> bool:
+        """Whether the private file holds exactly what ``QSettings`` holds.
+
+        ``QSettings`` keeps the first error until the object is destroyed. A matching private
+        file therefore allows a later atomic save even while Qt's own status stays sticky.
+        """
+        try:
+            stored = parse_ini(read_limited(self._snapshot_path))
         except (OSError, ProfileFormatError):
             return False
         held: dict[str, object] = {name: self._qs.value(name) for name in self._qs.allKeys()}

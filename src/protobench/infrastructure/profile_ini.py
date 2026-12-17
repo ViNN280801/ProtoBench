@@ -36,6 +36,7 @@ import errno
 import glob
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -302,12 +303,49 @@ def render_ini(entries: Mapping[str, str], *, qt_names: bool = False) -> str:
     return "".join(parts)
 
 
+@dataclass(frozen=True, slots=True)
+class FileSnapshot:
+    """Validated bytes and the identity of the regular file they came from."""
+
+    data: bytes
+    device: int
+    inode: int
+    target: Path
+
+
+def read_snapshot(path: Path, limit: int = MAX_BYTES) -> FileSnapshot:
+    """Open without blocking, validate ``fstat`` before reading, and keep the file identity."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except PermissionError:
+        if path.is_dir():
+            raise _not_a_file(path, stat.S_IFDIR) from None
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _not_a_file(path, info.st_mode)
+        target = path.resolve()
+        resolved = target.stat()
+        if (resolved.st_dev, resolved.st_ino) != (info.st_dev, info.st_ino):
+            raise OSError(errno.EBUSY, "file replaced during validation", str(path))
+        handle = os.fdopen(fd, "rb")
+        fd = -1
+        with handle:
+            data = handle.read(limit + 1)
+        return FileSnapshot(data, info.st_dev, info.st_ino, target)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def read_limited(path: Path, limit: int = MAX_BYTES) -> bytes:
     """Read at most ``limit + 1`` bytes of a regular file (one more tells it is too large)."""
-    if not path.is_file():  # a FIFO or a device would block ``open``
-        raise _not_a_file(path)
-    with path.open("rb") as handle:
-        return handle.read(limit + 1)
+    try:
+        return read_snapshot(path, limit).data
+    except FileNotFoundError:
+        raise _not_a_file(path) from None
 
 
 def atomic_write(path: Path, data: bytes) -> None:
@@ -370,8 +408,6 @@ def check_settings_file(
     try:
         if not path.exists():
             return StartupCheck()
-        if not path.is_file():  # a FIFO or a device would block ``open``
-            raise _not_a_file(path)
         try:
             parsed = parse_ini(read_limited(path))
         except ProfileFormatError as exc:
@@ -394,8 +430,8 @@ def check_settings_file(
 FORMAT_NAME = "meta/format"
 
 
-def _not_a_file(path: Path) -> OSError:
-    if path.is_dir():
+def _not_a_file(path: Path, mode: int | None = None) -> OSError:
+    if stat.S_ISDIR(mode) if mode is not None else path.is_dir():
         return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
     return OSError(errno.EINVAL, "not a regular file", str(path))
 

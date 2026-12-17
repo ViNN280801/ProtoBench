@@ -9,9 +9,13 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSettings
+from support import needs_read_denial, needs_symlinks, needs_write_denial
 
 from protobench.application.ports import SyncStatus
+from protobench.application.settings import app_keys
+from protobench.application.settings.facade import Settings
 from protobench.infrastructure import settings_qt
+from protobench.infrastructure.profile_ini import parse_ini
 from protobench.infrastructure.settings_qt import QSettingsStore
 
 
@@ -26,16 +30,19 @@ def folder(tmp_path: Path) -> Iterator[Path]:
         leftover.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@needs_write_denial
 def test_a_sticky_access_error_stops_once_the_file_is_written(folder: Path) -> None:
     ini = folder / "s.ini"
     store = QSettingsStore(ini)
     store.write("ui/theme", "light")
     assert store.sync() is SyncStatus.OK
-    folder.chmod(0o555)
+    ini.chmod(0o444)
+    if os.name == "posix":
+        folder.chmod(0o555)
     store.write("ui/theme", "dark")
     assert store.sync() is SyncStatus.ACCESS_ERROR
     assert store.sync() is SyncStatus.ACCESS_ERROR  # still not on disk
+    ini.chmod(0o644)
     folder.chmod(0o755)
     assert store.sync() is SyncStatus.OK  # Qt writes it now; its own status stays sticky
     assert ini.read_text("utf-8").count("theme=dark") == 1
@@ -43,13 +50,19 @@ def test_a_sticky_access_error_stops_once_the_file_is_written(folder: Path) -> N
     assert store.sync() is SyncStatus.OK
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+@needs_write_denial
 def test_a_failed_first_save_into_a_missing_file_keeps_failing(folder: Path) -> None:
-    folder.chmod(0o555)
-    store = QSettingsStore(folder / "s.ini")
+    if os.name == "posix":
+        folder.chmod(0o555)
+        ini = folder / "s.ini"
+    else:
+        blocker = folder / "not-a-folder"
+        blocker.write_text("x", encoding="utf-8")
+        ini = blocker / "s.ini"
+    store = QSettingsStore(ini)
     store.write("ui/theme", "dark")
     assert store.sync() is SyncStatus.ACCESS_ERROR
-    assert not (folder / "s.ini").exists()
+    assert not ini.exists()
 
 
 class Stub:
@@ -132,29 +145,98 @@ def test_a_file_that_is_not_plain_text_keeps_the_error(
     assert store.sync() is SyncStatus.ACCESS_ERROR
 
 
-def test_a_file_that_cannot_be_read_keeps_the_error(
+def test_a_directory_cannot_be_read_as_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "s.ini").mkdir()
     assert failed_store(tmp_path, monkeypatch, {}).sync() is SyncStatus.ACCESS_ERROR
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "s.ini").write_text("[ui]\ntheme=dark\n", encoding="utf-8")
-    (other / "s.ini").chmod(0)
+
+
+@needs_read_denial
+def test_an_unreadable_file_keeps_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    ini.chmod(0)
     try:
-        if os.geteuid() != 0:
-            store = failed_store(other, monkeypatch, {"ui/theme": "dark"})
-            assert store.sync() is SyncStatus.ACCESS_ERROR
+        store = failed_store(tmp_path, monkeypatch, {"ui/theme": "dark"})
+        assert store.sync() is SyncStatus.ACCESS_ERROR
     finally:
-        (other / "s.ini").chmod(0o644)
+        ini.chmod(0o644)
 
 
-def test_a_good_status_does_not_read_the_file(
+def test_a_good_status_still_validates_the_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "s.ini").write_bytes(b"\x00 not even text")
     store = failed_store(tmp_path, monkeypatch, {"ui/theme": "dark"}, QSettings.Status.NoError)
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+
+
+def test_external_modification_conflicts_without_overwriting_the_source(tmp_path: Path) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=light\n", encoding="utf-8")
+    store = QSettingsStore(ini)
+    settings = Settings(store, app_keys.build_registry("en", []))
+    settings.set(app_keys.THEME, "nord")
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+
+    found = settings.sync()
+
+    assert found is not None and found.code == "settings.save_failed"
+    assert parse_ini(ini.read_bytes()).entries == {"ui/theme": "dark"}
+
+
+def test_replacing_the_source_with_identical_content_is_a_conflict(tmp_path: Path) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    store = QSettingsStore(ini)
+    store.write("ui/language", "en")
+    replacement = tmp_path / "replacement.ini"
+    replacement.write_bytes(ini.read_bytes())
+    replacement.replace(ini)
+
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+    assert "language" not in ini.read_text(encoding="utf-8")
+
+
+def test_qsettings_receives_only_a_private_regular_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    paths: list[str] = []
+
+    class RecordingQSettings(QSettings):
+        def __init__(self, path: str, format: QSettings.Format) -> None:
+            paths.append(path)
+            super().__init__(path, format)
+
+    monkeypatch.setattr(settings_qt, "QSettings", RecordingQSettings)
+    store = QSettingsStore(ini)
+
+    assert store.read("ui/theme") == "dark"
+    assert paths != [str(ini)]
+    assert Path(paths[0]).is_file()
+    assert Path(paths[0]).parent != ini.parent
+
+
+@needs_symlinks
+def test_sync_through_a_symlink_preserves_the_link_and_updates_its_target(
+    tmp_path: Path,
+) -> None:
+    real = tmp_path / "real.ini"
+    real.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    link = tmp_path / "link.ini"
+    link.symlink_to(real)
+    store = QSettingsStore(link)
+    store.write("ui/theme", "nord")
+
     assert store.sync() is SyncStatus.OK
+
+    assert link.is_symlink()
+    assert parse_ini(real.read_bytes()).entries == {"ui/theme": "nord"}
 
 
 def test_creating_a_store_installs_the_pickle_guard(
