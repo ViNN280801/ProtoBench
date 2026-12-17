@@ -105,8 +105,8 @@ class QSettingsStore:
 
         An arbitrary external write in the final instruction window before the atomic rename
         can be overwritten. The atomic rename itself never opens or follows a swapped FIFO.
-        After a post-rename read failure, a retry accepts only the intended bytes on the same
-        target.
+        After a post-rename read failure, a retry accepts the attempted baseline only with
+        the intended bytes on the same target, then saves any newer private snapshot.
         """
         if self._accept_intended_output():
             return SyncStatus.OK
@@ -137,7 +137,7 @@ class QSettingsStore:
         return SyncStatus.OK
 
     def _accept_intended_output(self) -> bool:
-        """Adopt a successfully renamed output after a transient verification failure."""
+        """Adopt the attempted baseline; return whether no newer output needs saving."""
         pending = self._pending_output
         if pending is None:
             return False
@@ -152,7 +152,7 @@ class QSettingsStore:
         self._source = current
         self._source_valid = True
         self._pending_output = None
-        return True
+        return self._snapshot_holds_all()
 
     def _source_matches(self) -> bool:
         if not self._source_valid:

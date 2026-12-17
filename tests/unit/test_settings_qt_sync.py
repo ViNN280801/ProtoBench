@@ -217,6 +217,24 @@ def test_one_shot_post_rename_read_failure_recovers_and_saves_again(
     assert restarted.read("ui/language") == "en"
 
 
+def test_an_edit_before_retry_is_saved_instead_of_the_attempted_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=system\n", encoding="utf-8")
+    store = QSettingsStore(ini)
+    store.write("ui/theme", "dark")
+    fail_once_after_rename(monkeypatch)
+    assert store.sync() is SyncStatus.ACCESS_ERROR
+    assert parse_ini(ini.read_bytes()).entries == {"ui/theme": "dark"}
+
+    store.write("ui/theme", "light")
+    assert store.sync() is SyncStatus.OK
+
+    restarted = QSettingsStore(ini)
+    assert restarted.read("ui/theme") == "light"
+
+
 def test_post_rename_failure_does_not_accept_external_mismatched_content(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
