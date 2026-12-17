@@ -24,7 +24,14 @@ RELEASE_DIR = ROOT / "build" / "release"
 
 sys.path.insert(0, str(ROOT / "src"))
 
-from protobench.application.licences import Component, covered_packages, load_licences, normalise  # noqa: E402
+from protobench.application.licences import (  # noqa: E402
+    Component,
+    LicencesError,
+    covered_packages,
+    load_licences,
+    normalise,
+    resolve_licence_text,
+)
 
 #: Top-level entries of ``_internal`` that are not Python distributions: the interpreter's
 #: own files (record "python") and PyInstaller's bootloader support (record
@@ -92,42 +99,28 @@ def uncovered_files(folder: Path, components: Iterable[Component]) -> list[str]:
     return out
 
 
-def _extra_text_path(name: str) -> Path | None:
-    """An extra text resolved inside the licence root, or ``None`` for a hostile path."""
-    if "\\" in name or ":" in name:
-        return None
-    root = RESOURCES / "licences"
-    try:
-        path = (root / name).resolve()
-        path.relative_to(root.resolve())
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return path
-
-
 def check(components: Iterable[Component], needed: set[str]) -> list[str]:
     """Problems: missing or unsafe texts and packages without a record."""
     comps = tuple(components)
-    problems = [
-        f"{c.id}: licence text {c.text} missing"
-        for c in comps
-        if not (RESOURCES / "licences" / c.text).is_file()
-    ]
-    referenced = {c.text for c in comps}
+    problems: list[str] = []
+    referenced: set[str] = set()
+    root = RESOURCES / "licences"
     for component in comps:
-        for name in component.extra_texts:
-            path = _extra_text_path(name)
-            if path is None:
-                problems.append(f"{component.id}: extra licence text {name} is unsafe")
-                continue
-            referenced.add(path.relative_to((RESOURCES / "licences").resolve()).as_posix())
-            if not path.is_file():
-                problems.append(f"{component.id}: extra licence text {name} missing")
+        for extra, names in ((False, (component.text,)), (True, component.extra_texts)):
+            label = "extra licence text" if extra else "licence text"
+            for name in names:
+                try:
+                    path, relative = resolve_licence_text(root, name)
+                except LicencesError:
+                    problems.append(f"{component.id}: {label} {name} is unsafe")
+                    continue
+                referenced.add(relative)
+                if not path.is_file():
+                    problems.append(f"{component.id}: {label} {name} missing")
         if "LGPL-3.0" in component.licence and "GPL-3.0.txt" not in component.extra_texts:
             problems.append(
                 f"{component.id}: LGPL-3.0 component must declare extra text GPL-3.0.txt"
             )
-    root = RESOURCES / "licences"
     problems.extend(
         f"licence text {path.relative_to(root).as_posix()} has no licences record"
         for path in sorted(root.rglob("*.txt"))

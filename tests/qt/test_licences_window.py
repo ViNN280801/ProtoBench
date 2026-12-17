@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
+from protobench import resource_files
+from protobench.application.licences import LicencesError
 from protobench.presentation.context import UiContext
 from protobench.presentation.licences_window import LicencesWindow
 
@@ -36,6 +40,18 @@ def groups(window: LicencesWindow) -> list[QTreeWidgetItem]:
 
 def resource_text(ctx: UiContext, name: str) -> str:
     return ctx.licence_text(name).replace("\r\n", "\n")
+
+
+def test_context_licence_text_refuses_parent_traversal(
+    ctx: UiContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "resources"
+    (root / "licences").mkdir(parents=True)
+    (root / "outside.txt").write_text("outside", encoding="utf-8")
+    monkeypatch.setattr(resource_files, "resources_dir", lambda: root)
+
+    with pytest.raises(LicencesError):
+        ctx.licence_text("../outside.txt")
 
 
 def test_first_component_selected(window: LicencesWindow, ctx: UiContext) -> None:

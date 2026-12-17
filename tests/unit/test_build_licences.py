@@ -477,6 +477,73 @@ def licence_resources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return folder
 
 
+_HOSTILE_TEXT_NAMES = [
+    "../outside.txt",
+    "nested/../../outside.txt",
+    "/outside.txt",
+    "C:/outside.txt",
+    "C:\\outside.txt",
+    "//server/share/outside.txt",
+    "\\\\server\\share\\outside.txt",
+    "..\\outside.txt",
+    "MIT.txt:stream",
+]
+
+
+@pytest.mark.parametrize("name", _HOSTILE_TEXT_NAMES)
+def test_check_refuses_an_unsafe_primary_text(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder.parent / "outside.txt").write_text("outside", encoding="utf-8")
+    component = replace(shipped()[0], text=name, extra_texts=())
+
+    assert licences_check.check((component,), set()) == [
+        f"protobench: licence text {name} is unsafe"
+    ]
+
+
+def test_check_refuses_an_absolute_primary_text_even_inside_the_licence_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    text = folder / "MIT.txt"
+    text.write_text("MIT", encoding="utf-8")
+    component = replace(shipped()[0], text=str(text), extra_texts=())
+
+    problems = licences_check.check((component,), set())
+
+    assert problems[0] == f"protobench: licence text {text} is unsafe"
+    assert f"protobench: licence text {text} missing" not in problems
+
+
+@needs_symlinks
+def test_check_refuses_a_primary_text_symlink_that_leaves_the_licence_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    outside = folder.parent / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+    (folder / "MIT.txt").symlink_to(outside)
+    component = replace(shipped()[0], extra_texts=())
+
+    problems = licences_check.check((component,), set())
+
+    assert problems[0] == "protobench: licence text MIT.txt is unsafe"
+    assert "protobench: licence text MIT.txt missing" not in problems
+
+
+def test_check_accepts_and_normalizes_a_safe_nested_primary_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder = licence_resources(monkeypatch, tmp_path)
+    (folder / "nested").mkdir()
+    (folder / "nested" / "MIT.txt").write_text("MIT", encoding="utf-8")
+    component = replace(shipped()[0], text="nested/./MIT.txt", extra_texts=())
+
+    assert licences_check.check((component,), set()) == []
+
+
 def test_check_accepts_an_existing_extra_text_inside_the_licence_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -501,18 +568,7 @@ def test_check_reports_a_missing_extra_text(
     ]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "../outside.txt",
-        "nested/../../outside.txt",
-        "/outside.txt",
-        "..\\outside.txt",
-        "C:/outside.txt",
-        "C:\\outside.txt",
-        "GPL-3.0.txt:stream",
-    ],
-)
+@pytest.mark.parametrize("name", _HOSTILE_TEXT_NAMES)
 def test_check_refuses_an_extra_text_outside_the_licence_root(
     name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

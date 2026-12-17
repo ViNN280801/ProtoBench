@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _FIELDS = ("id", "name", "group", "version", "licence", "copyright", "source", "used", "text")
@@ -90,6 +91,26 @@ def load_licences(data: bytes) -> tuple[Component, ...]:
             )
         )
     return tuple(out)
+
+
+def resolve_licence_text(root: Path, name: str) -> tuple[Path, str]:
+    """A licence text's confined path and normalized name, or a refused record."""
+    if (
+        not name
+        or "\\" in name
+        or ":" in name
+        or PurePosixPath(name).is_absolute()
+        or PureWindowsPath(name).is_absolute()
+        or PureWindowsPath(name).drive
+    ):
+        raise LicencesError(name)
+    try:
+        resolved_root = root.resolve()
+        path = (resolved_root / name).resolve()
+        relative = path.relative_to(resolved_root).as_posix()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise LicencesError(name) from exc
+    return path, relative
 
 
 def covered_packages(components: tuple[Component, ...]) -> frozenset[str]:

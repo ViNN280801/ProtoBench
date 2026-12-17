@@ -54,7 +54,7 @@ from protobench.presentation.icons import IconProvider
 from protobench.presentation.main_window import MainWindow
 from protobench.presentation.splash import Splash
 from protobench.presentation.theme_qt import ThemeManager, os_prefers_dark
-from protobench.resource_files import read_resource, resources_dir
+from protobench.resource_files import read_licence_resource, read_resource, resources_dir
 from protobench.version import version
 
 CHECK_START_OK = "CHECK-START OK"
@@ -192,7 +192,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         icons=icons,
         action_specs=specs,
         licences=load_licences(read_resource("licences.toml")),
-        licence_text=lambda name: read_resource("licences", name).decode("utf-8"),
+        licence_text=lambda name: read_licence_resource(name).decode("utf-8"),
         settings_path=path,
         version=version(),
         startup_issues=startup_issues(check.dropped, check.format_error, check.unreadable),
