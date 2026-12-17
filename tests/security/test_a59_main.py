@@ -4,7 +4,7 @@ Each case runs ``main([...])`` in its own process (PySide looks ``pickle.loads``
 keeps it), offscreen, with ``HOME`` and ``XDG_CONFIG_HOME`` inside the test's folder. The
 victim script patches ``QApplication.exec`` to do one thing once the window is up (open the
 file dialog, or change the settings file) and to quit. The controls switch the guard and the
-private folder off in the victim, to show that the payload does fire through ``main`` then.
+private folder off in the victim, or use direct ``QSettings``, to show where the payload fires.
 """
 
 from __future__ import annotations
@@ -30,6 +30,16 @@ WRITER = textwrap.dedent(
     qs = QSettings(sys.argv[1], QSettings.Format.IniFormat)
     qs.setValue(sys.argv[3], Payload())
     qs.sync()
+    """
+)
+
+DIRECT_QSETTINGS = textwrap.dedent(
+    """
+    import sys
+    from PySide6.QtCore import QSettings
+
+    settings = QSettings(sys.argv[1], QSettings.Format.IniFormat)
+    settings.value("FileDialog/evil")
     """
 )
 
@@ -100,7 +110,8 @@ VICTIM = textwrap.dedent(
             shutil.copyfile(evil, target)
             os.utime(target, (1, 1))  # a time Qt has not seen: it re-reads the file
             settings.set(app_keys.CONFIRM_EXIT, False)
-            report["sync"] = str(settings.sync())
+            found = settings.sync()
+            report["sync"] = found.code if found is not None else None
             report["theme"] = settings.get(app_keys.THEME)
         report["refused_during"] = GUARD.refused - before
 
@@ -249,11 +260,12 @@ def test_a_payload_put_in_place_after_the_start_is_refused_by_the_guard(case: Ca
     assert report["refused_during"] == 1
 
 
-def test_a_settings_file_replaced_while_running_is_refused_by_the_guard(case: Case) -> None:
+def test_a_settings_file_replaced_while_running_conflicts_without_decoding(case: Case) -> None:
     report = case.start("replace", case.settings)
     assert not case.marker.exists()
     assert report["theme"] == "system"
-    assert report["refused_during"] == 1
+    assert report["sync"] == "settings.save_failed"
+    assert report["refused_during"] == 0
 
 
 def test_control_the_payload_fires_through_main_without_the_guards(case: Case) -> None:
@@ -276,9 +288,17 @@ def test_control_the_guard_alone_refuses_what_the_folder_would_not_see(case: Cas
     assert report["refused_during"] == 1
 
 
-def test_control_a_replaced_settings_file_fires_without_the_guard(case: Case) -> None:
-    case.start("replace", case.settings, disable="guard", fires=True)
-    assert case.marker.exists()
+def test_snapshot_blocks_a_replaced_settings_payload_without_the_guard(case: Case) -> None:
+    report = case.start("replace", case.settings, disable="guard")
+    assert not case.marker.exists()
+    assert report["sync"] == "settings.save_failed"
+    assert report["refused_during"] == 0
+
+
+def test_control_direct_qsettings_fires_without_the_guard(case: Case) -> None:
+    done = run(DIRECT_QSETTINGS, str(case.evil), home=case.home)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert case.marker.exists(), "direct QSettings no longer decodes the harmless marker"
 
 
 def test_the_file_dialog_keeps_its_sidebar_from_one_start_to_the_next(case: Case) -> None:
