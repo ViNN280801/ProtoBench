@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
-from protobench.application.sessions import Session, SessionManager
+from protobench.application.sessions import MAX_SESSIONS, Session, SessionManager
 from protobench.application.settings import app_keys as keys
 from protobench.application.shortcut_settings import load_shortcuts
 from protobench.application.shortcuts import ShortcutMap
@@ -35,6 +35,24 @@ MIN_SIZE = QSize(960, 600)  # UX16
 _MENUS = ("file", "edit", "view", "session", "settings", "help")
 
 
+def _auto_numbers(names: tuple[str, ...], stored: tuple[str, ...]) -> tuple[int | None, ...]:
+    """Decode automatic-number metadata; invalid or legacy metadata means custom names."""
+    if len(stored) != len(names):
+        return (None,) * len(names)
+    numbers: list[int | None] = []
+    for text in stored:
+        if not text:
+            numbers.append(None)
+        elif text.isascii() and text.isdigit() and not text.startswith("0"):
+            number = int(text)
+            if not 1 <= number <= MAX_SESSIONS + 1:
+                return (None,) * len(names)
+            numbers.append(number)
+        else:
+            return (None,) * len(names)
+    return tuple(numbers)
+
+
 class MainWindow(QMainWindow):
     """Single main window; owns the session tabs and their undo stacks."""
 
@@ -47,6 +65,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(MIN_SIZE)
         self._painted = False
         self._closing_confirmed = False
+        self._final_save_failed = False
         self._status: Issue = issue("status.ready")
         self._unsubscribe: list[Callable[[], None]] = []
         self.undo_group = QUndoGroup(self)
@@ -278,6 +297,10 @@ class MainWindow(QMainWindow):
     def _persist_sessions(self) -> None:
         settings = self.ctx.settings
         settings.set(keys.SESSION_NAMES, self.sessions.names())
+        settings.set(
+            keys.SESSION_AUTO_NUMBERS,
+            tuple("" if number is None else str(number) for number in self.sessions.auto_numbers()),
+        )
         settings.set(keys.SESSION_CURRENT, max(0, self.sessions.current_index))
 
     # ----- settings, language, theme --------------------------------------------------------
@@ -320,9 +343,12 @@ class MainWindow(QMainWindow):
         self.actions_.retranslate()
         self.tabs.setAccessibleName(t("session.tabs"))
         self.new_tab_button.setAccessibleName(self.actions_.label("file_new_session"))
+        for session in self.sessions.sessions:
+            self._update_tab_title(session)
         for tab in self._tab_of.values():
             tab.history.retranslate()
             tab.retranslate()
+        self._persist_sessions()
         self._check_current(self._theme_group, self.ctx.themes.choice)
         self._check_current(self._language_group, self.ctx.translator.language)
         self._refresh_undo()
@@ -409,7 +435,8 @@ class MainWindow(QMainWindow):
         if state:
             self.restoreState(state)
         names = settings.get(keys.SESSION_NAMES) if settings.get(keys.RESTORE_SESSIONS) else ()
-        self.sessions.restore(names, settings.get(keys.SESSION_CURRENT))
+        automatic = _auto_numbers(names, settings.get(keys.SESSION_AUTO_NUMBERS))
+        self.sessions.restore(names, settings.get(keys.SESSION_CURRENT), automatic)
         if self.ctx.startup_issues:
             self.show_status(self.ctx.startup_issues[-1])
 
@@ -425,7 +452,7 @@ class MainWindow(QMainWindow):
         settings.set(keys.MAIN_GEOMETRY, bytes(self.saveGeometry().data()))
         settings.set(keys.MAIN_STATE, bytes(self.saveState().data()))
         self._persist_sessions()
-        self.flush_settings()
+        self._final_save_failed = not self.flush_settings()
 
     def flush_settings(self) -> bool:
         """Write the settings file now; when that fails, say so in the status bar."""
@@ -453,6 +480,15 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.shutdown()
+        if self._final_save_failed:
+            t = self.ctx.t
+            messages.inform(
+                self,
+                t("settings.title"),
+                t("settings.save_failed"),
+                t("common.close"),
+                error=True,
+            )
         event.accept()
 
     def shutdown(self) -> None:

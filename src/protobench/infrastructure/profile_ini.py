@@ -303,7 +303,9 @@ def render_ini(entries: Mapping[str, str], *, qt_names: bool = False) -> str:
 
 
 def read_limited(path: Path, limit: int = MAX_BYTES) -> bytes:
-    """Read at most ``limit + 1`` bytes of ``path`` (one more tells it is too large)."""
+    """Read at most ``limit + 1`` bytes of a regular file (one more tells it is too large)."""
+    if not path.is_file():  # a FIFO or a device would block ``open``
+        raise _not_a_file(path)
     with path.open("rb") as handle:
         return handle.read(limit + 1)
 

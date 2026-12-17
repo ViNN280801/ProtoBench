@@ -4,7 +4,6 @@ restarts through the start-up check."""
 
 from __future__ import annotations
 
-import re
 import shutil
 import tempfile
 
@@ -21,7 +20,7 @@ from hypothesis.stateful import (
 )
 from PySide6.QtWidgets import QApplication
 
-from protobench.application.edits import Document, EditCommand
+from protobench.application.edits import Document, Edit, EditCommand
 from protobench.application.sessions import MAX_SESSIONS, SessionManager, clean_name
 from protobench.application.settings import app_keys
 from protobench.application.settings.facade import FORMAT_KEY, Settings, SettingValueError
@@ -35,60 +34,64 @@ APP = QApplication.instance() or QApplication([])
 NAMES = st.text(max_size=12)
 
 
-def number_of(name: str) -> int | None:
-    """n of a default name ``S<n>`` (what ``SessionManager(lambda n: f"S{n}")`` gives)."""
-    return int(name[1:]) if re.fullmatch(r"S[1-9][0-9]*", name) else None
+PLAIN_NAMES = NAMES.filter(lambda t: clean_name(t) != "" and not clean_name(t).startswith("S"))
+CUSTOM_NAMES = NAMES.filter(lambda t: clean_name(t) != "")
 
 
-PLAIN_NAMES = NAMES.filter(lambda t: clean_name(t) != "" and number_of(clean_name(t)) is None)
-
-
-def lowest_free(names: list[str]) -> str:
-    """``S<n>`` with the lowest n that no name of ``names`` has."""
-    n = 1
-    while f"S{n}" in names:
-        n += 1
-    return f"S{n}"
+def lowest_free_number(numbers: list[int | None]) -> int:
+    """The lowest positive integer absent from the automatic name states."""
+    used = {number for number in numbers if number is not None}
+    return next(number for number in range(1, MAX_SESSIONS + 2) if number not in used)
 
 
 class SessionMachine(RuleBasedStateMachine):
-    """SessionManager against a list model; renames go through an undo list."""
+    """SessionManager against parallel display-name and automatic-number models."""
 
     def __init__(self) -> None:
         super().__init__()
         self.sessions = SessionManager(lambda n: f"S{n}")
         self.model: list[str] = []
+        self.automatic: list[int | None] = []
         self.current = -1
-        self.done: list[tuple[int, str, str]] = []
+        self.done: list[tuple[int, str, int | None, str]] = []
+        self.commands: list[Edit] = []
 
-    def default(self) -> str:
-        """The lowest free default name among the open sessions."""
-        return lowest_free(self.model)
+    def clear_history(self) -> None:
+        self.done.clear()
+        self.commands.clear()
 
     @initialize()
     def first(self) -> None:
         self.add(None)
 
     @precondition(lambda self: len(self.model) < MAX_SESSIONS)
-    @rule(name=st.none() | NAMES)
+    @rule(name=st.none() | PLAIN_NAMES)
     def add(self, name: str | None) -> None:
         self.sessions.add(name)
         clean = clean_name(name) if name is not None else ""
-        self.model.append(clean or self.default())
+        if clean:
+            self.model.append(clean)
+            self.automatic.append(None)
+        else:
+            number = lowest_free_number(self.automatic)
+            self.model.append(f"S{number}")
+            self.automatic.append(number)
         self.current = len(self.model) - 1
-        self.done.clear()
+        self.clear_history()
 
     @rule(data=st.data())
     def close(self, data: st.DataObject) -> None:
         index = data.draw(st.integers(0, len(self.model) - 1))
         self.sessions.close(index)
         del self.model[index]
+        del self.automatic[index]
         if not self.model:
-            self.model.append(self.default())
+            self.model.append("S1")
+            self.automatic.append(1)
             self.current = 0
         elif index < self.current or self.current >= len(self.model):
             self.current -= 1
-        self.done.clear()
+        self.clear_history()
 
     @rule(data=st.data())
     def select(self, data: st.DataObject) -> None:
@@ -104,7 +107,6 @@ class SessionMachine(RuleBasedStateMachine):
     def move(self, data: st.DataObject) -> None:
         src = data.draw(st.integers(0, len(self.model) - 1))
         dst = data.draw(st.integers(0, len(self.model) - 1))
-        # The session that was current stays current, wherever the list shifts it to.
         if self.current == src:
             self.current = dst
         elif src < self.current <= dst:
@@ -113,94 +115,144 @@ class SessionMachine(RuleBasedStateMachine):
             self.current += 1
         self.sessions.move(src, dst)
         self.model.insert(dst, self.model.pop(src))
-        self.done.clear()
+        self.automatic.insert(dst, self.automatic.pop(src))
+        self.clear_history()
 
-    @rule(name=NAMES)
+    @rule(name=PLAIN_NAMES)
     def rename(self, name: str) -> None:
         session = self.sessions.current()
         assert session is not None
         command = session.rename_command(name)
         clean = clean_name(name)
-        if not clean or clean == self.model[self.current]:
+        before = self.automatic[self.current]
+        if not clean or (clean == self.model[self.current] and before is None):
             assert command is None
             return
         assert command is not None
         command.redo()
-        self.done.append((self.current, self.model[self.current], clean))
-        self.model[self.current] = clean
-        self.commands = getattr(self, "commands", [])
+        self.done.append((self.current, self.model[self.current], before, clean))
         self.commands.append(command)
+        self.model[self.current] = clean
+        self.automatic[self.current] = None
 
     @precondition(lambda self: bool(self.done))
     @rule()
     def undo_rename(self) -> None:
-        index, before, _ = self.done.pop()
+        index, before, automatic, _ = self.done.pop()
+        others = self.automatic[:index] + self.automatic[index + 1 :]
+        restored = automatic
+        if automatic is not None and automatic in others:
+            restored = lowest_free_number(others)
         self.commands.pop().undo()
-        self.model[index] = before
+        self.model[index] = before if restored == automatic else f"S{restored}"
+        self.automatic[index] = restored
 
     @invariant()
     def matches(self) -> None:
         assert list(self.sessions.names()) == self.model
+        assert list(self.sessions.auto_numbers()) == self.automatic
         assert self.sessions.current_index == self.current
         assert 1 <= len(self.model) <= MAX_SESSIONS
 
 
 class DefaultNamesMachine(RuleBasedStateMachine):
-    """Every new default-named session gets the lowest number not used by an open session with
-    a default name; no two open sessions share a default name; renamed ones reserve nothing."""
+    """Automatic names are unique; custom names are independent and undo/redo is safe."""
 
     def __init__(self) -> None:
         super().__init__()
         self.sessions = SessionManager(lambda n: f"S{n}")
         self.sessions.add()
+        self.model = ["S1"]
+        self.automatic: list[int | None] = [1]
+        self.done: list[tuple[int, str, int | None, str, Edit]] = []
+        self.redone: list[tuple[int, str, int | None, str, Edit]] = []
 
-    def default_numbers(self) -> list[int]:
-        found = (number_of(name) for name in self.sessions.names())
-        return [n for n in found if n is not None]
+    def clear_history(self) -> None:
+        self.done.clear()
+        self.redone.clear()
 
     @precondition(lambda self: len(self.sessions.sessions) < MAX_SESSIONS)
     @rule()
     def open_default(self) -> None:
-        used = set(self.default_numbers())
-        expected = min(n for n in range(1, MAX_SESSIONS + 2) if n not in used)
+        expected = lowest_free_number(self.automatic)
         session = self.sessions.add()
-        assert session is not None and session.name == f"S{expected}"
+        assert session is not None
+        self.model.append(f"S{expected}")
+        self.automatic.append(expected)
+        self.clear_history()
 
     @precondition(lambda self: len(self.sessions.sessions) < MAX_SESSIONS)
-    @rule(name=PLAIN_NAMES)
+    @rule(name=CUSTOM_NAMES)
     def open_named(self, name: str) -> None:
         session = self.sessions.add(name)
-        assert session is not None and session.name == clean_name(name)
+        assert session is not None
+        self.model.append(clean_name(name))
+        self.automatic.append(None)
+        self.clear_history()
 
     @rule(data=st.data())
     def close(self, data: st.DataObject) -> None:
         count = len(self.sessions.sessions)
         index = data.draw(st.integers(0, count - 1))
-        used = set(self.default_numbers())
-        closed = number_of(self.sessions.sessions[index].name)
         self.sessions.close(index)
-        if count == 1:  # UX6: the only tab closed, a new empty one has the lowest number
-            assert self.sessions.names() == ("S1",)
-        else:
-            assert len(self.sessions.sessions) == count - 1
-            assert set(self.default_numbers()) == used - {closed}
+        del self.model[index]
+        del self.automatic[index]
+        if count == 1:
+            self.model.append("S1")
+            self.automatic.append(1)
+        self.clear_history()
 
-    @rule(name=PLAIN_NAMES)
+    @rule(name=NAMES)
     def rename(self, name: str) -> None:
+        index = self.sessions.current_index
         session = self.sessions.current()
         assert session is not None
         command = session.rename_command(name)
-        if command is not None:
-            command.redo()
+        clean = clean_name(name)
+        before = self.automatic[index]
+        if not clean or (clean == self.model[index] and before is None):
+            assert command is None
+            return
+        assert command is not None
+        command.redo()
+        record = (index, self.model[index], before, clean, command)
+        self.done.append(record)
+        self.redone.clear()
+        self.model[index] = clean
+        self.automatic[index] = None
+
+    @precondition(lambda self: bool(self.done))
+    @rule()
+    def undo_rename(self) -> None:
+        index, before, automatic, _, command = self.done.pop()
+        others = self.automatic[:index] + self.automatic[index + 1 :]
+        restored = automatic
+        if automatic is not None and automatic in others:
+            restored = lowest_free_number(others)
+        command.undo()
+        self.redone.append((index, before, automatic, self.model[index], command))
+        self.model[index] = before if restored == automatic else f"S{restored}"
+        self.automatic[index] = restored
+
+    @precondition(lambda self: bool(self.redone))
+    @rule()
+    def redo_rename(self) -> None:
+        index, before, automatic, after, command = self.redone.pop()
+        command.redo()
+        self.done.append((index, before, automatic, after, command))
+        self.model[index] = after
+        self.automatic[index] = None
 
     @rule(data=st.data())
     def select(self, data: st.DataObject) -> None:
         self.sessions.select(data.draw(st.integers(0, len(self.sessions.sessions) - 1)))
 
     @invariant()
-    def no_default_name_twice(self) -> None:
-        numbers = self.default_numbers()
-        assert len(numbers) == len(set(numbers))
+    def names_and_numbers_match(self) -> None:
+        assert list(self.sessions.names()) == self.model
+        assert list(self.sessions.auto_numbers()) == self.automatic
+        used = [number for number in self.automatic if number is not None]
+        assert len(used) == len(set(used))
         assert 1 <= len(self.sessions.sessions) <= MAX_SESSIONS
 
 

@@ -221,11 +221,17 @@ def test_rename_is_undoable(window: MainWindow, ui_ctx: UiContext) -> None:
     assert window.tabs.tabText(0) == "Pump bench"
 
 
-def test_rename_to_same_or_empty_changes_nothing(window: MainWindow) -> None:
+def test_rename_to_same_text_makes_an_auto_name_custom(window: MainWindow) -> None:
     session = window.sessions.sessions[0]
-    window.rename_session(session, session.name)
     window.rename_session(session, "   ")
     assert not window.undo_group.canUndo()
+
+    window.rename_session(session, session.name)
+
+    assert session.auto_number is None
+    assert window.undo_group.canUndo()
+    window.actions_["edit_undo"].trigger()
+    assert session.auto_number == 1
 
 
 def test_rename_dialog_applies_text(window: MainWindow, ui_ctx: UiContext) -> None:

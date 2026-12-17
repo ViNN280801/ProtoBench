@@ -14,34 +14,78 @@ MAX_SESSIONS = 64
 
 @dataclass(frozen=True, slots=True)
 class SessionInfo:
-    """What a session tab shows and keeps across runs (M0: the name)."""
+    """What a session tab keeps across runs: custom text or an automatic number."""
 
     name: str
+    auto_number: int | None = None
 
 
 class Session:
-    """One tab: an id and its document."""
+    """One tab: an id, its document and its automatic or custom naming state."""
 
-    def __init__(self, session_id: str, name: str) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        name: str,
+        *,
+        auto_number: int | None = None,
+        default_name: Callable[[int], str] | None = None,
+        number_for_undo: Callable[[Session, int], int] | None = None,
+    ) -> None:
+        if auto_number is not None and (auto_number < 1 or default_name is None):
+            raise ValueError("an automatic session needs a positive number and a formatter")
         self.id = session_id
-        self.document = Document(SessionInfo(name))
+        self.document = Document(SessionInfo(name, auto_number))
+        self._default_name = default_name
+        self._number_for_undo = number_for_undo
 
     @property
     def name(self) -> str:
-        """The tab name."""
-        return self.document.snapshot.name
+        """The tab name, formatted at call time when it is automatic."""
+        snapshot = self.document.snapshot
+        if snapshot.auto_number is None:
+            return snapshot.name
+        assert self._default_name is not None
+        return self._default_name(snapshot.auto_number)
+
+    @property
+    def auto_number(self) -> int | None:
+        """The automatic number, or ``None`` for a hand-entered name."""
+        return self.document.snapshot.auto_number
 
     def rename_command(self, name: str) -> EditCommand[SessionInfo] | None:
-        """Return the undoable rename to ``name``, or ``None`` when nothing changes."""
+        """Return the undoable rename to a custom ``name`` when anything changes."""
         clean = clean_name(name)
-        if not clean or clean == self.name:
+        snapshot = self.document.snapshot
+        if not clean or (clean == self.name and snapshot.auto_number is None):
             return None
-        return EditCommand(
-            self.document,
-            replace(self.document.snapshot, name=clean),
+        return _SessionRenameCommand(self, replace(snapshot, name=clean, auto_number=None), clean)
+
+    def _undo_snapshot(self, before: SessionInfo) -> SessionInfo:
+        """Restore ``before``, moving an automatic name only when its number is taken."""
+        if before.auto_number is None:
+            return before
+        number = before.auto_number
+        if self._number_for_undo is not None:
+            number = self._number_for_undo(self, number)
+        assert self._default_name is not None
+        return replace(before, name=self._default_name(number), auto_number=number)
+
+
+class _SessionRenameCommand(EditCommand[SessionInfo]):
+    """A rename whose undo resolves automatic-number collisions at that moment."""
+
+    def __init__(self, session: Session, after: SessionInfo, clean: str) -> None:
+        super().__init__(
+            session.document,
+            after,
             "undo.label.rename_session",
             {"name": clean},
         )
+        self._session = session
+
+    def _snapshot_for_undo(self) -> SessionInfo:
+        return self._session._undo_snapshot(self.before)  # pyright: ignore[reportPrivateUsage]
 
 
 def clean_name(name: str) -> str:
@@ -78,25 +122,48 @@ class SessionManager:
         return self._sessions[self._current] if self._current >= 0 else None
 
     def add(self, name: str | None = None) -> Session | None:
-        """Add a session after the last one and make it current; ``None`` at the limit. Without
-        a name it gets the lowest free default name ("Session 1", "Session 2", ...)."""
+        """Add a session and make it current; an empty name gets the lowest free number."""
         if len(self._sessions) >= MAX_SESSIONS:
             return None
         clean = clean_name(name) if name is not None else ""
-        session = Session(f"s{next(self._ids)}", clean or self._free_default_name())
+        automatic = None if clean else self._free_auto_number()
+        return self._append(clean, automatic)
+
+    def _append(self, name: str, automatic: int | None) -> Session:
+        shown = self._default_name(automatic) if automatic is not None else name
+        session = Session(
+            f"s{next(self._ids)}",
+            shown,
+            auto_number=automatic,
+            default_name=self._default_name,
+            number_for_undo=self._number_for_undo,
+        )
         self._sessions.append(session)
         self._current = len(self._sessions) - 1
         self._notify()
         return session
 
-    def _free_default_name(self) -> str:
-        """The default name with the lowest number no open session carries as its name (a
-        renamed session does not reserve its number; a rename to a default name does)."""
-        taken = {s.name for s in self._sessions}
+    def _used_auto_numbers(self, exclude: Session | None = None) -> set[int]:
+        used: set[int] = set()
+        for session in self._sessions:
+            number = session.auto_number
+            if session is not exclude and number is not None:
+                used.add(number)
+        return used
+
+    @staticmethod
+    def _lowest_free(used: set[int]) -> int:
         number = 1
-        while self._default_name(number) in taken:
+        while number in used:
             number += 1
-        return self._default_name(number)
+        return number
+
+    def _free_auto_number(self) -> int:
+        return self._lowest_free(self._used_auto_numbers())
+
+    def _number_for_undo(self, session: Session, requested: int) -> int:
+        used = self._used_auto_numbers(exclude=session)
+        return requested if requested not in used else self._lowest_free(used)
 
     def close(self, index: int) -> None:
         """Close the session at ``index``; closing the last one opens a new empty one (UX6)."""
@@ -134,12 +201,32 @@ class SessionManager:
         self._current = self._sessions.index(current)
         self._notify()
 
-    def restore(self, names: tuple[str, ...], current: int) -> None:
-        """Replace all sessions by ``names`` (start-up, UX9); at least one session results."""
+    def restore(
+        self,
+        names: tuple[str, ...],
+        current: int,
+        auto_numbers: tuple[int | None, ...] | None = None,
+    ) -> None:
+        """Restore names and optional automatic numbers; legacy names are custom."""
         self._sessions.clear()
         self._current = -1
-        for name in names[:MAX_SESSIONS]:
-            self.add(name)
+        restored = names[:MAX_SESSIONS]
+        numbers = (
+            auto_numbers
+            if auto_numbers is not None and len(auto_numbers) == len(restored)
+            else (None,) * len(restored)
+        )
+        for name, automatic in zip(restored, numbers, strict=True):
+            clean = clean_name(name)
+            if automatic is not None and not 1 <= automatic <= MAX_SESSIONS + 1:
+                automatic = None
+            if automatic is not None:
+                used = self._used_auto_numbers()
+                if automatic in used:
+                    automatic = self._lowest_free(used)
+            elif not clean:
+                automatic = self._free_auto_number()
+            self._append(clean, automatic)
         if not self._sessions:
             self.add()
         self._current = current if 0 <= current < len(self._sessions) else 0
@@ -148,6 +235,10 @@ class SessionManager:
     def names(self) -> tuple[str, ...]:
         """Session names in tab order, for persistence."""
         return tuple(s.name for s in self._sessions)
+
+    def auto_numbers(self) -> tuple[int | None, ...]:
+        """Automatic numbers aligned with :meth:`names`; custom entries are ``None``."""
+        return tuple(s.auto_number for s in self._sessions)
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
         """Call ``listener()`` after each structural change."""

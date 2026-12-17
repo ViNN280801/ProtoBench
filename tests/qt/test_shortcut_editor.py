@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtGui import QKeySequence
 from pytestqt.qtbot import QtBot
 
+from protobench.application.ports import SyncStatus
 from protobench.application.settings import app_keys as keys
 from protobench.presentation.actions_qt import native
 from protobench.presentation.context import UiContext
@@ -109,6 +110,28 @@ def test_record_new_sequence_is_saved(editor: ShortcutEditor, ui_ctx: UiContext)
     assert cell(editor, "session_rename", 1) == native("Ctrl+Alt+Shift+R")
     assert editor.current_action() == "session_rename"
     assert editor.banner.isHidden()
+
+
+def test_save_error_is_shown_retranslated_and_hidden_after_a_good_save(
+    editor: ShortcutEditor, ui_ctx: UiContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status = {"value": SyncStatus.ACCESS_ERROR}
+    monkeypatch.setattr(ui_ctx.settings._store, "sync", lambda: status["value"])
+    editor.select_action("session_rename")
+    assert editor.save_error.isHidden()
+
+    editor.record("Ctrl+Alt+Shift+R")
+
+    assert not editor.save_error.isHidden()
+    assert editor.save_error.property("role") == "danger"
+    assert editor.save_error.text() == ui_ctx.t("settings.save_failed")
+    ui_ctx.translator.set_language("ru")
+    editor.retranslate()
+    assert editor.save_error.text() == ui_ctx.t("settings.save_failed")
+
+    status["value"] = SyncStatus.OK
+    editor.record("Ctrl+Alt+Shift+M")
+    assert editor.save_error.isHidden()
 
 
 def test_recorder_editing_finished_records(editor: ShortcutEditor, ui_ctx: UiContext) -> None:
