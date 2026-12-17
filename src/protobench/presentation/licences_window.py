@@ -177,6 +177,9 @@ class LicencesWindow(QDialog):
         self.copy_button.setText(t("licences.copy"))
         self.copy_button.setAccessibleName(t("licences.copy"))
         self.close_button.setText(t("common.close"))
+        component = self.selected()
+        if component is not None:
+            self.text_view.setPlainText(self._full_text(component))
         if self.copied_label.text():
             self.copied_label.setText(t("licences.copied"))
         for item in self._components():
@@ -238,6 +241,14 @@ class LicencesWindow(QDialog):
     ) -> None:
         self._show_current()
 
+    def _full_text(self, component: Component) -> str:
+        parts = [self._ctx.licence_text(component.text)]
+        parts.extend(
+            f"{self._ctx.t('licences.extra_text', name=name)}\n\n{self._ctx.licence_text(name)}"
+            for name in component.extra_texts
+        )
+        return "\n\n".join(parts)
+
     def _show_current(self) -> None:
         component = self.selected()
         self.card.setVisible(component is not None)
@@ -255,7 +266,7 @@ class LicencesWindow(QDialog):
         for field, value in shown.items():
             self.values[field].setText(value)
         self.qt_note.setVisible(component.group == "qt")
-        self.text_view.setPlainText(self._ctx.licence_text(component.text))
+        self.text_view.setPlainText(self._full_text(component))
 
     def _on_toggle_text(self, shown: bool) -> None:
         self.text_view.setVisible(shown)

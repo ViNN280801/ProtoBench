@@ -37,6 +37,7 @@ copyright = "Copyright (C) The Qt Company Ltd."
 source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
 used = "QtCore, QtGui, QtWidgets, QtSvg"
 text = "LGPL-3.0.txt"
+extra_texts = ["GPL-3.0.txt"]
 packages = ["pyside6-essentials", "pyside6"]
 files = ["_internal/PySide6/*.abi3.so", "_internal/PySide6/libpyside6*", "_internal/libpyside6*"]
 
@@ -50,6 +51,7 @@ copyright = "Copyright (C) The Qt Company Ltd."
 source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
 used = "the Python to C++ binding runtime"
 text = "LGPL-3.0.txt"
+extra_texts = ["GPL-3.0.txt"]
 packages = ["shiboken6"]
 files = ["_internal/shiboken6/*", "_internal/libshiboken6*"]
 
@@ -63,6 +65,7 @@ copyright = "Copyright (C) The Qt Company Ltd. and other contributors"
 source = "https://code.qt.io/cgit/qt/"
 used = "the Qt libraries bundled in the PySide6 wheel"
 text = "LGPL-3.0.txt"
+extra_texts = ["GPL-3.0.txt"]
 packages = []
 files = ["_internal/PySide6/Qt/lib/libQt6*", "_internal/PySide6/Qt/plugins/*", "_internal/PySide6/Qt/translations/*", "_internal/libQt6*"]
 

@@ -76,7 +76,8 @@ def test_shipped_record_is_consistent() -> None:
     assert len(ids) == len(set(ids))
     for c in components:
         assert c.group in GROUPS
-        assert (_RESOURCES / "licences" / c.text).read_text(encoding="utf-8").strip()
+        for text in (c.text, *c.extra_texts):
+            assert (_RESOURCES / "licences" / text).read_text(encoding="utf-8").strip()
 
 
 def test_every_runtime_distribution_has_a_record() -> None:
@@ -171,3 +172,18 @@ def test_the_crc_catalogue_data_has_a_provenance_record() -> None:
     for value in _PRIMARY_RECHECK:
         assert value in record.source
         assert value in text
+def test_extra_texts_are_parsed_and_optional() -> None:
+    (component,) = load_licences(
+        b"[[component]]\n" + _ENTRY.encode() + b'extra_texts = ["GPL-3.0.txt"]\n'
+    )
+    assert component.extra_texts == ("GPL-3.0.txt",)
+    assert load_licences(b"[[component]]\n" + _ENTRY.encode())[0].extra_texts == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['extra_texts = "GPL-3.0.txt"\n', "extra_texts = [1]\n", 'extra_texts = [""]\n'],
+)
+def test_loader_refuses_malformed_extra_texts(value: str) -> None:
+    with pytest.raises(LicencesError):
+        load_licences(b"[[component]]\n" + _ENTRY.encode() + value.encode())
