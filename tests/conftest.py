@@ -12,18 +12,29 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable, Iterator, MutableMapping
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-if sys.platform == "win32":
-    # The offscreen plugin on Windows reads fonts only from QT_QPA_FONTDIR (by default Qt's
-    # lib/fonts, which the wheels lack); without fonts every glyph measures as a 12 px box
-    # and the layout and paint tests see text that is not there. Subprocesses inherit it.
-    os.environ.setdefault(
-        "QT_QPA_FONTDIR", str(Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts")
-    )
 
-from collections.abc import Callable, Iterator  # noqa: E402
+def _set_platform_fontdir(platform: str, environ: MutableMapping[str, str]) -> None:
+    """Give the offscreen plugin real fonts on platforms whose wheels carry none."""
+    if "QT_QPA_FONTDIR" in environ:
+        return
+    if platform == "win32":
+        folder = str(Path(environ.get("WINDIR", "C:\\Windows")) / "Fonts")
+    elif platform == "darwin":
+        folder = "/System/Library/Fonts"
+    else:
+        return
+    environ["QT_QPA_FONTDIR"] = folder
+
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# The offscreen plugin on Windows reads fonts only from QT_QPA_FONTDIR (by default Qt's
+# lib/fonts, which the wheels lack); without fonts every glyph measures as a 12 px box
+# and the layout and paint tests see text that is not there. Subprocesses inherit it.
+_set_platform_fontdir(sys.platform, os.environ)
+
 from typing import TYPE_CHECKING  # noqa: E402
 
 import pytest  # noqa: E402

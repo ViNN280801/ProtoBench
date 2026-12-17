@@ -242,7 +242,8 @@ def test_a_long_settings_path_does_not_widen_the_window(
 def test_close_saves_geometry_and_detaches(qtbot: QtBot, ui_ctx: UiContext) -> None:
     win = SettingsWindow(ui_ctx)
     qtbot.addWidget(win)
-    win.resize(790, 520)
+    width = max(790, win.minimumSizeHint().width())
+    win.resize(width, 520)
     win.show()
     win.close_button.click()
     assert not win.isVisible()
@@ -252,7 +253,7 @@ def test_close_saves_geometry_and_detaches(qtbot: QtBot, ui_ctx: UiContext) -> N
     assert box.isChecked()
     again = SettingsWindow(ui_ctx)
     qtbot.addWidget(again)
-    assert (again.width(), again.height()) == (790, 520)
+    assert (again.width(), again.height()) == (width, 520)
 
 
 # ----- setting_label -------------------------------------------------------------------------

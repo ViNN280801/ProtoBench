@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 import time
@@ -58,6 +59,7 @@ from protobench.resource_files import read_licence_resource, read_resource, reso
 from protobench.version import version
 
 CHECK_START_OK = "CHECK-START OK"
+CHECK_START_FAILED = "CHECK-START FAILED"
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -219,22 +221,66 @@ def run(args: argparse.Namespace, started: float) -> int:
         ctx = build(app, path)
         window = MainWindow(ctx)
         window.first_painted.connect(splash.finish)
+        failed = False
+        previous_hook = sys.excepthook
         if args.check_start:
 
             def finish() -> None:
+                if failed:
+                    app.exit(1)
+                    return
                 elapsed = (time.perf_counter() - started) * 1000
-                sys.stdout.write(f"{CHECK_START_OK} first_paint_ms={elapsed:.1f}\n")
-                sys.stdout.flush()
+                _write_check_start_output(f"{CHECK_START_OK} first_paint_ms={elapsed:.1f}\n")
                 app.exit(0)
+
+            def event_loop_failure(
+                _kind: type[BaseException], exc: BaseException, _traceback: object
+            ) -> None:
+                nonlocal failed
+                failed = True
+                _report_check_start_failure(exc)
+                app.exit(1)
 
             window.first_painted.connect(finish)
             QTimer.singleShot(60_000, window, lambda: app.exit(3))
-        window.show()
-        code = app.exec()
+            sys.excepthook = event_loop_failure
+        try:
+            window.show()
+            code = app.exec()
+        finally:
+            if args.check_start:
+                sys.excepthook = previous_hook
         window.shutdown()
         window.hide()
         window.deleteLater()
-        return code
+        return 1 if failed else code
+
+
+def _write_check_start_output(text: str) -> None:
+    """Write the success line through Python or the captured stdout descriptor."""
+    stream = getattr(sys, "stdout", None)
+    if stream is not None:
+        stream.write(text)
+        stream.flush()
+        return
+    os.write(1, text.encode("utf-8", errors="replace"))
+
+
+def _report_check_start_failure(exc: BaseException) -> None:
+    """Report outside PyInstaller's modal traceback hook, including in windowed builds."""
+    text = f"{CHECK_START_FAILED} {type(exc).__name__}: {exc}\n"
+    stream = getattr(sys, "stderr", None)
+    try:
+        if stream is not None:
+            stream.write(text)
+            stream.flush()
+            return
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        os.write(2, text.encode("utf-8", errors="replace"))
+    except OSError:
+        pass
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -246,4 +292,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if sys.stdout is not None:  # pyright: ignore[reportUnnecessaryComparison]
             sys.stdout.write(version() + "\n")
         return 0
-    return run(args, started)
+    try:
+        return run(args, started)
+    except Exception as exc:
+        if not args.check_start:
+            raise
+        _report_check_start_failure(exc)
+        return 1

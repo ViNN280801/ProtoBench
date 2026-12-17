@@ -590,7 +590,10 @@ def run_with_timeout(path: Path) -> profile_ini.StartupCheck | None:
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
 def test_a_named_pipe_is_unreadable_and_is_not_opened(tmp_path: Path) -> None:
     fifo = tmp_path / "s.ini"
-    os.mkfifo(fifo)
+    mkfifo = getattr(os, "mkfifo", None)
+    if mkfifo is None:
+        pytest.skip("no named pipes")
+    mkfifo(fifo)
     check = run_with_timeout(fifo)
     assert check is not None, "check_settings_file blocked on a named pipe"
     assert isinstance(check.unreadable, OSError)

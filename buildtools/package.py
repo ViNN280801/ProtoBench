@@ -514,14 +514,19 @@ def check_start(command: list[str], env_extra: dict[str, str] | None = None) -> 
     env = dict(os.environ, **(env_extra or {}))
     if sys.platform.startswith("linux"):
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
-    done = subprocess.run(
-        [*command, "--check-start"],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env=env,
-        check=False,
-    )
+    try:
+        done = subprocess.run(
+            [*command, "--check-start"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"--check-start timed out after {exc.timeout} seconds; the startup stage did not exit"
+        ) from exc
     line = next((ln for ln in done.stdout.splitlines() if ln.startswith(CHECK_OK)), "")
     if done.returncode != 0 or not line:
         raise RuntimeError(

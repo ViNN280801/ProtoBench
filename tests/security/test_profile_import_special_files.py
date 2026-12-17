@@ -26,7 +26,10 @@ def test_selected_fifo_is_rejected_before_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fifo = tmp_path / "profile.ini"
-    os.mkfifo(fifo)
+    mkfifo = getattr(os, "mkfifo", None)
+    if mkfifo is None:
+        pytest.skip("no named pipes")
+    mkfifo(fifo)
     refuse_open(fifo, monkeypatch)
 
     with pytest.raises(OSError) as found:
@@ -62,7 +65,10 @@ def test_symlink_to_fifo_is_rejected_before_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fifo = tmp_path / "target"
-    os.mkfifo(fifo)
+    mkfifo = getattr(os, "mkfifo", None)
+    if mkfifo is None:
+        pytest.skip("no named pipes")
+    mkfifo(fifo)
     link = tmp_path / "profile.ini"
     link.symlink_to(fifo)
     refuse_open(link, monkeypatch)

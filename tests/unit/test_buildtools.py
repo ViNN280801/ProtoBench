@@ -732,7 +732,8 @@ def test_host_libraries_needed_names_a_host_library_a_folder_library_needs(
         inside.append(path.name)
         return NEEDS[path.name]
 
-    problems = package.host_libraries_needed(folder, plugin, out, needed, package.is_host_library)
+    allowed = {"libc.so.6", "libxcb.so.1"}
+    problems = package.host_libraries_needed(folder, plugin, out, needed, allowed.__contains__)
     assert len(problems) == 1
     assert "libhost-only.so.3" in problems[0] and "libA.so.1" in problems[0]
     assert sorted(inside) == ["libA.so.1", "libB.so.2", "libqxcb.so"]  # the walk is deep
@@ -758,6 +759,21 @@ def test_host_libraries_needed_follows_nothing_outside_and_ignores_not_found(
     assert package.host_libraries_needed(folder, plugin, out, needed, allowed.__contains__) == []
 
 
+def test_host_library_prefixes_do_not_depend_on_pyinstallers_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dylib = pytest.importorskip("PyInstaller.depend.dylib")
+    monkeypatch.setattr(dylib.exclude_list, "check_library", lambda _name: False)
+    for name in ("libdbus-1.so.3", "libsystemd.so.0", "libXau.so.6", "libgnutls.so.30"):
+        assert package.is_host_library(name), name
+    assert package.is_host_library("ld-linux-x86-64.so.2")
+    assert not package.is_host_library("libfoo.so.1")
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="PyInstaller shared-library rules are Linux-specific",
+)
 def test_is_host_library_takes_pyinstallers_list_the_loader_and_the_host_prefixes() -> None:
     pytest.importorskip("PyInstaller")
     for name in ("libc.so.6", "libxcb.so.1", "libGL.so.1", "ld-linux-x86-64.so.2"):
@@ -772,6 +788,9 @@ def test_platform_plugin_check_fails_on_a_host_library_a_folder_library_needs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("PyInstaller")
+    if not sys.platform.startswith("linux"):
+        allowed = {"libc.so.6", "libxcb.so.1"}
+        monkeypatch.setattr(package, "is_host_library", allowed.__contains__)
     folder = folder_with_libraries(tmp_path)
     plugin = folder / "_internal/PySide6/Qt/plugins/platforms/libqxcb.so"
     out = ldd_text(
@@ -797,6 +816,9 @@ def test_platform_plugin_check_covers_the_wayland_plugins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("PyInstaller")
+    if not sys.platform.startswith("linux"):
+        allowed = {"libc.so.6", "libxcb.so.1"}
+        monkeypatch.setattr(package, "is_host_library", allowed.__contains__)
     folder = folder_with_libraries(tmp_path)
     platforms = folder / "_internal" / "PySide6" / "Qt" / "plugins" / "platforms"
     (platforms / "libqwayland-egl.so").write_bytes(b"x")
@@ -900,6 +922,19 @@ def test_check_build_runs_the_lazy_modules_and_on_linux_the_platform_plugin(
     monkeypatch.setattr(sys, "platform", "darwin")
     assert "skipped" in package.check_build(tmp_path)[0]
     assert calls == []
+
+
+def test_check_start_timeout_is_a_clear_stage_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def expire(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise subprocess.TimeoutExpired(["ProtoBench", "--check-start"], timeout=0.01)
+
+    monkeypatch.setattr(subprocess, "run", expire)
+    with pytest.raises(RuntimeError, match=r"--check-start timed out after 0\.01 seconds") as info:
+        package.check_start(["ProtoBench"])
+    assert isinstance(info.value.__cause__, subprocess.TimeoutExpired)
 
 
 def test_check_build_fails_when_the_platform_plugin_check_fails(
@@ -1019,7 +1054,11 @@ def test_appimagetool_runs_with_its_own_tmpdir(
     target = package.Target("1.2.3.4", "6.22.3", "3.12", "linux", "x86_64")
     image = package.appimage(folder, target)
     ((command, env, existed),) = seen
-    assert command[:3] == ["/tool/appimagetool", "--runtime-file", "/tool/runtime"]
+    assert command[:3] == [
+        str(Path("/tool/appimagetool")),
+        "--runtime-file",
+        str(Path("/tool/runtime")),
+    ]
     assert env["APPIMAGE_EXTRACT_AND_RUN"] == "1"
     assert Path(env["TMPDIR"]).parent == tmp_path / "build" and existed
     assert not Path(env["TMPDIR"]).exists()  # removed afterwards

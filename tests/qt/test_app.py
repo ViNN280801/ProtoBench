@@ -11,16 +11,18 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 from support import needs_read_denial
 
 from protobench import app as app_module
+from protobench.application.devices.aliases import ALIASES, AliasRegistry, Fingerprint
 from protobench.application.settings import app_keys
 from protobench.application.themes import load_theme
+from protobench.domain.devices import ChannelKind, DeviceKey
 from protobench.infrastructure import qt_guard
-from protobench.domain.validation import issue
+from protobench.domain.validation import Issue, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.main_window import MainWindow
@@ -49,6 +51,14 @@ class QuickTimeout:
         _msec: int, _context: object, callback: Callable[[], None]
     ) -> None:
         QTimer.singleShot(0, callback)
+
+
+class ShortWatchdog:
+    """Keep a broken event-loop test bounded while allowing its first paint to run."""
+
+    @staticmethod
+    def singleShot(msec: int, context: QObject, callback: Callable[[], None]) -> None:  # noqa: N802
+        QTimer.singleShot(100 if msec == 60_000 else msec, context, callback)
 
 
 @pytest.fixture
@@ -140,6 +150,56 @@ def test_main_version_prints_and_returns_zero(capsys: pytest.CaptureFixture[str]
     assert capsys.readouterr().out == version() + "\n"
 
 
+def test_main_check_start_failure_returns_nonzero_with_a_diagnostic(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail(_args: argparse.Namespace, _started: float) -> int:
+        raise RuntimeError("injected startup failure")
+
+    monkeypatch.setattr(app_module, "run", fail)
+    assert app_module.main(["--check-start"]) != 0
+    diagnostic = capsys.readouterr().err
+    assert app_module.CHECK_START_FAILED in diagnostic
+    assert "RuntimeError: injected startup failure" in diagnostic
+
+
+def test_main_regular_start_failure_still_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_args: argparse.Namespace, _started: float) -> int:
+        raise RuntimeError("ordinary startup failure")
+
+    monkeypatch.setattr(app_module, "run", fail)
+    with pytest.raises(RuntimeError, match="ordinary startup failure"):
+        app_module.main([])
+
+
+CHECK_START_FAILURE_SCRIPT = """
+import sys
+from protobench import app
+
+def fail(_args, _started):
+    raise RuntimeError("windowed startup failure")
+
+app.run = fail
+sys.stdout = None
+sys.stderr = None
+sys.exit(app.main(["--check-start"]))
+"""
+
+
+def test_windowed_check_start_failure_is_prompt_and_diagnostic() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", CHECK_START_FAILURE_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+    )
+    assert result.returncode != 0
+    assert app_module.CHECK_START_FAILED in result.stderr
+    assert "RuntimeError: windowed startup failure" in result.stderr
+
+
 def test_python_dash_m_prints_version() -> None:
     result = subprocess.run(
         [sys.executable, "-m", "protobench", "--version"],
@@ -180,6 +240,56 @@ def test_run_check_start_prints_ok_and_exits_zero(
     assert len(windows) == 1
     assert not windows[0].isVisible()
     windows[0].close()
+
+
+def test_run_check_start_reports_a_qt_slot_failure_without_waiting(
+    qtbot: QtBot,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    no_confirm: None,
+) -> None:
+    class FailingWindow(MainWindow):
+        def show(self) -> None:
+            QTimer.singleShot(0, self, self.fail_during_paint)
+            super().show()
+
+        def fail_during_paint(self) -> None:
+            raise RuntimeError("event-loop startup failure")
+
+    monkeypatch.setattr(app_module, "QTimer", ShortWatchdog)
+    monkeypatch.setattr(app_module, "MainWindow", FailingWindow)
+    args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
+
+    code = app_module.run(args, time.perf_counter())
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    assert code == 1
+    diagnostic = capsys.readouterr().err
+    assert app_module.CHECK_START_FAILED in diagnostic
+    assert "RuntimeError: event-loop startup failure" in diagnostic
+
+
+def test_run_check_start_without_python_stdout_uses_the_output_descriptor(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_confirm: None,
+) -> None:
+    written: list[tuple[int, str]] = []
+
+    def write(fd: int, data: bytes) -> int:
+        written.append((fd, data.decode("utf-8")))
+        return len(data)
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(os, "write", write)
+    monkeypatch.setattr(app_module, "QTimer", ShortWatchdog)
+    args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
+
+    code = app_module.run(args, time.perf_counter())
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    assert code == 0
+    assert any(fd == 1 and text.startswith(app_module.CHECK_START_OK) for fd, text in written)
 
 
 def test_run_check_start_watchdog_gives_code_three(
@@ -267,6 +377,47 @@ def test_run_check_start_leaves_no_scratch_folder_behind(
     del window
     gc.collect()
     assert list(tmp_path.glob("protobench-check-*")) == []
+
+
+def test_check_start_flushes_dirty_aliases_before_the_final_sync(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_confirm: None,
+) -> None:
+    monkeypatch.setattr(app_module, "QTimer", RecordingTimer)
+    events: list[tuple[str, str]] = []
+    device_key = DeviceKey("path", "COM17")
+
+    class DirtyAliases(MainWindow):
+        def __init__(self, ctx: UiContext) -> None:
+            super().__init__(ctx)
+
+            def changed(name: str) -> None:
+                if name == ALIASES.name:
+                    events.append(("alias", ctx.settings.get(ALIASES)))
+
+            ctx.settings.subscribe(changed)
+            real_sync = ctx.settings.sync
+
+            def sync() -> Issue | None:
+                events.append(("sync", ""))
+                return real_sync()
+
+            monkeypatch.setattr(ctx.settings, "sync", sync)
+            assert ctx.aliases is not None
+            ctx.aliases.rename(ChannelKind.SERIAL, device_key, "Bench", Fingerprint("COM17"), 1)
+            ctx.aliases.observe(ChannelKind.SERIAL, (device_key,), 2)
+            events.clear()
+
+    monkeypatch.setattr(app_module, "MainWindow", DirtyAliases)
+    args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
+    assert app_module.run(args, time.perf_counter()) == 0
+
+    assert [kind for kind, _value in events] == ["alias", "sync"]
+    registry = AliasRegistry.from_json(events[0][1])
+    record = registry.get(ChannelKind.SERIAL, device_key)
+    assert record is not None and record.last_seen == 2
 
 
 def test_python_dash_m_entry_point_in_process(
@@ -394,7 +545,10 @@ def test_splash_choices_read_the_stored_language_and_theme(tmp_path: Path) -> No
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
 def test_splash_choices_refuse_a_fifo(tmp_path: Path) -> None:
     fifo = tmp_path / "pipe.ini"
-    os.mkfifo(fifo)
+    mkfifo = getattr(os, "mkfifo", None)
+    if mkfifo is None:
+        pytest.skip("no named pipes")
+    mkfifo(fifo)
     assert app_module.splash_choices(fifo) == (None, None)
 
 
