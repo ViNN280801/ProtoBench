@@ -139,6 +139,11 @@ def test_render_refuses(entries: dict[str, str]) -> None:
         render_ini(entries)
 
 
+def test_render_refuses_feff_before_a_variant() -> None:
+    with pytest.raises(ValueError, match="control character"):
+        render_ini({"ui/theme": "\ufeff@Variant(x)"})
+
+
 def test_read_limited(tmp_path: Path) -> None:
     path = tmp_path / "f"
     path.write_bytes(b"x" * 20)

@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 from shiboken6 import isValid
 
@@ -78,12 +79,20 @@ def test_start_paints_before_returning(splash: Splash, monkeypatch: pytest.Monke
     at once instead of waiting for an expose event (UX74; offscreen paints on show anyway,
     xcb and Windows do not)."""
     repainted: list[int] = []
+    processed: list[int] = []
     original = Splash.repaint
+    original_process_events = QApplication.processEvents
 
     def counting(self: Splash) -> None:
         repainted.append(1)
         original(self)
 
+    def processing(*_args: object) -> None:
+        processed.append(1)
+        original_process_events()
+
     monkeypatch.setattr(Splash, "repaint", counting)
+    monkeypatch.setattr(QApplication, "processEvents", processing)
     splash.start()
+    assert processed
     assert repainted
