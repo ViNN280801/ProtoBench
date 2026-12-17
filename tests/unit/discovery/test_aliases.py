@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +26,7 @@ from protobench.application.ports import SyncStatus
 from protobench.application.settings.facade import Settings
 from protobench.application.settings.keys import SettingsRegistry
 from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, Prop
+from protobench.infrastructure.settings_qt import QSettingsStore
 
 pytestmark = pytest.mark.unit
 
@@ -314,3 +316,134 @@ def test_forget_command_and_empty_rename_restore_the_record() -> None:
     assert len(book.registry) == 0
     clear.undo()
     assert book.registry.get(SERIAL, K1) == record
+
+
+def test_undo_and_redo_refuse_a_duplicate_without_changing_the_registry() -> None:
+    book = AliasBook(settings(MemoryStore()))
+    book.rename(SERIAL, K1, "First", FP, 1)
+    command = book.rename_command(SERIAL, K1, "Second", FP, 2)
+    assert command is not None
+    command.redo()
+    book.rename(SERIAL, K2, "First", FP, 3)
+
+    with pytest.raises(AliasError) as err:
+        command.undo()
+    assert err.value.message_id == ERROR_TAKEN
+    assert book.registry.get(SERIAL, K1).alias == "Second"  # type: ignore[union-attr]
+    assert book.registry.get(SERIAL, K2).alias == "First"  # type: ignore[union-attr]
+
+    book.rename(SERIAL, K2, "Other", FP, 4)
+    command.undo()
+    book.rename(SERIAL, K2, "Second", FP, 5)
+    with pytest.raises(AliasError) as err:
+        command.redo()
+    assert err.value.message_id == ERROR_TAKEN
+    assert book.registry.get(SERIAL, K1).alias == "First"  # type: ignore[union-attr]
+
+
+def test_undo_of_forget_refuses_to_exceed_the_record_cap() -> None:
+    book = AliasBook(settings(MemoryStore()))
+    keys = [DeviceKey("path", f"/dev/x{i}") for i in range(MAX_RECORDS)]
+    for i, key in enumerate(keys):
+        book.rename(SERIAL, key, f"a{i}", FP, i + 1)
+    forgotten = book.forget_command(SERIAL, keys[0])
+    assert forgotten is not None
+    forgotten.redo()
+    added = DeviceKey("path", "/dev/new")
+    book.rename(SERIAL, added, "new", FP, MAX_RECORDS + 1)
+
+    with pytest.raises(AliasError) as err:
+        forgotten.undo()
+
+    assert err.value.message_id == ERROR_FULL
+    assert len(book.registry) == MAX_RECORDS
+    assert book.registry.get(SERIAL, keys[0]) is None
+    assert book.registry.get(SERIAL, added).alias == "new"  # type: ignore[union-attr]
+
+
+def live_book(path: Path) -> AliasBook:
+    return AliasBook(Settings(QSettingsStore(path), SettingsRegistry(DEVICE_KEYS)))
+
+
+def test_two_live_books_merge_independent_records_and_external_updates(tmp_path: Path) -> None:
+    path = tmp_path / "aliases.ini"
+    first = live_book(path)
+    second = live_book(path)
+    first.rename(SERIAL, K1, "Photometer", FP, 1)
+    second.rename(SERIAL, K2, "Pump", FP, 2)
+
+    outside = live_book(path)
+    outside.rename(SERIAL, K3, "Spectrometer", FP, 3)
+    first.forget(SERIAL, K1)
+
+    restarted = live_book(path)
+    assert restarted.registry.get(SERIAL, K1) is None
+    assert restarted.registry.get(SERIAL, K2).alias == "Pump"  # type: ignore[union-attr]
+    assert restarted.registry.get(SERIAL, K3).alias == "Spectrometer"  # type: ignore[union-attr]
+
+
+def test_two_live_books_merge_last_seen_with_another_copys_alias_edit(tmp_path: Path) -> None:
+    path = tmp_path / "aliases.ini"
+    first = live_book(path)
+    first.rename(SERIAL, K1, "Before", FP, 1)
+    second = live_book(path)
+    first.observe(SERIAL, (K1,), 10)
+    first.flush()
+    second.rename(SERIAL, K1, "After", FP, 11)
+
+    merged = live_book(path).registry.get(SERIAL, K1)
+    assert merged is not None and merged.alias == "After" and merged.last_seen == 11
+
+    outside = live_book(path)
+    outside.rename(SERIAL, K1, "Outside", FP, 12)
+    second.observe(SERIAL, (K1,), 20)
+    second.flush()
+    merged = live_book(path).registry.get(SERIAL, K1)
+    assert merged is not None and merged.alias == "Outside" and merged.last_seen == 20
+
+
+def test_two_live_books_report_a_real_same_record_conflict_without_overwriting(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "aliases.ini"
+    first = live_book(path)
+    second = live_book(path)
+    first.rename(SERIAL, K1, "First choice", FP, 1)
+
+    with pytest.raises(AliasError) as err:
+        second.rename(SERIAL, K1, "Second choice", FP, 2)
+
+    assert err.value.message_id == "devices.error.alias_conflict"
+    restarted = live_book(path)
+    assert restarted.registry.get(SERIAL, K1).alias == "First choice"  # type: ignore[union-attr]
+    assert len(restarted.registry) == 1
+
+
+def test_external_write_between_merge_and_sync_stays_a_save_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "aliases.ini"
+    first = live_book(path)
+    first.rename(SERIAL, K1, "Photometer", FP, 1)
+    second = live_book(path)
+    second_settings = second._settings
+    outside = live_book(path)
+    original_sync = second_settings.sync
+    inserted = False
+
+    def update_outside_then_sync() -> object:
+        nonlocal inserted
+        if not inserted:
+            inserted = True
+            outside.rename(SERIAL, K3, "Outside", FP, 3)
+        return original_sync()
+
+    monkeypatch.setattr(second_settings, "sync", update_outside_then_sync)
+    second.rename(SERIAL, K2, "Pump", FP, 2)
+    monkeypatch.setattr(second_settings, "sync", original_sync)
+
+    assert second_settings.sync() is not None
+    restarted = live_book(path)
+    assert restarted.registry.get(SERIAL, K1).alias == "Photometer"  # type: ignore[union-attr]
+    assert restarted.registry.get(SERIAL, K2) is None
+    assert restarted.registry.get(SERIAL, K3).alias == "Outside"  # type: ignore[union-attr]

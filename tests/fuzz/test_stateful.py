@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+from unittest.mock import patch
 
 import pytest
 from pathlib import Path
@@ -20,13 +21,23 @@ from hypothesis.stateful import (
 )
 from PySide6.QtWidgets import QApplication
 
+from protobench.application.devices import aliases as alias_module
+from protobench.application.devices.aliases import (
+    DEVICE_KEYS,
+    AliasBook,
+    AliasEdit,
+    AliasError,
+    Fingerprint,
+)
 from protobench.application.edits import Document, Edit, EditCommand
 from protobench.application.sessions import MAX_SESSIONS, SessionManager, clean_name
 from protobench.application.settings import app_keys
 from protobench.application.settings.facade import FORMAT_KEY, Settings, SettingValueError
-from protobench.application.settings.keys import SettingKey, StrCodec
+from protobench.application.settings.keys import SettingKey, SettingsRegistry, StrCodec
+from protobench.application.settings.memory_store import MemorySettingsStore
 from protobench.application.shortcuts import ActionSpec, ShortcutConflict, ShortcutMap
 from protobench.infrastructure.profile_ini import check_settings_file
+from protobench.domain.devices import ChannelKind, DeviceKey
 from protobench.infrastructure.settings_qt import QSettingsStore
 from protobench.presentation.undo_qt import QtHistory
 
@@ -440,8 +451,89 @@ class SettingsMachine(RuleBasedStateMachine):
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
+class AliasMachine(RuleBasedStateMachine):
+    """Alias undo/redo keeps unique names and the record cap under arbitrary histories."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._cap = patch.object(alias_module, "MAX_RECORDS", 4)
+        self._cap.start()
+        self.settings = Settings(MemorySettingsStore(), SettingsRegistry(DEVICE_KEYS))
+        self.book = AliasBook(self.settings)
+        self.keys = [DeviceKey("path", f"/dev/{i}") for i in range(6)]
+        self.model: dict[DeviceKey, str] = {}
+        self.states: list[dict[DeviceKey, str]] = [{}]
+        self.history: list[AliasEdit] = []
+        self.index = 0
+        self.now = 0
+
+    @rule(key=st.integers(0, 5), alias=st.sampled_from(["a", "A", "b", ""]))
+    def rename(self, key: int, alias: str) -> None:
+        before = dict(self.model)
+        device = self.keys[key]
+        self.now += 1
+        try:
+            command = self.book.rename_command(
+                ChannelKind.SERIAL, device, alias, Fingerprint(), self.now
+            )
+            if command is None:
+                assert self.model == before
+                return
+            command.redo()
+        except AliasError:
+            assert self.model == before
+            return
+        del self.history[self.index :]
+        del self.states[self.index + 1 :]
+        self.history.append(command)
+        self.index += 1
+        if alias:
+            self.model[device] = alias
+        else:
+            self.model.pop(device, None)
+        self.states.append(dict(self.model))
+
+    @precondition(lambda self: self.index > 0)
+    @rule()
+    def undo(self) -> None:
+        before = dict(self.model)
+        try:
+            self.history[self.index - 1].undo()
+        except AliasError:
+            assert self.model == before
+            return
+        self.index -= 1
+        self.model = dict(self.states[self.index])
+        assert self.model == self.states[self.index]
+
+    @precondition(lambda self: self.index < len(self.history))
+    @rule()
+    def redo(self) -> None:
+        before = dict(self.model)
+        try:
+            self.history[self.index].redo()
+        except AliasError:
+            assert self.model == before
+            return
+        self.index += 1
+        self.model = dict(self.states[self.index])
+        assert self.model == self.states[self.index]
+
+    @invariant()
+    def valid_registry(self) -> None:
+        records = self.book.registry.records(ChannelKind.SERIAL)
+        assert len(records) <= 4
+        names = [record.alias.casefold() for record in records]
+        assert len(names) == len(set(names))
+        assert {record.key: record.alias for record in records} == self.model
+
+    def teardown(self) -> None:
+        self._cap.stop()
+
+
 TestSessions = SessionMachine.TestCase
 TestDefaultNames = DefaultNamesMachine.TestCase
 TestUndo = UndoMachine.TestCase
 TestShortcuts = ShortcutMachine.TestCase
 TestSettings = SettingsMachine.TestCase
+TestAliases = AliasMachine.TestCase

@@ -168,6 +168,17 @@ class Settings:
 
         return unsubscribe
 
+    def refresh(self) -> Issue | None:
+        """Refresh a snapshot-backed store for a merge, or do nothing for memory stores."""
+        refresh = getattr(self._store, "refresh", None)
+        if refresh is None:
+            return None
+        status = refresh()
+        if status is SyncStatus.OK:
+            return None
+        _log.warning("settings could not be refreshed: %s", status)
+        return issue("settings.save_failed")
+
     def sync(self) -> Issue | None:
         """Flush the store; return the issue to show when the file could not be written."""
         status = self._store.sync()

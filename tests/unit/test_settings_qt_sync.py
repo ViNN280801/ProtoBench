@@ -354,3 +354,67 @@ def test_names_lists_the_keys_the_store_holds(tmp_path: Path) -> None:
     store.write("ui/theme", "dark")
     store.write("a/b/c", "x")
     assert sorted(store.names()) == ["a/b/c", "ui/theme"]
+
+
+def test_refresh_re_reads_the_validated_source_and_preserves_later_conflict_checks(
+    tmp_path: Path,
+) -> None:
+    ini = tmp_path / "s.ini"
+    first = QSettingsStore(ini)
+    second = QSettingsStore(ini)
+    first.write("ui/theme", "dark")
+    assert first.sync() is SyncStatus.OK
+    assert second.read("ui/theme") is None
+
+    first.write("ui/theme", "nord")
+    assert first.sync() is SyncStatus.OK
+    assert second.refresh() is SyncStatus.OK
+    assert second.read("ui/theme") == "nord"
+    second.write("ui/language", "en")
+    assert second.sync() is SyncStatus.OK
+
+    assert first.refresh() is SyncStatus.OK
+    first.write("ui/theme", "light")
+    assert first.sync() is SyncStatus.OK
+    second.write("ui/language", "ru")
+    assert second.sync() is SyncStatus.ACCESS_ERROR
+    assert parse_ini(ini.read_bytes()).entries["ui/language"] == "en"
+
+
+def test_refresh_preserves_unsaved_local_values_and_reports_same_key_conflicts(
+    tmp_path: Path,
+) -> None:
+    ini = tmp_path / "s.ini"
+    first = QSettingsStore(ini)
+    second = QSettingsStore(ini)
+    second.write("session/names", '["Dirty"]')
+    first.write("ui/theme", "dark")
+    assert first.sync() is SyncStatus.OK
+
+    assert second.refresh() is SyncStatus.OK
+    assert second.read("session/names") == '["Dirty"]'
+    assert second.read("ui/theme") == "dark"
+    assert second.sync() is SyncStatus.OK
+
+    assert first.refresh() is SyncStatus.OK
+    second.write("ui/language", "ru")
+    first.write("ui/language", "en")
+    assert first.sync() is SyncStatus.OK
+    assert second.refresh() is SyncStatus.OK
+    assert second.read("ui/language") == "ru"
+    assert second.sync() is SyncStatus.ACCESS_ERROR
+    second.write("ui/language", "en")
+    assert second.sync() is SyncStatus.OK
+
+
+def test_refresh_refuses_an_invalid_source_without_replacing_the_private_snapshot(
+    tmp_path: Path,
+) -> None:
+    ini = tmp_path / "s.ini"
+    ini.write_text("[ui]\ntheme=dark\n", encoding="utf-8")
+    store = QSettingsStore(ini)
+    ini.write_text("[ui]\ntheme=@Variant(payload)\n", encoding="utf-8")
+
+    assert store.refresh() is SyncStatus.ACCESS_ERROR
+    assert store.read("ui/theme") == "dark"
+    assert parse_ini(ini.read_bytes()).refused

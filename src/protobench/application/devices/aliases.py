@@ -21,6 +21,7 @@ from protobench.application.settings.keys import (
     BoolCodec,
     SettingKey,
     StrCodec,
+    StrListCodec,
 )
 from protobench.domain.devices import (
     TIER_ORDER,
@@ -42,6 +43,7 @@ _MAX_FIELD = 256
 ERROR_TAKEN = "devices.error.alias_taken"
 ERROR_TOO_LONG = "devices.error.alias_too_long"
 ERROR_FULL = "devices.error.registry_full"
+ERROR_CONFLICT = "devices.error.alias_conflict"
 
 
 class AliasError(ValueError):
@@ -169,10 +171,25 @@ class AliasRegistry:
         """Put ``record`` at ``key`` as it is (``None`` removes it); the other records stay."""
         if record is None:
             return self.without(kind, key)
-        if self._records.get((kind, key)) == record:
+        if record.kind != kind or record.key != key:
+            raise ValueError("record identity does not match its slot")
+        alias = check_alias(record.alias)
+        if not alias:
+            raise ValueError("an alias record needs a name")
+        folded = alias.casefold()
+        for other in self._records.values():
+            if other.kind == kind and other.key != key and other.alias.casefold() == folded:
+                raise AliasError(ERROR_TAKEN)
+        if (kind, key) not in self._records and len(self._records) >= MAX_RECORDS:
+            raise AliasError(ERROR_FULL)
+        clean = Fingerprint(
+            **{n: clean_text(getattr(record.fingerprint, n), _MAX_FIELD) for n in _FP_FIELDS}
+        )
+        checked = replace(record, alias=alias, fingerprint=clean)
+        if self._records.get((kind, key)) == checked:
             return self
         records = dict(self._records)
-        records[(kind, key)] = record
+        records[(kind, key)] = checked
         return AliasRegistry(records.values())
 
     def without(self, kind: ChannelKind, key: DeviceKey) -> AliasRegistry:
@@ -326,8 +343,22 @@ ALIASES = SettingKey(
 )
 #: The "canonical view" check box (UX100: one app-wide setting, on by default).
 CANONICAL_VIEW = SettingKey("devices/canonical_view", True, BoolCodec())
+#: Recently entered serial paths and TCP/UDP targets, encoded by the application history.
+DEVICE_HISTORY = SettingKey(
+    "devices/history",
+    (),
+    StrListCodec(max_items=64, max_item_length=600),
+    in_profile=False,
+)
+#: Aliased devices for which the user chose "wait and connect" (UX103).
+WAITING_DEVICES = SettingKey(
+    "devices/waiting",
+    (),
+    StrListCodec(max_items=200, max_item_length=600),
+    in_profile=False,
+)
 
-DEVICE_KEYS = (ALIASES, CANONICAL_VIEW)
+DEVICE_KEYS = (ALIASES, CANONICAL_VIEW, DEVICE_HISTORY, WAITING_DEVICES)
 
 type BookListener = Callable[[], None]
 
@@ -343,6 +374,8 @@ class AliasBook:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._registry = AliasRegistry.from_json(settings.get(ALIASES))
+        self._baseline = self._registry
+        self._baseline_text = settings.text_of(ALIASES)
         self._present: dict[ChannelKind, frozenset[DeviceKey]] = {}
         self._listeners: list[BookListener] = []
         self._dirty = False
@@ -365,6 +398,10 @@ class AliasBook:
     def put(self, kind: ChannelKind, key: DeviceKey, record: AliasRecord | None) -> None:
         """Put one record back as it was (``None`` removes it); the other records stay."""
         self._store(self._registry.with_record(kind, key, record))
+
+    def check_put(self, kind: ChannelKind, key: DeviceKey, record: AliasRecord | None) -> None:
+        """Validate an undo/redo restore against the latest external registry."""
+        self._merge(self._registry.with_record(kind, key, record))
 
     def rename_command(
         self, kind: ChannelKind, key: DeviceKey, alias: str, fingerprint: Fingerprint, now: int
@@ -423,11 +460,68 @@ class AliasBook:
     def _store(self, registry: AliasRegistry, force: bool = False) -> None:
         if registry == self._registry and not force:
             return
-        self._registry = registry
+        merged = self._merge(registry)
+        self._registry = merged
         self._dirty = False
-        self._settings.set(ALIASES, registry.to_json())
+        self._settings.set(ALIASES, merged.to_json())
+        if self._settings.sync() is None:
+            self._baseline = merged
+            self._baseline_text = merged.to_json()
         for listener in tuple(self._listeners):
             listener()
+
+    def _merge(self, desired: AliasRegistry) -> AliasRegistry:
+        if self._baseline_text:
+            self._settings.set(ALIASES, self._baseline_text)
+        else:
+            self._settings.reset(ALIASES)
+        if self._settings.refresh() is not None:
+            raise AliasError(ERROR_CONFLICT)
+        external = AliasRegistry.from_json(self._settings.get(ALIASES))
+        keys = {
+            key
+            for registry in (self._baseline, desired, external)
+            for record in registry.records()
+            for key in ((record.kind, record.key),)
+        }
+        merged = AliasRegistry()
+        for kind, key in sorted(
+            keys, key=lambda item: (item[0].value, item[1].rank, item[1].value)
+        ):
+            before = self._baseline.get(kind, key)
+            own = desired.get(kind, key)
+            other = external.get(kind, key)
+            record = _merged_record(before, own, other)
+            if record is not None:
+                merged = merged.with_record(kind, key, record)
+        return merged
+
+
+def _core(record: AliasRecord) -> AliasRecord:
+    return replace(record, last_seen=0)
+
+
+def _merged_record(
+    baseline: AliasRecord | None, own: AliasRecord | None, other: AliasRecord | None
+) -> AliasRecord | None:
+    own_changed = own != baseline
+    other_changed = other != baseline
+    if not own_changed:
+        return other
+    if not other_changed or own == other:
+        return own
+    if own is None or other is None:
+        raise AliasError(ERROR_CONFLICT)
+    if baseline is not None:
+        own_core_changed = _core(own) != _core(baseline)
+        other_core_changed = _core(other) != _core(baseline)
+        if not own_core_changed:
+            return replace(other, last_seen=max(own.last_seen, other.last_seen))
+        if not other_core_changed:
+            return replace(own, last_seen=max(own.last_seen, other.last_seen))
+    if _core(own) == _core(other):
+        return replace(own, last_seen=max(own.last_seen, other.last_seen))
+    raise AliasError(ERROR_CONFLICT)
 
 
 class AliasEdit:
@@ -452,6 +546,10 @@ class AliasEdit:
         self._after = after
         self.label_key = f"undo.label.{label}"
         self.label_args: dict[str, str] = {"name": name}
+
+    def validate(self, redo: bool) -> None:
+        """Check the record this command would restore, without changing the book."""
+        self._book.check_put(self._kind, self._key, self._after if redo else self._before)
 
     def redo(self) -> None:
         """Apply the change."""

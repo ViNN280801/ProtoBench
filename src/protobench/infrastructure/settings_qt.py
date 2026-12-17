@@ -22,6 +22,7 @@ from protobench.infrastructure.profile_ini import (
     parse_ini,
     read_limited,
     read_snapshot,
+    render_ini,
 )
 from protobench.infrastructure.qt_guard import install_pickle_guard
 
@@ -55,6 +56,7 @@ class QSettingsStore:
         self._source: FileSnapshot | None = None
         self._source_valid = False
         self._pending_output: tuple[Path, bytes] | None = None
+        self._refresh_conflicts: set[str] = set()
         data = b""
         try:
             source = _read_source(path)
@@ -92,13 +94,70 @@ class QSettingsStore:
         return value if isinstance(value, str) else None
 
     def write(self, name: str, text: str) -> None:
+        self._refresh_conflicts.discard(name)
         self._qs.setValue(name, text)
 
     def remove(self, name: str) -> None:
+        self._refresh_conflicts.discard(name)
         self._qs.remove(name)
 
     def names(self) -> list[str]:
         return list(self._qs.allKeys())
+
+    def refresh(self) -> SyncStatus:
+        """Re-read the validated source, preserving and conflict-checking local edits.
+
+        Values unchanged since the last sync take the new source value. A locally changed
+        value stays pending when only it changed; a local and external change of the same key
+        blocks later syncs until that key is explicitly written or removed. The new source
+        becomes the conflict-check baseline, and Qt still sees only a private regular file.
+        """
+        try:
+            baseline = parse_ini(self._source.data if self._source is not None else b"")
+            if baseline.refused:
+                return SyncStatus.ACCESS_ERROR
+            held: dict[str, str] = {}
+            for name in self._qs.allKeys():
+                value: object = self._qs.value(name)
+                if isinstance(value, str):
+                    held[name] = value
+            current = _read_source(self._path)
+            parsed = parse_ini(current.data if current is not None else b"")
+            if parsed.refused:
+                return SyncStatus.ACCESS_ERROR
+        except (OSError, ProfileFormatError):
+            return SyncStatus.ACCESS_ERROR
+        merged = dict(parsed.entries)
+        conflicts: set[str] = set()
+        for name in baseline.entries.keys() | held.keys():
+            before = baseline.entries.get(name)
+            local = held.get(name)
+            if local == before:
+                continue
+            external = parsed.entries.get(name)
+            if external != before and local != external:
+                conflicts.add(name)
+            if local is None:
+                merged.pop(name, None)
+            else:
+                merged[name] = local
+        data = render_ini(merged).encode("utf-8")
+        qs = self._qs
+        del self._qs
+        del qs
+        try:
+            atomic_write(self._snapshot_path, data)
+        except OSError:
+            self._qs = QSettings(str(self._snapshot_path), QSettings.Format.IniFormat)
+            return SyncStatus.ACCESS_ERROR
+        self._qs = QSettings(str(self._snapshot_path), QSettings.Format.IniFormat)
+        self._source = current
+        self._source_valid = True
+        self._pending_output = None
+        self._refresh_conflicts = conflicts
+        if current is not None:
+            self._write_path = current.target
+        return SyncStatus.OK
 
     def sync(self) -> SyncStatus:
         """Save atomically and report conflicts detected before or during sync.
@@ -108,6 +167,8 @@ class QSettingsStore:
         After a post-rename read failure, a retry accepts the attempted baseline only with
         the intended bytes on the same target, then saves any newer private snapshot.
         """
+        if self._refresh_conflicts:
+            return SyncStatus.ACCESS_ERROR
         if self._accept_intended_output():
             return SyncStatus.OK
         if not self._source_matches():
