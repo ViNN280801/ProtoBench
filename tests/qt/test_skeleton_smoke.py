@@ -33,8 +33,7 @@ def ctx(qtbot: QtBot, tmp_path: Path) -> Iterator[UiContext]:
     del qtbot
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    context, splash = build(app, tmp_path / "s.ini")
-    splash.close()
+    context = build(app, tmp_path / "s.ini")
     yield context
     assert context.discovery is not None
     assert context.discovery.stop(2.0)

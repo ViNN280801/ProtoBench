@@ -54,8 +54,7 @@ FACTORIES: dict[str, Factory] = {
 def ctx(qtbot: QtBot, tmp_path: Path) -> UiContext:
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    context, splash = build(app, tmp_path / "s.ini")
-    splash.close()
+    context = build(app, tmp_path / "s.ini")
     return context
 
 
