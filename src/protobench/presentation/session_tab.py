@@ -1,14 +1,16 @@
 """Content of a session tab (UX13 C): the side connection panel, the full device frame that
-opens beside it, and the work area with tabs. The "where to start" card with language and
-theme (UX77) sits above the terminal.
+opens beside it or over the work area when space is narrow, and the work area with tabs. The
+"where to start" card with language and theme (UX77) sits above the terminal.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -21,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.application.sessions import Session
-from protobench.application.settings.app_keys import THEME, language_key
+from protobench.application.settings.app_keys import DETAILS_OPEN, THEME, language_key
 from protobench.application.themes import THEME_ORDER
 from protobench.presentation.areas.plots import PlotsArea
 from protobench.presentation.areas.programs import ProgramsArea
@@ -49,6 +51,8 @@ class SessionTab(QWidget):
         self._ctx = ctx
         self.session = session
         self.history = history
+        self._details_open = False
+        self._details_overlay_mode = False
         self.setObjectName(f"session_{session.id}")
         self.bridge = bridge or DiscoveryBridge(None, None, parent=self)
         card = QFrame(self)
@@ -82,9 +86,22 @@ class SessionTab(QWidget):
         )
         self.details = DeviceDetailsFrame(ctx, self.hide_details, self.splitter)
         self.details.hide()
+        self._details_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.details)
+        self._details_escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._details_escape.activated.connect(self.hide_details)
         self.work = QTabWidget(self.splitter)
         self.work.setObjectName("work_tabs")
         self.work.setDocumentMode(True)
+        self.details_overlay = QFrame(self.work)
+        self.details_overlay.setObjectName("device_details_overlay")
+        self.details_overlay.setProperty("role", "card")
+        self.details_overlay.setFrameShape(QFrame.Shape.StyledPanel)
+        self._overlay_layout = QVBoxLayout(self.details_overlay)
+        self._overlay_layout.setContentsMargins(0, 0, 0, 0)
+        self.details_overlay.hide()
+        self._details_layout_timer = QTimer(self)
+        self._details_layout_timer.setSingleShot(True)
+        self._details_layout_timer.timeout.connect(self._update_details_mode)
         terminal_page = QWidget(self.work)
         self.terminal = TerminalArea(ctx, terminal_page, on_not_implemented)
         # No alignment flag on the card: a box layout honours the word-wrapped hint's
@@ -117,7 +134,12 @@ class SessionTab(QWidget):
         self.panel.selection_changed.connect(self._on_selection)
         self.language.activated.connect(self._on_language)
         self.theme.activated.connect(self._on_theme)
+        self.splitter.installEventFilter(self)
+        self.work.installEventFilter(self)
+        self._unsubscribe_details = ctx.settings.subscribe(self._on_details_setting)
+        self.destroyed.connect(self._unsubscribe_details)
         self.retranslate()
+        self._apply_details_open(ctx.settings.get(DETAILS_OPEN))
 
     def retranslate(self) -> None:
         """Texts and combo items in the current language; selection from the settings."""
@@ -135,6 +157,7 @@ class SessionTab(QWidget):
         self.work.setAccessibleName(t("work.tabs"))
         self.panel.retranslate()
         self.details.retranslate()
+        self.details_overlay.setAccessibleName(t("connection.details_title"))
         for area in (self.terminal, self.protocol, self.programs, self.plots):
             area.retranslate()
         self.language.setAccessibleName(t("start.language"))
@@ -167,14 +190,100 @@ class SessionTab(QWidget):
         if isinstance(theme_id, str):
             self._ctx.settings.set(THEME, theme_id)
 
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._details_layout_timer.start(0)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.Resize:
+            self._details_layout_timer.start(0)
+        return super().eventFilter(watched, event)
+
     def show_details(self) -> None:
-        """Open the full device frame beside the panel (UX101)."""
+        """Open the full device frame in the space available (UX101)."""
         self.details.show_entry(self.panel.current_entry())
-        self.details.show()
+        self._ctx.settings.set(DETAILS_OPEN, True)
+        self._apply_details_open(True, move_focus=True)
 
     def hide_details(self) -> None:
-        """Close the full device frame."""
+        """Close the full device frame and return to its opener."""
+        self._ctx.settings.set(DETAILS_OPEN, False)
+        self._apply_details_open(False, restore_focus=True)
+
+    def _on_details_setting(self, name: str) -> None:
+        if name == DETAILS_OPEN.name:
+            self._apply_details_open(self._ctx.settings.get(DETAILS_OPEN))
+
+    def _apply_details_open(
+        self, open_details: bool, *, move_focus: bool = False, restore_focus: bool = False
+    ) -> None:
+        self._details_open = open_details
+        self._update_details_mode()
+        if open_details:
+            if move_focus and self._details_overlay_mode:
+                self.details.tree.setFocus()
+            return
         self.details.hide()
+        self.details_overlay.hide()
+        self._move_details_to_splitter()
+        self._details_overlay_mode = False
+        if restore_focus:
+            self.panel.details_button.setFocus()
+
+    def _update_details_mode(self) -> None:
+        if not self._details_open:
+            return
+        overlay = self._needs_details_overlay()
+        focus = QApplication.focusWidget()
+        had_focus = focus is not None and self.details.isAncestorOf(focus)
+        if overlay != self._details_overlay_mode:
+            if overlay:
+                self._move_details_to_overlay()
+            else:
+                self._move_details_to_splitter()
+            self._details_overlay_mode = overlay
+        if overlay:
+            self._fit_details_overlay()
+            self.details_overlay.show()
+            self.details_overlay.raise_()
+        else:
+            self.details_overlay.hide()
+        self.details.show()
+        if had_focus:
+            self.details.tree.setFocus()
+
+    def _needs_details_overlay(self) -> bool:
+        available = self.splitter.contentsRect().width()
+        if available <= 0:
+            return False
+        required = (
+            self.panel.sizeHint().width()
+            + self.details.sizeHint().width()
+            + self.work.minimumSizeHint().width()
+            + 2 * self.splitter.handleWidth()
+        )
+        return required > available
+
+    def _move_details_to_overlay(self) -> None:
+        if self.details.parentWidget() is self.details_overlay:
+            return
+        self.details.setParent(self.details_overlay)
+        self._overlay_layout.addWidget(self.details)
+
+    def _move_details_to_splitter(self) -> None:
+        if self.details.parentWidget() is self.splitter:
+            return
+        self._overlay_layout.removeWidget(self.details)
+        self.details.setParent(self.splitter)
+        self.splitter.insertWidget(1, self.details)
+
+    def _fit_details_overlay(self) -> None:
+        bounds = self.work.contentsRect()
+        margin = self.fontMetrics().averageCharWidth()
+        fitted = bounds.adjusted(margin, margin, -margin, -margin)
+        if fitted.width() <= 0 or fitted.height() <= 0:
+            fitted = bounds
+        self.details_overlay.setGeometry(fitted)
 
     def _on_selection(self) -> None:
         if self.details.isVisible():

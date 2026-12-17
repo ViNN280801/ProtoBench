@@ -37,6 +37,7 @@ SESSION_AUTO_NUMBERS = SettingKey(
     "session/auto_numbers", (), StrListCodec(max_items=64, max_item_length=20), in_profile=False
 )
 SESSION_CURRENT = SettingKey("session/current", 0, IntCodec(0, 63), in_profile=False)
+DETAILS_OPEN = SettingKey("session/details_open", False, BoolCodec(), in_profile=False)
 CONFIRM_EXIT = SettingKey("behaviour/confirm_exit", True, BoolCodec())
 RESTORE_SESSIONS = SettingKey("behaviour/restore_sessions", True, BoolCodec())
 
@@ -71,6 +72,7 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             SESSION_NAMES,
             SESSION_AUTO_NUMBERS,
             SESSION_CURRENT,
+            DETAILS_OPEN,
             CONFIRM_EXIT,
             RESTORE_SESSIONS,
         ]
