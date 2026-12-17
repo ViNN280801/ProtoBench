@@ -41,6 +41,10 @@ tag, published builds). The version lives only in `pyproject.toml`.
   OpenSSL, XZ Utils liblzma and PCRE2 libraries.
 - Optional `extra_texts` in licence records, validated during the build and shown in full in
   the Licences window for components that require additional licence texts.
+- Device lists have two-line entries, type counts, an absent-device group, wait-and-connect
+  and forget actions, custom-path and USB list footers, and the remaining UX91 shortcuts.
+- Full device details include first-seen and profile information. Compact details include the
+  device path, VID:PID, serial number and manufacturer.
 
 ### Changed
 
@@ -71,6 +75,21 @@ tag, published builds). The version lives only in `pyproject.toml`.
 - The mutation score counts only killed mutants over all generated mutants. Timeouts are
   reported separately and fail the gate above 5 % of the total; zero totals and inconsistent
   outcomes fail closed. Coverage reports must contain branch data.
+- Device details use the existing splitter at wide sizes and an adaptive overlay over the work
+  area at narrow sizes. Esc and Close restore focus, and the open state is restored at start.
+- Connection controls stay visible but disabled with a reason when they are unavailable. List
+  refill preserves selection and an open popup; rename keeps its original target identity.
+- Network identities use interface and MAC information rather than DHCP addresses or synthetic
+  wildcard endpoints. Windows MAC addresses use `psutil.AF_LINK`, keyless HID collections have
+  distinct identities and usage-page text, and raw-frame privilege is unknown outside Linux.
+- Linux HID discovery stays on sysfs with bounded attribute reads, and an idle discovery poller
+  waits without a timeout. Aliases merge before write, sync immediately with visible save errors,
+  and flush dirty state before the final shutdown sync without late discovery writes.
+- Raw-only exchange mode hides the decoding column, menus contain only working items, and
+  last-seen dates follow the interface language while files keep ISO dates.
+- `--check-start` reports synchronous and Qt event-loop startup failures with a nonzero exit,
+  including windowed builds without Python output streams. The build check turns a subprocess
+  timeout into a clear startup-stage failure.
 
 ### Fixed
 
@@ -91,6 +110,13 @@ tag, published builds). The version lives only in `pyproject.toml`.
   licence records and approved deployment package set cover the bundled components.
 - Added direct writer coverage for refusing U+FEFF, an explicit Splash `processEvents`
   regression assertion, and architecture documentation for the Qt stream data contract.
+- Discovery no longer loses a wake-up between panels, and a closed or refreshed device list
+  cannot move a rename or selection to another device.
+- Alias undo and redo cannot create duplicate names or exceed the record cap. Dirty alias state
+  is included in shutdown coverage, including the ordering of discovery stop and the last sync.
+- Linux-only discovery fixtures skip on Windows, offscreen layout tests use the Windows or macOS
+  system font folder only when `QT_QPA_FONTDIR` is unset, and settings geometry tests account for
+  the window's actual minimum width without an expected failure.
 
 ### Security
 
