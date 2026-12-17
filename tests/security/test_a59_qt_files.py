@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from security.a59_native_mutex import native_registry_mutex
+
 WRITER = textwrap.dedent(
     """
     import sys
@@ -127,6 +129,13 @@ def write_payload(ini: Path, marker: Path, key: str) -> None:
 def home(tmp_path: Path) -> Path:
     (tmp_path / "config").mkdir()
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def serialize_native_registry() -> Iterator[None]:
+    """Serialize every helper that can touch the native file-dialog registry."""
+    with native_registry_mutex():
+        yield
 
 
 #: The file dialog reads ``QSettings(UserScope, "QtProject")`` in the native format: an INI

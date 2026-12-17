@@ -21,6 +21,7 @@ from typing import Any, cast
 
 import pytest
 
+from security.a59_native_mutex import native_registry_mutex
 from security.test_a59_qt_files import NATIVE_WRITER, _delete_tree, run as run_a59
 
 WRITER = textwrap.dedent(
@@ -235,12 +236,13 @@ def restore_file_dialog_registry() -> Iterator[None]:
     if not is_windows():
         yield
         return
-    before = registry_snapshot()
-    try:
-        yield
-    finally:
-        restore_registry(FILE_DIALOG_REGISTRY, before)
-        assert registry_snapshot() == before, "the file-dialog registry state was not restored"
+    with native_registry_mutex():
+        before = registry_snapshot()
+        try:
+            yield
+        finally:
+            restore_registry(FILE_DIALOG_REGISTRY, before)
+            assert registry_snapshot() == before, "the file-dialog registry state was not restored"
 
 
 def file_dialog_value(name: str) -> object:
