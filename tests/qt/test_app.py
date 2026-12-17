@@ -22,6 +22,7 @@ from protobench.application.settings import app_keys
 from protobench.application.themes import load_theme
 from protobench.domain.devices import ChannelKind, DeviceKey
 from protobench.infrastructure import qt_guard
+from protobench.infrastructure.profile_ini import parse_ini
 from protobench.domain.validation import Issue, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
@@ -414,9 +415,14 @@ def test_check_start_flushes_dirty_aliases_before_the_final_sync(
     args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
     assert app_module.run(args, time.perf_counter()) == 0
 
-    assert [kind for kind, _value in events] == ["alias", "sync"]
+    # The alias flush syncs immediately, then the main window performs its final sync.
+    assert [kind for kind, _value in events] == ["alias", "sync", "sync"]
     registry = AliasRegistry.from_json(events[0][1])
     record = registry.get(ChannelKind.SERIAL, device_key)
+    assert record is not None and record.last_seen == 2
+    entries = parse_ini((tmp_path / "check.ini").read_bytes()).entries
+    persisted = AliasRegistry.from_json(entries[ALIASES.name])
+    record = persisted.get(ChannelKind.SERIAL, device_key)
     assert record is not None and record.last_seen == 2
 
 

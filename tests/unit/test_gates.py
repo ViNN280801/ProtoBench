@@ -141,6 +141,11 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
     }
 
 
+def layer_verdicts(lines: list[str]) -> list[str]:
+    """Only layer results, wherever unrelated OS-module notes appear."""
+    return [ln for ln in lines if ln.startswith(("FAIL ", "ok  "))]
+
+
 def test_a_layer_with_statements_but_no_branches_fails() -> None:
     report: dict[str, object] = {
         "files": {
@@ -152,7 +157,7 @@ def test_a_layer_with_statements_but_no_branches_fails() -> None:
             },
         }
     }
-    lines = coverage_gate.check(report)
+    lines = layer_verdicts(coverage_gate.check(report))
     assert [ln.split(":")[0] for ln in lines] == ["FAIL core", "FAIL presentation"]
     assert all("no branch data" in ln for ln in lines)
 
@@ -161,7 +166,7 @@ def test_zero_branch_counts_in_the_report_fail_too() -> None:
     report = report_of(
         {"src/protobench/domain/x.py": (100, 100, 0, 0), "src/protobench/app.py": (5, 5, 2, 2)}
     )
-    lines = coverage_gate.check(report)
+    lines = layer_verdicts(coverage_gate.check(report))
     assert lines[0].startswith("FAIL core") and "no branch data" in lines[0]
     assert lines[1].startswith("ok") and "presentation" in lines[1]
 
@@ -180,7 +185,7 @@ def test_a_report_with_branches_passes_and_misses_still_fail() -> None:
             "src/protobench/presentation/y.py": (10, 10, 4, 4),
         }
     )
-    lines = coverage_gate.check(low)
+    lines = layer_verdicts(coverage_gate.check(low))
     assert lines[0].startswith("FAIL core") and "branches 80.00 %" in lines[0]
 
 

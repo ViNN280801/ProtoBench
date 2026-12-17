@@ -301,8 +301,8 @@ DEFAULTS = {"a": ("Ctrl+A",), "b": ("Ctrl+B", "F2"), "c": (), "w": ("Ctrl+A",)}
 
 
 def test_load_actions_shipped_and_refused(action_specs: tuple[ActionSpec, ...]) -> None:
-    assert len(action_specs) == 44  # 25 of M0 + 19 mock-up actions of the GUI skeleton
-    assert len({s.id for s in action_specs}) == 44
+    assert len(action_specs) == 52  # 25 of M0 + 27 approved actions of the GUI skeleton
+    assert len({s.id for s in action_specs}) == 52
     assert all(s.context in ("window", "widget") for s in action_specs)
     for bad in (
         b"\xff",

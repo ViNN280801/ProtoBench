@@ -14,6 +14,7 @@ from protobench.app import build
 from protobench.application.sessions import Session
 from protobench.application.settings import app_keys as keys
 from protobench.application.themes import THEME_ORDER
+from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult
 from protobench.presentation.context import UiContext
 from protobench.presentation.session_tab import SessionTab
 from protobench.presentation.undo_qt import QtHistory
@@ -132,10 +133,22 @@ def test_details_uses_an_overlay_only_when_the_splitter_does_not_fit(
     assert tab.details.parentWidget() is tab.details_overlay
 
 
+def select_device(tab: SessionTab) -> None:
+    """Select a scanned device so the details button can receive keyboard focus."""
+    kind = ChannelKind.SERIAL
+    tab.panel.set_kind(kind)
+    tab.bridge._arrived.emit(ScanResult(kind, (DeviceInfo(kind, (), "COM17", "COM17"),)))
+    entry = tab.panel.entries()[0]
+    tab.panel.select(entry.identity)
+    assert tab.panel.current_entry() is not None
+    assert tab.panel.details_button.isEnabled()
+
+
 @pytest.mark.parametrize("use_escape", [True, False], ids=["escape", "close_button"])
 def test_details_close_restores_focus_and_open_state(
     tab: SessionTab, ui_ctx: UiContext, use_escape: bool
 ) -> None:
+    select_device(tab)
     tab.resize(960, 600)
     tab.panel.details_button.setFocus()
     tab.show_details()
