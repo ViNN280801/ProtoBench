@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -34,6 +34,8 @@ _COLUMNS = ("kind", "alias", "identified_by", "system_name", "last_seen")
 
 class DevicesWindow(QDialog):
     """Lists and edits the alias registry."""
+
+    status_requested = Signal(object)
 
     def __init__(
         self,
@@ -111,7 +113,7 @@ class DevicesWindow(QDialog):
                 record.alias,
                 t(f"device.tier.{record.key.tier}", value=record.key.value),
                 record.fingerprint.system_name,
-                seen_text(record.last_seen),
+                seen_text(self._ctx, record.last_seen),
             )
             for column, text in enumerate(texts):
                 item = QTableWidgetItem(text)
@@ -127,12 +129,19 @@ class DevicesWindow(QDialog):
         row = self.table.currentRow()
         if self._book is not None and 0 <= row < len(self._records):
             record = self._records[row]
-            if self._push is None:
-                self._book.forget(record.kind, record.key)
-            else:
-                command = self._book.forget_command(record.kind, record.key)
-                if command is not None:
-                    self._push(command)
+            try:
+                if self._push is None:
+                    self._book.forget(record.kind, record.key)
+                else:
+                    command = self._book.forget_command(record.kind, record.key)
+                    if command is not None:
+                        command.validate(True)
+                        self._push(command)
+            except AliasError as exc:
+                self.error.setText(self._ctx.t(exc.message_id))
+                self.error.show()
+                return
+            self._save()
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._filling or self._book is None or item.column() != 1:
@@ -148,13 +157,23 @@ class DevicesWindow(QDialog):
                     record.kind, record.key, item.text(), record.fingerprint, int(self._clock())
                 )
                 if command is not None:
+                    command.validate(True)
                     self._push(command)
         except AliasError as exc:
             self.error.setText(self._ctx.t(exc.message_id))
             self.error.show()
             self.fill()
             return
-        self.error.hide()
+        self._save()
+
+    def _save(self) -> None:
+        found = self._ctx.settings.sync()
+        if found is None:
+            self.error.hide()
+            return
+        self.error.setText(self._ctx.issue_text(found))
+        self.error.show()
+        self.status_requested.emit(found)
 
     def _sync_buttons(self) -> None:
         self.forget_button.setEnabled(self.table.currentRow() >= 0 and bool(self._records))

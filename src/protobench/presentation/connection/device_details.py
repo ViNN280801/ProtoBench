@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -39,6 +40,7 @@ class DeviceDetailsFrame(QFrame):
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
+        self._on_close = on_close
         self._entry: DeviceEntry | None = None
         self.setObjectName("device_details")
         self.setProperty("role", "card")
@@ -87,7 +89,6 @@ class DeviceDetailsFrame(QFrame):
             group = self.tree.topLevelItem(i)
             if group is None:
                 continue
-            out.append(f"[{group.text(0)}]")
             for j in range(group.childCount()):
                 child = group.child(j)
                 out.append(f"{child.text(0)}: {child.text(1)}")
@@ -97,6 +98,13 @@ class DeviceDetailsFrame(QFrame):
         """Copy every fact as text."""
         clipboard = QApplication.clipboard()
         clipboard.setText("\n".join(self.lines()))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt override
+        if event.key() == Qt.Key.Key_Escape:
+            self._on_close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def retranslate(self) -> None:
         """Texts in the current language."""
@@ -125,8 +133,15 @@ class DeviceDetailsFrame(QFrame):
             (t("device.prop.system_name"), entry.system_name),
             (t("device.prop.alias"), entry.alias or t("connection.no_alias")),
             (t("device.prop.identified_by"), key_text(self._ctx, entry)),
-            (t("device.prop.last_seen"), seen_text(entry.last_seen)),
+            (t("device.prop.last_seen"), seen_text(self._ctx, entry.last_seen)),
         ]
+        if entry.record is not None:
+            rows.extend(
+                (
+                    (t("device.prop.first_seen"), seen_text(self._ctx, entry.record.first_seen)),
+                    (t("device.prop.profiles"), t("connection.profiles_none")),
+                )
+            )
         if entry.info is not None:
             rows.append((t("device.prop.open_target"), entry.info.open_target))
             rows.extend((t("device.prop.warning"), t(w)) for w in entry.info.warnings)

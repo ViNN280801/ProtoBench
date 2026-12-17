@@ -6,7 +6,7 @@ import pytest
 
 from protobench.application.devices.aliases import AliasRegistry, Fingerprint
 from protobench.application.devices.device_list import DeviceListModel, natural_key
-from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult, usb_keys
+from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, Prop, ScanResult, usb_keys
 
 pytestmark = pytest.mark.unit
 
@@ -99,7 +99,38 @@ def test_device_without_keys_cannot_be_renamed() -> None:
     model.update(ScanResult(ChannelKind.HID, (dev,)), AliasRegistry(), 1)
     entry = model.entries[0]
     assert entry.key is None and not entry.duplicate and not entry.can_rename
-    assert entry.identity == "name:1234:5678 Pad"
+    assert entry.identity == "target:path"
+
+
+def test_keyless_hid_collections_have_distinct_identities_and_usage_page_names() -> None:
+    def collection(path: str, usage_page: str) -> DeviceInfo:
+        return DeviceInfo(
+            ChannelKind.HID,
+            (),
+            "2ea8:2203 RY Micro USB HID #1",
+            path,
+            properties=(Prop("hid", "usage_page", usage_page, "hidapi"),),
+        )
+
+    model = DeviceListModel(ChannelKind.HID)
+    model.update(
+        ScanResult(
+            ChannelKind.HID,
+            (collection("path-generic", "0x0001"), collection("path-vendor", "0xff00")),
+        ),
+        AliasRegistry(),
+        1,
+    )
+
+    assert [entry.system_name for entry in model.entries] == [
+        "2ea8:2203 RY Micro USB HID #1 0001",
+        "2ea8:2203 RY Micro USB HID #1 ff00",
+    ]
+    assert [entry.identity for entry in model.entries] == [
+        "target:path-generic",
+        "target:path-vendor",
+    ]
+    assert model.find("target:path-vendor").info.open_target == "path-vendor"  # type: ignore[union-attr]
 
 
 def test_new_mark_after_the_first_scan_expires() -> None:

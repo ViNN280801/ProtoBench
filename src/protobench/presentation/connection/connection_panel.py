@@ -10,10 +10,21 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QEvent,
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QKeyEvent, QPainter, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
@@ -25,15 +36,35 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QStackedWidget,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from protobench.application.devices.aliases import CANONICAL_VIEW, AliasError
+from protobench.application.devices.aliases import (
+    CANONICAL_VIEW,
+    WAITING_DEVICES,
+    AliasError,
+)
 from protobench.application.devices.device_list import DeviceEntry, DeviceListModel
+from protobench.application.devices.endpoints import (
+    DeviceHistory,
+    merge_history,
+    merge_interface_identities,
+    parse_endpoint,
+)
 from protobench.application.edits import Edit
-from protobench.domain.devices import KIND_ORDER, ChannelKind, ScanResult
+from protobench.domain.devices import (
+    KIND_ORDER,
+    ChannelKind,
+    DeviceKey,
+    ScanResult,
+    clean_text,
+    endpoint_key,
+)
 from protobench.presentation.connection.device_text import entry_lines, key_text
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 from protobench.presentation.context import UiContext
@@ -43,6 +74,120 @@ _PARITY = ("none", "even", "odd", "mark", "space")
 _STOP_BITS = ("1", "1.5", "2")
 _FLOW = ("none", "rts_cts", "xon_xoff")
 _NETWORK = (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER, ChannelKind.UDP)
+_LOCAL_NETWORK = (ChannelKind.TCP_SERVER, ChannelKind.UDP)
+_HISTORY_KINDS = (ChannelKind.SERIAL, ChannelKind.TCP_CLIENT, ChannelKind.UDP)
+_WILDCARDS = frozenset({"0.0.0.0", "::"})
+SECOND_LINE_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+_CUSTOM_PATH = "action:custom_path"
+_USB_ALL = "action:usb_all"
+
+
+class DeviceCombo(QComboBox):
+    popup_hidden = Signal()
+
+    def hidePopup(self) -> None:  # noqa: N802 - Qt override
+        super().hidePopup()
+        self.popup_hidden.emit()
+
+
+class DeviceComboModel(QAbstractListModel):
+    """Device rows with explicit enabled flags and no combo-owned item wrappers."""
+
+    def __init__(self, combo: QComboBox) -> None:
+        super().__init__(combo)
+        self._combo = combo
+        self._rows: tuple[tuple[str, str, str, bool, bool], ...] = ()
+
+    def set_rows(self, rows: tuple[tuple[str, str, str, bool, bool], ...]) -> None:
+        self.beginResetModel()
+        self._rows = rows
+        self.endResetModel()
+
+    def rowCount(  # noqa: N802
+        self, parent: QModelIndex | QPersistentModelIndex | None = None
+    ) -> int:
+        return 0 if parent is None or parent.isValid() else len(self._rows)
+
+    def data(
+        self,
+        index: QModelIndex | QPersistentModelIndex,
+        role: int = int(Qt.ItemDataRole.DisplayRole),
+    ) -> object:
+        if not index.isValid() or not 0 <= index.row() < len(self._rows):
+            return None
+        identity, main, second, _enabled, present = self._rows[index.row()]
+        if role == Qt.ItemDataRole.DisplayRole:
+            return main
+        if role == Qt.ItemDataRole.UserRole:
+            return identity
+        if role in (SECOND_LINE_ROLE, Qt.ItemDataRole.ToolTipRole):
+            return second
+        if role == Qt.ItemDataRole.ForegroundRole and not present:
+            return self._combo.palette().color(
+                self._combo.palette().ColorGroup.Disabled, self._combo.palette().ColorRole.Text
+            )
+        return None
+
+    def flags(self, index: QModelIndex | QPersistentModelIndex) -> Qt.ItemFlag:
+        if not index.isValid() or not 0 <= index.row() < len(self._rows):
+            return Qt.ItemFlag.NoItemFlags
+        enabled = self._rows[index.row()][3]
+        if not enabled:
+            return Qt.ItemFlag.NoItemFlags
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+
+
+class DeviceItemDelegate(QStyledItemDelegate):
+    """Two popup lines while the closed combo keeps only the main line."""
+
+    def sizeHint(  # noqa: N802
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        size = super().sizeHint(option, index)
+        styled_option: Any = option
+        if index.data(SECOND_LINE_ROLE):
+            size.setHeight(max(size.height(), styled_option.fontMetrics.height() * 2))
+        return size
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        second = index.data(SECOND_LINE_ROLE)
+        if not second:
+            super().paint(painter, option, index)
+            return
+        main_option = QStyleOptionViewItem(option)
+        self.initStyleOption(main_option, index)
+        styled: Any = main_option
+        main = styled.text
+        styled.text = ""
+        widget = styled.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, main_option, painter, widget)
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, main_option, widget)
+        line = styled.fontMetrics.height()
+        role = (
+            QPalette.ColorRole.HighlightedText
+            if styled.state & QStyle.StateFlag.State_Selected
+            else QPalette.ColorRole.Text
+        )
+        painter.save()
+        painter.setPen(styled.palette.color(role))
+        painter.setFont(styled.font)
+        painter.drawText(
+            text_rect.adjusted(0, 0, 0, -line),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            main,
+        )
+        painter.drawText(
+            text_rect.adjusted(0, line, 0, 0),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            second,
+        )
+        painter.restore()
 
 
 class TypeCombo(QComboBox):
@@ -76,6 +221,7 @@ class ConnectionPanel(QWidget):
 
     details_requested = Signal()
     selection_changed = Signal()
+    status_requested = Signal(object)
 
     def __init__(
         self,
@@ -96,6 +242,11 @@ class ConnectionPanel(QWidget):
         self._models: dict[ChannelKind, DeviceListModel] = {}
         self._selected = ""
         self._renaming = False
+        self._rename_target: DeviceEntry | None = None
+        self._pending_fill = False
+        self._fill_signature: tuple[tuple[str, str, str, bool, bool], ...] = ()
+        self._scan_message = ""
+        self._history = DeviceHistory(ctx.settings)
         self.setObjectName("connection_panel")
         self._build()
         self._connect()
@@ -111,8 +262,12 @@ class ConnectionPanel(QWidget):
         self.type_combo.setObjectName("connection_type")
         self._type_label = QLabel(self)
         self._device_label = QLabel(self)
-        self.device_combo = QComboBox(self)
+        self.device_combo = DeviceCombo(self)
         self.device_combo.setObjectName("connection_device")
+        self._device_model = DeviceComboModel(self.device_combo)
+        self.device_combo.setModel(self._device_model)
+        self._device_delegate = DeviceItemDelegate(self.device_combo)
+        self.device_combo.view().setItemDelegate(self._device_delegate)
         self.device_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -121,6 +276,13 @@ class ConnectionPanel(QWidget):
         self.refresh_button.setObjectName("connection_refresh")
         self.canonical = QCheckBox(self)
         self.canonical.setObjectName("connection_canonical")
+        self.found_count = QLabel(self)
+        self.found_count.setObjectName("connection_found_count")
+        self.found_count.setProperty("role", "muted")
+        canonical_row = QHBoxLayout()
+        canonical_row.addWidget(self.canonical)
+        canonical_row.addStretch(1)
+        canonical_row.addWidget(self.found_count)
         self.endpoint = QLineEdit(self)
         self.endpoint.setObjectName("connection_endpoint")
         self.scan_state = QLabel(self)
@@ -156,7 +318,7 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self._device_label)
         layout.addLayout(device_row)
         layout.addWidget(self.endpoint)
-        layout.addWidget(self.canonical)
+        layout.addLayout(canonical_row)
         layout.addWidget(self.scan_state)
         layout.addWidget(self._about)
         layout.addWidget(self._basic_label)
@@ -189,9 +351,17 @@ class ConnectionPanel(QWidget):
         self.about_second.setProperty("role", "muted")
         self.about_key = QLabel(frame)
         self.about_key.setObjectName("about_key")
+        self.about_fields = QLabel(frame)
+        self.about_fields.setObjectName("about_fields")
         self.about_warning = QLabel(frame)
         self.about_warning.setProperty("role", "danger")
-        for label in (self.about_name, self.about_second, self.about_key, self.about_warning):
+        for label in (
+            self.about_name,
+            self.about_second,
+            self.about_key,
+            self.about_fields,
+            self.about_warning,
+        ):
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.alias_edit = AliasEdit(frame)
@@ -203,12 +373,15 @@ class ConnectionPanel(QWidget):
         self.alias_error.hide()
         self.rename_button = QPushButton(frame)
         self.rename_button.setObjectName("about_rename")
+        self.wait_button = QPushButton(frame)
+        self.wait_button.setObjectName("about_wait")
         self.forget_button = QPushButton(frame)
         self.forget_button.setObjectName("about_forget")
         self.details_button = QPushButton(frame)
         self.details_button.setObjectName("about_details")
         buttons = QHBoxLayout()
         buttons.addWidget(self.rename_button)
+        buttons.addWidget(self.wait_button)
         buttons.addWidget(self.forget_button)
         buttons.addStretch(1)
         buttons.addWidget(self.details_button)
@@ -218,6 +391,7 @@ class ConnectionPanel(QWidget):
             self.about_name,
             self.about_second,
             self.about_key,
+            self.about_fields,
             self.about_warning,
             self.alias_edit,
             self.alias_error,
@@ -272,7 +446,9 @@ class ConnectionPanel(QWidget):
         self.device_combo.activated.connect(self._on_device)
         self.refresh_button.clicked.connect(self._bridge.refresh)
         self.canonical.toggled.connect(self._on_canonical)
+        self.endpoint.returnPressed.connect(self._on_endpoint)
         self.rename_button.clicked.connect(self.start_rename)
+        self.wait_button.clicked.connect(self._on_wait)
         self.forget_button.clicked.connect(self.forget)
         self.details_button.clicked.connect(self.details_requested.emit)
         self.alias_edit.returnPressed.connect(self.finish_rename)
@@ -280,9 +456,10 @@ class ConnectionPanel(QWidget):
         self.more_button.toggled.connect(self._on_more)
         self.connect_button.clicked.connect(self._on_connect)
         self._bridge.result.connect(self._on_result)
-        self._rename_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F2), self.device_combo)
-        self._rename_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-        self._rename_shortcut.activated.connect(self.start_rename)
+        self.device_combo.popup_hidden.connect(self._on_popup_hidden)
+        self.device_combo.installEventFilter(self)
+        self.device_combo.view().installEventFilter(self)
+        self.device_combo.view().viewport().installEventFilter(self)
         book = self._bridge.aliases
         if book is not None:
             unsubscribe = book.subscribe(self._rebuild_from_registry)
@@ -314,6 +491,7 @@ class ConnectionPanel(QWidget):
         self._kind = kind
         self.type_combo.setCurrentIndex(0 if kind is None else KIND_ORDER.index(kind) + 1)
         self._selected = ""
+        self._scan_message = ""
         if kind is not None and kind not in self._models:
             self._models[kind] = DeviceListModel(kind)
             last = self._bridge.last(kind)
@@ -334,6 +512,12 @@ class ConnectionPanel(QWidget):
 
     def _on_device(self, index: int) -> None:
         data = self.device_combo.itemData(index)
+        if data == _CUSTOM_PATH:
+            self._show_manual_path()
+            return
+        if data == _USB_ALL:
+            self._show_all_usb()
+            return
         self._selected = data if isinstance(data, str) else ""
         self.cancel_rename()
         self._sync()
@@ -351,15 +535,95 @@ class ConnectionPanel(QWidget):
         if self._not_implemented is not None:
             self._not_implemented()
 
+    def _show_manual_path(self) -> None:
+        self.device_combo.setCurrentIndex(self.device_combo.findData(self._selected))
+        self.endpoint.setFocus()
+        self.endpoint.selectAll()
+
+    def _show_all_usb(self) -> None:
+        self.device_combo.setCurrentIndex(self.device_combo.findData(self._selected))
+        self._bridge.refresh()
+        self._scan_message = self._ctx.t("connection.usb_all_shown")
+        self._sync()
+
+    def _on_endpoint(self) -> None:
+        kind = self._kind
+        try:
+            if kind == ChannelKind.SERIAL:
+                path = clean_text(self.endpoint.text())
+                if not path:
+                    return
+                key = DeviceKey("path", path)
+            elif kind in (ChannelKind.TCP_CLIENT, ChannelKind.UDP):
+                parsed = parse_endpoint(self.endpoint.text())
+                if parsed is None:
+                    raise ValueError("bad endpoint")
+                host, port = parsed
+                key = endpoint_key(host, port)
+            else:
+                return
+            assert kind is not None
+            self._history.add(kind, key)
+        except ValueError:
+            self.alias_error.setText(self._ctx.t("connection.invalid_endpoint"))
+            self.alias_error.show()
+            return
+        self.alias_error.hide()
+        self.endpoint.clear()
+        self._apply_scan(self._bridge.last(kind) or ScanResult(kind))
+        self._selected = f"{key.tier}:{key.value}"
+        self._sync()
+
+    def _on_wait(self) -> None:
+        entry = self.current_entry()
+        if entry is None or entry.present or not entry.alias:
+            return
+        identity = self._waiting_identity(entry)
+        waiting = self._ctx.settings.get(WAITING_DEVICES)
+        if identity not in waiting:
+            self._ctx.settings.set(WAITING_DEVICES, (*waiting, identity))
+        self._sync_about()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        combo = self.device_combo
+        if (
+            watched in (combo, combo.view(), combo.view().viewport())
+            and isinstance(event, QKeyEvent)
+            and event.key() == Qt.Key.Key_F2
+            and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+        ):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                if combo.view().isVisible():
+                    data = combo.itemData(combo.view().currentIndex().row())
+                    if isinstance(data, str) and data not in (_CUSTOM_PATH, _USB_ALL, ""):
+                        self._selected = data
+                    combo.hidePopup()
+                self.start_rename()
+            return True
+        return super().eventFilter(watched, event)
+
     def _on_result(self, scan: object) -> None:
         if isinstance(scan, ScanResult):
-            if scan.kind in self._models:
-                self._apply_scan(scan)
+            kinds = [scan.kind]
+            if scan.kind == ChannelKind.ETHERNET:
+                kinds.extend(kind for kind in _LOCAL_NETWORK if kind in self._models)
+            for kind in kinds:
+                last = self._bridge.last(kind)
+                if kind in self._models and last is not None:
+                    self._apply_scan(last)
             if scan.kind == self._kind:
+                self._scan_message = ""
                 self._sync()
             self._fill_types()
 
     def _apply_scan(self, scan: ScanResult) -> None:
+        previous = self.current_entry()
+        target = previous.info.open_target if previous is not None and previous.info else ""
+        if scan.kind in _LOCAL_NETWORK:
+            scan = merge_interface_identities(scan, self._bridge.last(ChannelKind.ETHERNET))
+        if scan.kind in _HISTORY_KINDS:
+            scan = merge_history(scan, self._history.keys(scan.kind))
         book = self._bridge.aliases
         if book is None:
             from protobench.application.devices.aliases import AliasRegistry
@@ -367,7 +631,13 @@ class ConnectionPanel(QWidget):
             registry = AliasRegistry()
         else:
             registry = book.registry
-        self._models[scan.kind].update(scan, registry, int(self._clock()))
+        model = self._models[scan.kind]
+        model.update(scan, registry, int(self._clock()))
+        if target and model.find(self._selected) is None:
+            for entry in model.entries:
+                if entry.info is not None and entry.info.open_target == target:
+                    self._selected = entry.identity
+                    break
 
     def _rebuild_from_registry(self) -> None:
         for kind in list(self._models):
@@ -383,6 +653,7 @@ class ConnectionPanel(QWidget):
         if entry is None or not entry.can_rename or self._bridge.aliases is None:
             return
         self._renaming = True
+        self._rename_target = entry
         self.alias_edit.setText(entry.alias)
         self.alias_edit.show()
         self.alias_edit.selectAll()
@@ -391,11 +662,12 @@ class ConnectionPanel(QWidget):
 
     def finish_rename(self) -> None:
         """Apply the typed alias; empty text removes it."""
-        entry = self.current_entry()
+        entry = self._rename_target
         book = self._bridge.aliases
         if entry is None or entry.key is None or book is None or entry.fingerprint is None:
             self.cancel_rename()
             return
+        self._selected = entry.identity
         try:
             if self._push is None:
                 book.rename(
@@ -414,16 +686,19 @@ class ConnectionPanel(QWidget):
                     int(self._clock()),
                 )
                 if command is not None:
+                    command.validate(True)
                     self._push(command)
         except AliasError as exc:
             self.alias_error.setText(self._ctx.t(exc.message_id))
             self.alias_error.show()
             return
         self.cancel_rename()
+        self._save_aliases()
 
     def cancel_rename(self) -> None:
         """Close the in-place editor."""
         self._renaming = False
+        self._rename_target = None
         self.alias_edit.hide()
         self.alias_error.hide()
 
@@ -432,12 +707,39 @@ class ConnectionPanel(QWidget):
         entry = self.current_entry()
         book = self._bridge.aliases
         if entry is not None and entry.key is not None and book is not None and entry.alias:
-            if self._push is None:
-                book.forget(entry.kind, entry.key)
-            else:
-                command = book.forget_command(entry.kind, entry.key)
-                if command is not None:
-                    self._push(command)
+            try:
+                if self._push is None:
+                    book.forget(entry.kind, entry.key)
+                else:
+                    command = book.forget_command(entry.kind, entry.key)
+                    if command is not None:
+                        command.validate(True)
+                        self._push(command)
+            except AliasError as exc:
+                self.alias_error.setText(self._ctx.t(exc.message_id))
+                self.alias_error.show()
+                return
+            waiting = self._ctx.settings.get(WAITING_DEVICES)
+            identity = self._waiting_identity(entry)
+            if identity in waiting:
+                self._ctx.settings.set(
+                    WAITING_DEVICES, tuple(item for item in waiting if item != identity)
+                )
+            self._save_aliases()
+
+    def _save_aliases(self) -> None:
+        found = self._ctx.settings.sync()
+        if found is None:
+            if not self._renaming:
+                self.alias_error.hide()
+            return
+        self.alias_error.setText(self._ctx.issue_text(found))
+        self.alias_error.show()
+        self.status_requested.emit(found)
+
+    @staticmethod
+    def _waiting_identity(entry: DeviceEntry) -> str:
+        return f"{entry.kind.value}:{entry.identity}"
 
     # ----- presentation -----------------------------------------------------------------------
     def retranslate(self) -> None:
@@ -458,6 +760,7 @@ class ConnectionPanel(QWidget):
         self._about_title.setText(t("connection.about"))
         self.alias_edit.setPlaceholderText(t("connection.alias_placeholder"))
         self.rename_button.setText(t("connection.rename"))
+        self.wait_button.setText(t("connection.wait"))
         self.forget_button.setText(t("connection.forget"))
         self.details_button.setText(t("connection.details"))
         self._basic_label.setText(t("connection.basic"))
@@ -498,40 +801,95 @@ class ConnectionPanel(QWidget):
         for i, kind in enumerate(KIND_ORDER, start=1):
             name = t(f"connection.kind.{kind.value}")
             last = self._bridge.last(kind)
-            if last is not None and kind not in (ChannelKind.TCP_CLIENT,):
-                name = t("connection.kind_count", name=name, count=len(last.devices))
+            if last is not None:
+                count = self._type_device_count(kind, last)
+                name = t("connection.kind_count", name=name, count=count)
             self.type_combo.setItemText(i, name)
 
+    @staticmethod
+    def _type_device_count(kind: ChannelKind, scan: ScanResult) -> int:
+        if kind not in _LOCAL_NETWORK:
+            return len(scan.devices)
+        interfaces = {
+            info.prop("if_name")
+            for info in scan.devices
+            if info.open_target not in _WILDCARDS and info.prop("if_name") != "any"
+        }
+        return len(interfaces)
+
     def _fill_devices(self) -> None:
+        rows = self._device_rows()
+        if rows == self._fill_signature:
+            if not self.device_combo.view().isVisible():
+                self._sync_combo_selection()
+            self._sync_found_count()
+            return
+        if self.device_combo.view().isVisible():
+            self._pending_fill = True
+            return
+        self._pending_fill = False
+        self.device_combo.blockSignals(True)
+        self._device_model.set_rows(rows)
+        self.device_combo.blockSignals(False)
+        self._fill_signature = rows
+        self._sync_combo_selection()
+        self._sync_found_count()
+
+    def _device_rows(self) -> tuple[tuple[str, str, str, bool, bool], ...]:
         t = self._ctx.t
         canonical = self.canonical.isChecked()
-        combo = self.device_combo
-        combo.blockSignals(True)
-        combo.clear()
         entries = self.entries()
-        for entry in entries:
-            main, second = entry_lines(self._ctx, entry, canonical)
-            combo.addItem(main, entry.identity)
-            index = combo.count() - 1
-            combo.setItemData(index, second, Qt.ItemDataRole.ToolTipRole)
-            if not entry.present:
-                color = self.palette().color(
-                    self.palette().ColorGroup.Disabled, self.palette().ColorRole.Text
-                )
-                combo.setItemData(index, color, Qt.ItemDataRole.ForegroundRole)
+        rows: list[tuple[str, str, str, bool, bool]] = []
+        for present in (True, False):
+            group = [entry for entry in entries if entry.present is present]
+            if not group:
+                continue
+            if not present:
+                rows.append(("", t("connection.absent_group"), "", False, True))
+            for entry in group:
+                main, second = entry_lines(self._ctx, entry, canonical)
+                rows.append((entry.identity, main, second, True, present))
         if not entries:
-            combo.addItem(t("connection.no_devices"), "")
+            rows.append(("", t("connection.no_devices"), "", False, True))
+        if self._kind == ChannelKind.SERIAL:
+            rows.append((_CUSTOM_PATH, t("connection.custom_path"), "", True, True))
+        elif self._kind == ChannelKind.USB:
+            rows.append((_USB_ALL, t("connection.usb_all"), "", True, True))
+        return tuple(rows)
+
+    def _sync_combo_selection(self) -> None:
+        combo = self.device_combo
+        entries = self.entries()
         found = combo.findData(self._selected) if self._selected else -1
-        if found < 0 and entries:
-            found = 0
+        if found < 0 and not self._selected and entries:
             self._selected = entries[0].identity
-        combo.setCurrentIndex(max(0, found))
-        combo.setEnabled(bool(entries))
-        combo.blockSignals(False)
+            found = combo.findData(self._selected)
+        if found < 0 and self._selected:
+            combo.setCurrentIndex(-1)
+        else:
+            combo.setCurrentIndex(max(0, found))
+        has_footer = self._kind in (ChannelKind.SERIAL, ChannelKind.USB)
+        combo.setEnabled(self._kind is not None and bool(entries or has_footer))
+
+    def _sync_found_count(self) -> None:
+        if self._kind is None:
+            self.found_count.clear()
+            return
+        count = sum(
+            entry.present and entry.info is not None and entry.info.open_target not in _WILDCARDS
+            for entry in self.entries()
+        )
+        self.found_count.setText(self._ctx.translator.tn("connection.found_count", count))
+
+    def _on_popup_hidden(self) -> None:
+        if self._pending_fill:
+            self._fill_devices()
 
     def _sync(self) -> None:
         t = self._ctx.t
         kind = self._kind
+        no_type = kind is None
+        reason = t("connection.choose_type")
         for widget in (
             self._device_label,
             self.device_combo,
@@ -539,18 +897,51 @@ class ConnectionPanel(QWidget):
             self.canonical,
             self._about,
         ):
-            widget.setVisible(kind is not None)
-        self.endpoint.setVisible(kind in (ChannelKind.TCP_CLIENT, ChannelKind.UDP))
+            widget.setVisible(True)
+        self.endpoint.setVisible(kind in _HISTORY_KINDS)
+        self.endpoint.setPlaceholderText(
+            t(
+                "connection.path_placeholder"
+                if kind == ChannelKind.SERIAL
+                else "connection.endpoint_placeholder"
+            )
+        )
         page = 1 if kind == ChannelKind.SERIAL else 2 if kind in _NETWORK else 0
         self.basic.setCurrentIndex(page)
+        self.basic.setEnabled(not no_type)
+        self.more_button.setEnabled(not no_type)
+        self.refresh_button.setEnabled(not no_type)
+        self.canonical.setEnabled(not no_type)
+        self._about.setEnabled(not no_type)
+        self.device_combo.setToolTip(reason if no_type else "")
+        self.refresh_button.setToolTip(reason if no_type else t("connection.refresh"))
+        self.canonical.setToolTip(reason if no_type else t("connection.canonical_hint"))
+        self.basic.setToolTip(reason if no_type else "")
+        self.more_button.setToolTip(reason if no_type else "")
+        self._about.setToolTip(reason if no_type else "")
         self.connect_button.setEnabled(False)
-        self.connect_button.setToolTip(t("connection.connect_reason"))
-        if kind is None:
-            self.scan_state.setText(t("connection.choose_type"))
+        entry = self.current_entry()
+        connect_reason = (
+            reason
+            if no_type
+            else t("connection.absent_reason")
+            if entry is not None and not entry.present
+            else t("connection.connect_reason")
+        )
+        self.connect_button.setToolTip(connect_reason)
+        self.connect_reason.setText(connect_reason)
+        if no_type:
+            self.device_combo.setEnabled(False)
+            self.found_count.clear()
+            self.scan_state.setText(reason)
+            self._sync_about()
             return
+        assert kind is not None
         self._fill_devices()
         model = self._models.get(kind)
-        if model is not None and model.errors:
+        if self._scan_message:
+            self.scan_state.setText(self._scan_message)
+        elif model is not None and model.errors:
             self.scan_state.setText("\n".join(t(e) for e in model.errors))
         elif not self._bridge.available:
             self.scan_state.setText(t("connection.no_discovery"))
@@ -559,26 +950,70 @@ class ConnectionPanel(QWidget):
         else:
             self.scan_state.setText(t("connection.auto_refresh"))
         self._sync_about()
+        self._connect_returning_device()
 
     def _sync_about(self) -> None:
         t = self._ctx.t
         entry = self.current_entry()
-        self._about.setVisible(entry is not None)
         if entry is None:
+            self.about_name.setText(
+                t("connection.choose_type" if self._kind is None else "connection.no_devices")
+            )
+            for label in (self.about_second, self.about_key, self.about_fields, self.about_warning):
+                label.clear()
+            self.rename_button.setEnabled(False)
+            self.details_button.setEnabled(False)
+            self.wait_button.hide()
+            self.forget_button.hide()
             return
         main, second = entry_lines(self._ctx, entry, self.canonical.isChecked())
         self.about_name.setText(main)
         self.about_second.setText(second)
         self.about_key.setText(t("connection.identified_by", key=key_text(self._ctx, entry)))
+        self.about_fields.setText("\n".join(self._compact_fields(entry)))
+        self.about_fields.setVisible(bool(self.about_fields.text()))
         warnings = list(entry.info.warnings) if entry.info is not None else []
+        waiting = self._waiting_identity(entry) in self._ctx.settings.get(WAITING_DEVICES)
         if not entry.present:
             warnings.append("connection.absent_reason")
+        if waiting:
+            warnings.append("connection.waiting")
         self.about_warning.setText("\n".join(t(w) for w in warnings))
         self.about_warning.setVisible(bool(warnings))
         can = entry.can_rename and self._bridge.aliases is not None
         self.rename_button.setEnabled(can)
         self.rename_button.setToolTip("" if can else key_text(self._ctx, entry))
+        self.details_button.setEnabled(True)
         self.forget_button.setVisible(bool(entry.alias) and not entry.present)
+        self.wait_button.setVisible(bool(entry.alias) and not entry.present)
+        self.wait_button.setEnabled(not waiting)
+        self.wait_button.setToolTip(t("connection.waiting") if waiting else "")
+
+    def _compact_fields(self, entry: DeviceEntry) -> tuple[str, ...]:
+        if entry.info is None:
+            return ()
+        t = self._ctx.t
+        info = entry.info
+        vid, pid = info.prop("vid"), info.prop("pid")
+        rows = (
+            ("device.prop.device", info.open_target),
+            ("device.prop.vid_pid", f"{vid}:{pid}" if vid or pid else ""),
+            ("device.prop.serial_number", info.prop("serial_number")),
+            ("device.prop.manufacturer", info.prop("manufacturer")),
+        )
+        return tuple(f"{t(key)}: {value}" for key, value in rows if value)
+
+    def _connect_returning_device(self) -> None:
+        entry = self.current_entry()
+        if entry is None or not entry.present:
+            return
+        identity = self._waiting_identity(entry)
+        waiting = self._ctx.settings.get(WAITING_DEVICES)
+        if identity not in waiting:
+            return
+        self._ctx.settings.set(WAITING_DEVICES, tuple(item for item in waiting if item != identity))
+        self._sync_about()
+        self._on_connect()
 
     def showEvent(self, event: object) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)  # type: ignore[arg-type]

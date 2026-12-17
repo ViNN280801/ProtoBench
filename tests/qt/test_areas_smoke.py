@@ -175,8 +175,10 @@ def test_exchange_dock_buttons_and_detail_pane(qtbot: QtBot, ctx: UiContext) -> 
     assert dock.detail_title.text() == ctx.t("exchange.detail.title")
     dock.decode.setChecked(False)
     assert not dock.detail.isVisible()
+    assert dock.view.isColumnHidden(5)
     dock.decode.setChecked(True)
     assert dock.detail.isVisible()
+    assert not dock.view.isColumnHidden(5)
     dock.detail_copy.click()
     assert calls[-1] == 1 and len(calls) == len(names) + 1
 

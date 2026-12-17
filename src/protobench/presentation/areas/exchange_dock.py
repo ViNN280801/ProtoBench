@@ -92,7 +92,7 @@ class ExchangeDock(QDockWidget):
         self.problems_list = _EmptyList(len(PROBLEM_COLUMNS))
         self.exchange_list.box.insertLayout(0, self._build_toolbar())
         self.exchange_list.add_side_pane(self._build_detail())
-        self.decode.toggled.connect(self.detail.setVisible)
+        self.decode.toggled.connect(self._on_decode)
         self.detail.setVisible(self.decode.isChecked())
         self.tabs.addTab(self.exchange_list, "")
         self.tabs.addTab(self.events_list, "")
@@ -126,7 +126,8 @@ class ExchangeDock(QDockWidget):
         self.float = self._icon_button("exchange_float")
         for button in (self.clear, self.collapse):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            button.clicked.connect(self._not_implemented)
+        self.clear.clicked.connect(self.clear_log)
+        self.collapse.clicked.connect(self._not_implemented)
         row.addWidget(self.scope)
         row.addWidget(self.decode)
         row.addWidget(self.pause)
@@ -171,6 +172,19 @@ class ExchangeDock(QDockWidget):
         box.addLayout(head)
         box.addWidget(self.detail_hint, 1)
         return self.detail
+
+    def _on_decode(self, on: bool) -> None:
+        self.detail.setVisible(on)
+        self.view.setColumnHidden(EXCHANGE_COLUMNS.index("decoded"), not on)
+
+    def clear_log(self) -> None:
+        """Remove every exchange record, keeping the Events and Problems tabs."""
+        self.exchange_list.model.removeRows(0, self.exchange_list.model.rowCount())
+
+    def show_tab(self, index: int) -> None:
+        """Open Exchange, Events or Problems and make the dock visible."""
+        self.tabs.setCurrentIndex(index)
+        self.setVisible(True)
 
     def _not_implemented(self) -> None:
         if self._on_not_implemented is not None:

@@ -36,6 +36,7 @@ class DiscoveryBridge(QObject):
         self._clock = clock
         self._wanted: dict[int, ChannelKind] = {}
         self._all_types = 0
+        self._stopped = False
         self._last: dict[ChannelKind, ScanResult] = {}
         self._arrived.connect(self._deliver)
         if service is not None:
@@ -74,21 +75,27 @@ class DiscoveryBridge(QObject):
             self._service.refresh()
 
     def stop(self) -> None:
-        """Stop polling and drop the listener (window closing)."""
+        """Ignore late results, join the producer, then flush aliases once."""
+        if self._stopped:
+            return
+        self._stopped = True
         if self._service is not None:
             self._service.set_listener(None)
             self._service.set_active(frozenset())
+            self._service.stop(1.0)
         if self._aliases is not None:
             self._aliases.flush()
 
     def _apply(self) -> None:
-        if self._service is None:
+        if self._service is None or self._stopped:
             return
         kinds = frozenset(KIND_ORDER) if self._all_types else frozenset(self._wanted.values())
+        if any(kind in (ChannelKind.TCP_SERVER, ChannelKind.UDP) for kind in kinds):
+            kinds = kinds | {ChannelKind.ETHERNET}
         self._service.set_active(kinds)
 
     def _deliver(self, scan: object) -> None:
-        if not isinstance(scan, ScanResult):
+        if self._stopped or not isinstance(scan, ScanResult):
             return
         self._last[scan.kind] = scan
         if self._aliases is not None:

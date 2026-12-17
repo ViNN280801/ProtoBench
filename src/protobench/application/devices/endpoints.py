@@ -11,7 +11,8 @@ import time
 from collections.abc import Callable, Iterable
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, Prop, ScanResult
-from protobench.application.devices.aliases import AliasRegistry
+from protobench.application.devices.aliases import DEVICE_HISTORY, AliasRegistry
+from protobench.application.settings.facade import Settings
 
 _ENDPOINT = re.compile(r"^(?P<host>\[[0-9a-fA-F:.]+\]|[^:\s]+|[0-9a-fA-F:]+):(?P<port>\d{1,5})$")
 
@@ -72,3 +73,135 @@ class EndpointDiscovery:
             for key in keys
         )
         return ScanResult(self._kind, devices, (), self._clock())
+
+
+def endpoint_text(key: DeviceKey) -> str:
+    """The canonical host:port display of an endpoint key, with IPv6 in brackets."""
+    host, separator, port = key.value.rpartition(":")
+    if separator and port.isascii() and port.isdigit() and ":" in host:
+        return f"[{host.strip('[]')}]:{port}"
+    return key.value
+
+
+class DeviceHistory:
+    """Recently entered serial paths and network targets through the settings facade."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    def keys(self, kind: ChannelKind) -> tuple[DeviceKey, ...]:
+        """History keys of one channel type, most recently entered first."""
+        return tuple(key for found, key in self._entries() if found == kind)
+
+    def add(self, kind: ChannelKind, key: DeviceKey) -> None:
+        """Add or promote a valid manual target and persist the bounded history."""
+        if not self._accepts(kind, key):
+            raise ValueError("device key does not fit the channel history")
+        entries = [item for item in self._entries() if item != (kind, key)]
+        entries.insert(0, (kind, key))
+        self._settings.set(
+            DEVICE_HISTORY,
+            tuple(self._encode(found, found_key) for found, found_key in entries[:64]),
+        )
+
+    def _entries(self) -> tuple[tuple[ChannelKind, DeviceKey], ...]:
+        out: list[tuple[ChannelKind, DeviceKey]] = []
+        for stored in self._settings.get(DEVICE_HISTORY):
+            kind_text, separator, encoded = stored.partition("|")
+            tier, tier_separator, value = encoded.partition(":")
+            try:
+                kind = ChannelKind(kind_text)
+                key = DeviceKey(tier, value)  # type: ignore[arg-type]
+            except ValueError:
+                continue
+            if separator and tier_separator and self._accepts(kind, key):
+                out.append((kind, key))
+        return tuple(out)
+
+    @staticmethod
+    def _accepts(kind: ChannelKind, key: DeviceKey) -> bool:
+        if kind == ChannelKind.SERIAL:
+            return key.tier == "path"
+        if kind not in (ChannelKind.TCP_CLIENT, ChannelKind.UDP) or key.tier != "endpoint":
+            return False
+        return parse_endpoint(endpoint_text(key)) is not None
+
+    @staticmethod
+    def _encode(kind: ChannelKind, key: DeviceKey) -> str:
+        return f"{kind.value}|{key.tier}:{key.value}"
+
+
+def _history_device(kind: ChannelKind, key: DeviceKey) -> DeviceInfo:
+    endpoint = key.tier == "endpoint"
+    name = endpoint_text(key) if endpoint else key.value
+    return DeviceInfo(
+        kind=kind,
+        keys=(key,),
+        system_name=name,
+        open_target=name,
+        properties=(
+            Prop("identity", "endpoint" if endpoint else "device", name, "protobench"),
+            Prop("identity", "list_source", "history", "protobench", True),
+        ),
+    )
+
+
+def merge_history(scan: ScanResult, history: Iterable[DeviceKey]) -> ScanResult:
+    """Add manual targets that are not already in the scan."""
+    devices = list(scan.devices)
+    known = {key for info in devices for key in info.keys}
+    for key in history:
+        if key not in known:
+            devices.append(_history_device(scan.kind, key))
+            known.add(key)
+    return ScanResult(scan.kind, tuple(devices), scan.errors, scan.t_ns, scan.details)
+
+
+def merge_interface_identities(scan: ScanResult, ethernet: ScanResult | None) -> ScanResult:
+    """Group local addresses by interface and use its MAC/OS identity instead of its IP."""
+    if scan.kind not in (ChannelKind.TCP_SERVER, ChannelKind.UDP):
+        return scan
+    network = {
+        (info.prop("if_name") or info.system_name): info
+        for info in (ethernet.devices if ethernet is not None else ())
+    }
+    out: list[DeviceInfo] = []
+    by_name: dict[str, list[DeviceInfo]] = {}
+    for info in scan.devices:
+        name = info.prop("if_name")
+        if not name or name == "any":
+            out.append(info)
+            continue
+        by_name.setdefault(name, []).append(info)
+    for name, addresses in by_name.items():
+        first = addresses[0]
+        identity = network.get(name)
+        keys = (
+            identity.keys if identity is not None and identity.keys else (DeviceKey("os_id", name),)
+        )
+        properties = tuple(
+            dict.fromkeys(
+                prop
+                for info in (*addresses, *((identity,) if identity is not None else ()))
+                for prop in info.properties
+            )
+        )
+        warnings = tuple(
+            dict.fromkeys(
+                warning
+                for info in (*addresses, *((identity,) if identity is not None else ()))
+                for warning in info.warnings
+            )
+        )
+        out.append(
+            DeviceInfo(
+                kind=scan.kind,
+                keys=keys,
+                system_name=name,
+                open_target=first.open_target,
+                description=", ".join(info.open_target for info in addresses),
+                properties=properties,
+                warnings=warnings,
+            )
+        )
+    return ScanResult(scan.kind, tuple(out), scan.errors, scan.t_ns, scan.details)

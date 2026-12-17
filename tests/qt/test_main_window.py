@@ -551,3 +551,68 @@ def test_saving_the_window_state_reports_a_failed_flush(
 def test_a_good_flush_leaves_the_status_alone(window: MainWindow, ui_ctx: UiContext) -> None:
     window.save_window_state()
     assert window.statusBar().currentMessage() == ui_ctx.t("status.ready")
+
+
+def test_menus_contain_only_working_items_in_their_approved_places(
+    window: MainWindow,
+) -> None:
+    assert "program" not in window._menus
+    file_actions = window._menus["file"].actions()
+    assert window.actions_["session_profiles"] in file_actions
+    assert window.actions_["session_profiles"] not in window._menus["session"].actions()
+    assert window.actions_["session_clear_exchange"] in window._menus["session"].actions()
+    assert window.actions_["view_events"] in window._menus["view"].actions()
+    assert window.actions_["view_problems"] in window._menus["view"].actions()
+    for action_id in (
+        "file_open_protocol",
+        "file_save",
+        "file_save_as",
+        "view_layout_terminal",
+        "view_reset_layout",
+        "session_connect",
+        "session_disconnect",
+        "program_run",
+        "program_pause",
+        "program_stop",
+        "program_step",
+    ):
+        assert all(
+            window.actions_[action_id] not in menu.actions() for menu in window._menus.values()
+        )
+
+
+def test_work_area_events_problems_and_clear_exchange_actions(window: MainWindow) -> None:
+    tab = window.tab_for(window.sessions.sessions[0])
+    window.actions_["view_protocol"].trigger()
+    assert tab.work.currentIndex() == 1
+    window.actions_["view_plots"].trigger()
+    assert tab.work.currentIndex() == 3
+    window.actions_["view_events"].trigger()
+    assert window.exchange.tabs.currentIndex() == 1
+    window.actions_["view_problems"].trigger()
+    assert window.exchange.tabs.currentIndex() == 2
+    window.exchange.exchange_list.model.setRowCount(3)
+    window.actions_["session_clear_exchange"].trigger()
+    assert window.exchange.exchange_list.model.rowCount() == 0
+
+
+def test_alias_undo_conflict_is_a_translated_status(window: MainWindow, ui_ctx: UiContext) -> None:
+    from protobench.application.devices.aliases import Fingerprint
+    from protobench.domain.devices import ChannelKind, DeviceKey
+
+    book = ui_ctx.aliases
+    assert book is not None
+    first = DeviceKey("path", "/dev/first")
+    second = DeviceKey("path", "/dev/second")
+    book.rename(ChannelKind.SERIAL, first, "First", Fingerprint(), 1)
+    command = book.rename_command(ChannelKind.SERIAL, first, "Second", Fingerprint(), 2)
+    assert command is not None
+    tab = window.tab_for(window.sessions.sessions[0])
+    tab.history.push(command)
+    book.rename(ChannelKind.SERIAL, second, "First", Fingerprint(), 3)
+
+    window.actions_["edit_undo"].trigger()
+
+    assert window.statusBar().currentMessage() == ui_ctx.t("devices.error.alias_taken")
+    assert book.registry.get(ChannelKind.SERIAL, first).alias == "Second"  # type: ignore[union-attr]
+    assert book.registry.get(ChannelKind.SERIAL, second).alias == "First"  # type: ignore[union-attr]

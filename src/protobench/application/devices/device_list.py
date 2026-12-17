@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult
 from protobench.application.devices.aliases import AliasRecord, AliasRegistry, Fingerprint
@@ -79,12 +79,27 @@ class DeviceEntry:
         """Stable id of the row for keeping the selection: the key, else the system name."""
         if self.key is not None:
             return f"{self.key.tier}:{self.key.value}"
+        if self.info is not None and self.info.open_target:
+            return f"target:{self.info.open_target}"
         return f"name:{self.system_name}"
 
     @property
     def can_rename(self) -> bool:
         """An alias needs a key that tells this device apart."""
         return self.key is not None and not self.duplicate
+
+
+def _display_info(kind: ChannelKind, info: DeviceInfo) -> DeviceInfo:
+    """Distinguish equal HID top-level collections by their usage page."""
+    if kind != ChannelKind.HID:
+        return info
+    usage = info.prop("usage_page")
+    if not usage:
+        return info
+    suffix = usage[2:] if usage.startswith("0x") else usage
+    if not suffix or info.system_name.endswith(f" {suffix}"):
+        return info
+    return replace(info, system_name=f"{info.system_name} {suffix}")
 
 
 def _unique_values(devices: tuple[DeviceInfo, ...]) -> Counter[DeviceKey]:
@@ -143,6 +158,7 @@ class DeviceListModel:
         used: set[DeviceKey] = set()
         present: list[DeviceEntry] = []
         for info in scan.devices:
+            info = _display_info(self._kind, info)
             unique = [k for k in info.keys if counts[k] == 1]
             shared = [k for k in info.keys if counts[k] > 1]
             record = registry.find(self._kind, unique)

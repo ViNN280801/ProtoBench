@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from protobench.application.devices.device_list import DeviceEntry
+from protobench.application.i18n.format import format_text
 from protobench.domain.devices import Prop
 from protobench.presentation.context import UiContext
 
@@ -66,11 +67,20 @@ def value_text(ctx: UiContext, prop: Prop) -> str:
     return prop.value
 
 
-def seen_text(seconds: int) -> str:
-    """Last-seen time as ``2026-12-09 14:03`` (local time; digits only, no words)."""
+def seen_text(ctx: UiContext, seconds: int) -> str:
+    """Last-seen time in the current language's numeric date format."""
     if seconds <= 0:
         return ""
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds))
+    local = time.localtime(seconds)
+    return format_text(
+        ctx.t("device.date_format"),
+        {
+            "day": f"{local.tm_mday:02d}",
+            "month": f"{local.tm_mon:02d}",
+            "year": f"{local.tm_year:04d}",
+            "time": f"{local.tm_hour:02d}:{local.tm_min:02d}",
+        },
+    )
 
 
 def entry_lines(ctx: UiContext, entry: DeviceEntry, canonical: bool) -> tuple[str, str]:
@@ -85,13 +95,37 @@ def entry_lines(ctx: UiContext, entry: DeviceEntry, canonical: bool) -> tuple[st
         other = system if not canonical else alias
     else:
         other = ctx.t("connection.no_alias")
-    if entry.description:
-        other = ctx.t("connection.second_line", other=other, detail=entry.description)
+    detail = short_key(ctx, entry)
+    if detail:
+        other = ctx.t("connection.second_line", other=other, key=detail)
     if not entry.present:
-        main = ctx.t("connection.absent_item", name=main, seen=seen_text(entry.last_seen))
+        main = ctx.t("connection.absent_item", name=main, seen=seen_text(ctx, entry.last_seen))
     elif entry.is_new:
         main = ctx.t("connection.new_item", name=main)
     return main, other
+
+
+def short_key(ctx: UiContext, entry: DeviceEntry) -> str:
+    """VID:PID and serial when known, otherwise the stored identity key."""
+    info = entry.info
+    fingerprint = entry.fingerprint
+    vid = info.prop("vid") if info is not None else (fingerprint.vid if fingerprint else "")
+    pid = info.prop("pid") if info is not None else (fingerprint.pid if fingerprint else "")
+    serial = info.prop("serial_number") if info is not None else ""
+    if (not vid or not pid) and entry.key is not None and entry.key.value.startswith("usb:"):
+        key_parts = entry.key.value.split(":")
+        if len(key_parts) >= 3:
+            vid, pid = vid or key_parts[1], pid or key_parts[2]
+        if not serial and entry.key.tier == "serial" and len(key_parts) >= 4:
+            serial = key_parts[3]
+    parts: list[str] = []
+    if vid or pid:
+        parts.append(f"{vid}:{pid}")
+    if serial:
+        parts.append(ctx.t("device.short_serial", value=serial))
+    if parts:
+        return " - ".join(parts)
+    return entry.key.value if entry.key is not None else entry.description
 
 
 def key_text(ctx: UiContext, entry: DeviceEntry) -> str:

@@ -73,6 +73,30 @@ def test_default_keys_drop_empty_and_repeated() -> None:
     assert default_keys(spec) == ("Ctrl+A",)
 
 
+@pytest.mark.parametrize(
+    ("action_id", "key"),
+    [
+        ("file_open_protocol", "Ctrl+O"),
+        ("file_save", "Ctrl+S"),
+        ("file_save_as", "Ctrl+Shift+S"),
+        ("session_disconnect", "Ctrl+K"),
+        ("session_reconnect", "Ctrl+Shift+K"),
+        ("view_connection_panel", "Ctrl+B"),
+        ("view_terminal", "Alt+1"),
+        ("view_protocol", "Alt+2"),
+        ("view_programs", "Alt+3"),
+        ("view_plots", "Alt+4"),
+        ("session_clear_exchange", "Ctrl+L"),
+        ("program_run", "F5"),
+        ("program_pause", "F6"),
+        ("program_step", "F10"),
+        ("program_stop", "Shift+F5"),
+    ],
+)
+def test_approved_shortcut_defaults(ui_ctx: UiContext, action_id: str, key: str) -> None:
+    assert key in default_keys(spec_of(ui_ctx, action_id))
+
+
 def test_manager_creates_one_action_per_spec(ui_ctx: UiContext, manager: ActionManager) -> None:
     assert set(manager.actions) == {s.id for s in ui_ctx.action_specs}
     for action_id, action in manager.actions.items():

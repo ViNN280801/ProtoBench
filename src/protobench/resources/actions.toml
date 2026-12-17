@@ -149,23 +149,29 @@ group = "help"
 label = "action.help_about"
 icon = "about"
 
-# Mock-up actions of the GUI skeleton (UX design sections 03, 07, 12): present in the menus,
-# without behaviour except opening their windows; the milestones give them their work.
+# Mock-up actions of the GUI skeleton (UX design sections 03, 07, 12). Stub actions keep
+# their approved defaults but stay out of the menus until their owning milestones land.
 
 [file_open_protocol]
 group = "file"
 label = "action.file_open_protocol"
 icon = "open"
+standard = "Open"
+keys = ["Ctrl+O"]
 
 [file_save]
 group = "file"
 label = "action.file_save"
 icon = "save"
+standard = "Save"
+keys = ["Ctrl+S"]
 
 [file_save_as]
 group = "file"
 label = "action.file_save_as"
 icon = "save-as"
+standard = "SaveAs"
+keys = ["Ctrl+Shift+S"]
 
 [file_import_protocol]
 group = "file"
@@ -204,6 +210,35 @@ keys = ["Ctrl+J"]
 group = "view"
 label = "action.view_connection_panel"
 icon = "ch-serial"
+keys = ["Ctrl+B"]
+
+[view_terminal]
+group = "view"
+label = "work.terminal"
+keys = ["Alt+1"]
+
+[view_protocol]
+group = "view"
+label = "work.protocol"
+keys = ["Alt+2"]
+
+[view_programs]
+group = "view"
+label = "work.programs"
+keys = ["Alt+3"]
+
+[view_plots]
+group = "view"
+label = "work.plots"
+keys = ["Alt+4"]
+
+[view_events]
+group = "view"
+label = "events.title"
+
+[view_problems]
+group = "view"
+label = "problems.title"
 
 [session_connect]
 group = "session"
@@ -214,9 +249,21 @@ icon = "connect"
 group = "session"
 label = "action.session_disconnect"
 icon = "disconnect"
+keys = ["Ctrl+K"]
+
+[session_reconnect]
+group = "session"
+label = "action.session_reconnect"
+icon = "connect"
+keys = ["Ctrl+Shift+K"]
+
+[session_clear_exchange]
+group = "session"
+label = "exchange.clear"
+keys = ["Ctrl+L"]
 
 [session_profiles]
-group = "session"
+group = "file"
 label = "action.session_profiles"
 icon = "conn-profile"
 
@@ -229,18 +276,22 @@ icon = "discover"
 group = "program"
 label = "action.program_run"
 icon = "run"
+keys = ["F5"]
 
 [program_pause]
 group = "program"
 label = "action.program_pause"
 icon = "pause"
+keys = ["F6"]
 
 [program_stop]
 group = "program"
 label = "action.program_stop"
 icon = "stop"
+keys = ["Shift+F5"]
 
 [program_step]
 group = "program"
 label = "action.program_step"
 icon = "step"
+keys = ["F10"]

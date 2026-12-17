@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 from protobench.presentation.areas.exchange_dock import ExchangeDock
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 
+from protobench.application.devices.aliases import AliasEdit as DeviceAliasEdit
+from protobench.application.devices.aliases import AliasError
 from protobench.application.sessions import MAX_SESSIONS, Session, SessionManager
 from protobench.application.settings import app_keys as keys
 from protobench.application.shortcut_settings import load_shortcuts
@@ -29,13 +31,13 @@ from protobench.presentation import messages
 from protobench.presentation.actions_qt import ActionManager, default_keys, normalise
 from protobench.presentation.context import UiContext
 from protobench.presentation.session_tab import SessionTab
-from protobench.presentation.undo_qt import QtHistory, UndoShortcutFilter
+from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
 
 if TYPE_CHECKING:
     from protobench.presentation.settings_window import ProfileActions
 
 MIN_SIZE = QSize(960, 600)  # UX16
-_MENUS = ("file", "edit", "view", "session", "program", "settings", "help")  # UX1
+_MENUS = ("file", "edit", "view", "session", "settings", "help")  # UX1, working menus only
 #: Mock-up actions without behaviour yet: they show "not implemented" in the status bar.
 _MOCK_ACTIONS = (
     "file_open_protocol",
@@ -49,6 +51,7 @@ _MOCK_ACTIONS = (
     "view_reset_layout",
     "session_connect",
     "session_disconnect",
+    "session_reconnect",
     "program_run",
     "program_pause",
     "program_stop",
@@ -149,22 +152,26 @@ class MainWindow(QMainWindow):
         m = self._menus
         m["file"].addActions([a["file_new_session"], a["file_close_session"]])
         m["file"].addSeparator()
-        m["file"].addActions([a["file_open_protocol"], a["file_save"], a["file_save_as"]])
-        m["file"].addActions([a["file_import_protocol"], a["file_export_protocol"]])
+        m["file"].addAction(a["session_profiles"])
         m["file"].addSeparator()
         m["file"].addAction(a["file_exit"])
         m["edit"].addActions([a["edit_undo"], a["edit_redo"]])
         self._theme_menu = QMenu(m["view"])
         self._language_menu = QMenu(m["view"])
+        m["view"].addActions(
+            [
+                a["view_connection_panel"],
+                a["view_terminal"],
+                a["view_protocol"],
+                a["view_programs"],
+                a["view_plots"],
+            ]
+        )
+        m["view"].addSeparator()
+        m["view"].addActions([a["view_exchange"], a["view_events"], a["view_problems"]])
+        m["view"].addSeparator()
         m["view"].addMenu(self._theme_menu)
         m["view"].addMenu(self._language_menu)
-        m["view"].addSeparator()
-        m["view"].addActions([a["view_connection_panel"], a["view_exchange"]])
-        m["view"].addSeparator()
-        m["view"].addActions(
-            [a["view_layout_terminal"], a["view_layout_protocol"], a["view_layout_measure"]]
-        )
-        m["view"].addAction(a["view_reset_layout"])
         m["view"].addSeparator()
         m["view"].addAction(a["view_full_screen"])
         for theme_id in THEME_ORDER:
@@ -184,12 +191,7 @@ class MainWindow(QMainWindow):
         go_menu.addActions([a[f"session_go_{i}"] for i in range(1, 10)])
         m["session"].addMenu(go_menu)
         m["session"].addSeparator()
-        m["session"].addActions([a["session_connect"], a["session_disconnect"]])
-        m["session"].addSeparator()
-        m["session"].addActions([a["session_profiles"], a["session_devices"]])
-        m["program"].addActions(
-            [a["program_run"], a["program_pause"], a["program_stop"], a["program_step"]]
-        )
+        m["session"].addActions([a["session_devices"], a["session_clear_exchange"]])
         a["view_exchange"].setCheckable(True)
         a["view_exchange"].setChecked(True)
         a["view_connection_panel"].setCheckable(True)
@@ -211,9 +213,16 @@ class MainWindow(QMainWindow):
         a["file_new_session"].triggered.connect(self.new_session)
         a["file_close_session"].triggered.connect(self.close_current_session)
         a["file_exit"].triggered.connect(self.close)
-        a["edit_undo"].triggered.connect(self.undo_group.undo)
-        a["edit_redo"].triggered.connect(self.undo_group.redo)
+        a["edit_undo"].triggered.connect(self._undo)
+        a["edit_redo"].triggered.connect(self._redo)
         a["view_full_screen"].toggled.connect(self._toggle_full_screen)
+        for index, action_id in enumerate(
+            ("view_terminal", "view_protocol", "view_programs", "view_plots")
+        ):
+            a[action_id].triggered.connect(self._work_area_selector(index))
+        a["view_events"].triggered.connect(lambda: self.exchange.show_tab(1))
+        a["view_problems"].triggered.connect(lambda: self.exchange.show_tab(2))
+        a["session_clear_exchange"].triggered.connect(self.exchange.clear_log)
         a["session_rename"].triggered.connect(self.rename_current_session)
         a["session_next"].triggered.connect(lambda: self.sessions.step(1))
         a["session_previous"].triggered.connect(lambda: self.sessions.step(-1))
@@ -326,6 +335,7 @@ class MainWindow(QMainWindow):
         history = QtHistory(lambda key, args: self.ctx.t(key, **args), self)
         tab = SessionTab(self.ctx, session, history, self.bridge, self.not_implemented)
         tab.panel.setVisible(self.actions_["view_connection_panel"].isChecked())
+        tab.panel.status_requested.connect(self.show_status)
         self._tab_of[session.id] = tab
         self.undo_group.addStack(history.stack)
         session.document.subscribe(lambda: self._on_session_changed(session))
@@ -436,6 +446,47 @@ class MainWindow(QMainWindow):
         self._set_language(str(action.data()))
         self.flush_settings()
 
+    def _work_area_selector(self, index: int) -> Callable[[], None]:
+        def select() -> None:
+            tab = self.tabs.currentWidget()
+            if isinstance(tab, SessionTab):
+                tab.work.setCurrentIndex(index)
+
+        return select
+
+    def _undo(self) -> None:
+        self._undo_or_redo(False)
+
+    def _redo(self) -> None:
+        self._undo_or_redo(True)
+
+    def _undo_or_redo(self, redo: bool) -> None:
+        aliases = self.ctx.aliases
+        before = aliases.registry if aliases is not None else None
+        try:
+            self._validate_alias_history(redo)
+            if redo:
+                self.undo_group.redo()
+            else:
+                self.undo_group.undo()
+        except AliasError as exc:
+            self.show_status(issue(exc.message_id))
+            return
+        if aliases is not None and aliases.registry is not before:
+            self.flush_settings()
+
+    def _validate_alias_history(self, redo: bool) -> None:
+        tab = self.tabs.currentWidget()
+        if not isinstance(tab, SessionTab):
+            return
+        stack = tab.history.stack
+        index = stack.index() if redo else stack.index() - 1
+        if not 0 <= index < stack.count():
+            return
+        command = stack.command(index)
+        if isinstance(command, UndoCommandAdapter) and isinstance(command.edit, DeviceAliasEdit):
+            command.edit.validate(redo)
+
     def _on_undo_signal(self, _value: object) -> None:
         self._refresh_undo()
 
@@ -476,7 +527,7 @@ class MainWindow(QMainWindow):
 
     # ----- windows --------------------------------------------------------------------------
     def open_profiles(self) -> None:
-        """Session, Profiles: the profile manager (mock-up)."""
+        """File, Connection profiles: the profile manager (mock-up)."""
         from protobench.presentation.areas.profiles_window import ProfilesWindow
 
         ProfilesWindow(self.ctx, self, self.not_implemented).exec()
@@ -487,7 +538,10 @@ class MainWindow(QMainWindow):
 
         tab = self.tabs.currentWidget()
         push = tab.history.push if isinstance(tab, SessionTab) else None
-        DevicesWindow(self.ctx, self.ctx.aliases, self, push=push).exec()
+        dialog = DevicesWindow(self.ctx, self.ctx.aliases, self, push=push)
+        dialog.status_requested.connect(self.show_status)
+        dialog.exec()
+        dialog.deleteLater()
 
     def open_settings(self, page: str | None = None) -> None:
         """Open the settings window (Ctrl+,), optionally on ``page``."""
@@ -590,12 +644,8 @@ class MainWindow(QMainWindow):
         if self._closing_confirmed:
             return
         self._closing_confirmed = True
-        # Discovery first: its alias flush must come before the final settings sync, or a
-        # late write reaches the file when QSettings is destroyed (after --check-start has
-        # removed its scratch folder, which the write would recreate).
+        # The bridge joins discovery and flushes aliases before the final settings sync.
         self.bridge.stop()
-        if self.ctx.discovery is not None:
-            self.ctx.discovery.stop(1.0)
         self.save_window_state()
         app = QApplication.instance()
         if app is not None:
