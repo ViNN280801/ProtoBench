@@ -35,6 +35,8 @@ tag, published builds). The version lives only in `pyproject.toml`.
 - `ci.py` with presets (`ci-presets.json`) and the stages env, format, lint, types, i18n,
   test, coverage, fuzz, mutation, security, bench, exe and licences; GitHub workflows,
   written but commented out.
+- `buildtools.clean_caches` lists recursive cache candidates by default and deletes them only
+  with `--apply`, while pruning protected source, environment, build and release trees.
 - Release build with PyInstaller (one folder, program files in `_internal`) and an AppImage
   on Linux, both checked with `--check-start`.
 - Licence records for Ubuntu's PyInstaller standard-library layout and the bundled bzip2,

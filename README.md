@@ -93,6 +93,13 @@ then ends with `CI OK` and still names what was not checked. The quality gates:
 Tests live in `tests/unit` (no Qt), `tests/qt` (pytest-qt, offscreen), `tests/fuzz` and
 `tests/security`; the folder sets the pytest marker.
 
+### Cache cleanup
+
+`python -m buildtools.clean_caches [ROOT]` lists cache directories and bytecode below ROOT
+(the current directory by default) without deleting anything. Add `--apply` to delete the listed
+candidates. Version control, virtual environments, build and release outputs are pruned, and
+symbolic links are never followed.
+
 ## Build
 
 ```bash
