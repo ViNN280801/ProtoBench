@@ -144,10 +144,7 @@ def resolve_base_revision(revision: str | None = None) -> str:
         check=True,
     ).stdout.strip()
     if branch == "master":
-        try:
-            return _revision("HEAD^")
-        except BaseUnavailable:
-            return _revision("HEAD")
+        return _revision("HEAD^")
     upstream = "origin/master" if _revision("origin/master", required=False) else "master"
     if not _revision(upstream, required=False):
         raise BaseUnavailable(f"{upstream} is not available as a local commit")

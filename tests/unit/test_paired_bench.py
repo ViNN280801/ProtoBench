@@ -88,6 +88,52 @@ def test_master_uses_first_parent(monkeypatch: pytest.MonkeyPatch) -> None:
     assert bench.resolve_base_revision() == BASE_SHA
 
 
+def test_master_without_first_parent_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "branch"]:
+            return completed(cmd, "master\n")
+        assert cmd == ["git", "rev-parse", "--verify", "--quiet", "HEAD^^{commit}"]
+        return completed(cmd, code=1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(bench.BaseUnavailable, match="HEAD"):
+        bench.resolve_base_revision()
+
+
+def test_explicit_head_has_intentional_current_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        bench,
+        "_revision",
+        lambda rev, *, required=True: CURRENT_SHA,
+    )
+    assert bench.resolve_base_revision("HEAD") == CURRENT_SHA
+    monkeypatch.setattr(
+        bench, "measure_paired", lambda *_args, **_kwargs: (sample(100, 200), sample(100, 200))
+    )
+    assert bench.paired_attempt(Path("base"), CURRENT_SHA, CURRENT_SHA, 1).control is True
+
+
+def test_equal_merge_base_has_intentional_current_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "branch"]:
+            return completed(cmd, "\n")
+        if any("origin/master" in part for part in cmd):
+            return completed(cmd, code=1)
+        if cmd[:2] == ["git", "rev-parse"]:
+            return completed(cmd, CURRENT_SHA + "\n")
+        if cmd[:2] == ["git", "merge-base"]:
+            return completed(cmd, CURRENT_SHA + "\n")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    base = bench.resolve_base_revision()
+    assert base == CURRENT_SHA
+    monkeypatch.setattr(
+        bench, "measure_paired", lambda *_args, **_kwargs: (sample(100, 200), sample(100, 200))
+    )
+    assert bench.paired_attempt(Path("base"), base, CURRENT_SHA, 1).control is True
+
+
 def test_missing_base_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         if cmd[:2] == ["git", "branch"]:
