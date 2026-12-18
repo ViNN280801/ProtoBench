@@ -204,7 +204,9 @@ def test_check_lazy_modules_fails_a_build_without_a_hidden_import(
     with pytest.raises(RuntimeError, match="serial.tools.list_ports: MISSING"):
         package.check_lazy_modules(folder)
     monkeypatch.setattr(
-        package, "pyz_module_names", lambda exe: {"psutil", "serial.tools.list_ports"}
+        package,
+        "pyz_module_names",
+        lambda exe: {"psutil", "serial.tools.list_ports", *SERIAL_URL_HANDLERS},
     )
     assert "psutil: in the program" in package.check_lazy_modules(folder)
 
@@ -1063,3 +1065,33 @@ def test_appimagetool_runs_with_its_own_tmpdir(
     assert Path(env["TMPDIR"]).parent == tmp_path / "build" and existed
     assert not Path(env["TMPDIR"]).exists()  # removed afterwards
     assert image == tmp_path / "release" / f"{target.folder}.AppImage"
+
+
+SERIAL_URL_HANDLERS = (
+    "serial.urlhandler.protocol_loop",
+    "serial.urlhandler.protocol_socket",
+    "serial.urlhandler.protocol_rfc2217",
+    "serial.rfc2217",
+)
+
+
+def test_serial_url_handlers_are_required_and_checked_in_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (
+        tuple(name for name in package.HIDDEN_IMPORTS if name in SERIAL_URL_HANDLERS)
+        == SERIAL_URL_HANDLERS
+    )
+    bundled = set(package.HIDDEN_IMPORTS)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(package, "bundled_modules", lambda _folder: bundled)
+
+    notes = package.check_lazy_modules(tmp_path)
+    assert all(f"{name}: in the program" in notes for name in SERIAL_URL_HANDLERS)
+
+    for name in SERIAL_URL_HANDLERS:
+        monkeypatch.setattr(
+            package, "bundled_modules", lambda _folder, missing=name: bundled - {missing}
+        )
+        with pytest.raises(RuntimeError, match=re.escape(f"{name}: MISSING from the program")):
+            package.check_lazy_modules(tmp_path)
