@@ -1,0 +1,534 @@
+"""One blocking worker thread per open channel, with bounded close and reconnect."""
+
+from __future__ import annotations
+
+import math
+import queue
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from protobench.application.transport.delivery import SessionDelivery
+from protobench.application.transport.ports import Backend, Clock, LineStateBackend
+from protobench.domain.transport import (
+    ChannelError,
+    ChannelState,
+    Chunk,
+    ControlOp,
+    ErrorKey,
+    Frame,
+    LateResponse,
+    LineStates,
+    LineStatesChanged,
+    Rx,
+    SendRequest,
+    SessionClosed,
+    StateChanged,
+    TransactionDone,
+    TransactionSent,
+    Tx,
+    TxStatus,
+)
+
+READ_MAX_BYTES = 65536
+
+
+@dataclass(frozen=True, slots=True)
+class ReconnectPolicy:
+    initial_delay_ns: int = 500_000_000
+    max_delay_ns: int = 30_000_000_000
+
+    def __post_init__(self) -> None:
+        if not 0 < self.initial_delay_ns <= self.max_delay_ns:
+            raise ValueError("invalid reconnect delays")
+
+    def delay_ns(self, attempt: int) -> int:
+        if attempt < 1:
+            raise ValueError("attempt starts at one")
+        shift = min(attempt - 1, 63)
+        return min(self.max_delay_ns, self.initial_delay_ns * (1 << shift))
+
+
+@dataclass(slots=True)
+class _Active:
+    request: SendRequest
+    sent_at_ns: int
+    deadline_ns: int
+    attempts_left: int
+    attempt: int
+    cancelled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Submit:
+    request: SendRequest
+
+
+@dataclass(frozen=True, slots=True)
+class _Cancel:
+    tx_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Control:
+    op: ControlOp
+
+
+@dataclass(frozen=True, slots=True)
+class _Close:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _Reconnect:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _ReconnectEnabled:
+    enabled: bool
+
+
+type _Command = _Submit | _Cancel | _Control | _Close | _Reconnect | _ReconnectEnabled
+
+
+@dataclass(frozen=True, slots=True)
+class _RunResult:
+    error: Exception | None = None
+    manual_reconnect: bool = False
+
+
+class _WriteFailure(Exception):
+    def __init__(self, original: Exception) -> None:
+        super().__init__(str(original))
+        self.original = original
+
+
+class ChannelWorker:
+    """Owns one backend and all of its I/O on one daemon thread.
+
+    ``close`` only flags, queues and calls the backend's thread-safe cancellation. Joining is a
+    separate test/shutdown operation, so a backend that ignores cancellation cannot freeze the
+    caller. The session applies the two-second stuck deadline without blocking its GUI thread.
+    """
+
+    def __init__(
+        self,
+        backend_factory: Callable[[], Backend],
+        delivery: SessionDelivery,
+        clock: Clock,
+        *,
+        read_quantum_s: float = 0.050,
+        schedule_margin_ns: int = 1_000_000,
+        reconnect: ReconnectPolicy = ReconnectPolicy(),
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if not 0 < read_quantum_s <= 1.0 or schedule_margin_ns < 0:
+            raise ValueError("invalid worker timing")
+        self._backend_factory = backend_factory
+        self._delivery = delivery
+        self._clock = clock
+        self._read_quantum_s = read_quantum_s
+        self._schedule_margin_ns = schedule_margin_ns
+        self._reconnect = reconnect
+        self._sleep = sleep
+        self._commands: queue.Queue[_Command] = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._backend: Backend | None = None
+        self._closing = False
+        self._accepting = True
+        self._reconnect_enabled = False
+        self._manual_reconnect = False
+        self._pending: deque[SendRequest] = deque()
+        self._active: _Active | None = None
+        self._rx_parts = bytearray()
+        self._reconnect_attempt = 0
+        self._last_lines: LineStates | None = None
+
+    @property
+    def daemon(self) -> bool:
+        return True if self._thread is None else self._thread.daemon
+
+    def start(self) -> None:
+        if self._thread is not None:
+            raise RuntimeError("worker already started")
+        self._thread = threading.Thread(target=self._run, name="protobench-channel", daemon=True)
+        self._thread.start()
+
+    def join(self, timeout: float) -> bool:
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+        return not self.is_alive()
+
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def submit(self, request: SendRequest) -> None:
+        with self._lock:
+            accepting = self._accepting and not self._closing
+        if accepting:
+            self._commands.put(_Submit(request))
+        else:
+            self._delivery.put(
+                TransactionDone(request.tx_id, TxStatus.ERROR, error=ErrorKey.DISCONNECTED)
+            )
+
+    def cancel(self, tx_id: int) -> None:
+        self._commands.put(_Cancel(tx_id))
+
+    def control(self, op: ControlOp) -> None:
+        self._commands.put(_Control(op))
+
+    def reconnect(self) -> None:
+        self._commands.put(_Reconnect())
+        self._cancel_backend()
+
+    def set_reconnect_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._reconnect_enabled = enabled
+        self._commands.put(_ReconnectEnabled(enabled))
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            self._accepting = False
+        self._commands.put(_Close())
+        self._cancel_backend()
+
+    def _cancel_backend(self) -> None:
+        with self._lock:
+            backend = self._backend
+        if backend is not None:
+            try:
+                backend.cancel()
+            except Exception:
+                pass
+
+    def _run(self) -> None:
+        backend: Backend | None = None
+        try:
+            self._delivery.put(StateChanged(ChannelState.OPENING))
+            while not self._is_closing():
+                try:
+                    backend = self._backend_factory()
+                    with self._lock:
+                        self._backend = backend
+                    backend.open()
+                except Exception as exc:
+                    self._error("channel.error.open_failed", exc)
+                    if backend is not None:
+                        self._close_backend(backend)
+                        with self._lock:
+                            self._backend = None
+                        backend = None
+                    self._fail_all(ErrorKey.DISCONNECTED)
+                    if self._can_reconnect() and self._wait_reconnect():
+                        continue
+                    self._delivery.put(StateChanged(ChannelState.FAILED))
+                    break
+                self._reconnect_attempt = 0
+                self._last_lines = None
+                with self._lock:
+                    self._accepting = True
+                self._delivery.put(StateChanged(ChannelState.OPEN))
+                result = self._io_loop(backend)
+                self._close_backend(backend)
+                with self._lock:
+                    self._backend = None
+                backend = None
+                if self._is_closing():
+                    break
+                self._fail_all(ErrorKey.DISCONNECTED)
+                if (result.manual_reconnect or self._can_reconnect()) and self._wait_reconnect():
+                    continue
+                if result.error is not None:
+                    self._delivery.put(StateChanged(ChannelState.FAILED))
+                break
+        finally:
+            if backend is not None:
+                self._close_backend(backend)
+            with self._lock:
+                self._backend = None
+                self._accepting = False
+            self._fail_all(ErrorKey.CLOSED, cancelled=True)
+            self._delivery.put(StateChanged(ChannelState.CLOSED))
+            self._delivery.put(SessionClosed())
+
+    def _io_loop(self, backend: Backend) -> _RunResult:
+        while not self._is_closing() and not self._manual_reconnect:
+            self._drain_commands(backend)
+            if self._is_closing() or self._manual_reconnect:
+                break
+            try:
+                if self._active is None and self._pending:
+                    self._start_next(backend)
+                    if self._active is None and self._pending:
+                        continue
+                self._expire_active(backend)
+                if self._active is None and not self._pending and self._is_closing():
+                    break
+                timeout_s = self._read_timeout_s()
+                chunk = backend.read(READ_MAX_BYTES, timeout_s)
+                self._poll_lines(backend)
+                now_ns = self._clock.monotonic_ns()
+                if self._active is not None and now_ns >= self._active.deadline_ns:
+                    self._expire_active(backend)
+                if chunk is not None:
+                    self._receive(chunk, now_ns)
+            except _WriteFailure as exc:
+                self._error("channel.error.write_failed", exc.original)
+                return _RunResult(error=exc.original)
+            except Exception as exc:
+                self._error("channel.error.read_failed", exc)
+                return _RunResult(error=exc)
+        return _RunResult(manual_reconnect=self._manual_reconnect)
+
+    def _start_next(self, backend: Backend) -> None:
+        request = self._pending[0]
+        if request.at_ns is not None and not self._wait_at(request):
+            return
+        if not self._pending or self._pending[0] is not request:
+            return
+        self._pending.popleft()
+        self._send_attempt(backend, request, request.retries, 1)
+
+    def _send_attempt(
+        self, backend: Backend, request: SendRequest, attempts_left: int, attempt: int
+    ) -> None:
+        sent_at_ns = self._clock.monotonic_ns()
+        deadline_ns = (
+            sent_at_ns + request.timeout_ms * 1_000_000 if request.timeout_ms is not None else None
+        )
+        self._delivery.put(TransactionSent(request.tx_id, sent_at_ns, attempt))
+        remaining = request.data
+        try:
+            while remaining:
+                timeout_s = (
+                    math.inf
+                    if deadline_ns is None
+                    else max(0.0, (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000)
+                )
+                written = backend.write(remaining, timeout_s)
+                if written <= 0 or written > len(remaining):
+                    raise OSError("backend made no write progress")
+                remaining = remaining[written:]
+        except Exception as exc:
+            self._delivery.put(
+                TransactionDone(
+                    request.tx_id,
+                    TxStatus.ERROR,
+                    sent_at_ns=sent_at_ns,
+                    error=ErrorKey.WRITE_FAILED,
+                )
+            )
+            raise _WriteFailure(exc) from exc
+        self._delivery.put(Tx(sent_at_ns, request.data, request.tx_id, attempt))
+        if not request.expect_response:
+            self._delivery.put(TransactionDone(request.tx_id, TxStatus.SENT, sent_at_ns=sent_at_ns))
+            return
+        assert deadline_ns is not None
+        self._active = _Active(
+            request,
+            sent_at_ns,
+            deadline_ns,
+            attempts_left,
+            attempt,
+        )
+
+    def _poll_lines(self, backend: Backend) -> None:
+        if not isinstance(backend, LineStateBackend):
+            return
+        states = backend.line_states()
+        if states != self._last_lines:
+            self._last_lines = states
+            self._delivery.put(LineStatesChanged(states))
+
+    def _receive(self, chunk: Chunk, now_ns: int) -> None:
+        self._rx_parts.extend(chunk.data)
+        if not chunk.frame_complete:
+            return
+        data = bytes(self._rx_parts)
+        self._rx_parts.clear()
+        active = self._active
+        matched = active.request.tx_id if active is not None else None
+        self._delivery.put(Rx(now_ns, data))
+        self._delivery.put(Frame(now_ns, data, matched))
+        if active is None:
+            return
+        self._active = None
+        if active.cancelled:
+            self._delivery.put(LateResponse(active.request.tx_id, now_ns, data))
+        else:
+            self._delivery.put(
+                TransactionDone(
+                    active.request.tx_id,
+                    TxStatus.ANSWERED,
+                    sent_at_ns=active.sent_at_ns,
+                    received_at_ns=now_ns,
+                    response=data,
+                )
+            )
+
+    def _expire_active(self, backend: Backend) -> None:
+        active = self._active
+        if active is None or self._clock.monotonic_ns() < active.deadline_ns:
+            return
+        self._active = None
+        if active.cancelled:
+            return
+        if active.attempts_left:
+            self._send_attempt(
+                backend, active.request, active.attempts_left - 1, active.attempt + 1
+            )
+            return
+        self._delivery.put(
+            TransactionDone(
+                active.request.tx_id,
+                TxStatus.TIMEOUT,
+                sent_at_ns=active.sent_at_ns,
+                error=ErrorKey.TIMEOUT,
+            )
+        )
+
+    def _read_timeout_s(self) -> float:
+        if self._active is None:
+            return self._read_quantum_s
+        remaining_ns = self._active.deadline_ns - self._clock.monotonic_ns()
+        return max(0.0, min(self._read_quantum_s, remaining_ns / 1_000_000_000))
+
+    def _wait_at(self, request: SendRequest) -> bool:
+        assert request.at_ns is not None
+        while not self._is_closing() and not self._manual_reconnect:
+            if not self._pending or self._pending[0] is not request:
+                return False
+            remaining_ns = request.at_ns - self._clock.monotonic_ns()
+            if remaining_ns <= 0:
+                return True
+            if remaining_ns <= self._schedule_margin_ns:
+                self._sleep(remaining_ns / 1_000_000_000)
+                return True
+            wait_s = min(
+                self._read_quantum_s,
+                (remaining_ns - self._schedule_margin_ns) / 1_000_000_000,
+            )
+            try:
+                command = self._commands.get(timeout=wait_s)
+            except queue.Empty:
+                continue
+            self._handle(command, None)
+        return False
+
+    def _wait_reconnect(self) -> bool:
+        self._reconnect_attempt += 1
+        self._delivery.put(StateChanged(ChannelState.RECONNECTING))
+        deadline = self._clock.monotonic_ns() + self._reconnect.delay_ns(self._reconnect_attempt)
+        while not self._is_closing():
+            if self._manual_reconnect:
+                self._manual_reconnect = False
+                return True
+            if not self._can_reconnect():
+                return False
+            remaining_ns = deadline - self._clock.monotonic_ns()
+            if remaining_ns <= 0:
+                return True
+            try:
+                command = self._commands.get(timeout=remaining_ns / 1_000_000_000)
+            except queue.Empty:
+                continue
+            self._handle(command, None)
+        return False
+
+    def _drain_commands(self, backend: Backend) -> None:
+        while True:
+            try:
+                command = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            self._handle(command, backend)
+
+    def _handle(self, command: _Command, backend: Backend | None) -> None:
+        if isinstance(command, _Submit):
+            if self._accepting and not self._is_closing():
+                self._pending.append(command.request)
+            else:
+                self._delivery.put(
+                    TransactionDone(
+                        command.request.tx_id, TxStatus.ERROR, error=ErrorKey.DISCONNECTED
+                    )
+                )
+        elif isinstance(command, _Cancel):
+            self._cancel_request(command.tx_id)
+        elif isinstance(command, _Control):
+            if backend is not None:
+                backend.control(command.op)
+        elif isinstance(command, _Reconnect):
+            self._manual_reconnect = True
+        elif isinstance(command, _ReconnectEnabled):
+            with self._lock:
+                self._reconnect_enabled = command.enabled
+        else:
+            pass
+
+    def _cancel_request(self, tx_id: int) -> None:
+        for index, request in enumerate(self._pending):
+            if request.tx_id == tx_id:
+                del self._pending[index]
+                self._delivery.put(
+                    TransactionDone(tx_id, TxStatus.CANCELLED, error=ErrorKey.CANCELLED)
+                )
+                return
+        active = self._active
+        if active is not None and active.request.tx_id == tx_id and not active.cancelled:
+            active.cancelled = True
+            active.attempts_left = 0
+            self._delivery.put(
+                TransactionDone(
+                    tx_id,
+                    TxStatus.CANCELLED,
+                    sent_at_ns=active.sent_at_ns,
+                    error=ErrorKey.CANCELLED,
+                )
+            )
+
+    def _fail_all(self, error: ErrorKey, *, cancelled: bool = False) -> None:
+        with self._lock:
+            self._accepting = False
+        status = TxStatus.CANCELLED if cancelled else TxStatus.ERROR
+        while self._pending:
+            request = self._pending.popleft()
+            self._delivery.put(TransactionDone(request.tx_id, status, error=error))
+        active, self._active = self._active, None
+        if active is not None and not active.cancelled:
+            self._delivery.put(
+                TransactionDone(
+                    active.request.tx_id,
+                    status,
+                    sent_at_ns=active.sent_at_ns,
+                    error=error,
+                )
+            )
+
+    def _error(self, code: str, exc: Exception) -> None:
+        detail = " ".join(str(exc).split())[:512] or type(exc).__name__
+        self._delivery.put(ChannelError(code, (("detail", detail),)))
+
+    def _can_reconnect(self) -> bool:
+        with self._lock:
+            return self._reconnect_enabled and not self._closing
+
+    def _is_closing(self) -> bool:
+        with self._lock:
+            return self._closing
+
+    @staticmethod
+    def _close_backend(backend: Backend) -> None:
+        try:
+            backend.close()
+        except Exception:
+            pass
