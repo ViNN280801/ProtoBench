@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 import ci  # noqa: E402
 import deploy  # noqa: E402
-from buildtools import bench, ci_presets, coverage_gate, mutation, package  # noqa: E402
+from buildtools import bench, ci_presets, coverage_gate, frozen_serial_smoke, mutation, package  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -969,6 +969,7 @@ class DeployCalls:
         monkeypatch.setattr(package, "exe_name", lambda: "ProtoBench")
         monkeypatch.setattr(package, "check_build", self.check_build)
         monkeypatch.setattr(package, "check_start", self.check_start)
+        monkeypatch.setattr(frozen_serial_smoke, "run", self.serial_smoke)
         monkeypatch.setattr(package, "appimage", self.appimage)
         monkeypatch.setattr(package, "runtime_sources", self.runtime_sources)
         monkeypatch.setattr(package, "zip_folder", lambda folder: Path("x.zip"))
@@ -990,6 +991,11 @@ class DeployCalls:
         self.calls.append("check_start")
         return "CHECK-START OK"
 
+    def serial_smoke(self, command: list[str], timeout_s: float = 10.0) -> tuple[object, ...]:
+        del command, timeout_s
+        self.calls.append("serial_smoke")
+        return ()
+
     def appimage(self, folder: Path, target: package.Target) -> Path:
         self.calls.append("appimage")
         return self.image
@@ -1005,7 +1011,7 @@ def test_deploy_checks_the_build_before_the_start_check(
 ) -> None:
     run = DeployCalls(tmp_path, monkeypatch, "linux")
     assert deploy.main([]) == 0
-    assert run.calls[:3] == ["pyinstaller", "check_build", "check_start"]
+    assert run.calls[:4] == ["pyinstaller", "check_build", "check_start", "serial_smoke"]
     assert "a build note" in capsys.readouterr().out
 
 

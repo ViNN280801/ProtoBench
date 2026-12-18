@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from buildtools import package  # noqa: E402
+from buildtools import frozen_serial_smoke, package  # noqa: E402
 
 
 def check_appimage(image: Path) -> str:
@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     for note in package.check_build(folder):
         print(note)
     print(package.check_start([str(program)]))
+    for evidence in frozen_serial_smoke.run([str(program)]):
+        print(evidence.render())
     packages: list[Path] = []
     if not args.no_package:
         if sys.platform.startswith("linux"):

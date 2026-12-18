@@ -190,11 +190,143 @@ def icon_options(platform: str) -> tuple[str, ...]:
     return ("--icon", str(ICONS / folder / f"protobench.{suffix}"))
 
 
+def generated_entry() -> str:
+    """The normal application entry plus an explicit, loopback-only Serial smoke mode."""
+    return """import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+CHECK_SERIAL_SMOKE = "CHECK-SERIAL-SMOKE "
+
+
+def _wait(delivery, predicate, deadline_ns, clock):
+    events = []
+    while clock.monotonic_ns() < deadline_ns:
+        events.extend(delivery.drain_control())
+        events.extend(delivery.drain_bulk(0, force=True))
+        if predicate(events):
+            return events
+        time.sleep(0.001)
+    raise TimeoutError("serial smoke deadline expired")
+
+
+def _settings(path):
+    from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, Settings
+    from protobench.application.settings.keys import SettingsRegistry
+    from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
+    from protobench.infrastructure.profile_ini import check_settings_file
+    from protobench.infrastructure.settings_qt import QSettingsStore
+
+    registry = SettingsRegistry(SERIAL_KEYS)
+    checked = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
+    if checked.format_error is not None or checked.unreadable is not None:
+        raise ValueError("scratch settings were refused")
+    return SerialSettingsFacade(Settings(QSettingsStore(path), registry)).load()
+
+
+def _scheme(port):
+    if port == "loop://":
+        return "loop"
+    parsed = urlsplit(port)
+    if parsed.scheme == "socket" and parsed.hostname in ("127.0.0.1", "::1", "localhost"):
+        if parsed.port is not None:
+            return "socket"
+    raise ValueError("serial smoke endpoint is not loopback-only")
+
+
+def _serial_smoke(settings_path, payload_hex):
+    from protobench.application.transport.delivery import SessionDelivery
+    from protobench.domain.transport import ChannelState, SendRequest, TransactionDone, TxStatus
+    from protobench.infrastructure.transports.clock import PerfCounterClock
+    from protobench.infrastructure.transports.serial.backend import PySerialBackend
+    from protobench.infrastructure.transports.worker import ChannelWorker
+    from protobench import lazy
+
+    payload = bytes.fromhex(payload_hex)
+    if not 1 <= len(payload) <= 64:
+        raise ValueError("payload must contain 1..64 bytes")
+    settings = _settings(settings_path)
+    scheme = _scheme(settings.port)
+    clock = PerfCounterClock()
+    delivery = SessionDelivery(lambda _lane: None)
+    worker = ChannelWorker(
+        lambda: PySerialBackend(settings, lazy.serial, platform=sys.platform, clock=clock),
+        delivery,
+        clock,
+        read_quantum_s=0.005,
+    )
+    try:
+        worker.start()
+        _wait(
+            delivery,
+            lambda events: any(
+                isinstance(event, ChannelState) is False
+                and getattr(event, "state", None) is ChannelState.OPEN
+                for event in events
+            ),
+            clock.monotonic_ns() + 5_000_000_000,
+            clock,
+        )
+        worker.submit(SendRequest(1, payload, expect_response=True, timeout_ms=2000))
+        events = _wait(
+            delivery,
+            lambda found: any(isinstance(event, TransactionDone) for event in found),
+            clock.monotonic_ns() + 5_000_000_000,
+            clock,
+        )
+        done = next(event for event in events if isinstance(event, TransactionDone))
+        if done.status is not TxStatus.ANSWERED or done.response != payload:
+            raise RuntimeError(f"serial exchange failed: {done.status.value}")
+        worker.close()
+        if not worker.join(2.0) or worker.is_alive():
+            raise RuntimeError("serial worker did not stop")
+        return {
+            "status": "OK",
+            "scheme": scheme,
+            "tx_hex": payload.hex(),
+            "rx_hex": done.response.hex(),
+            "sent_at_ns": done.sent_at_ns,
+            "received_at_ns": done.received_at_ns,
+            "closed": not worker.is_alive(),
+            "worker_alive": worker.is_alive(),
+        }
+    finally:
+        worker.close()
+        worker.join(2.0)
+
+
+def _serial_smoke_main(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check-serial-smoke", action="store_true")
+    parser.add_argument("--settings-file", type=Path, required=True)
+    parser.add_argument("--payload-hex", required=True)
+    args = parser.parse_args(argv[1:])
+    try:
+        evidence = _serial_smoke(args.settings_file, args.payload_hex)
+    except Exception as exc:
+        evidence = {"status": "ERROR", "error": type(exc).__name__}
+        print(CHECK_SERIAL_SMOKE + json.dumps(evidence, sort_keys=True), flush=True)
+        return 1
+    print(CHECK_SERIAL_SMOKE + json.dumps(evidence, sort_keys=True), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    if "--check-serial-smoke" in sys.argv[1:]:
+        sys.exit(_serial_smoke_main(sys.argv))
+    from protobench.app import main
+    sys.exit(main())
+"""
+
+
 def pyinstaller(target: Target) -> Path:
     """Build the one-folder program; return the release folder."""
     WORK.mkdir(parents=True, exist_ok=True)
     entry = WORK / "protobench_entry.py"
-    entry.write_text("import sys\nfrom protobench.app import main\n\nsys.exit(main())\n", "utf-8")
+    entry.write_text(generated_entry(), "utf-8")
     sep = ";" if sys.platform == "win32" else ":"
     cmd = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
