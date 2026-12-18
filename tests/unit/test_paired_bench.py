@@ -1,0 +1,330 @@
+"""Paired base/current startup benchmarking keeps code regression separate from host drift."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import ci
+from buildtools import bench
+
+pytestmark = pytest.mark.unit
+
+BASE_SHA = "0123456789abcdef0123456789abcdef01234567"
+CURRENT_SHA = "89abcdef0123456789abcdef0123456789abcdef"
+
+
+def sample(paint: float, over: float, ref: float = 100.0) -> bench.Sample:
+    return bench.Sample("t", paint, ref + over, ref)
+
+
+def paired(
+    base: bench.Sample,
+    current: bench.Sample,
+    *,
+    control: bool = False,
+    attempt: int = 1,
+) -> bench.PairedSample:
+    return bench.PairedSample(
+        base, current, CURRENT_SHA if control else BASE_SHA, CURRENT_SHA, control, attempt
+    )
+
+
+def completed(cmd: list[str], stdout: Any = "", code: int = 0) -> subprocess.CompletedProcess[Any]:
+    return subprocess.CompletedProcess(cmd, code, stdout)
+
+
+def test_explicit_base_revision_is_resolved_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return completed(cmd, BASE_SHA + "\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert bench.resolve_base_revision("topic") == BASE_SHA
+    assert calls == [["git", "rev-parse", "--verify", "--quiet", "topic^{commit}"]]
+
+
+def test_feature_and_detached_bases_use_merge_base_with_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["git", "branch"]:
+            return completed(cmd, "\n")
+        if any("origin/master" in part for part in cmd):
+            return completed(cmd, code=1)
+        if cmd[:2] == ["git", "rev-parse"]:
+            return completed(cmd, BASE_SHA + "\n")
+        if cmd[:2] == ["git", "merge-base"]:
+            assert cmd[3] == "master"
+            return completed(cmd, BASE_SHA + "\n")
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert bench.resolve_base_revision() == BASE_SHA
+    assert not any("fetch" in part for cmd in calls for part in cmd)
+
+
+def test_master_uses_first_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "branch"]:
+            return completed(cmd, "master\n")
+        assert cmd == ["git", "rev-parse", "--verify", "--quiet", "HEAD^^{commit}"]
+        return completed(cmd, BASE_SHA + "\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert bench.resolve_base_revision() == BASE_SHA
+
+
+def test_missing_base_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "branch"]:
+            return completed(cmd, "feature\n")
+        return completed(cmd, code=1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(bench.BaseUnavailable, match="local commit"):
+        bench.resolve_base_revision()
+
+
+def archive_bytes(files: dict[str, bytes]) -> bytes:
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return output.getvalue()
+
+
+def write_locks(root: Path, *, pyproject: bytes = b"project", lock: bytes = b"lock") -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "pyproject.toml").write_bytes(pyproject)
+    (root / "uv.lock").write_bytes(lock)
+
+
+def test_archive_materializes_offline_and_isolates_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = tmp_path / "current"
+    write_locks(current)
+    commands: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[object]:
+        commands.append(cmd)
+        if cmd[:2] == ["git", "archive"]:
+            files = {
+                "pyproject.toml": b"project",
+                "uv.lock": b"lock",
+                "src/protobench/__init__.py": b"",
+            }
+            return completed(cmd, archive_bytes(files))
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(bench, "ROOT", current)
+    monkeypatch.setattr(bench, "HISTORY_DIR", tmp_path / "history")
+    monkeypatch.setattr(subprocess, "run", run)
+    with bench.materialize_base(BASE_SHA) as base:
+        _wall, out = bench._timed(
+            [sys.executable, "-c", "import protobench; print(protobench.__file__)"], base
+        )
+        assert f"{base / 'src' / 'protobench' / '__init__.py'}" in out
+        assert base.parent == tmp_path / "history"
+    assert not any(
+        forbidden in part
+        for cmd in commands
+        for part in cmd
+        for forbidden in ("fetch", "checkout", "worktree")
+    )
+
+
+def test_lock_mismatch_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    current = tmp_path / "current"
+    write_locks(current)
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[object]:
+        files = {
+            "pyproject.toml": b"different",
+            "uv.lock": b"lock",
+            "src/protobench/__init__.py": b"",
+        }
+        return completed(cmd, archive_bytes(files))
+
+    monkeypatch.setattr(bench, "ROOT", current)
+    monkeypatch.setattr(bench, "HISTORY_DIR", tmp_path / "history")
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(bench.BaseUnavailable, match="dependency lock differs"):
+        with bench.materialize_base(BASE_SHA):
+            pass
+
+
+def test_alternation_reference_order_and_medians(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, Path]] = []
+    values = {
+        Path("base"): [100.0, 200.0, 300.0, 400.0],
+        Path("current"): [150.0, 250.0, 350.0, 450.0],
+    }
+    seen: dict[Path, int] = {Path("base"): 0, Path("current"): 0}
+
+    def fake_timed(cmd: list[str], root: Path) -> tuple[float, str]:
+        if "-c" in cmd:
+            calls.append(("reference", root))
+            return 50.0, ""
+        calls.append(("app", root))
+        index = seen[root]
+        seen[root] += 1
+        paint = values[root][index]
+        return 1000.0 + paint, f"CHECK-START OK first_paint_ms={paint}"
+
+    monkeypatch.setattr(bench, "_timed", fake_timed)
+    base, current = bench.measure_paired(Path("base"), Path("current"), rounds=2)
+    assert calls[:8] == [
+        ("reference", Path("base")),
+        ("app", Path("base")),
+        ("reference", Path("current")),
+        ("app", Path("current")),
+        ("reference", Path("base")),
+        ("app", Path("base")),
+        ("reference", Path("current")),
+        ("app", Path("current")),
+    ]
+    assert calls[8:12] == [
+        ("reference", Path("current")),
+        ("app", Path("current")),
+        ("reference", Path("base")),
+        ("app", Path("base")),
+    ]
+    assert base.first_paint_ms == 250.0
+    assert current.first_paint_ms == 300.0
+    assert base.reference_ms == 50.0 and current.reference_ms == 50.0
+
+
+def test_exact_threshold_passes_and_real_code_regression_fails() -> None:
+    assert bench.paired_regressed_metrics(paired(sample(100, 200), sample(150, 300))) == []
+    found = bench.paired_regressed_metrics(paired(sample(100, 200), sample(151, 200)))
+    assert found == ["first_paint_ms"]
+    assert "1.5x" in bench.describe_paired(found[0], paired(sample(100, 200), sample(151, 200)))
+
+
+def test_nonpositive_over_reference_is_not_gated() -> None:
+    result = paired(sample(100, 0), sample(100, 500))
+    assert bench.paired_regressed_metrics(result) == []
+    assert result.over_reference_ratio is None
+
+
+def test_repeat_requires_the_same_metric_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempts = iter(
+        [
+            paired(sample(100, 200), sample(200, 200), attempt=1),
+            paired(sample(100, 200), sample(100, 200), attempt=2),
+        ]
+    )
+    monkeypatch.setattr(bench, "paired_attempt", lambda *_args, **_kwargs: next(attempts))
+    path = tmp_path / "history.jsonl"
+    assert bench.paired_verdict(Path("base"), BASE_SHA, CURRENT_SHA, path) == 0
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["attempt"] for row in rows] == [1, 2]
+    assert "REGRESSION" not in capsys.readouterr().out
+
+
+def test_real_regression_is_reported_after_repeating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempts = iter(
+        [
+            paired(sample(100, 200), sample(200, 200), attempt=1),
+            paired(sample(100, 200), sample(180, 200), attempt=2),
+        ]
+    )
+    monkeypatch.setattr(bench, "paired_attempt", lambda *_args, **_kwargs: next(attempts))
+    path = tmp_path / "history.jsonl"
+    assert bench.paired_verdict(Path("base"), BASE_SHA, CURRENT_SHA, path) == 1
+    output = capsys.readouterr().out
+    assert "REGRESSION: first paint current 180.0 ms vs base 100.0 ms" in output
+    assert "1.5x" in output
+
+
+def test_equal_environment_slowdown_passes_with_fast_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "history.jsonl"
+    path.write_text(json.dumps({"when": "old", "first_paint_ms": 1.0}) + "\n")
+    monkeypatch.setattr(
+        bench,
+        "paired_attempt",
+        lambda *_args, **_kwargs: paired(sample(300, 400), sample(300, 400)),
+    )
+    assert bench.paired_verdict(Path("base"), BASE_SHA, CURRENT_SHA, path) == 0
+    row = json.loads(path.read_text().splitlines()[-1])
+    assert row["base"]["first_paint_ms"] == 300.0
+    assert row["current"]["first_paint_ms"] == 300.0
+    assert row["first_paint_ratio"] == 1.0
+
+
+def test_current_current_control_and_telemetry_compatibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        bench,
+        "paired_attempt",
+        lambda *_args, **_kwargs: paired(sample(100, 200), sample(100, 200), control=True),
+    )
+    path = tmp_path / "history.jsonl"
+    assert bench.paired_verdict(Path("base"), CURRENT_SHA, CURRENT_SHA, path) == 0
+    assert "PAIRED CONTROL" in capsys.readouterr().out
+    row = json.loads(path.read_text().splitlines()[0])
+    assert row["control"] is True
+    assert row["base_commit"] == row["current_commit"] == CURRENT_SHA
+    assert row["base"]["wall_ms"] == 300.0
+    assert row["current"]["reference_ms"] == 100.0
+    assert [item.first_paint_ms for item in bench.load_history(path)] == [100.0]
+
+
+def test_legacy_cli_remains_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bench, "legacy_main", lambda: 23)
+    monkeypatch.setattr(
+        bench, "paired_main", lambda _revision=None: (_ for _ in ()).throw(AssertionError)
+    )
+    assert bench.main([]) == 23
+    monkeypatch.setattr(bench, "legacy_main", lambda: 24)
+    monkeypatch.setattr(bench, "paired_main", lambda _revision=None: 25)
+    assert bench.main(["--paired"]) == 25
+    assert bench.main(["--base", "deadbeef"]) == 25
+
+
+def test_ci_bench_stage_uses_paired_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], _env: dict[str, str] | None = None) -> bool:
+        commands.append(cmd)
+        return True
+
+    monkeypatch.setattr(ci, "run", fake_run)
+    assert ci.stage_bench(argparse.Namespace(), [])
+    assert commands == [[sys.executable, "-m", "buildtools.bench", "--paired"]]
+
+
+def test_paired_main_reports_base_unavailable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unavailable(_revision: str | None = None) -> str:
+        raise bench.BaseUnavailable("missing local commit")
+
+    monkeypatch.setattr(bench, "resolve_base_revision", unavailable)
+    assert bench.paired_main() == 1
+    assert capsys.readouterr().out.startswith("BASE UNAVAILABLE: missing local commit")

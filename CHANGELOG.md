@@ -56,6 +56,11 @@ tag, published builds). The version lives only in `pyproject.toml`.
   `os.fork`) is skipped with its reason. A run that skipped a selected stage ends with
   `CI INCOMPLETE` and a non-zero exit code; `--allow-os-skip` accepts the skip, and the run
   still names what was not checked.
+- Startup benchmarking now has a paired mode for CI: an offline archived base and the current
+  tree alternate five measured rounds after one warm-up each. First paint and reference-adjusted
+  wall time regress only above 1.5x and require confirmation in a repeat. Base selection,
+  lock mismatches and missing local commits fail closed; history is telemetry. The no-argument
+  benchmark CLI retains the legacy history gate.
 - Checksums for the frame engine, not yet in the window: every CRC of the CRC RevEng
   catalogue by name, custom CRCs of width 1 to 64, SUM8, SUM16, XOR, LRC, the Internet
   checksum (RFC 1071), Fletcher-16 and Adler-32; byte stuffing presets SLIP, HDLC-like and

@@ -86,12 +86,31 @@ then ends with `CI OK` and still names what was not checked. The quality gates:
 - mutation (mutmut, Linux and macOS): at least 60 % of all generated mutants of the i18n
   engine and the INI parser killed, with timeouts reported separately and capped at 5 % of
   the total; missing or inconsistent outcomes fail the stage;
-- bench: start-up time against a bare `import PySide6.QtWidgets`;
+- bench: paired base/current start-up comparison, first paint and wall time over a fresh
+  `import PySide6.QtWidgets` reference, with regressions above 1.5x;
 - exe: the release build starts (`--check-start`), the folder and the AppImage;
 - licences: a record for every shipped package and, in a Linux build, for every file.
 
 Tests live in `tests/unit` (no Qt), `tests/qt` (pytest-qt, offscreen), `tests/fuzz` and
 `tests/security`; the folder sets the pytest marker.
+
+### Paired startup benchmark
+
+`ci.py` invokes `python -m buildtools.bench --paired`. Feature and detached branches use the
+merge-base with `origin/master` (or `master` locally); master uses its first parent. `--base
+REV` selects another local commit. A base equal to current runs a current/current control.
+
+The base is extracted offline with `git archive` into a temporary directory under
+`build/bench` and imported from its own `src`. No fetch, checkout or worktree is used. Its
+`pyproject.toml` and `uv.lock` must be byte-identical to the current files; a missing base or a
+lock mismatch fails with `BASE UNAVAILABLE`.
+
+One warm-up and five measured rounds run per variant, alternating base and current. A fresh Qt
+import reference precedes every application start. First paint and wall time over the
+reference compare medians, with regressions only above 1.5x and a repeat when the first
+attempt is suspicious. The same metric must regress in both attempts. History is appended as
+telemetry and does not decide the paired result. `python -m buildtools.bench` without
+arguments retains the legacy history gate.
 
 ### Cache cleanup
 

@@ -330,8 +330,8 @@ def stage_security(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
 
 
 def stage_bench(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
-    """Start-time benchmark with a history per computer."""
-    return run(py("-m", "buildtools.bench"), qt_env())
+    """Paired base/current startup benchmark; history is telemetry."""
+    return run(py("-m", "buildtools.bench", "--paired"), qt_env())
 
 
 def stage_exe(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:

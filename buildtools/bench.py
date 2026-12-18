@@ -1,13 +1,12 @@
-"""Start-time benchmark with a history per computer (product spec 14.3).
+"""Paired base/current and legacy history startup benchmarks (product spec 14.3).
 
-Each round runs a reference process (Python starting and importing QtWidgets) and the
-program with ``--check-start``; the program's own time to the first paint and the wall time
-over the reference are recorded. A regression is believed only when a repeated measurement
-confirms it: the median over :data:`ROUNDS` must exceed the history median by
-:data:`REGRESSION_FACTOR` twice in a row. History: ``build/bench/<host>.jsonl``.
+Each round runs a Qt import reference and the program with ``--check-start``. Paired mode warms
+and alternates an offline archived base with the current tree, gating first-paint and
+reference-adjusted wall-time ratios above :data:`REGRESSION_FACTOR` after a confirming repeat.
+History is appended as telemetry and never decides the paired verdict. With no arguments the
+legacy single-current history gate remains unchanged.
 
 Every record line names when (UTC), the Python version and the commit it was measured on.
-
 Checksum throughput (MB/s of the table engine, the stdlib fast paths, two sums and byte
 stuffing) is recorded beside it in ``build/bench/<host>-checksums.jsonl``; it has no
 threshold yet.
@@ -15,17 +14,22 @@ threshold yet.
 
 from __future__ import annotations
 
+import argparse
+import io
 import json
 import math
+import os
 import platform
 import random
 import re
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -54,6 +58,34 @@ class Sample:
         return self.wall_ms - self.reference_ms
 
 
+@dataclass(frozen=True)
+class PairedSample:
+    """Base and current medians of one paired attempt."""
+
+    base: Sample
+    current: Sample
+    base_commit: str
+    current_commit: str
+    control: bool
+    attempt: int
+
+    @property
+    def first_paint_ratio(self) -> float | None:
+        if self.base.first_paint_ms <= 0:
+            return None
+        return self.current.first_paint_ms / self.base.first_paint_ms
+
+    @property
+    def over_reference_ratio(self) -> float | None:
+        if self.base.over_reference_ms <= 0:
+            return None
+        return self.current.over_reference_ms / self.base.over_reference_ms
+
+
+class BaseUnavailable(RuntimeError):
+    """The requested paired base cannot be prepared locally."""
+
+
 def utc_now() -> str:
     """The time of a record line, in UTC."""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -80,36 +112,157 @@ def provenance() -> dict[str, str]:
     return {"python": platform.python_version(), "commit": commit()}
 
 
-def _timed(cmd: list[str]) -> tuple[float, str]:
+def _revision(rev: str, *, required: bool = True) -> str:
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except OSError as exc:
+        raise BaseUnavailable(f"{rev} is not available as a local commit") from exc
+    if done.returncode:
+        if required:
+            raise BaseUnavailable(f"{rev} is not available as a local commit")
+        return ""
+    return done.stdout.strip()
+
+
+def resolve_base_revision(revision: str | None = None) -> str:
+    """Resolve the explicit or automatic paired base without any network operation."""
+    if revision is not None:
+        return _revision(revision)
+    branch = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    ).stdout.strip()
+    if branch == "master":
+        try:
+            return _revision("HEAD^")
+        except BaseUnavailable:
+            return _revision("HEAD")
+    upstream = "origin/master" if _revision("origin/master", required=False) else "master"
+    if not _revision(upstream, required=False):
+        raise BaseUnavailable(f"{upstream} is not available as a local commit")
+    done = subprocess.run(
+        ["git", "merge-base", "HEAD", upstream],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if done.returncode or not done.stdout.strip():
+        raise BaseUnavailable(f"no merge base between HEAD and {upstream}")
+    return done.stdout.strip()
+
+
+@contextmanager
+def materialize_base(sha: str) -> Generator[Path]:
+    """Extract one base commit under ignored benchmark scratch, without changing the worktree."""
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="protobench-bench-base-", dir=HISTORY_DIR) as scratch:
+        try:
+            done = subprocess.run(
+                ["git", "archive", "--format=tar.gz", sha],
+                cwd=ROOT,
+                capture_output=True,
+                timeout=120,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise BaseUnavailable(f"cannot archive base {sha} locally") from exc
+        with tarfile.open(fileobj=io.BytesIO(done.stdout), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                path = Path(member.name)
+                if path.is_absolute() or ".." in path.parts:
+                    raise BaseUnavailable("base archive contains an unsafe path")
+            archive.extractall(scratch, filter="data")
+        base = Path(scratch)
+        if not (base / "src" / "protobench" / "__init__.py").is_file():
+            raise BaseUnavailable("base archive has no protobench package")
+        try:
+            same_lock = all(
+                (base / name).read_bytes() == (ROOT / name).read_bytes()
+                for name in ("pyproject.toml", "uv.lock")
+            )
+        except OSError as exc:
+            raise BaseUnavailable("cannot compare dependency lock files") from exc
+        if not same_lock:
+            raise BaseUnavailable("dependency lock differs from the current tree")
+        yield base
+
+
+def _timed(cmd: list[str], root: Path = ROOT) -> tuple[float, str]:
     started = time.perf_counter()
-    done = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
+    env = dict(os.environ, PYTHONPATH=str(root / "src"))
+    done = subprocess.run(
+        cmd, cwd=root, env=env, capture_output=True, text=True, timeout=120, check=True
+    )
     return (time.perf_counter() - started) * 1000, done.stdout
 
 
-def measure(rounds: int = ROUNDS) -> Sample:
-    """Run ``rounds`` reference and program starts; return the medians."""
-    paints: list[float] = []
-    walls: list[float] = []
-    refs: list[float] = []
-    with tempfile.TemporaryDirectory(prefix="protobench-bench-") as scratch:
-        settings = str(Path(scratch) / "bench.ini")
-        for _ in range(rounds):
-            ref_ms, _out = _timed([sys.executable, "-c", REFERENCE])
-            wall_ms, out = _timed(
-                [sys.executable, "-m", "protobench", "--check-start", "--settings-file", settings]
-            )
-            match = _PAINT_RE.search(out)
-            if match is None:
-                raise RuntimeError(f"no CHECK-START line in: {out!r}")
-            refs.append(ref_ms)
-            walls.append(wall_ms)
-            paints.append(float(match.group(1)))
+def _measure_once(root: Path, settings: str) -> Sample:
+    """Measure one Qt reference followed by one application start."""
+    ref_ms, _out = _timed([sys.executable, "-c", REFERENCE], root)
+    wall_ms, out = _timed(
+        [sys.executable, "-m", "protobench", "--check-start", "--settings-file", settings],
+        root,
+    )
+    match = _PAINT_RE.search(out)
+    if match is None:
+        raise RuntimeError(f"no CHECK-START line in: {out!r}")
+    return Sample(utc_now(), float(match.group(1)), wall_ms, ref_ms)
+
+
+def _median_samples(samples: list[Sample]) -> Sample:
     return Sample(
         utc_now(),
-        statistics.median(paints),
-        statistics.median(walls),
-        statistics.median(refs),
+        statistics.median(sample.first_paint_ms for sample in samples),
+        statistics.median(sample.wall_ms for sample in samples),
+        statistics.median(sample.reference_ms for sample in samples),
     )
+
+
+def measure(rounds: int = ROUNDS, root: Path = ROOT) -> Sample:
+    """Run ``rounds`` reference and program starts; return the medians."""
+    with tempfile.TemporaryDirectory(prefix="protobench-bench-") as scratch:
+        settings = str(Path(scratch) / "bench.ini")
+        samples = [_measure_once(root, settings) for _ in range(rounds)]
+    return _median_samples(samples)
+
+
+def measure_paired(
+    base_root: Path, current_root: Path = ROOT, rounds: int = ROUNDS
+) -> tuple[Sample, Sample]:
+    """Warm and alternate base/current starts, returning their medians separately."""
+    base_samples: list[Sample] = []
+    current_samples: list[Sample] = []
+    with (
+        tempfile.TemporaryDirectory(prefix="protobench-bench-base-") as base_scratch,
+        tempfile.TemporaryDirectory(prefix="protobench-bench-current-") as current_scratch,
+    ):
+        base_settings = str(Path(base_scratch) / "base.ini")
+        current_settings = str(Path(current_scratch) / "current.ini")
+        _measure_once(base_root, base_settings)
+        _measure_once(current_root, current_settings)
+        for index in range(rounds):
+            variants = [
+                (base_root, base_settings, base_samples),
+                (current_root, current_settings, current_samples),
+            ]
+            if index % 2:
+                variants.reverse()
+            for root, settings, samples in variants:
+                samples.append(_measure_once(root, settings))
+    return _median_samples(base_samples), _median_samples(current_samples)
 
 
 def history_file(host: str | None = None) -> Path:
@@ -193,6 +346,122 @@ def _summary(sample: Sample) -> str:
     )
 
 
+def paired_attempt(
+    base_root: Path,
+    base_commit: str,
+    current_commit: str,
+    attempt: int,
+    *,
+    current_root: Path = ROOT,
+    rounds: int = ROUNDS,
+) -> PairedSample:
+    """Run one complete paired attempt and retain its revision identity."""
+    base, current = measure_paired(base_root, current_root, rounds)
+    return PairedSample(
+        base, current, base_commit, current_commit, base_commit == current_commit, attempt
+    )
+
+
+def paired_regressed_metrics(sample: PairedSample) -> list[str]:
+    """Metrics where current exceeds base by more than the regression factor."""
+    found: list[str] = []
+    if sample.current.first_paint_ms > sample.base.first_paint_ms * REGRESSION_FACTOR:
+        found.append("first_paint_ms")
+    if (
+        sample.base.over_reference_ms > 0
+        and sample.current.over_reference_ms > sample.base.over_reference_ms * REGRESSION_FACTOR
+    ):
+        found.append("over_reference_ms")
+    return found
+
+
+def describe_paired(metric: str, sample: PairedSample) -> str:
+    """One current/base comparison line for a gated metric."""
+    if metric == "first_paint_ms":
+        base = sample.base.first_paint_ms
+        current = sample.current.first_paint_ms
+        ratio = sample.first_paint_ratio
+        name = "first paint"
+    else:
+        base = sample.base.over_reference_ms
+        current = sample.current.over_reference_ms
+        ratio = sample.over_reference_ratio
+        name = "over reference"
+    ratio_text = "not gated" if ratio is None else f"{ratio:.2f}x"
+    if metric in paired_regressed_metrics(sample):
+        ratio_text += " > 1.5x"
+    return f"{name} current {current:.1f} ms vs base {base:.1f} ms ({ratio_text})"
+
+
+def record_paired(sample: PairedSample, path: Path, regressed: list[str]) -> None:
+    """Append compatible current fields and the complete paired result as telemetry."""
+    data = {
+        "when": sample.current.when,
+        "python": platform.python_version(),
+        "commit": sample.current_commit,
+        **asdict(sample.current),
+        "base_commit": sample.base_commit,
+        "current_commit": sample.current_commit,
+        "base": asdict(sample.base),
+        "current": asdict(sample.current),
+        "control": sample.control,
+        "attempt": sample.attempt,
+        "first_paint_ratio": sample.first_paint_ratio,
+        "over_reference_ratio": sample.over_reference_ratio,
+        "regressed_metrics": regressed,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(data) + "\n")
+
+
+def paired_verdict(
+    base_root: Path, base_commit: str, current_commit: str, path: Path | None = None
+) -> int:
+    """Gate one or two paired attempts; history is only an append-only telemetry sink."""
+    target = path or history_file()
+    previous: list[str] = []
+    found: list[str] = []
+    for attempt in (1, 2):
+        sample = paired_attempt(base_root, base_commit, current_commit, attempt)
+        found = paired_regressed_metrics(sample)
+        record_paired(sample, target, found)
+        print(
+            f"base {sample.base_commit} current {sample.current_commit}: "
+            f"{describe_paired('first_paint_ms', sample)}; "
+            f"{describe_paired('over_reference_ms', sample)}"
+        )
+        if sample.control:
+            print("PAIRED CONTROL: base equals current; measuring harness and environment only")
+        if not found:
+            break
+        if attempt == 1:
+            previous = found
+            print(f"slower than base ({', '.join(found)}); measuring again before a verdict")
+        else:
+            found = [metric for metric in previous if metric in found]
+    if found:
+        print("REGRESSION: " + "; ".join(describe_paired(metric, sample) for metric in found))
+        return 1
+    print(f"history: {target} (paired telemetry)")
+    return 0
+
+
+def paired_main(revision: str | None = None) -> int:
+    """Resolve and archive a base, then run the paired gate on the current tree."""
+    try:
+        base_commit = resolve_base_revision(revision)
+        current_commit = _revision("HEAD")
+        with materialize_base(base_commit) as base_root:
+            rates = measure_checksums()
+            print("checksums MB/s: " + ", ".join(f"{k} {v}" for k, v in rates.items()))
+            print(f"checksum history: {record_checksums(rates)}")
+            return paired_verdict(base_root, base_commit, current_commit)
+    except BaseUnavailable as exc:
+        print(f"BASE UNAVAILABLE: {exc}")
+        return 1
+
+
 CHECKSUM_CASES = (
     "CRC-8/SMBUS",
     "CRC-16/MODBUS",
@@ -246,8 +515,8 @@ def record_sample(sample: Sample, path: Path) -> None:
         handle.write(json.dumps({**asdict(sample), **provenance()}) + "\n")
 
 
-def main() -> int:
-    """``python -m buildtools.bench``."""
+def legacy_main() -> int:
+    """The original single-current benchmark and its history gate."""
     rates = measure_checksums()
     print("checksums MB/s: " + ", ".join(f"{k} {v}" for k, v in rates.items()))
     print(f"checksum history: {record_checksums(rates)}")
@@ -262,6 +531,17 @@ def main() -> int:
     record_sample(sample, path)
     print(f"history: {path} ({len(history) + 1} samples)")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Keep the no-argument CLI legacy; opt into paired mode explicitly."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paired", action="store_true", help="compare base and current directly")
+    parser.add_argument("--base", help="base revision for the paired benchmark")
+    args = parser.parse_args(argv)
+    if args.paired or args.base is not None:
+        return paired_main(args.base)
+    return legacy_main()
 
 
 if __name__ == "__main__":
