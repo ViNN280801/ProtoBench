@@ -593,3 +593,15 @@ def test_build_keeps_unknown_keys_of_a_newer_settings_file(qtbot: QtBot, tmp_pat
     assert ctx.startup_issues == ()
     assert "new_feature" in path.read_text("utf-8")
     assert not list(tmp_path.glob("newer.ini.rejected-*"))
+
+
+def test_make_splash_installs_the_application_icon(qtbot: QtBot, tmp_path: Path) -> None:
+    splash = app_module.make_splash(tmp_path / "fresh.ini")
+    try:
+        app = QApplication.instance()
+        assert isinstance(app, QApplication)
+        assert not app.windowIcon().isNull()
+        assert not app.windowIcon().pixmap(16, 16).isNull()
+        assert not app.windowIcon().pixmap(256, 256).isNull()
+    finally:
+        splash.finish()

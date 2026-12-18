@@ -141,11 +141,15 @@ def make_splash(path: Path) -> Splash:
     translator = Translator(catalogues, language)
     theme_id = resolve(stored_theme or SYSTEM, os_prefers_dark())
     theme = load_theme(read_resource("themes", f"{theme_id}.toml"), theme_id)
+    icons = IconProvider(resources_dir() / "icons", theme)
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        app.setWindowIcon(icons.app_icon())
     return Splash(
         translator.t("app.name"),
         translator.t("splash.version", version=version()),
         theme,
-        IconProvider(resources_dir() / "icons", theme),
+        icons,
     )
 
 

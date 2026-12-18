@@ -20,13 +20,17 @@ from protobench.presentation.context import UiContext
 
 # (name, icon, needs a selected profile)
 ACTIONS = (
-    ("new", "plus", False),
-    ("duplicate", "copy", True),
-    ("rename", "edit", True),
-    ("delete", "trash", True),
+    ("new", "conn-profile", False),
+    ("duplicate", "duplicate", True),
+    ("rename", "save-as", True),
+    ("delete", "delete", True),
 )
 DETAILS = ("name", "channel", "last_used", "file", "copies")
-DETAIL_ACTIONS = (("export", True), ("import", False), ("restore", True))
+DETAIL_ACTIONS = (
+    ("export", "profile-export", True),
+    ("import", "profile-import", False),
+    ("restore", "profile-reset", True),
+)
 
 
 class ProfilesWindow(QDialog):
@@ -74,7 +78,7 @@ class ProfilesWindow(QDialog):
             self._detail_labels[name] = label
             form.addRow(label, field)
         detail_actions = QHBoxLayout()
-        for name, needs_profile in DETAIL_ACTIONS:
+        for name, _icon, needs_profile in DETAIL_ACTIONS:
             detail_actions.addWidget(self._button(name, needs_profile))
         detail_actions.addStretch(1)
         right = QVBoxLayout()
@@ -119,8 +123,8 @@ class ProfilesWindow(QDialog):
         self._empty.setText(t("profiles_window.empty"))
         for name, icon, needs_profile in ACTIONS:
             self._set_button(name, icon, needs_profile)
-        for name, needs_profile in DETAIL_ACTIONS:
-            self._set_button(name, "", needs_profile)
+        for name, icon, needs_profile in DETAIL_ACTIONS:
+            self._set_button(name, icon, needs_profile)
         for name in DETAILS:
             self._detail_labels[name].setText(t(f"profiles_window.detail.{name}"))
             self.details[name].setAccessibleName(t(f"profiles_window.detail.{name}"))

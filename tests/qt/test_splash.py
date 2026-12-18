@@ -1,10 +1,11 @@
-"""Splash: size, animation timer, paint and finish."""
+"""SVG-only splash: approved geometry, immediate paint, animated hex row and finish."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 
 import pytest
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
@@ -29,11 +30,9 @@ def splash(ui_ctx: UiContext) -> Iterator[Splash]:
         widget.finish()
 
 
-def test_fixed_size_from_font(splash: Splash) -> None:
-    metrics = splash.fontMetrics()
+def test_approved_svg_size_and_accessible_name(splash: Splash) -> None:
+    assert splash.size() == QSize(640, 300)
     assert splash.size() == splash.sizeHint()
-    assert splash.width() == metrics.horizontalAdvance("M") * 34
-    assert splash.height() == metrics.height() * 14
     assert splash.accessibleName() == splash._name
 
 
@@ -45,25 +44,41 @@ def test_start_shows_and_animates(splash: Splash, qtbot: QtBot) -> None:
     qtbot.waitUntil(lambda: splash.offset > 0, timeout=2000)
 
 
-def test_tick_wraps_around(splash: Splash) -> None:
-    from protobench.presentation import splash as module
-
-    splash.offset = len(module._HEX) - 1
+def test_tick_moves_the_row_and_wraps(splash: Splash) -> None:
+    splash.offset = 639
     splash._tick()
-    assert splash.offset == 0
+    assert splash.offset == 1
 
 
-def test_paint_draws_the_text_row(splash: Splash) -> None:
+def test_paint_changes_only_the_svg_hex_row(splash: Splash) -> None:
     splash.show()
     first = splash.grab()
     assert isinstance(first, QPixmap)
     assert first.size() == splash.size()
     image = first.toImage()
-    background = image.pixelColor(2, 2)
-    assert background.name() == splash._colors["window"].lower()
+    assert image.pixelColor(0, 0).name() == "#262a86"
     splash._tick()
     second = splash.grab().toImage()
-    assert second != first.toImage()
+    assert second != image
+    for y in range(250):
+        for x in range(640):
+            assert second.pixelColor(x, y) == image.pixelColor(x, y)
+
+
+def test_splash_art_is_read_from_the_svg_resource(
+    ui_ctx: UiContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+    original = ui_ctx.icons.splash_svg
+
+    def source() -> str:
+        calls.append(1)
+        return original()
+
+    monkeypatch.setattr(ui_ctx.icons, "splash_svg", source)
+    widget = Splash("ProtoBench", "Version 1", ui_ctx.themes.theme, ui_ctx.icons)
+    assert calls == [1]
+    widget.finish()
 
 
 def test_finish_stops_and_closes(splash: Splash) -> None:
@@ -75,9 +90,6 @@ def test_finish_stops_and_closes(splash: Splash) -> None:
 
 
 def test_start_paints_before_returning(splash: Splash, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The main window is built right after start() without an event loop: start() paints
-    at once instead of waiting for an expose event (UX74; offscreen paints on show anyway,
-    xcb and Windows do not)."""
     repainted: list[int] = []
     processed: list[int] = []
     original = Splash.repaint

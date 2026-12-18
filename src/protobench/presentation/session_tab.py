@@ -1,13 +1,13 @@
-"""Content of a session tab (UX13 C): the side connection panel, the full device frame that
-opens beside it or over the work area when space is narrow, and the work area with tabs. The
-"where to start" card with language and theme (UX77) sits above the terminal.
+"""Content of a session tab (UX13 C): the side connection panel and its narrow icon rail
+(UX17), the device frame that opens beside the panel or over the work area, and work tabs.
+The "where to start" card with language and theme (UX77) sits above the terminal.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QSplitter,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +54,11 @@ class SessionTab(QWidget):
         self.history = history
         self._details_open = False
         self._details_overlay_mode = False
+        self._connection_visible = True
+        self._rail_mode = False
+        self._connection_overlay_open = False
+        self._connection_mark_name = "disconnected"
+        self._full_panel_width = 0
         self.setObjectName(f"session_{session.id}")
         self.bridge = bridge or DiscoveryBridge(None, None, parent=self)
         card = QFrame(self)
@@ -101,7 +107,35 @@ class SessionTab(QWidget):
         self.details_overlay.hide()
         self._details_layout_timer = QTimer(self)
         self._details_layout_timer.setSingleShot(True)
-        self._details_layout_timer.timeout.connect(self._update_details_mode)
+        self._details_layout_timer.timeout.connect(self._update_layout_modes)
+        self.rail = QFrame()
+        self.rail.setObjectName("connection_rail")
+        self.rail.setProperty("role", "rail")
+        self.rail.setFixedWidth(40)
+        self.rail_button = QToolButton(self.rail)
+        self.rail_button.setObjectName("connection_rail_button")
+        self.rail_button.setAutoRaise(True)
+        self.rail_button.setIconSize(QSize(24, 24))
+        self.rail_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.rail_button.clicked.connect(self.show_connection_overlay)
+        self.rail_mark = QLabel(self.rail)
+        self.rail_mark.setObjectName("connection_rail_mark")
+        self.rail_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        rail_layout = QVBoxLayout(self.rail)
+        rail_layout.setContentsMargins(0, 4, 0, 4)
+        rail_layout.addWidget(self.rail_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        rail_layout.addWidget(self.rail_mark, 0, Qt.AlignmentFlag.AlignHCenter)
+        rail_layout.addStretch(1)
+        self.panel_overlay = QFrame(self.work)
+        self.panel_overlay.setObjectName("connection_panel_overlay")
+        self.panel_overlay.setProperty("role", "card")
+        self.panel_overlay.setFrameShape(QFrame.Shape.StyledPanel)
+        self._panel_overlay_layout = QVBoxLayout(self.panel_overlay)
+        self._panel_overlay_layout.setContentsMargins(0, 0, 0, 0)
+        self.panel_overlay.hide()
+        self._connection_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.panel_overlay)
+        self._connection_escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._connection_escape.activated.connect(self.hide_connection_overlay)
         terminal_page = QWidget(self.work)
         self.terminal = TerminalArea(ctx, terminal_page, on_not_implemented)
         # No alignment flag on the card: a box layout honours the word-wrapped hint's
@@ -140,6 +174,7 @@ class SessionTab(QWidget):
         self.destroyed.connect(self._unsubscribe_details)
         self.retranslate()
         self._apply_details_open(ctx.settings.get(DETAILS_OPEN))
+        self._update_connection_mode()
 
     def retranslate(self) -> None:
         """Texts and combo items in the current language; selection from the settings."""
@@ -156,6 +191,14 @@ class SessionTab(QWidget):
             self.work.setTabText(index, t(key))
         self.work.setAccessibleName(t("work.tabs"))
         self.panel.retranslate()
+        self.rail.setAccessibleName(t("action.view_connection_panel"))
+        self.rail_button.setText(t("action.view_connection_panel"))
+        self.rail_button.setToolTip(t("action.view_connection_panel"))
+        self.rail_button.setAccessibleName(t("action.view_connection_panel"))
+        self.rail_button.setIcon(self._ctx.icons.icon("ch-serial"))
+        self.rail_mark.setAccessibleName(t("action.view_connection_panel"))
+        self.panel_overlay.setAccessibleName(t("action.view_connection_panel"))
+        self.set_connection_mark(self._connection_mark_name)
         self.details.retranslate()
         self.details_overlay.setAccessibleName(t("connection.details_title"))
         for area in (self.terminal, self.protocol, self.programs, self.plots):
@@ -190,6 +233,98 @@ class SessionTab(QWidget):
         if isinstance(theme_id, str):
             self._ctx.settings.set(THEME, theme_id)
 
+    def set_connection_panel_visible(self, visible: bool) -> None:
+        """Apply the window action to the full panel or its narrow rail (UX17)."""
+        self._connection_visible = visible
+        self._update_connection_mode()
+
+    def set_connection_mark(self, name: str) -> None:
+        """Set the rail status mark; transport code can use this without touching the rail."""
+        pixmap = self._ctx.icons.mark(name).pixmap(QSize(16, 16))
+        self._connection_mark_name = name
+        self.rail_mark.setPixmap(pixmap)
+
+    def show_connection_overlay(self) -> None:
+        """Open the full connection panel over the work area and move keyboard focus to it."""
+        if not self._connection_visible:
+            return
+        if not self._rail_mode:
+            self.panel.setFocus()
+            return
+        self._connection_overlay_open = True
+        if self.panel.parentWidget() is not self.panel_overlay:
+            self._panel_overlay_layout.addWidget(self.panel)
+        self._fit_panel_overlay()
+        self.panel_overlay.show()
+        self.panel_overlay.raise_()
+        self.panel.show()
+        self.panel.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def hide_connection_overlay(self, restore_focus: bool = True) -> None:
+        """Close the overlay, optionally returning focus to its rail button."""
+        if not self._connection_overlay_open:
+            return
+        self._connection_overlay_open = False
+        self.panel_overlay.hide()
+        if self.panel.parentWidget() is self.panel_overlay:
+            self._panel_overlay_layout.removeWidget(self.panel)
+        self.panel.hide()
+        if restore_focus and self._rail_mode:
+            self.rail_button.setFocus()
+
+    def _fit_panel_overlay(self) -> None:
+        bounds = self.work.contentsRect()
+        if bounds.isEmpty():
+            return
+        width = min(self.panel.sizeHint().width(), bounds.width())
+        self.panel_overlay.setGeometry(bounds.left(), bounds.top(), width, bounds.height())
+
+    def _update_layout_modes(self) -> None:
+        self._update_connection_mode()
+        if self._connection_overlay_open:
+            self._fit_panel_overlay()
+        self._update_details_mode()
+
+    def _set_connection_splitter_width(self, width: int) -> None:
+        sizes = self.splitter.sizes()
+        if len(sizes) < 2:
+            return
+        adjusted = [width, *sizes[1:]]
+        adjusted[-1] = max(0, sum(sizes) - width - sum(sizes[1:-1]))
+        self.splitter.setSizes(adjusted)
+
+    def _update_connection_mode(self) -> None:
+        narrow = self.width() < 1200
+        if not self._connection_visible:
+            self.hide_connection_overlay(False)
+            self.rail.hide()
+            self.panel.hide()
+            return
+        if narrow:
+            if not self._rail_mode:
+                self.hide_connection_overlay(False)
+                sizes = self.splitter.sizes()
+                if sizes:
+                    self._full_panel_width = sizes[0]
+                if self.splitter.widget(0) is self.panel:
+                    self.splitter.replaceWidget(0, self.rail)
+                self._set_connection_splitter_width(40)
+                self._rail_mode = True
+            self.rail.show()
+            if not self._connection_overlay_open:
+                self.panel.hide()
+            return
+        self.hide_connection_overlay(False)
+        if self._rail_mode:
+            if self.splitter.widget(0) is self.rail:
+                self.splitter.replaceWidget(0, self.panel)
+            self._set_connection_splitter_width(
+                self._full_panel_width or self.panel.sizeHint().width()
+            )
+            self._rail_mode = False
+        self.rail.hide()
+        self.panel.show()
+
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
         self._details_layout_timer.start(0)
@@ -201,6 +336,7 @@ class SessionTab(QWidget):
 
     def show_details(self) -> None:
         """Open the full device frame in the space available (UX101)."""
+        self.hide_connection_overlay(False)
         self.details.show_entry(self.panel.current_entry())
         self._ctx.settings.set(DETAILS_OPEN, True)
         self._apply_details_open(True, move_focus=True)
@@ -230,7 +366,10 @@ class SessionTab(QWidget):
         self._move_details_to_splitter()
         self._details_overlay_mode = False
         if restore_focus:
-            self.panel.details_button.setFocus()
+            if self._rail_mode:
+                self.rail_button.setFocus()
+            else:
+                self.panel.details_button.setFocus()
 
     def _update_details_mode(self) -> None:
         if not self._details_open:
@@ -258,8 +397,9 @@ class SessionTab(QWidget):
         available = self.splitter.contentsRect().width()
         if available <= 0:
             return False
+        panel_width = self.rail.width() if self._rail_mode else self.panel.sizeHint().width()
         required = (
-            self.panel.sizeHint().width()
+            panel_width
             + self.details.sizeHint().width()
             + self.work.minimumSizeHint().width()
             + 2 * self.splitter.handleWidth()

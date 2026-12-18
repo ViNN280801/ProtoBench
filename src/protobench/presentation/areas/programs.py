@@ -25,7 +25,7 @@ from protobench.presentation.context import UiContext
 
 STEP_COLUMNS = ("number", "step", "what", "on_error", "progress")
 VARIABLE_COLUMNS = ("name", "value", "unit", "updated")
-RUN_BUTTONS = (("run", "play"), ("pause", "pause"), ("stop", "stop"), ("step", "step"))
+RUN_BUTTONS = (("run", "run"), ("pause", "pause"), ("stop", "stop"), ("step", "step"))
 
 
 class ProgramsArea(QWidget):
@@ -169,7 +169,7 @@ class ProgramsArea(QWidget):
         self.prompt_continue.setText(t("programs.prompt.continue"))
         self.prompt_stop.setText(t("programs.prompt.stop"))
         self.add_step.setText(t("programs.add_step"))
-        self.add_step.setIcon(icons.icon("plus"))
+        self.add_step.setIcon(icons.icon("add-step"))
         self.steps_model.setHorizontalHeaderLabels(
             [t(f"programs.column.{c}") for c in STEP_COLUMNS]
         )

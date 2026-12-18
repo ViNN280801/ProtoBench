@@ -1,6 +1,6 @@
 # Actions of the main window (architecture A60: TOML like the locales).
 # Table name = action id; group = menu; label = translation key; icon = icon id
-# (resources/icons/<icon>.svg); standard = QKeySequence.StandardKey whose platform keys are
+# (resources/icons/actions/{24,16}/<icon>.svg); standard = QKeySequence.StandardKey whose platform keys are
 # the defaults; keys = defaults added to those of the standard (portable text); context =
 # "window" (main window shortcut) or "widget" (handled by the focused area). Defaults follow
 # the UX key table (section 17).
@@ -8,14 +8,14 @@
 [file_new_session]
 group = "file"
 label = "action.file_new_session"
-icon = "new_session"
+icon = "session-new"
 standard = "AddTab"
 keys = ["Ctrl+T"]
 
 [file_close_session]
 group = "file"
 label = "action.file_close_session"
-icon = "close_session"
+icon = "session-close"
 standard = "Close"
 keys = ["Ctrl+W"]
 
@@ -43,73 +43,82 @@ keys = ["Ctrl+Y", "Ctrl+Shift+Z"]
 [view_full_screen]
 group = "view"
 label = "action.view_full_screen"
-icon = "full_screen"
+icon = "zoom-reset"
 standard = "FullScreen"
 keys = ["F11"]
 
 [session_rename]
 group = "session"
 label = "action.session_rename"
-icon = "rename"
+icon = "save-as"
 keys = ["F2"]
 
 [session_next]
 group = "session"
 label = "action.session_next"
-icon = "next_session"
+icon = "move-down"
 standard = "NextChild"
 keys = ["Ctrl+Tab", "Ctrl+PgDown"]
 
 [session_previous]
 group = "session"
 label = "action.session_previous"
-icon = "previous_session"
+icon = "move-up"
 standard = "PreviousChild"
 keys = ["Ctrl+Shift+Tab", "Ctrl+PgUp"]
 
 [session_go_1]
 group = "session_go"
 label = "action.session_go_1"
+icon = "session-new"
 keys = ["Ctrl+1"]
 
 [session_go_2]
 group = "session_go"
 label = "action.session_go_2"
+icon = "session-new"
 keys = ["Ctrl+2"]
 
 [session_go_3]
 group = "session_go"
 label = "action.session_go_3"
+icon = "session-new"
 keys = ["Ctrl+3"]
 
 [session_go_4]
 group = "session_go"
 label = "action.session_go_4"
+icon = "session-new"
 keys = ["Ctrl+4"]
 
 [session_go_5]
 group = "session_go"
 label = "action.session_go_5"
+icon = "session-new"
 keys = ["Ctrl+5"]
 
 [session_go_6]
 group = "session_go"
 label = "action.session_go_6"
+icon = "session-new"
 keys = ["Ctrl+6"]
 
 [session_go_7]
 group = "session_go"
 label = "action.session_go_7"
+icon = "session-new"
 keys = ["Ctrl+7"]
 
 [session_go_8]
 group = "session_go"
 label = "action.session_go_8"
+icon = "session-new"
 keys = ["Ctrl+8"]
 
 [session_go_9]
 group = "session_go"
 label = "action.session_go_9"
+icon = "session-new"
 keys = ["Ctrl+9"]
 
 [settings_open]
@@ -122,22 +131,22 @@ keys = ["Ctrl+,"]
 [settings_keys]
 group = "settings"
 label = "action.settings_keys"
-icon = "keyboard"
+icon = "keys"
 
 [settings_export_profile]
 group = "settings"
 label = "action.settings_export_profile"
-icon = "export"
+icon = "profile-export"
 
 [settings_import_profile]
 group = "settings"
 label = "action.settings_import_profile"
-icon = "import"
+icon = "profile-import"
 
 [settings_reset_profile]
 group = "settings"
 label = "action.settings_reset_profile"
-icon = "reset"
+icon = "profile-reset"
 
 [help_licences]
 group = "help"
@@ -186,14 +195,17 @@ icon = "export-protocol"
 [view_layout_terminal]
 group = "view"
 label = "action.view_layout_terminal"
+icon = "dock-bottom"
 
 [view_layout_protocol]
 group = "view"
 label = "action.view_layout_protocol"
+icon = "frame-preview"
 
 [view_layout_measure]
 group = "view"
 label = "action.view_layout_measure"
+icon = "stats"
 
 [view_reset_layout]
 group = "view"
@@ -215,30 +227,36 @@ keys = ["Ctrl+B"]
 [view_terminal]
 group = "view"
 label = "work.terminal"
+icon = "dock-bottom"
 keys = ["Alt+1"]
 
 [view_protocol]
 group = "view"
 label = "work.protocol"
+icon = "frame-preview"
 keys = ["Alt+2"]
 
 [view_programs]
 group = "view"
 label = "work.programs"
+icon = "run"
 keys = ["Alt+3"]
 
 [view_plots]
 group = "view"
 label = "work.plots"
+icon = "stats"
 keys = ["Alt+4"]
 
 [view_events]
 group = "view"
 label = "events.title"
+icon = "log-decoded"
 
 [view_problems]
 group = "view"
 label = "problems.title"
+icon = "validate"
 
 [session_connect]
 group = "session"
@@ -254,12 +272,13 @@ keys = ["Ctrl+K"]
 [session_reconnect]
 group = "session"
 label = "action.session_reconnect"
-icon = "connect"
+icon = "reconnect"
 keys = ["Ctrl+Shift+K"]
 
 [session_clear_exchange]
 group = "session"
 label = "exchange.clear"
+icon = "clear-log"
 keys = ["Ctrl+L"]
 
 [session_profiles]

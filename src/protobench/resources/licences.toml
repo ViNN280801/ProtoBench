@@ -16,6 +16,18 @@ packages = ["protobench"]
 files = ["_internal/protobench/*", "_internal/protobench-*.dist-info/*"]
 
 [[component]]
+id = "protobench-icons"
+name = "ProtoBench icons"
+group = "icons"
+version = "1.0 (2026-12-09)"
+licence = "MIT"
+copyright = "ProtoBench authors"
+source = "src/protobench/resources/icons (SVG masters); packaging/icons (ico, icns, PNG sets)"
+used = "85 action icons (24 px and 16 px drawings), 15 status marks, main icon, macOS icon and splash; own work drawn for ProtoBench, no third-party icon set, icon font or traced artwork"
+text = "MIT.txt"
+packages = []
+
+[[component]]
 id = "reveng-crc-catalogue"
 name = "CRC RevEng catalogue (data)"
 group = "program"

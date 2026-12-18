@@ -334,7 +334,7 @@ class MainWindow(QMainWindow):
     def _make_tab(self, session: Session) -> SessionTab:
         history = QtHistory(lambda key, args: self.ctx.t(key, **args), self)
         tab = SessionTab(self.ctx, session, history, self.bridge, self.not_implemented)
-        tab.panel.setVisible(self.actions_["view_connection_panel"].isChecked())
+        tab.set_connection_panel_visible(self.actions_["view_connection_panel"].isChecked())
         tab.panel.status_requested.connect(self.show_status)
         self._tab_of[session.id] = tab
         self.undo_group.addStack(history.stack)
@@ -523,7 +523,7 @@ class MainWindow(QMainWindow):
 
     def _show_connection_panels(self, on: bool) -> None:
         for tab in self._tab_of.values():
-            tab.panel.setVisible(on)
+            tab.set_connection_panel_visible(on)
 
     # ----- windows --------------------------------------------------------------------------
     def open_profiles(self) -> None:

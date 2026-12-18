@@ -98,9 +98,7 @@ class ActionManager:
     def refresh_icons(self) -> None:
         """Re-read icons (theme change)."""
         for action_id, action in self.actions.items():
-            icon_name = self.specs[action_id].icon
-            if icon_name:
-                action.setIcon(self._icons.icon(icon_name))
+            action.setIcon(self._icons.icon(self.specs[action_id].icon or action_id))
 
     def apply_shortcuts(self, shortcuts: ShortcutMap) -> None:
         """Bind the effective sequences of every action."""

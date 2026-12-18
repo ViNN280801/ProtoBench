@@ -616,3 +616,15 @@ def test_alias_undo_conflict_is_a_translated_status(window: MainWindow, ui_ctx: 
     assert window.statusBar().currentMessage() == ui_ctx.t("devices.error.alias_taken")
     assert book.registry.get(ChannelKind.SERIAL, first).alias == "Second"  # type: ignore[union-attr]
     assert book.registry.get(ChannelKind.SERIAL, second).alias == "First"  # type: ignore[union-attr]
+
+
+def test_connection_action_controls_the_narrow_rail(window: MainWindow) -> None:
+    window.resize(MIN_SIZE)
+    QApplication.processEvents()
+    QApplication.processEvents()
+    tab = window.tab_for(window.sessions.sessions[0])
+    assert tab.rail.isVisible()
+    window.actions_["view_connection_panel"].setChecked(False)
+    assert not tab.rail.isVisible()
+    window.actions_["view_connection_panel"].setChecked(True)
+    assert tab.rail.isVisible()

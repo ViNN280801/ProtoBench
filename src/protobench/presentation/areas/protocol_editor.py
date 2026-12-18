@@ -179,11 +179,11 @@ class ProtocolArea(QWidget):
         t = self._ctx.t
         icons = self._ctx.icons
         self.add_command.setText(t("protocol.add_command"))
-        self.add_command.setIcon(icons.icon("plus"))
+        self.add_command.setIcon(icons.icon("add-command"))
         self.add_group.setText(t("protocol.add_group"))
-        self.add_group.setIcon(icons.icon("plus"))
+        self.add_group.setIcon(icons.icon("add-group"))
         self.remove.setText(t("protocol.remove"))
-        self.remove.setIcon(icons.icon("trash"))
+        self.remove.setIcon(icons.icon("delete"))
         self.remove.setToolTip(t("protocol.remove_reason"))
         self.filter.setPlaceholderText(t("protocol.filter"))
         self.filter.setAccessibleName(t("protocol.filter"))

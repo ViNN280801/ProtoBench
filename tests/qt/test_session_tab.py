@@ -129,8 +129,10 @@ def test_details_uses_an_overlay_only_when_the_splitter_does_not_fit(
 
     tab.resize(960, 600)
     QApplication.processEvents()
-    assert tab.details_overlay.isVisible()
-    assert tab.details.parentWidget() is tab.details_overlay
+    needs_overlay = tab._needs_details_overlay()
+    assert tab.details_overlay.isVisible() is needs_overlay
+    expected_parent = tab.details_overlay if needs_overlay else tab.splitter
+    assert tab.details.parentWidget() is expected_parent
 
 
 def select_device(tab: SessionTab) -> None:
@@ -163,7 +165,8 @@ def test_details_close_restores_focus_and_open_state(
     assert not tab.details.isVisible()
     assert not tab.details_overlay.isVisible()
     assert ui_ctx.settings.get(keys.DETAILS_OPEN) is False
-    assert QApplication.focusWidget() is tab.panel.details_button
+    expected_focus = tab.rail_button if tab._rail_mode else tab.panel.details_button
+    assert QApplication.focusWidget() is expected_focus
 
 
 def test_details_open_state_is_shared_by_session_tabs(
@@ -219,3 +222,170 @@ def test_invalid_details_open_state_defaults_to_closed(qtbot: QtBot, settings_fi
     widget = make_tab(qtbot, ctx)
     assert not widget.details.isVisible()
     assert ctx.settings.get(keys.DETAILS_OPEN) is False
+
+
+def settle_tab_size(tab: SessionTab, width: int) -> None:
+    tab.resize(width, 600)
+    QApplication.processEvents()
+    QApplication.processEvents()
+
+
+def test_connection_rail_replaces_panel_below_1200_and_restores_it(
+    tab: SessionTab, ui_ctx: UiContext
+) -> None:
+    settle_tab_size(tab, 1199)
+    assert tab.rail.isVisible()
+    assert tab.rail.width() == 40
+    assert tab.splitter.sizes()[0] == 40
+    assert not tab.panel.isVisible()
+    assert tab.rail_button.accessibleName() == ui_ctx.t("action.view_connection_panel")
+    assert tab.rail_button.toolTip() == ui_ctx.t("action.view_connection_panel")
+    assert not tab.rail_button.icon().isNull()
+    assert tab.rail_mark.pixmap() is not None and not tab.rail_mark.pixmap().isNull()
+
+    settle_tab_size(tab, 1200)
+    assert not tab.rail.isVisible()
+    assert tab.panel.isVisible()
+    assert tab.panel.parentWidget() is tab.splitter
+    assert not tab.panel_overlay.isVisible()
+
+
+def test_rail_opens_panel_over_work_and_escape_restores_focus(tab: SessionTab) -> None:
+    settle_tab_size(tab, 960)
+    tab.rail_button.click()
+    assert tab.panel_overlay.isVisible()
+    assert tab.panel.parentWidget() is tab.panel_overlay
+    assert tab.panel.isVisible()
+    assert tab.work.contentsRect().contains(tab.panel_overlay.geometry())
+    focus = QApplication.focusWidget()
+    assert focus is not None
+    assert focus is tab.panel or tab.panel.isAncestorOf(focus)
+
+    QTest.keyClick(tab.panel, Qt.Key.Key_Escape)
+    assert not tab.panel_overlay.isVisible()
+    assert not tab.panel.isVisible()
+    assert tab.panel.parentWidget() is tab.panel_overlay
+    assert QApplication.focusWidget() is tab.rail_button
+
+
+def test_connection_visibility_api_controls_rail_and_panel(tab: SessionTab) -> None:
+    settle_tab_size(tab, 960)
+    tab.set_connection_panel_visible(False)
+    assert not tab.rail.isVisible()
+    assert not tab.panel_overlay.isVisible()
+    tab.set_connection_panel_visible(True)
+    assert tab.rail.isVisible()
+
+    settle_tab_size(tab, 1400)
+    tab.set_connection_panel_visible(False)
+    assert not tab.panel.isVisible()
+    tab.set_connection_panel_visible(True)
+    assert tab.panel.isVisible()
+
+
+def test_connection_mark_is_a_transport_integration_seam(tab: SessionTab) -> None:
+    settle_tab_size(tab, 960)
+    disconnected = tab.rail_mark.pixmap().toImage()
+    tab.set_connection_mark("connected")
+    connected = tab.rail_mark.pixmap().toImage()
+    assert connected != disconnected
+
+
+def test_wide_transition_from_open_overlay_restores_full_panel(tab: SessionTab) -> None:
+    settle_tab_size(tab, 960)
+    tab.rail_button.click()
+    assert tab.panel_overlay.isVisible()
+
+    settle_tab_size(tab, 1400)
+    assert not tab.panel_overlay.isVisible()
+    assert tab.splitter.widget(0) is tab.panel
+    assert tab.splitter.widget(1) is tab.details
+    assert tab.splitter.widget(2) is tab.work
+    assert tab.panel.parentWidget() is tab.splitter
+    assert tab.panel.isVisible()
+    assert not tab.rail.isVisible()
+
+
+def test_wide_resize_preserves_a_user_adjusted_panel_width(tab: SessionTab) -> None:
+    settle_tab_size(tab, 1400)
+    tab.splitter.setSizes([250, 0, 1150])
+    QApplication.processEvents()
+    assert tab.splitter.sizes()[0] == 250
+
+    settle_tab_size(tab, 1500)
+    assert tab.splitter.sizes()[0] == 250
+
+
+def test_global_hide_closes_an_open_connection_overlay(tab: SessionTab) -> None:
+    settle_tab_size(tab, 960)
+    tab.rail_button.click()
+    assert tab.panel_overlay.isVisible()
+    tab.set_connection_panel_visible(False)
+    assert not tab.panel_overlay.isVisible()
+    assert not tab.panel.isVisible()
+    assert not tab.rail.isVisible()
+
+
+@pytest.mark.parametrize("seed", (17, 29, 43, 71))
+def test_connection_rail_chaos_sequences(tab: SessionTab, seed: int) -> None:
+    import random
+
+    rng = random.Random(seed)
+    history: list[str] = []
+    for _step in range(20):
+        action = rng.choice(("open", "close", "hide", "show", "narrow", "wide", "mark"))
+        history.append(action)
+        if action == "open" and tab._connection_visible:
+            if tab._rail_mode:
+                tab.rail_button.click()
+            else:
+                tab.panel.setFocus()
+        elif action == "close":
+            tab.hide_connection_overlay()
+        elif action == "hide":
+            tab.set_connection_panel_visible(False)
+        elif action == "show":
+            tab.set_connection_panel_visible(True)
+        elif action == "narrow":
+            settle_tab_size(tab, 960)
+        elif action == "wide":
+            settle_tab_size(tab, 1400)
+        else:
+            tab.set_connection_mark("connected" if rng.randrange(2) else "disconnected")
+        QApplication.processEvents()
+
+        if not tab._connection_visible:
+            assert not tab.rail.isVisible(), history
+            assert not tab.panel.isVisible(), history
+            assert not tab.panel_overlay.isVisible(), history
+        elif tab._rail_mode:
+            assert tab.rail.isVisible(), history
+            assert tab.splitter.widget(0) is tab.rail, history
+            assert tab.splitter.sizes()[0] == 40, history
+            assert tab.panel.isVisible() is tab.panel_overlay.isVisible(), history
+        else:
+            assert not tab.rail.isVisible(), history
+            assert tab.panel.isVisible(), history
+            assert tab.splitter.widget(0) is tab.panel, history
+        if tab.panel_overlay.isVisible():
+            assert tab._rail_mode and tab._connection_visible, history
+            assert tab.work.contentsRect().contains(tab.panel_overlay.geometry()), history
+
+
+def test_details_from_connection_overlay_restore_the_rail(tab: SessionTab) -> None:
+    select_device(tab)
+    settle_tab_size(tab, 960)
+    tab.rail_button.click()
+    assert tab.panel_overlay.isVisible()
+
+    tab.show_details()
+    assert not tab.panel_overlay.isVisible()
+    assert tab.details.isVisible()
+    assert tab.details_overlay.isVisible() is tab._needs_details_overlay()
+    assert QApplication.focusWidget() is tab.details.tree
+
+    tab.hide_details()
+    assert not tab.details.isVisible()
+    assert not tab.details_overlay.isVisible()
+    assert not tab.panel_overlay.isVisible()
+    assert QApplication.focusWidget() is tab.rail_button

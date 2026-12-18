@@ -107,10 +107,10 @@ class PlotsArea(QWidget):
         t = self._ctx.t
         icons = self._ctx.icons
         self.add_plot.setText(t("plots.add"))
-        self.add_plot.setIcon(icons.icon("plus"))
+        self.add_plot.setIcon(icons.icon("add-series"))
         self.add_plot.setToolTip(t("plots.add_tip"))
         self.export.setText(t("plots.export"))
-        self.export.setIcon(icons.icon("save"))
+        self.export.setIcon(icons.icon("export-data"))
         self.export.setToolTip(t("plots.no_plots_reason"))
         self.cursor_toggle.setText(t("plots.cursor"))
         self.cursor_toggle.setIcon(icons.icon("cursor"))

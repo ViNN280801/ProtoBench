@@ -154,7 +154,7 @@ class TerminalArea(QWidget):
         self.repeat_toggle.setText(
             t("terminal.repeat.stop" if checked else "terminal.repeat.start")
         )
-        self.repeat_toggle.setIcon(self._ctx.icons.icon("stop" if checked else "play"))
+        self.repeat_toggle.setIcon(self._ctx.icons.icon("stop" if checked else "send-repeat"))
 
     def _update_placeholder(self) -> None:
         mode = self.mode.currentData()
@@ -166,7 +166,7 @@ class TerminalArea(QWidget):
         t = self._ctx.t
         self._quick_label.setText(t("terminal.quick"))
         self.quick_add.setText(t("terminal.quick_add"))
-        self.quick_add.setIcon(self._ctx.icons.icon("plus"))
+        self.quick_add.setIcon(self._ctx.icons.icon("quick-send"))
         self.quick_add.setToolTip(t("terminal.quick_add_tip"))
         self._target_label.setText(t("terminal.target.label"))
         self.target.setAccessibleName(t("terminal.target.label"))
@@ -178,6 +178,7 @@ class TerminalArea(QWidget):
         self.line.setAccessibleName(t("terminal.line"))
         self._update_placeholder()
         self.send.setText(t("terminal.send"))
+        self.send.setIcon(self._ctx.icons.icon("send"))
         self.send.setToolTip(t("terminal.send_reason"))
         self._not_connected.setText(t("terminal.not_connected"))
         self.repeat.setText(t("terminal.repeat.every"))

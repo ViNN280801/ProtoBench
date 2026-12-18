@@ -1,23 +1,77 @@
-"""Start splash: icon, name, version and a running hex row (UX74, product spec 14.3).
-
-Shown until the main window paints for the first time. The hex row moves on a timer of
-the splash itself; it never delays the start (no work runs in its timer).
-"""
+"""SVG-only start splash with the approved running hex row (icons M5, product spec 14.3)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPaintEvent
+import copy
+import xml.etree.ElementTree as ET
+
+from PySide6.QtCore import QByteArray, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPaintEvent, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QWidget
 
 from protobench.application.themes import Theme
-from protobench.presentation.icons import IconProvider
+from protobench.presentation.icons import IconError, IconProvider
 
-_HEX = "5B 03 A1 16 AA 55 01 03 00 10 C4 0B 7E 7D 5E 0D 0A".split()
+_SPLASH_SIZE = QSize(640, 300)
+_ROW_TOP = 250
+_ROW_PERIOD = 640
+_ROW_SPEED = 2
+_NS = "{http://www.w3.org/2000/svg}"
+
+
+def _is_row_element(element: ET.Element) -> bool:
+    if element.tag == _NS + "rect":
+        return float(element.get("y", "0")) >= _ROW_TOP
+    return (
+        element.tag == _NS + "path"
+        and element.get("stroke") == "#ffffff"
+        and element.get("stroke-opacity") == ".3"
+    )
+
+
+def _svg_layers(source: str) -> tuple[str, str]:
+    root = ET.fromstring(source)
+    if root.tag != _NS + "svg":
+        raise IconError("invalid splash SVG root")
+    base = copy.deepcopy(root)
+    row = copy.deepcopy(root)
+    row_elements = [element for element in list(root) if _is_row_element(element)]
+    if len(row_elements) != 2:
+        raise IconError("splash SVG does not contain its highlight and hex path")
+    for element in list(base):
+        if _is_row_element(element):
+            base.remove(element)
+    for element in list(row):
+        if not _is_row_element(element):
+            row.remove(element)
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    return (
+        ET.tostring(base, encoding="unicode"),
+        ET.tostring(row, encoding="unicode"),
+    )
+
+
+def _renderer(source: str) -> QSvgRenderer:
+    renderer = QSvgRenderer(QByteArray(source.encode("utf-8")))
+    if not renderer.isValid():
+        raise IconError("invalid splash SVG")
+    return renderer
+
+
+def _render(renderer: QSvgRenderer) -> QPixmap:
+    pixmap = QPixmap(_SPLASH_SIZE)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    renderer.render(painter, QRectF(0, 0, _SPLASH_SIZE.width(), _SPLASH_SIZE.height()))
+    painter.end()
+    return pixmap
 
 
 class Splash(QWidget):
-    """Frameless splash window painted from theme tokens."""
+    """Frameless splash rendered from the SVG, with only its byte row animated."""
 
     def __init__(self, name: str, version_text: str, theme: Theme, icons: IconProvider) -> None:
         super().__init__(None, Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint)
@@ -26,7 +80,9 @@ class Splash(QWidget):
         self._name = name
         self._version = version_text
         self._colors = theme.colors
-        self._icon = icons.icon("app")
+        base_source, row_source = _svg_layers(icons.splash_svg())
+        self._base = _render(_renderer(base_source))
+        self._row = _render(_renderer(row_source))
         self.offset = 0
         self.timer = QTimer(self)
         self.timer.setInterval(80)
@@ -35,62 +91,53 @@ class Splash(QWidget):
         self.setFixedSize(self.sizeHint())
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
-        metrics = self.fontMetrics()
-        return QSize(metrics.horizontalAdvance("M") * 34, metrics.height() * 14)
+        return _SPLASH_SIZE
 
     def start(self) -> None:
-        """Show, paint at once (the main window is built next, without an event loop) and
-        animate."""
+        """Show and paint before the main window is built, then animate without delaying it."""
         self.show()
         self.timer.start()
         QApplication.processEvents()
         self.repaint()
 
     def finish(self) -> None:
-        """Stop and close (first paint of the main window)."""
+        """Stop and close on the first main-window paint."""
         self.timer.stop()
         self.close()
 
     def _tick(self) -> None:
-        self.offset = (self.offset + 1) % len(_HEX)
+        self.offset = (self.offset + _ROW_SPEED) % _ROW_PERIOD
         self.update()
 
+    def _draw_text(
+        self,
+        painter: QPainter,
+        text: str,
+        x: float,
+        baseline: float,
+        size: int,
+        opacity: float,
+        bold: bool = False,
+    ) -> None:
+        font = QFont(self.font())
+        font.setPixelSize(size)
+        font.setBold(bold)
+        painter.setFont(font)
+        painter.setPen(QColor(255, 255, 255, round(255 * opacity)))
+        metrics = QFontMetricsF(font)
+        fitting = metrics.elidedText(text, Qt.TextElideMode.ElideRight, 640 - x - 24)
+        painter.drawText(QPointF(x, baseline), fitting)
+
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
-        c = self._colors
+        del event
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect()
-        painter.fillRect(rect, QColor(c["window"]))
-        painter.setPen(QColor(c["border"]))
-        painter.drawRect(rect.adjusted(0, 0, -1, -1))
-        unit = self.fontMetrics().height()
-        icon_size = unit * 4
-        icon_rect = QRect((rect.width() - icon_size) // 2, unit, icon_size, icon_size)
-        self._icon.paint(painter, icon_rect)
-        title = QFont(self.font())
-        title.setPointSizeF(title.pointSizeF() * 1.8)
-        title.setBold(True)
-        painter.setFont(title)
-        painter.setPen(QColor(c["window_text"]))
-        painter.drawText(
-            QRect(0, unit * 5 + unit // 2, rect.width(), unit * 3),
-            Qt.AlignmentFlag.AlignHCenter,
-            self._name,
-        )
-        painter.setFont(self.font())
-        painter.setPen(QColor(c["muted_text"]))
-        painter.drawText(
-            QRect(0, unit * 8 + unit // 2, rect.width(), unit * 2),
-            Qt.AlignmentFlag.AlignHCenter,
-            self._version,
-        )
-        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        painter.setFont(mono)
-        painter.setPen(QColor(c["accent"]))
-        row = " ".join(_HEX[(i + self.offset) % len(_HEX)] for i in range(len(_HEX)))
-        painter.drawText(
-            QRect(0, rect.height() - unit * 2, rect.width(), unit * 2),
-            Qt.AlignmentFlag.AlignHCenter,
-            row,
-        )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.drawPixmap(0, 0, self._base)
+        self._draw_text(painter, self._name, 228, 128, 46, 1.0, bold=True)
+        self._draw_text(painter, self._version, 230, 162, 17, 0.8)
+        painter.save()
+        painter.setClipRect(QRect(0, _ROW_TOP, 640, 300 - _ROW_TOP))
+        painter.drawPixmap(-self.offset, 0, self._row)
+        painter.drawPixmap(_ROW_PERIOD - self.offset, 0, self._row)
+        painter.restore()
         painter.end()

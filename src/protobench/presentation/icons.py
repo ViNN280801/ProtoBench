@@ -1,15 +1,10 @@
-"""Icon lookup: one API for every icon, real SVGs drop in later (icons design S6-S8).
-
-``icon(name)`` reads ``resources/icons/<name>.svg`` (24 grid) and ``<name>-16.svg`` (the
-separate 16 px drawing, S2) when they exist, replaces ``currentColor`` with the theme token
-for the state (normal = ``text``, disabled = ``disabled_text``, checked = ``accent``, S7)
-and renders them with QtSvg. Until the designer's files are approved, a neutral placeholder
-(a rounded square outline) stands in for every missing file. Cache per theme and name.
-"""
+"""Approved SVG icons tinted from theme and state tokens (icons design S2, S6-S8, T8)."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import Literal
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap
@@ -17,72 +12,153 @@ from PySide6.QtSvg import QSvgRenderer
 
 from protobench.application.themes import Theme
 
-PLACEHOLDER_24 = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-    'stroke="currentColor" stroke-width="2" stroke-linejoin="round">'
-    '<rect x="5" y="5" width="14" height="14" rx="2"/></svg>'
-)
-PLACEHOLDER_16 = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" '
-    'stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">'
-    '<rect x="3.75" y="3.75" width="8.5" height="8.5" rx="1.5"/></svg>'
-)
+Kind = Literal["actions", "marks", "app"]
+DISABLED_MIX = 0.45
+MARK_TONES = {
+    "connected": "ok",
+    "connecting": "accent",
+    "disconnected": "muted_text",
+    "error": "danger",
+    "warning": "warn",
+    "timeout": "warn",
+    "tx": "accent",
+    "rx": "rx",
+    "running": "accent",
+    "paused": "warn",
+    "idle": "muted_text",
+    "finished": "ok",
+    "valid": "ok",
+    "overridden": "prefix",
+    "inherited": "muted_text",
+}
 _SIZES = (16, 24, 32, 48)
-_STATES: tuple[tuple[QIcon.Mode, QIcon.State, str], ...] = (
-    (QIcon.Mode.Normal, QIcon.State.Off, "text"),
-    (QIcon.Mode.Active, QIcon.State.Off, "text"),
-    (QIcon.Mode.Selected, QIcon.State.Off, "highlighted_text"),
-    (QIcon.Mode.Disabled, QIcon.State.Off, "disabled_text"),
-    (QIcon.Mode.Normal, QIcon.State.On, "accent"),
+_APP_SIZES = (16, 24, 32, 48, 64, 128, 256)
+_STATES = tuple(
+    (mode, state)
+    for mode in (QIcon.Mode.Normal, QIcon.Mode.Active, QIcon.Mode.Selected, QIcon.Mode.Disabled)
+    for state in (QIcon.State.Off, QIcon.State.On)
 )
+_NAME_RE = re.compile(r"[a-z0-9_-]+")
+
+
+class IconError(ValueError):
+    """A missing, invalid or unknown shipped icon resource."""
+
+
+def mix_colors(text: str, base: str, amount: float = DISABLED_MIX) -> str:
+    """Mix two #rrggbb colours, keeping the approved 45 % disabled icon blend."""
+    left = [int(text[index : index + 2], 16) for index in (1, 3, 5)]
+    right = [int(base[index : index + 2], 16) for index in (1, 3, 5)]
+    return "#" + "".join(
+        f"{round(a * amount + b * (1 - amount)):02x}" for a, b in zip(left, right, strict=True)
+    )
 
 
 class IconProvider:
-    """Themed icons by name."""
+    """Strict action, status and application icons with a per-theme render cache."""
 
     def __init__(self, folder: Path, theme: Theme) -> None:
         self._folder = folder
         self._theme = theme
-        self._cache: dict[str, QIcon] = {}
+        self._cache: dict[tuple[Kind, str, str], QIcon] = {}
 
     def set_theme(self, theme: Theme) -> None:
-        """Use the colours of ``theme`` from now on."""
+        """Use the colours of ``theme`` for newly requested icons."""
         if theme is not self._theme:
             self._theme = theme
             self._cache.clear()
 
-    def has_file(self, name: str) -> bool:
-        """True when the designer's SVG for ``name`` exists."""
-        return (self._folder / f"{name}.svg").is_file()
+    def _path(self, kind: Kind, name: str, size: int) -> Path:
+        if not _NAME_RE.fullmatch(name):
+            raise IconError(f"invalid icon name: {name!r}")
+        if kind == "app":
+            master = 16 if size <= 16 else 32 if size <= 32 else 64 if size <= 64 else 256
+            return self._folder / "app" / f"{name}-{master}.svg"
+        master = 16 if size <= 16 else 24
+        return self._folder / kind / str(master) / f"{name}.svg"
 
-    def svg_text(self, name: str, small: bool) -> str:
-        """SVG source of ``name`` for 16 px (``small``) or larger sizes; placeholder if absent."""
-        files = (f"{name}-16.svg", f"{name}.svg") if small else (f"{name}.svg",)
-        for file_name in files:
-            path = self._folder / file_name
-            if path.is_file():
-                return path.read_text("utf-8")
-        return PLACEHOLDER_16 if small else PLACEHOLDER_24
+    def has_file(self, name: str, kind: Kind = "actions") -> bool:
+        """Whether the 24 px master (or the app 256 px master) exists."""
+        try:
+            return self._path(kind, name, 256 if kind == "app" else 24).is_file()
+        except IconError:
+            return False
+
+    def svg_text(self, name: str, small: bool, kind: Kind = "actions") -> str:
+        """Read the independent 16 px drawing or the 24 px action/mark master."""
+        size = 16 if small else 24
+        path = self._path(kind, name, size)
+        try:
+            return path.read_text("utf-8")
+        except OSError as exc:
+            raise IconError(f"missing icon: {kind}/{size}/{name}.svg") from exc
+
+    def splash_svg(self) -> str:
+        """The sole source of the splash artwork."""
+        try:
+            return (self._folder / "app" / "splash.svg").read_text("utf-8")
+        except OSError as exc:
+            raise IconError("missing icon: app/splash.svg") from exc
 
     def icon(self, name: str) -> QIcon:
-        """The themed icon ``name``."""
-        cached = self._cache.get(name)
+        """An action icon; ``app`` remains an alias of :meth:`app_icon`."""
+        return self.app_icon() if name == "app" else self._icon("actions", name)
+
+    def mark(self, name: str) -> QIcon:
+        """A one-colour status mark with its evenodd cut-outs preserved."""
+        if name not in MARK_TONES:
+            raise IconError(f"unknown status mark: {name!r}")
+        return self._icon("marks", name)
+
+    def app_icon(self) -> QIcon:
+        """The application icon from its own 16, 32, 64 and 256 px masters."""
+        return self._icon("app", "app")
+
+    def _icon(self, kind: Kind, name: str) -> QIcon:
+        theme_id = "" if kind == "app" else self._theme.id
+        key = (kind, name, theme_id)
+        cached = self._cache.get(key)
         if cached is not None:
             return cached
         result = QIcon()
-        for mode, state, token in _STATES:
-            color = self._theme.colors[token]
-            for size in _SIZES:
-                result.addPixmap(self._render(name, size, color), mode, state)
-        self._cache[name] = result
+        sizes = _APP_SIZES if kind == "app" else _SIZES
+        rendered: dict[tuple[int, str], QPixmap] = {}
+        states = ((QIcon.Mode.Normal, QIcon.State.Off),) if kind == "app" else _STATES
+        for mode, state in states:
+            color = self._color(kind, name, mode, state)
+            for size in sizes:
+                pixmap_key = (size, color)
+                if pixmap_key not in rendered:
+                    rendered[pixmap_key] = self._render(kind, name, size, color)
+                result.addPixmap(rendered[pixmap_key], mode, state)
+        if result.isNull():
+            raise IconError(f"invalid icon: {kind}/{name}")
+        self._cache[key] = result
         return result
 
-    def _render(self, name: str, size: int, color: str) -> QPixmap:
-        source = self.svg_text(name, size <= 16).replace("currentColor", color)
+    def _color(self, kind: Kind, name: str, mode: QIcon.Mode, state: QIcon.State) -> str:
+        if kind == "app":
+            return ""
+        if kind == "marks":
+            return self._theme.colors[MARK_TONES[name]]
+        if mode == QIcon.Mode.Disabled:
+            return mix_colors(self._theme.colors["text"], self._theme.colors["base"])
+        if mode == QIcon.Mode.Selected:
+            return self._theme.colors["highlighted_text"]
+        if state == QIcon.State.On:
+            return self._theme.colors["accent"]
+        return self._theme.colors["text"]
+
+    def _render(self, kind: Kind, name: str, size: int, color: str) -> QPixmap:
+        source = self.svg_text(name, size <= 16, kind).replace("currentColor", color)
         renderer = QSvgRenderer(QByteArray(source.encode("utf-8")))
+        if not renderer.isValid():
+            raise IconError(f"invalid SVG: {kind}/{name} at {size}px")
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         renderer.render(painter, QRectF(0, 0, size, size))
         painter.end()
         return pixmap

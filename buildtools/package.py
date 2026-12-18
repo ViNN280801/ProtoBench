@@ -41,6 +41,7 @@ RELEASE = BUILD / "release"
 TOOLS = BUILD / "tools"
 NAME = "ProtoBench"
 RESOURCES = ROOT / "src" / "protobench" / "resources"
+ICONS = ROOT / "packaging" / "icons"
 APPIMAGETOOL_VERSION = "1.9.1"
 APPIMAGETOOL_URL = (
     "https://github.com/AppImage/appimagetool/releases/download/"
@@ -172,6 +173,15 @@ def hidden_imports(platform: str) -> tuple[str, ...]:
     return (*HIDDEN_IMPORTS, *HIDDEN_IMPORTS_NOT_LINUX)
 
 
+def icon_options(platform: str) -> tuple[str, ...]:
+    """PyInstaller arguments for the approved Windows or macOS application icon."""
+    folder = {"win32": "windows", "darwin": "macos"}.get(platform)
+    if folder is None:
+        return ()
+    suffix = "ico" if platform == "win32" else "icns"
+    return ("--icon", str(ICONS / folder / f"protobench.{suffix}"))
+
+
 def pyinstaller(target: Target) -> Path:
     """Build the one-folder program; return the release folder."""
     WORK.mkdir(parents=True, exist_ok=True)
@@ -184,6 +194,7 @@ def pyinstaller(target: Target) -> Path:
         "--distpath", str(WORK / "dist"), "--workpath", str(WORK / "work"), "--specpath", str(WORK),
         "--add-data", f"{RESOURCES}{sep}protobench/resources",
         "--copy-metadata", "protobench",
+        *icon_options(sys.platform),
         *(f"--exclude-module={m}" for m in EXCLUDES),
         *(f"--hidden-import={m}" for m in hidden_imports(sys.platform)),
     ]  # fmt: skip
@@ -708,29 +719,20 @@ def runtime_sources(target: Target) -> Path:
 
 
 def write_icon(path: Path) -> None:
-    """The AppImage icon: the program icon (a neutral placeholder until it is approved)."""
-    sys.path.insert(0, str(ROOT / "src"))
-    from PySide6.QtCore import QByteArray, QRectF, Qt
-    from PySide6.QtGui import QGuiApplication, QImage, QPainter
-    from PySide6.QtSvg import QSvgRenderer
+    """Copy the approved 256 px AppImage icon without rendering a substitute."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ICONS / "linux" / "appimage" / "protobench.png", path)
 
-    from protobench.presentation.icons import PLACEHOLDER_24
 
-    app = QGuiApplication.instance() or QGuiApplication(["package"])
-    svg = (
-        (RESOURCES / "icons" / "app.svg").read_text("utf-8")
-        if (RESOURCES / "icons" / "app.svg").exists()
-        else PLACEHOLDER_24
+def install_appimage_icons(appdir: Path) -> None:
+    """Install the AppImage root icon, .DirIcon and the complete hicolor theme."""
+    write_icon(appdir / "protobench.png")
+    shutil.copy2(ICONS / "linux" / "appimage" / ".DirIcon", appdir / ".DirIcon")
+    shutil.copytree(
+        ICONS / "linux" / "hicolor",
+        appdir / "usr" / "share" / "icons" / "hicolor",
+        dirs_exist_ok=True,
     )
-    image = QImage(256, 256, QImage.Format.Format_ARGB32)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    QSvgRenderer(QByteArray(svg.replace("currentColor", "#262a86").encode())).render(
-        painter, QRectF(0, 0, 256, 256)
-    )
-    painter.end()
-    image.save(str(path))
-    del app
 
 
 @contextlib.contextmanager
@@ -764,7 +766,7 @@ def appimage(folder: Path, target: Target) -> Path:
         "Icon=protobench\nCategories=Development;\nTerminal=false\n",
         "utf-8",
     )
-    write_icon(appdir / "protobench.png")
+    install_appimage_icons(appdir)
     output = RELEASE / f"{target.folder}.AppImage"
     output.unlink(missing_ok=True)
     command = [str(appimagetool()), "--runtime-file", str(appimage_runtime())]

@@ -58,6 +58,9 @@ def build_stylesheet(colors: Mapping[str, str], base: BaseTokens) -> str:
         f" border-radius: {base.radius_px}px; }}\n"
         f'QFrame[role="card"] {{ background: {c["base"]}; border: 1px solid {c["border"]};'
         f" border-radius: {base.radius_px}px; }}\n"
+        f'QFrame[role="rail"] {{ background: {c["base"]};'
+        f" border-right: 1px solid {c['border']}; }}\n"
+        f"QToolButton:checked {{ background: {c['highlight_soft']}; }}\n"
     )
 
 

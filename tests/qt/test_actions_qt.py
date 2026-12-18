@@ -105,12 +105,15 @@ def test_manager_creates_one_action_per_spec(ui_ctx: UiContext, manager: ActionM
         assert action.text() == ui_ctx.t(spec_of(ui_ctx, action_id).label_key)
 
 
-def test_manager_icons_only_for_specs_with_an_icon(
-    ui_ctx: UiContext, manager: ActionManager
-) -> None:
-    for action_id, action in manager.actions.items():
-        has_icon = bool(spec_of(ui_ctx, action_id).icon)
-        assert action.icon().isNull() is not has_icon
+def test_manager_icons_for_every_spec(ui_ctx: UiContext, manager: ActionManager) -> None:
+    for action in manager.actions.values():
+        assert not action.icon().isNull()
+
+
+def test_manager_falls_back_to_the_action_id(ui_ctx: UiContext, owner: QWidget) -> None:
+    spec = ActionSpec("save", "file", "action.file_save", "", (), "", "window")
+    manager = ActionManager((spec,), ui_ctx.translator, ui_ctx.icons, owner)
+    assert manager["save"].icon().cacheKey() == ui_ctx.icons.icon("save").cacheKey()
 
 
 def test_manager_tooltip_shows_first_shortcut(ui_ctx: UiContext, manager: ActionManager) -> None:
