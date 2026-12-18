@@ -47,6 +47,8 @@ def find_caches(root: Path) -> list[Path]:
         with os.scandir(directory) as entries:
             for entry in entries:
                 path = Path(entry.path)
+                if entry.is_junction():
+                    continue
                 if entry.is_symlink():
                     if entry.name in CACHE_DIRECTORIES or entry.name.endswith(BYTECODE_SUFFIXES):
                         candidates.append(path)

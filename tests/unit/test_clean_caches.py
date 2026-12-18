@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -175,6 +176,35 @@ def test_noncandidate_directory_symlink_is_not_followed(
     assert clean_caches.main([str(root), "--apply"]) == 0
 
     assert linked_directory.is_symlink()
+    assert outside_cache.is_dir()
+    assert capsys.readouterr().out.splitlines() == ["Total: 0 candidate(s)"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junctions")
+def test_noncandidate_directory_junction_is_not_followed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside_cache = outside / ".cache"
+    kept = make_file(outside_cache / "keep.pyc")
+    linked_directory = root / "linked"
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(linked_directory), str(outside)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert created.returncode == 0, created.stdout + created.stderr
+    assert linked_directory.is_junction()
+    assert not linked_directory.is_symlink()
+
+    assert clean_caches.main([str(root), "--apply"]) == 0
+
+    assert clean_caches.find_caches(root) == []
+    assert linked_directory.is_junction()
+    assert kept.read_text("utf-8") == "cache"
     assert outside_cache.is_dir()
     assert capsys.readouterr().out.splitlines() == ["Total: 0 candidate(s)"]
 
