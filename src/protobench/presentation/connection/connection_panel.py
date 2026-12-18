@@ -3,13 +3,16 @@
 Type first (empty in a new session, UX107), then the device drop-down of that type with a
 refresh button and the "canonical view" check box, the short "about the device" frame under
 it with rename and "all details", then the basic channel fields and "Connect". Device data
-is real (discovery, A76-A85); connecting is not implemented in this skeleton.
+is real (discovery, A76-A85); Serial opens through the session worker and other channel types
+remain disabled until their milestones.
 """
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import (
@@ -22,7 +25,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QKeyEvent, QPainter, QPalette
+from PySide6.QtGui import QKeyEvent, QPainter, QPalette, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -57,6 +60,8 @@ from protobench.application.devices.endpoints import (
     parse_endpoint,
 )
 from protobench.application.edits import Edit
+from protobench.application.transport.serial_settings import SerialSettingsFacade
+from protobench.application.transport.session import ChannelSession, EventKind, SessionStateError
 from protobench.domain.devices import (
     KIND_ORDER,
     ChannelKind,
@@ -65,14 +70,25 @@ from protobench.domain.devices import (
     clean_text,
     endpoint_key,
 )
+from protobench.domain.serial import FLOW_CONTROLS
+from protobench.domain.serial_capabilities import capabilities_for, serial_capability_reason
+from protobench.domain.transport import (
+    ChannelError,
+    ChannelState,
+    ControlOp,
+    LineStatesChanged,
+    StateChanged,
+)
 from protobench.presentation.connection.device_text import entry_lines, key_text
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
+from protobench.presentation.connection.serial_settings_panel import SerialAdvancedSettings
+from protobench.presentation.connection.session_pump import QtSessionPump
 from protobench.presentation.context import UiContext
 
 BAUD_RATES = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
 _PARITY = ("none", "even", "odd", "mark", "space")
 _STOP_BITS = ("1", "1.5", "2")
-_FLOW = ("none", "rts_cts", "xon_xoff")
+_FLOW = FLOW_CONTROLS
 _NETWORK = (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER, ChannelKind.UDP)
 _LOCAL_NETWORK = (ChannelKind.TCP_SERVER, ChannelKind.UDP)
 _HISTORY_KINDS = (ChannelKind.SERIAL, ChannelKind.TCP_CLIENT, ChannelKind.UDP)
@@ -231,6 +247,8 @@ class ConnectionPanel(QWidget):
         clock: Callable[[], float] = time.time,
         parent: QWidget | None = None,
         push: Callable[[Edit], None] | None = None,
+        channel_session: ChannelSession | None = None,
+        platform: str = sys.platform,
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
@@ -247,9 +265,26 @@ class ConnectionPanel(QWidget):
         self._fill_signature: tuple[tuple[str, str, str, bool, bool], ...] = ()
         self._scan_message = ""
         self._history = DeviceHistory(ctx.settings)
+        self._serial_facade = SerialSettingsFacade(ctx.settings)
+        self._serial_settings = self._serial_facade.load()
+        self._platform = platform
+        self._channel_error = ""
+        self._channel_issue: ChannelError | None = None
+        self._serial_edit_error = False
+        if channel_session is None and ctx.channel_sessions is not None:
+            channel_session = ctx.channel_sessions(f"connection-{id(self)}")
+        self.channel = channel_session
+        self._pump: QtSessionPump | None = None
         self.setObjectName("connection_panel")
         self._build()
         self._connect()
+        if self.channel is not None:
+            self._pump = QtSessionPump(self.channel, self.channel.clock, self)
+            self.channel.subscribe(frozenset(EventKind), self._on_channel_event)
+            app = QApplication.instance()
+            if app is not None:
+                app.aboutToQuit.connect(self.shutdown)
+            self.destroyed.connect(self.shutdown)
         self.retranslate()
 
     # ----- construction -------------------------------------------------------------------
@@ -305,8 +340,14 @@ class ConnectionPanel(QWidget):
         self.more_hint.setWordWrap(True)
         self.more_hint.setProperty("role", "muted")
         self.more_hint.hide()
+        self.advanced = SerialAdvancedSettings(self._ctx, self)
+        self.advanced.set_settings(self._serial_settings)
+        self.advanced.hide()
         self.connect_button = QPushButton(self)
         self.connect_button.setObjectName("connection_connect")
+        self.connection_state = QLabel(self)
+        self.connection_state.setObjectName("connection_state")
+        self.connection_state.setWordWrap(True)
         self.connect_reason = QLabel(self)
         self.connect_reason.setWordWrap(True)
         self.connect_reason.setProperty("role", "muted")
@@ -325,8 +366,10 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.basic)
         layout.addWidget(self.more_button)
         layout.addWidget(self.more_hint)
+        layout.addWidget(self.advanced)
         layout.addStretch(1)
         layout.addWidget(self.connect_button)
+        layout.addWidget(self.connection_state)
         layout.addWidget(self.connect_reason)
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -429,6 +472,12 @@ class ConnectionPanel(QWidget):
                 combo.addItem("", item)
         for widget in (self.baud, self.data_bits, self.parity, self.stop_bits, self.flow):
             self.serial_form.addRow(QLabel(serial), widget)
+        self.stop_bits_reason = QLabel(serial)
+        self.stop_bits_reason.setObjectName("serial_stop_bits_reason")
+        self.stop_bits_reason.setWordWrap(True)
+        self.stop_bits_reason.setProperty("role", "muted")
+        self.serial_form.addRow(self.stop_bits_reason)
+        self._restore_serial_basics()
         stack.addWidget(serial)
         network = QWidget(stack)
         self.network_form = QFormLayout(network)
@@ -439,6 +488,18 @@ class ConnectionPanel(QWidget):
         self.network_form.addRow(QLabel(network), self.port)
         stack.addWidget(network)
         return stack
+
+    def _restore_serial_basics(self) -> None:
+        value = self._serial_settings
+        index = self.baud.findData(value.baudrate)
+        if index >= 0:
+            self.baud.setCurrentIndex(index)
+        else:
+            self.baud.setCurrentText(str(value.baudrate))
+        self.data_bits.setCurrentIndex(max(0, self.data_bits.findData(value.data_bits)))
+        self.parity.setCurrentIndex(max(0, self.parity.findData(value.parity)))
+        self.stop_bits.setCurrentIndex(max(0, self.stop_bits.findData(value.stop_bits)))
+        self.flow.setCurrentIndex(max(0, self.flow.findData(value.flow_control)))
 
     def _connect(self) -> None:
         self.type_combo.activated.connect(self._on_type)
@@ -460,6 +521,13 @@ class ConnectionPanel(QWidget):
         self.device_combo.installEventFilter(self)
         self.device_combo.view().installEventFilter(self)
         self.device_combo.view().viewport().installEventFilter(self)
+        self.advanced.changed.connect(self._on_serial_advanced)
+        self.advanced.control_requested.connect(self._on_line_control)
+        self.baud.currentTextChanged.connect(self._on_serial_basic)
+        self.data_bits.activated.connect(self._on_serial_basic)
+        self.parity.activated.connect(self._on_serial_basic)
+        self.stop_bits.activated.connect(self._on_serial_basic)
+        self.flow.activated.connect(self._on_serial_basic)
         book = self._bridge.aliases
         if book is not None:
             unsubscribe = book.subscribe(self._rebuild_from_registry)
@@ -520,6 +588,7 @@ class ConnectionPanel(QWidget):
             return
         self._selected = data if isinstance(data, str) else ""
         self.cancel_rename()
+        self._save_serial_port()
         self._sync()
         self.selection_changed.emit()
 
@@ -529,11 +598,107 @@ class ConnectionPanel(QWidget):
 
     def _on_more(self, on: bool) -> None:
         self.more_hint.setVisible(on)
+        self.advanced.setVisible(on and self._kind is ChannelKind.SERIAL)
         self.more_button.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
 
     def _on_connect(self) -> None:
-        if self._not_implemented is not None:
-            self._not_implemented()
+        if self._kind is not ChannelKind.SERIAL:
+            if self._not_implemented is not None:
+                self._not_implemented()
+            return
+        if self.channel is None:
+            return
+        if self.channel.state in (
+            ChannelState.OPENING,
+            ChannelState.OPEN,
+            ChannelState.RECONNECTING,
+        ):
+            self.channel.close()
+            self._sync_connection_state()
+            return
+        if self.channel.state in (ChannelState.CLOSING, ChannelState.STUCK):
+            return
+        self._save_serial_settings()
+        if self._channel_error:
+            self._sync_connection_state()
+            return
+        try:
+            self.channel.open()
+        except SessionStateError as exc:
+            self._channel_error = self._ctx.t(exc.message_key)
+        self._sync_connection_state()
+
+    def _on_serial_basic(self, _value: object = None) -> None:
+        self._save_serial_settings()
+        self._sync()
+
+    def _on_serial_advanced(self) -> None:
+        self._save_serial_settings()
+        self._sync()
+
+    def _save_serial_port(self) -> None:
+        if self._kind is not ChannelKind.SERIAL:
+            return
+        self._serial_settings = replace(self._serial_settings, port=self._serial_port())
+        self._serial_facade.save(self._serial_settings)
+
+    def _serial_port(self) -> str:
+        entry = self.current_entry()
+        if entry is not None and entry.info is not None:
+            return entry.info.open_target
+        return self._serial_settings.port
+
+    def _save_serial_settings(self) -> None:
+        text = self.baud.currentText().strip()
+        if not text.isascii() or not text.isdigit():
+            self._serial_edit_error = True
+            self._channel_error = self._ctx.t("serial.error.custom_baud")
+            return
+        try:
+            candidate = replace(
+                self._serial_settings,
+                port=self._serial_port(),
+                baudrate=int(text),
+                data_bits=int(self.data_bits.currentData()),
+                parity=str(self.parity.currentData()),
+                stop_bits=str(self.stop_bits.currentData()),
+                flow_control=str(self.flow.currentData()),
+            )
+            candidate = self.advanced.apply(candidate)
+        except ValueError:
+            self._serial_edit_error = True
+            self._channel_error = self._ctx.t("serial.error.custom_baud")
+            return
+        self._serial_edit_error = False
+        self._serial_settings = candidate
+        self._serial_facade.save(candidate)
+        reason = serial_capability_reason(candidate, self._platform)
+        self._channel_error = self._ctx.t(reason) if reason else ""
+
+    def _on_line_control(self, op: object) -> None:
+        if self.channel is None or not isinstance(op, ControlOp):
+            return
+        try:
+            self.channel.control(op)
+        except SessionStateError as exc:
+            self._channel_error = self._ctx.t(exc.message_key)
+            self._sync_connection_state()
+
+    def _on_channel_event(self, event: object) -> None:
+        if isinstance(event, ChannelError):
+            self._channel_issue = event
+            self._channel_error = self._ctx.t(event.code, **dict(event.args))
+        elif isinstance(event, LineStatesChanged):
+            self.advanced.set_line_states(event.states)
+        elif isinstance(event, StateChanged) and event.state is ChannelState.OPEN:
+            self._channel_issue = None
+            self._channel_error = ""
+        self._sync_connection_state()
+
+    def shutdown(self) -> None:
+        pump, self._pump = self._pump, None
+        if pump is not None:
+            pump.shutdown()
 
     def _show_manual_path(self) -> None:
         self.device_combo.setCurrentIndex(self.device_combo.findData(self._selected))
@@ -572,6 +737,7 @@ class ConnectionPanel(QWidget):
         self.endpoint.clear()
         self._apply_scan(self._bridge.last(kind) or ScanResult(kind))
         self._selected = f"{key.tier}:{key.value}"
+        self._save_serial_port()
         self._sync()
 
     def _on_wait(self) -> None:
@@ -779,10 +945,16 @@ class ConnectionPanel(QWidget):
         for i, item in enumerate(_FLOW):
             self.flow.setItemText(i, t(f"connection.flow.{item}"))
         self._label_at(self.network_form, 0).setText(t("connection.port"))
+        if self._channel_issue is not None:
+            self._channel_error = t(self._channel_issue.code, **dict(self._channel_issue.args))
+        elif self._serial_edit_error:
+            self._channel_error = t("serial.error.custom_baud")
         self.more_button.setText(t("connection.more"))
         self.more_hint.setText(t("connection.more_hint"))
         self.connect_button.setText(t("connection.connect"))
         self.connect_reason.setText(t("connection.connect_reason"))
+        self.advanced.retranslate()
+        self._sync_serial_capabilities()
         self.canonical.blockSignals(True)
         self.canonical.setChecked(self._ctx.settings.get(CANONICAL_VIEW))
         self.canonical.blockSignals(False)
@@ -794,6 +966,41 @@ class ConnectionPanel(QWidget):
         widget = form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget()
         assert isinstance(widget, QLabel)
         return widget
+
+    def _sync_serial_capabilities(self) -> None:
+        capabilities = capabilities_for(self._platform, self._serial_port())
+        self.advanced.set_capabilities(capabilities, self._platform)
+        model = self.stop_bits.model()
+        if isinstance(model, QStandardItemModel):
+            model.item(1).setEnabled(capabilities.stop_bits_15.supported)
+        self.stop_bits_reason.setText(
+            self._ctx.t(capabilities.stop_bits_15.reason_key)
+            if not capabilities.stop_bits_15.supported
+            else ""
+        )
+        self.stop_bits_reason.setVisible(
+            self._kind is ChannelKind.SERIAL and not capabilities.stop_bits_15.supported
+        )
+
+    def _sync_connection_state(self) -> None:
+        state = self.channel.state if self.channel is not None else ChannelState.CLOSED
+        self.connection_state.setText(self._ctx.t(f"channel.state.{state.value}"))
+        connected = state in (ChannelState.OPENING, ChannelState.OPEN, ChannelState.RECONNECTING)
+        self.connect_button.setText(
+            self._ctx.t("connection.disconnect" if connected else "connection.connect")
+        )
+        self.advanced.set_connected(state is ChannelState.OPEN)
+        self.type_combo.setEnabled(not connected)
+        self.basic.setEnabled(not connected and self._kind is not None)
+        self.endpoint.setEnabled(not connected)
+        if connected:
+            self.device_combo.setEnabled(False)
+        else:
+            self._sync_combo_selection()
+        if self._channel_error:
+            self.connect_reason.setText(self._channel_error)
+            self.connect_reason.setToolTip(self._channel_error)
+        self.connect_button.setToolTip(self.connect_reason.text() or self.connection_state.text())
 
     def _fill_types(self) -> None:
         t = self._ctx.t
@@ -869,7 +1076,12 @@ class ConnectionPanel(QWidget):
         else:
             combo.setCurrentIndex(max(0, found))
         has_footer = self._kind in (ChannelKind.SERIAL, ChannelKind.USB)
-        combo.setEnabled(self._kind is not None and bool(entries or has_footer))
+        active = self.channel is not None and self.channel.state in (
+            ChannelState.OPENING,
+            ChannelState.OPEN,
+            ChannelState.RECONNECTING,
+        )
+        combo.setEnabled(not active and self._kind is not None and bool(entries or has_footer))
 
     def _sync_found_count(self) -> None:
         if self._kind is None:
@@ -908,7 +1120,12 @@ class ConnectionPanel(QWidget):
         )
         page = 1 if kind == ChannelKind.SERIAL else 2 if kind in _NETWORK else 0
         self.basic.setCurrentIndex(page)
-        self.basic.setEnabled(not no_type)
+        active = self.channel is not None and self.channel.state in (
+            ChannelState.OPENING,
+            ChannelState.OPEN,
+            ChannelState.RECONNECTING,
+        )
+        self.basic.setEnabled(not no_type and not active)
         self.more_button.setEnabled(not no_type)
         self.refresh_button.setEnabled(not no_type)
         self.canonical.setEnabled(not no_type)
@@ -919,17 +1136,49 @@ class ConnectionPanel(QWidget):
         self.basic.setToolTip(reason if no_type else "")
         self.more_button.setToolTip(reason if no_type else "")
         self._about.setToolTip(reason if no_type else "")
-        self.connect_button.setEnabled(False)
+        if not no_type:
+            self._fill_devices()
         entry = self.current_entry()
+        state = self.channel.state if self.channel is not None else ChannelState.CLOSED
+        active = state in (ChannelState.OPENING, ChannelState.OPEN, ChannelState.RECONNECTING)
+        serial = kind is ChannelKind.SERIAL
+        capability_reason = ""
+        if serial:
+            candidate = replace(self._serial_settings, port=self._serial_port())
+            reason_key = serial_capability_reason(candidate, self._platform)
+            capability_reason = self._ctx.t(reason_key) if reason_key else ""
+            if capability_reason:
+                self._channel_error = capability_reason
+            elif state is not ChannelState.FAILED and not self._serial_edit_error:
+                self._channel_error = ""
+        can_open = (
+            serial
+            and self.channel is not None
+            and entry is not None
+            and entry.present
+            and entry.info is not None
+            and not capability_reason
+            and not self._serial_edit_error
+        )
+        self.connect_button.setEnabled(active or can_open)
         connect_reason = (
             reason
             if no_type
             else t("connection.absent_reason")
             if entry is not None and not entry.present
+            else capability_reason
+            if capability_reason
+            else self._channel_error
+            if self._channel_error
             else t("connection.connect_reason")
+            if not serial
+            else t(f"channel.state.{state.value}")
         )
         self.connect_button.setToolTip(connect_reason)
         self.connect_reason.setText(connect_reason)
+        self.connect_reason.setToolTip(connect_reason)
+        self._sync_serial_capabilities()
+        self._sync_connection_state()
         if no_type:
             self.device_combo.setEnabled(False)
             self.found_count.clear()
@@ -937,7 +1186,6 @@ class ConnectionPanel(QWidget):
             self._sync_about()
             return
         assert kind is not None
-        self._fill_devices()
         model = self._models.get(kind)
         if self._scan_message:
             self.scan_state.setText(self._scan_message)

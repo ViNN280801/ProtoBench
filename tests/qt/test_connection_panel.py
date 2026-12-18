@@ -22,6 +22,8 @@ from protobench.application.devices.aliases import (
 )
 from protobench.application.devices.endpoints import DeviceHistory
 from protobench.application.devices.ports import ResultListener
+from protobench.application.transport.delivery import SessionDelivery
+from protobench.application.transport.session import ChannelSession
 from protobench.domain.devices import (
     ChannelKind,
     DeviceInfo,
@@ -31,7 +33,9 @@ from protobench.domain.devices import (
     network_keys,
     usb_keys,
 )
+from protobench.domain.transport import ChannelState, ControlOp, SendRequest, StateChanged
 from protobench.domain.validation import issue
+from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.presentation.connection.connection_panel import SECOND_LINE_ROLE, ConnectionPanel
 from protobench.presentation.connection.device_details import DeviceDetailsFrame
 from protobench.presentation.connection.device_text import seen_text
@@ -56,6 +60,51 @@ def ftdi(path: str = "/dev/ttyUSB0", serial: str = "A1B2C3") -> DeviceInfo:
     return DeviceInfo(
         SERIAL, keys, path, path, "FT232R USB UART", props, ("devices.warning.no_access",)
     )
+
+
+class ConnectionWorker:
+    def __init__(self) -> None:
+        self.delivery: SessionDelivery | None = None
+        self.alive = False
+
+    def start(self) -> None:
+        assert self.delivery is not None
+        self.alive = True
+        self.delivery.put(StateChanged(ChannelState.OPEN))
+
+    def submit(self, request: SendRequest) -> None:
+        del request
+
+    def cancel(self, tx_id: int) -> None:
+        del tx_id
+
+    def control(self, op: ControlOp) -> None:
+        del op
+
+    def reconnect(self) -> None:
+        return
+
+    def set_reconnect_enabled(self, enabled: bool) -> None:
+        del enabled
+
+    def close(self) -> None:
+        assert self.delivery is not None
+        self.alive = False
+        self.delivery.put(StateChanged(ChannelState.CLOSED))
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+
+def fake_channel_session(session_id: str) -> ChannelSession:
+    clock = PerfCounterClock()
+    worker = ConnectionWorker()
+
+    def factory(delivery: SessionDelivery) -> ConnectionWorker:
+        worker.delivery = delivery
+        return worker
+
+    return ChannelSession(session_id, factory, clock)
 
 
 class FakeService:
@@ -109,6 +158,7 @@ def book(ctx: UiContext) -> AliasBook:
 
 @pytest.fixture
 def panel(qtbot: QtBot, ctx: UiContext, service: FakeService, book: AliasBook) -> ConnectionPanel:
+    ctx.channel_sessions = fake_channel_session
     bridge = DiscoveryBridge(service, book, clock=lambda: 1000.0)
     widget = ConnectionPanel(ctx, bridge, clock=lambda: 1000.0)
     qtbot.addWidget(widget)
@@ -132,7 +182,7 @@ def test_type_first_then_devices(panel: ConnectionPanel, service: FakeService) -
     assert entry is not None and entry.key is not None and entry.key.tier == "serial"
     assert "A1B2C3" in panel.about_key.text()
     assert panel.about_warning.isVisible()
-    assert not panel.connect_button.isEnabled() and panel.connect_button.toolTip()
+    assert panel.connect_button.isEnabled() and panel.connect_button.toolTip()
     count_text = panel.type_combo.itemText(1)
     assert "1" in count_text
     panel.hide()
@@ -415,7 +465,7 @@ def test_two_line_items_short_key_and_found_count(
 
 
 def test_absent_group_wait_and_forget(
-    panel: ConnectionPanel, service: FakeService, book: AliasBook, ctx: UiContext
+    qtbot: QtBot, panel: ConnectionPanel, service: FakeService, book: AliasBook, ctx: UiContext
 ) -> None:
     calls: list[int] = []
     panel._not_implemented = lambda: calls.append(1)
@@ -441,7 +491,10 @@ def test_absent_group_wait_and_forget(
 
     service.devices[SERIAL] = (ftdi(),)
     service.refresh()
-    assert calls == [1]
+    channel = panel.channel
+    assert channel is not None
+    qtbot.waitUntil(lambda: channel.state is ChannelState.OPEN)
+    assert calls == []
     assert ctx.settings.get(WAITING_DEVICES) == ()
     service.devices[SERIAL] = ()
     service.refresh()

@@ -13,6 +13,7 @@ from protobench.application.licences import Component
 from protobench.application.settings.facade import Settings
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import ActionSpec
+from protobench.application.transport.session import ChannelSession
 from protobench.domain.validation import Issue
 from protobench.presentation.icons import IconProvider
 from protobench.presentation.theme_qt import ThemeManager
@@ -40,6 +41,7 @@ class UiContext:
     #: Device discovery (A79) and the alias registry (A77); ``None`` in tests without them.
     discovery: DiscoveryService | None = None
     aliases: AliasBook | None = None
+    channel_sessions: Callable[[str], ChannelSession] | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

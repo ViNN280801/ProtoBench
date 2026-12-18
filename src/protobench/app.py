@@ -20,6 +20,10 @@ from protobench.application.i18n.translator import FALLBACK_LANGUAGE, Translator
 from protobench.application.licences import load_licences
 from protobench.application.settings.app_keys import LANGUAGES, THEME, build_registry
 from protobench.application.ports import SettingsStore
+from protobench.application.transport.delivery import SessionDelivery
+from protobench.application.transport.policy import SwitchIntervalPolicy
+from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
+from protobench.application.transport.session import ChannelSession
 from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, Settings
 from protobench.application.settings.memory_store import MemorySettingsStore
 from protobench.application.settings.profile import ProfileService
@@ -50,6 +54,9 @@ from protobench.infrastructure.qt_guard import (
     use_private_qt_folder,
 )
 from protobench.infrastructure.settings_qt import QSettingsStore
+from protobench.infrastructure.transports.clock import PerfCounterClock
+from protobench.infrastructure.transports.serial.backend import PySerialBackend
+from protobench.infrastructure.transports.worker import ChannelWorker
 from protobench.presentation.context import UiContext
 from protobench.presentation.icons import IconProvider
 from protobench.presentation.main_window import MainWindow
@@ -160,7 +167,7 @@ def build(app: QApplication, path: Path) -> UiContext:
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
     registry = build_registry(default_language, (s.id for s in specs))
-    for device_key in DEVICE_KEYS:
+    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS):
         registry.register(device_key)
     check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
     settings = Settings(open_store(path, check), registry)
@@ -190,6 +197,20 @@ def build(app: QApplication, path: Path) -> UiContext:
             usb_backend=_libusb_backend,
         )
     )
+    serial_settings = SerialSettingsFacade(settings)
+    clock = PerfCounterClock()
+
+    def make_channel_session(session_id: str) -> ChannelSession:
+        def make_worker(delivery: SessionDelivery) -> ChannelWorker:
+            current = serial_settings.load()
+            return ChannelWorker(
+                lambda: PySerialBackend(current, lazy.serial, platform=sys.platform, clock=clock),
+                delivery,
+                clock,
+            )
+
+        return ChannelSession(session_id, make_worker, clock)
+
     return UiContext(
         translator=translator,
         settings=settings,
@@ -204,6 +225,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         startup_issues=startup_issues(check.dropped, check.format_error, check.unreadable),
         discovery=discovery,
         aliases=aliases,
+        channel_sessions=make_channel_session,
     )
 
 
@@ -250,7 +272,8 @@ def run(args: argparse.Namespace, started: float) -> int:
             sys.excepthook = event_loop_failure
         try:
             window.show()
-            code = app.exec()
+            with SwitchIntervalPolicy().scoped():
+                code = app.exec()
         finally:
             if args.check_start:
                 sys.excepthook = previous_hook
