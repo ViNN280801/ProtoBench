@@ -218,6 +218,8 @@ class SessionTab(QWidget):
         self, open_details: bool, *, move_focus: bool = False, restore_focus: bool = False
     ) -> None:
         self._details_open = open_details
+        if open_details:
+            self.details.show_entry(self.panel.current_entry())
         self._update_details_mode()
         if open_details:
             if move_focus and self._details_overlay_mode:

@@ -170,8 +170,17 @@ def test_details_open_state_is_shared_by_session_tabs(
     qtbot: QtBot, tab: SessionTab, ui_ctx: UiContext
 ) -> None:
     other = make_tab(qtbot, ui_ctx)
+    select_device(tab)
+    select_device(other)
     tab.show_details()
     assert other.details.isVisible()
+    entry = other.panel.current_entry()
+    assert entry is not None
+    details_entry = other.details._entry
+    assert details_entry is not None
+    assert details_entry is entry
+    assert details_entry.system_name == "COM17"
+    assert other.details._title.text() == "COM17"
 
     other.hide_details()
     assert not tab.details.isVisible()
