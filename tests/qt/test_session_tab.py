@@ -175,8 +175,12 @@ def test_details_open_state_is_shared_by_session_tabs(
     other = make_tab(qtbot, ui_ctx)
     select_device(tab)
     select_device(other)
+    settle_tab_size(other, 960)
+    other.rail_button.click()
+    assert other.panel_overlay.isVisible()
     tab.show_details()
     assert other.details.isVisible()
+    assert not other.panel_overlay.isVisible()
     entry = other.panel.current_entry()
     assert entry is not None
     details_entry = other.details._entry
@@ -372,7 +376,10 @@ def test_connection_rail_chaos_sequences(tab: SessionTab, seed: int) -> None:
             assert tab.work.contentsRect().contains(tab.panel_overlay.geometry()), history
 
 
-def test_details_from_connection_overlay_restore_the_rail(tab: SessionTab) -> None:
+@pytest.mark.parametrize("use_escape", [True, False], ids=["escape", "close_button"])
+def test_details_from_connection_overlay_restore_the_rail(
+    tab: SessionTab, ui_ctx: UiContext, use_escape: bool
+) -> None:
     select_device(tab)
     settle_tab_size(tab, 960)
     tab.rail_button.click()
@@ -382,10 +389,38 @@ def test_details_from_connection_overlay_restore_the_rail(tab: SessionTab) -> No
     assert not tab.panel_overlay.isVisible()
     assert tab.details.isVisible()
     assert tab.details_overlay.isVisible() is tab._needs_details_overlay()
+    assert ui_ctx.settings.get(keys.DETAILS_OPEN) is True
     assert QApplication.focusWidget() is tab.details.tree
 
-    tab.hide_details()
+    if use_escape:
+        QTest.keyClick(tab.details.tree, Qt.Key.Key_Escape)
+    else:
+        tab.details.close_button.click()
     assert not tab.details.isVisible()
     assert not tab.details_overlay.isVisible()
+    assert not tab.panel_overlay.isVisible()
+    assert ui_ctx.settings.get(keys.DETAILS_OPEN) is False
+    assert QApplication.focusWidget() is tab.rail_button
+
+
+def test_connection_from_details_closes_details_and_escape_restores_focus(
+    tab: SessionTab, ui_ctx: UiContext
+) -> None:
+    select_device(tab)
+    settle_tab_size(tab, 960)
+    tab.show_details()
+    assert tab.details_overlay.isVisible()
+    assert ui_ctx.settings.get(keys.DETAILS_OPEN) is True
+
+    tab.rail_button.click()
+    assert not tab.details.isVisible()
+    assert not tab.details_overlay.isVisible()
+    assert ui_ctx.settings.get(keys.DETAILS_OPEN) is False
+    assert tab.panel_overlay.isVisible()
+    focus = QApplication.focusWidget()
+    assert focus is not None
+    assert focus is tab.panel or tab.panel.isAncestorOf(focus)
+
+    QTest.keyClick(tab.panel, Qt.Key.Key_Escape)
     assert not tab.panel_overlay.isVisible()
     assert QApplication.focusWidget() is tab.rail_button

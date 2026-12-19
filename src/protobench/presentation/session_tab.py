@@ -251,6 +251,7 @@ class SessionTab(QWidget):
         if not self._rail_mode:
             self.panel.setFocus()
             return
+        self.hide_details()
         self._connection_overlay_open = True
         if self.panel.parentWidget() is not self.panel_overlay:
             self._panel_overlay_layout.addWidget(self.panel)
@@ -355,6 +356,7 @@ class SessionTab(QWidget):
     ) -> None:
         self._details_open = open_details
         if open_details:
+            self.hide_connection_overlay(False)
             self.details.show_entry(self.panel.current_entry())
         self._update_details_mode()
         if open_details:
