@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
 from typing import cast
 
@@ -25,12 +26,22 @@ from buildtools import package
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECK_PREFIX = "CHECK-SERIAL-SMOKE "
+IDENTITY_PREFIX = "CHECK-SERIAL-SMOKE-IDENTITY "
 OUTPUT_PREFIX = "FROZEN-SERIAL-SMOKE "
 PAYLOAD_HEX = "165b"
 
 
 class FrozenSmokeError(RuntimeError):
     """A smoke exchange, its evidence or its cleanup did not meet the contract."""
+
+
+class StaleBuildError(FrozenSmokeError):
+    """A proven stale binary found before the exe stage; it must not be executed."""
+
+
+class SmokeStage(Enum):
+    TEST = "test"
+    EXE = "exe"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +54,7 @@ class SmokeEvidence:
     closed: bool
     worker_alive: bool
     returncode: int
+    build_id: str = ""
     expected_failure: bool = False
     server_hex: str = ""
     client_eof: bool = False
@@ -58,6 +70,7 @@ class SmokeEvidence:
             "closed": self.closed,
             "worker_alive": self.worker_alive,
             "returncode": self.returncode,
+            "build_id": self.build_id,
             "server_hex": self.server_hex,
             "client_eof": self.client_eof,
         }
@@ -196,6 +209,60 @@ def _document(result: _ProcessResult) -> dict[str, object]:
     return cast(dict[str, object], loaded)
 
 
+def _identity_process(command: Sequence[str], timeout_s: float) -> _ProcessResult:
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="frozen-identity-") as scratch:
+        try:
+            process = subprocess.Popen(
+                [*command, "--check-serial-smoke-identity"],
+                cwd=scratch,
+                env=_environment(Path(scratch)),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except OSError as exc:
+            raise FrozenSmokeError(f"cannot start {command[0]}: {exc}") from exc
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            stdout, stderr = process.communicate()
+            raise FrozenSmokeError(f"identity probe timed out: {stdout} {stderr}") from exc
+    return _ProcessResult(process.returncode, stdout, stderr, time.perf_counter() - started)
+
+
+def check_identity(command: Sequence[str], stage: SmokeStage, timeout_s: float = 10.0) -> None:
+    """Prove the binary is current before any port is opened."""
+    result = _identity_process(command, timeout_s)
+    line = next(
+        (line for line in result.stdout.splitlines() if line.startswith(IDENTITY_PREFIX)), ""
+    )
+    build_id = ""
+    if line:
+        try:
+            document: object = json.loads(line[len(IDENTITY_PREFIX) :])
+        except json.JSONDecodeError:
+            document = None
+        if isinstance(document, dict):
+            document = cast(dict[str, object], document)
+            candidate = document.get("build_id")
+            build_id = candidate if isinstance(candidate, str) else ""
+    if build_id == package.source_revision():
+        return
+    if not line and result.returncode == 2:
+        message = "stale frozen build with a legacy entry"
+        if stage is SmokeStage.TEST:
+            raise StaleBuildError(message)
+        raise FrozenSmokeError(message)
+    if build_id and build_id != "unknown":
+        message = f"stale frozen build {build_id}"
+        if stage is SmokeStage.TEST:
+            raise StaleBuildError(message)
+        raise FrozenSmokeError(message)
+    raise FrozenSmokeError("unknown frozen build identity")
+
+
 def _int(document: dict[str, object], name: str) -> int | None:
     value = document.get(name)
     if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
@@ -215,6 +282,7 @@ def _positive(result: _ProcessResult, scheme: str) -> SmokeEvidence:
         or rx_hex != PAYLOAD_HEX
         or document.get("closed") is not True
         or document.get("worker_alive") is not False
+        or document.get("build_id") != package.source_revision()
     ):
         raise FrozenSmokeError(f"failed smoke evidence: {document} {result.stderr[-500:]}")
     return SmokeEvidence(
@@ -226,12 +294,17 @@ def _positive(result: _ProcessResult, scheme: str) -> SmokeEvidence:
         closed=True,
         worker_alive=False,
         returncode=result.returncode,
+        build_id=package.source_revision(),
     )
 
 
 def _expected_failure(result: _ProcessResult, scheme: str) -> SmokeEvidence:
     document = _document(result)
-    if result.returncode == 0 or document.get("status") != "ERROR":
+    if (
+        result.returncode == 0
+        or document.get("status") != "ERROR"
+        or document.get("build_id") != package.source_revision()
+    ):
         raise FrozenSmokeError(f"startup failure was not reported: {document}")
     return SmokeEvidence(
         scheme=scheme,
@@ -242,6 +315,7 @@ def _expected_failure(result: _ProcessResult, scheme: str) -> SmokeEvidence:
         closed=bool(document.get("closed", False)),
         worker_alive=bool(document.get("worker_alive", False)),
         returncode=result.returncode,
+        build_id=package.source_revision(),
         expected_failure=True,
     )
 
@@ -281,10 +355,13 @@ def _run_unsupported(command: Sequence[str], timeout_s: float) -> SmokeEvidence:
         return _expected_failure(result, "socket")
 
 
-def run(command: Sequence[str], timeout_s: float = 10.0) -> tuple[SmokeEvidence, ...]:
+def run(
+    command: Sequence[str], timeout_s: float = 10.0, *, stage: SmokeStage = SmokeStage.EXE
+) -> tuple[SmokeEvidence, ...]:
     """Run loop, socket, malformed-input and unsupported-endpoint smoke cases."""
     if not command:
         raise FrozenSmokeError("no packaged ProtoBench executable exists")
+    check_identity(command, stage, timeout_s)
     return (
         _run_loop(command, timeout_s),
         _run_socket(command, timeout_s),
@@ -297,13 +374,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--program", type=Path, help="packaged ProtoBench executable")
     parser.add_argument("--timeout", type=float, default=10.0, help="seconds per process")
+    parser.add_argument(
+        "--test-stage", action="store_true", help="skip a proven stale pre-exe build"
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
     command = [str(args.program)] if args.program is not None else default_command()
     if not command:
         print("FROZEN-SERIAL-SMOKE SKIP no packaged ProtoBench executable exists")
         return 0
     try:
-        evidence = run(command, timeout_s=args.timeout)
+        evidence = run(
+            command,
+            timeout_s=args.timeout,
+            stage=SmokeStage.TEST if args.test_stage else SmokeStage.EXE,
+        )
+    except StaleBuildError as exc:
+        print(f"FROZEN-SERIAL-SMOKE STALE {exc}")
+        return 0
     except FrozenSmokeError as exc:
         print(f"FROZEN-SERIAL-SMOKE FAILED {exc}")
         return 1

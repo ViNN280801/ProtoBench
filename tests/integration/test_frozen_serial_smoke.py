@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from buildtools import frozen_serial_smoke
+from buildtools import frozen_serial_smoke, package
 
 COMMAND = frozen_serial_smoke.default_command()
 pytestmark = [
@@ -14,8 +14,14 @@ pytestmark = [
 
 
 def test_packaged_loop_and_socket_exchanges() -> None:
-    loop, socket, malformed, unsupported = frozen_serial_smoke.run(COMMAND)
+    try:
+        loop, socket, malformed, unsupported = frozen_serial_smoke.run(
+            COMMAND, stage=frozen_serial_smoke.SmokeStage.TEST
+        )
+    except frozen_serial_smoke.StaleBuildError as exc:
+        pytest.skip(str(exc))
 
+    assert loop.build_id == socket.build_id == package.source_revision()
     assert loop.tx_hex == loop.rx_hex == "165b" and loop.closed
     assert not loop.worker_alive
     assert socket.tx_hex == socket.rx_hex == socket.server_hex == "165b"

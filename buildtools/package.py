@@ -190,9 +190,26 @@ def icon_options(platform: str) -> tuple[str, ...]:
     return ("--icon", str(ICONS / folder / f"protobench.{suffix}"))
 
 
+def source_revision() -> str:
+    """The source commit embedded in a frozen smoke build, or ``unknown`` outside git."""
+    try:
+        found = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return "unknown"
+    revision = found.stdout.strip()
+    return revision if found.returncode == 0 and revision else "unknown"
+
+
 def generated_entry() -> str:
     """The normal application entry plus an explicit, loopback-only Serial smoke mode."""
-    return """import argparse
+    return """SMOKE_BUILD_ID = __SMOKE_BUILD_ID__
+import argparse
 import json
 import sys
 import time
@@ -200,6 +217,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 CHECK_SERIAL_SMOKE = "CHECK-SERIAL-SMOKE "
+CHECK_SERIAL_SMOKE_IDENTITY = "CHECK-SERIAL-SMOKE-IDENTITY "
 
 
 def _wait(delivery, predicate, deadline_ns, clock):
@@ -285,6 +303,7 @@ def _serial_smoke(settings_path, payload_hex):
             raise RuntimeError("serial worker did not stop")
         return {
             "status": "OK",
+            "build_id": SMOKE_BUILD_ID,
             "scheme": scheme,
             "tx_hex": payload.hex(),
             "rx_hex": done.response.hex(),
@@ -307,7 +326,7 @@ def _serial_smoke_main(argv):
     try:
         evidence = _serial_smoke(args.settings_file, args.payload_hex)
     except Exception as exc:
-        evidence = {"status": "ERROR", "error": type(exc).__name__}
+        evidence = {"status": "ERROR", "error": type(exc).__name__, "build_id": SMOKE_BUILD_ID}
         print(CHECK_SERIAL_SMOKE + json.dumps(evidence, sort_keys=True), flush=True)
         return 1
     print(CHECK_SERIAL_SMOKE + json.dumps(evidence, sort_keys=True), flush=True)
@@ -315,11 +334,18 @@ def _serial_smoke_main(argv):
 
 
 if __name__ == "__main__":
+    if "--check-serial-smoke-identity" in sys.argv[1:]:
+        print(
+            CHECK_SERIAL_SMOKE_IDENTITY
+            + json.dumps({"status": "OK", "build_id": SMOKE_BUILD_ID}, sort_keys=True),
+            flush=True,
+        )
+        sys.exit(0)
     if "--check-serial-smoke" in sys.argv[1:]:
         sys.exit(_serial_smoke_main(sys.argv))
     from protobench.app import main
     sys.exit(main())
-"""
+""".replace("__SMOKE_BUILD_ID__", repr(source_revision()), 1)
 
 
 def pyinstaller(target: Target) -> Path:

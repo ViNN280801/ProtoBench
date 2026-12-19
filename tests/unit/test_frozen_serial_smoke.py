@@ -57,3 +57,38 @@ def test_harness_kills_a_hung_startup(tmp_path: Path) -> None:
     with pytest.raises(frozen_serial_smoke.FrozenSmokeError, match="timed out"):
         frozen_serial_smoke.run([sys.executable, str(script)], timeout_s=0.1)
     assert time.perf_counter() - started < 3.0
+
+
+def identity_entry(tmp_path: Path, build_id: str) -> Path:
+    path = tmp_path / f"entry-{build_id or 'unknown'}.py"
+    current = package.source_revision()
+    path.write_text(package.generated_entry().replace(repr(current), repr(build_id)), "utf-8")
+    return path
+
+
+def test_stale_identity_is_skipped_only_in_test_stage(tmp_path: Path) -> None:
+    command = [
+        sys.executable,
+        str(identity_entry(tmp_path, "83f493a5133cf0243f18d1371fe0b488397f1087")),
+    ]
+
+    with pytest.raises(frozen_serial_smoke.StaleBuildError, match="stale"):
+        frozen_serial_smoke.check_identity(command, frozen_serial_smoke.SmokeStage.TEST)
+    with pytest.raises(frozen_serial_smoke.FrozenSmokeError, match="stale"):
+        frozen_serial_smoke.check_identity(command, frozen_serial_smoke.SmokeStage.EXE)
+
+
+def test_unknown_identity_is_a_hard_failure_in_both_stages(tmp_path: Path) -> None:
+    command = [sys.executable, str(identity_entry(tmp_path, ""))]
+
+    for stage in (frozen_serial_smoke.SmokeStage.TEST, frozen_serial_smoke.SmokeStage.EXE):
+        with pytest.raises(frozen_serial_smoke.FrozenSmokeError, match="unknown"):
+            frozen_serial_smoke.check_identity(command, stage)
+
+
+def test_current_identity_is_required_before_exchange(tmp_path: Path) -> None:
+    command = [sys.executable, str(generated_entry(tmp_path))]
+    frozen_serial_smoke.check_identity(command, frozen_serial_smoke.SmokeStage.TEST)
+    evidence = frozen_serial_smoke.run(command)
+
+    assert all(found.build_id == package.source_revision() for found in evidence)
