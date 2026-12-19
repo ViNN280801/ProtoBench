@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 from pathlib import Path
 
@@ -20,7 +21,13 @@ from protobench.application.i18n.translator import FALLBACK_LANGUAGE, Translator
 from protobench.application.licences import load_licences
 from protobench.application.settings.app_keys import LANGUAGES, THEME, build_registry
 from protobench.application.ports import SettingsStore
+from protobench.application.transport.channel_state import ChannelKindBook, TlsPasswordBook
 from protobench.application.transport.delivery import SessionDelivery
+from protobench.application.transport.network_settings import (
+    NETWORK_KEYS,
+    TcpSettingsFacade,
+    UdpSettingsFacade,
+)
 from protobench.application.transport.policy import SwitchIntervalPolicy
 from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
 from protobench.application.transport.session import ChannelSession
@@ -37,6 +44,7 @@ from protobench.application.themes import (
     resolve,
 )
 from protobench import lazy
+from protobench.domain.devices import ChannelKind
 from protobench.domain.validation import Issue, issue
 from protobench.infrastructure.discovery.factory import build_discoveries
 from protobench.infrastructure.discovery.poller import DiscoveryPoller
@@ -56,6 +64,8 @@ from protobench.infrastructure.qt_guard import (
 from protobench.infrastructure.settings_qt import QSettingsStore
 from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.infrastructure.transports.serial.backend import PySerialBackend
+from protobench.infrastructure.transports.tcp.backend import TcpClientBackend, TcpServerBackend
+from protobench.infrastructure.transports.udp.backend import UdpBackend
 from protobench.infrastructure.transports.worker import ChannelWorker
 from protobench.presentation.context import UiContext
 from protobench.presentation.icons import IconProvider
@@ -167,7 +177,7 @@ def build(app: QApplication, path: Path) -> UiContext:
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
     registry = build_registry(default_language, (s.id for s in specs))
-    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS):
+    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS, *NETWORK_KEYS):
         registry.register(device_key)
     check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
     settings = Settings(open_store(path, check), registry)
@@ -198,13 +208,52 @@ def build(app: QApplication, path: Path) -> UiContext:
         )
     )
     serial_settings = SerialSettingsFacade(settings)
+    tcp_settings = TcpSettingsFacade(settings)
+    udp_settings = UdpSettingsFacade(settings)
+    channel_kinds = ChannelKindBook()
+    tls_passwords = TlsPasswordBook()
     clock = PerfCounterClock()
 
     def make_channel_session(session_id: str) -> ChannelSession:
         def make_worker(delivery: SessionDelivery) -> ChannelWorker:
-            current = serial_settings.load()
+            platform = sys.platform
+            kind = channel_kinds.get(session_id)
+            if kind is ChannelKind.TCP_CLIENT:
+                tcp_current = replace(tcp_settings.load(), role="client")
+                return ChannelWorker(
+                    lambda: TcpClientBackend(
+                        tcp_current,
+                        platform=platform,
+                        clock=clock,
+                        password=tls_passwords.provider(session_id),
+                    ),
+                    delivery,
+                    clock,
+                )
+            if kind is ChannelKind.TCP_SERVER:
+                server_current = replace(tcp_settings.load(), role="server")
+                return ChannelWorker(
+                    lambda: TcpServerBackend(
+                        server_current,
+                        platform=platform,
+                        clock=clock,
+                        password=tls_passwords.provider(session_id),
+                    ),
+                    delivery,
+                    clock,
+                )
+            if kind is ChannelKind.UDP:
+                udp_current = udp_settings.load()
+                return ChannelWorker(
+                    lambda: UdpBackend(udp_current, platform=platform, clock=clock),
+                    delivery,
+                    clock,
+                )
+            serial_current = serial_settings.load()
             return ChannelWorker(
-                lambda: PySerialBackend(current, lazy.serial, platform=sys.platform, clock=clock),
+                lambda: PySerialBackend(
+                    serial_current, lazy.serial, platform=platform, clock=clock
+                ),
                 delivery,
                 clock,
             )
@@ -226,6 +275,8 @@ def build(app: QApplication, path: Path) -> UiContext:
         discovery=discovery,
         aliases=aliases,
         channel_sessions=make_channel_session,
+        channel_kinds=channel_kinds,
+        tls_passwords=tls_passwords,
     )
 
 

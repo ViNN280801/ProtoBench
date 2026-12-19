@@ -60,6 +60,10 @@ from protobench.application.devices.endpoints import (
     parse_endpoint,
 )
 from protobench.application.edits import Edit
+from protobench.application.transport.network_settings import (
+    TcpSettingsFacade,
+    UdpSettingsFacade,
+)
 from protobench.application.transport.serial_settings import SerialSettingsFacade
 from protobench.application.transport.session import ChannelSession, EventKind, SessionStateError
 from protobench.domain.devices import (
@@ -70,6 +74,13 @@ from protobench.domain.devices import (
     clean_text,
     endpoint_key,
 )
+from protobench.domain.network import (
+    TcpSettings,
+    UdpSettings,
+    tcp_settings_error,
+    udp_settings_error,
+)
+from protobench.domain.network_capabilities import tcp_capability_reason, udp_capability_reason
 from protobench.domain.serial import FLOW_CONTROLS
 from protobench.domain.serial_capabilities import capabilities_for, serial_capability_reason
 from protobench.domain.transport import (
@@ -81,6 +92,7 @@ from protobench.domain.transport import (
 )
 from protobench.presentation.connection.device_text import entry_lines, key_text
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
+from protobench.presentation.connection.network_settings_panel import NetworkAdvancedSettings
 from protobench.presentation.connection.serial_settings_panel import SerialAdvancedSettings
 from protobench.presentation.connection.session_pump import QtSessionPump
 from protobench.presentation.context import UiContext
@@ -267,10 +279,19 @@ class ConnectionPanel(QWidget):
         self._history = DeviceHistory(ctx.settings)
         self._serial_facade = SerialSettingsFacade(ctx.settings)
         self._serial_settings = self._serial_facade.load()
+        self._tcp_facade = TcpSettingsFacade(ctx.settings)
+        self._udp_facade = UdpSettingsFacade(ctx.settings)
+        self._tcp_settings = self._tcp_facade.load()
+        self._udp_settings = self._udp_facade.load()
         self._platform = platform
         self._channel_error = ""
         self._channel_issue: ChannelError | None = None
         self._serial_edit_error = False
+        self._network_edit_error = False
+        self._network_error_key = ""
+        self._loading_network = False
+        self._password_published = False
+        self._filled_network_identity = ""
         if channel_session is None and ctx.channel_sessions is not None:
             channel_session = ctx.channel_sessions(f"connection-{id(self)}")
         self.channel = channel_session
@@ -343,6 +364,11 @@ class ConnectionPanel(QWidget):
         self.advanced = SerialAdvancedSettings(self._ctx, self)
         self.advanced.set_settings(self._serial_settings)
         self.advanced.hide()
+        self.network_advanced = NetworkAdvancedSettings(self._ctx, self)
+        self.network_advanced.set_platform(self._platform)
+        self.network_advanced.set_tcp(self._tcp_settings)
+        self.network_advanced.set_udp(self._udp_settings)
+        self.network_advanced.hide()
         self.connect_button = QPushButton(self)
         self.connect_button.setObjectName("connection_connect")
         self.connection_state = QLabel(self)
@@ -367,6 +393,7 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.more_button)
         layout.addWidget(self.more_hint)
         layout.addWidget(self.advanced)
+        layout.addWidget(self.network_advanced)
         layout.addStretch(1)
         layout.addWidget(self.connect_button)
         layout.addWidget(self.connection_state)
@@ -480,12 +507,45 @@ class ConnectionPanel(QWidget):
         self._restore_serial_basics()
         stack.addWidget(serial)
         network = QWidget(stack)
-        self.network_form = QFormLayout(network)
-        self.network_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        self.port = QSpinBox(network)
-        self.port.setRange(1, 65535)
-        self.port.setValue(5000)
-        self.network_form.addRow(QLabel(network), self.port)
+        network_layout = QVBoxLayout(network)
+        network_layout.setContentsMargins(0, 0, 0, 0)
+        self._tcp_page = QWidget(network)
+        self.tcp_form = QFormLayout(self._tcp_page)
+        self.tcp_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self._net_host_label = QLabel(self._tcp_page)
+        self.net_host = QLineEdit(self._tcp_page)
+        self.net_host.setObjectName("connection_net_host")
+        self._net_port_label = QLabel(self._tcp_page)
+        self.net_port = QSpinBox(self._tcp_page)
+        self.net_port.setObjectName("connection_net_port")
+        self.net_port.setRange(1, 65535)
+        self.tcp_form.addRow(self._net_host_label, self.net_host)
+        self.tcp_form.addRow(self._net_port_label, self.net_port)
+        network_layout.addWidget(self._tcp_page)
+        self._udp_page = QWidget(network)
+        self.udp_form = QFormLayout(self._udp_page)
+        self.udp_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self._udp_bind_host_label = QLabel(self._udp_page)
+        self.udp_bind_host = QLineEdit(self._udp_page)
+        self.udp_bind_host.setObjectName("connection_udp_bind_host")
+        self._udp_bind_port_label = QLabel(self._udp_page)
+        self.udp_bind_port = QSpinBox(self._udp_page)
+        self.udp_bind_port.setRange(0, 65535)
+        self._udp_remote_host_label = QLabel(self._udp_page)
+        self.udp_remote_host = QLineEdit(self._udp_page)
+        self.udp_remote_host.setObjectName("connection_udp_remote_host")
+        self._udp_remote_port_label = QLabel(self._udp_page)
+        self.udp_remote_port = QSpinBox(self._udp_page)
+        self.udp_remote_port.setRange(1, 65535)
+        self.udp_reply = QCheckBox(self._udp_page)
+        self.udp_reply.setObjectName("connection_udp_reply")
+        self.udp_form.addRow(self._udp_bind_host_label, self.udp_bind_host)
+        self.udp_form.addRow(self._udp_bind_port_label, self.udp_bind_port)
+        self.udp_form.addRow(self._udp_remote_host_label, self.udp_remote_host)
+        self.udp_form.addRow(self._udp_remote_port_label, self.udp_remote_port)
+        self.udp_form.addRow(self.udp_reply)
+        network_layout.addWidget(self._udp_page)
+        self._restore_network_basics()
         stack.addWidget(network)
         return stack
 
@@ -500,6 +560,21 @@ class ConnectionPanel(QWidget):
         self.parity.setCurrentIndex(max(0, self.parity.findData(value.parity)))
         self.stop_bits.setCurrentIndex(max(0, self.stop_bits.findData(value.stop_bits)))
         self.flow.setCurrentIndex(max(0, self.flow.findData(value.flow_control)))
+
+    def _restore_network_basics(self) -> None:
+        tcp = self._tcp_settings
+        udp = self._udp_settings
+        self._loading_network = True
+        try:
+            self.net_host.setText(tcp.host)
+            self.net_port.setValue(tcp.port)
+            self.udp_bind_host.setText(udp.bind_host)
+            self.udp_bind_port.setValue(udp.bind_port)
+            self.udp_remote_host.setText(udp.remote_host)
+            self.udp_remote_port.setValue(udp.remote_port)
+            self.udp_reply.setChecked(udp.reply_to_last_sender)
+        finally:
+            self._loading_network = False
 
     def _connect(self) -> None:
         self.type_combo.activated.connect(self._on_type)
@@ -523,6 +598,12 @@ class ConnectionPanel(QWidget):
         self.device_combo.view().viewport().installEventFilter(self)
         self.advanced.changed.connect(self._on_serial_advanced)
         self.advanced.control_requested.connect(self._on_line_control)
+        self.network_advanced.changed.connect(self._on_network_advanced)
+        for edit in (self.net_host, self.udp_bind_host, self.udp_remote_host):
+            edit.textChanged.connect(self._on_network_basic)
+        for spin in (self.net_port, self.udp_bind_port, self.udp_remote_port):
+            spin.valueChanged.connect(self._on_network_basic)
+        self.udp_reply.toggled.connect(self._on_network_basic)
         self.baud.currentTextChanged.connect(self._on_serial_basic)
         self.data_bits.activated.connect(self._on_serial_basic)
         self.parity.activated.connect(self._on_serial_basic)
@@ -560,12 +641,16 @@ class ConnectionPanel(QWidget):
         self.type_combo.setCurrentIndex(0 if kind is None else KIND_ORDER.index(kind) + 1)
         self._selected = ""
         self._scan_message = ""
+        self._filled_network_identity = ""
         if kind is not None and kind not in self._models:
             self._models[kind] = DeviceListModel(kind)
             last = self._bridge.last(kind)
             if last is not None:
                 self._apply_scan(last)
         self._bridge.want(id(self), kind if self.isVisible() else None)
+        self.network_advanced.set_kind(kind)
+        if kind in _NETWORK:
+            self._save_network_settings()
         self._sync()
 
     def select(self, identity: str) -> None:
@@ -599,10 +684,11 @@ class ConnectionPanel(QWidget):
     def _on_more(self, on: bool) -> None:
         self.more_hint.setVisible(on)
         self.advanced.setVisible(on and self._kind is ChannelKind.SERIAL)
+        self.network_advanced.setVisible(on and self._kind in _NETWORK)
         self.more_button.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
 
     def _on_connect(self) -> None:
-        if self._kind is not ChannelKind.SERIAL:
+        if self._kind is None or self._kind not in (ChannelKind.SERIAL, *_NETWORK):
             if self._not_implemented is not None:
                 self._not_implemented()
             return
@@ -618,15 +704,137 @@ class ConnectionPanel(QWidget):
             return
         if self.channel.state in (ChannelState.CLOSING, ChannelState.STUCK):
             return
-        self._save_serial_settings()
+        if self._kind in _NETWORK:
+            self._save_network_settings()
+        else:
+            self._save_serial_settings()
         if self._channel_error:
             self._sync_connection_state()
             return
+        self._publish_channel_selection()
         try:
             self.channel.open()
         except SessionStateError as exc:
             self._channel_error = self._ctx.t(exc.message_key)
         self._sync_connection_state()
+
+    def _publish_channel_selection(self) -> None:
+        """Tell the composition root which backend this session opens; pass a password once."""
+        kind = self._kind
+        if kind is None or self.channel is None:
+            return
+        session_id = self.channel.session_id
+        if self._ctx.channel_kinds is not None:
+            self._ctx.channel_kinds.set(session_id, kind)
+        password = ""
+        if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
+            password = self.network_advanced.password_text()
+        self._password_published = bool(password)
+        if self._ctx.tls_passwords is not None:
+            self._ctx.tls_passwords.set(session_id, password if self._password_published else None)
+
+    # ----- network settings ---------------------------------------------------------------
+    def _network_candidate(self) -> tuple[TcpSettings | UdpSettings | None, str]:
+        """The current network form as settings plus the translation key of its first reason."""
+        kind = self._kind
+        if kind is ChannelKind.UDP:
+            try:
+                udp_base = replace(
+                    self._udp_settings,
+                    bind_host=self.udp_bind_host.text().strip(),
+                    bind_port=self.udp_bind_port.value(),
+                    remote_host=self.udp_remote_host.text().strip(),
+                    remote_port=self.udp_remote_port.value(),
+                    reply_to_last_sender=self.udp_reply.isChecked(),
+                )
+            except ValueError:
+                return None, "connection.network.error.invalid"
+            try:
+                udp = self.network_advanced.apply_udp(udp_base)
+            except ValueError as exc:
+                key = (
+                    "connection.network.error.multicast_groups"
+                    if "multicast" in str(exc)
+                    else "connection.network.error.invalid"
+                )
+                return None, key
+            reason = udp_capability_reason(udp, self._platform) or udp_settings_error(udp)
+            return udp, reason
+        if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
+            role = "server" if kind is ChannelKind.TCP_SERVER else "client"
+            try:
+                tcp_base = replace(
+                    self._tcp_settings,
+                    role=role,
+                    host=self.net_host.text().strip(),
+                    port=self.net_port.value(),
+                )
+            except ValueError:
+                return None, "connection.network.error.invalid"
+            try:
+                tcp = self.network_advanced.apply_tcp(tcp_base)
+            except ValueError:
+                return None, "connection.network.error.invalid"
+            reason = tcp_capability_reason(tcp, self._platform) or tcp_settings_error(tcp)
+            return tcp, reason
+        return None, ""
+
+    def _save_network_settings(self) -> None:
+        if self._kind not in _NETWORK:
+            return
+        candidate, reason_key = self._network_candidate()
+        if candidate is None:
+            self._network_edit_error = True
+            self._network_error_key = reason_key
+            self._channel_error = self._ctx.t(reason_key)
+            return
+        self._network_edit_error = False
+        self._network_error_key = reason_key
+        self._channel_error = self._ctx.t(reason_key) if reason_key else ""
+        if isinstance(candidate, UdpSettings):
+            self._udp_settings = candidate
+            self._udp_facade.save(candidate)
+        else:
+            self._tcp_settings = candidate
+            self._tcp_facade.save(candidate)
+
+    def _on_network_basic(self, _value: object = None) -> None:
+        if self._loading_network or self._kind not in _NETWORK:
+            return
+        self._save_network_settings()
+        self._sync()
+
+    def _on_network_advanced(self) -> None:
+        if self._loading_network or self._kind not in _NETWORK:
+            return
+        self._save_network_settings()
+        self._sync()
+
+    def _sync_network_fields(self, kind: ChannelKind | None) -> None:
+        """Fill the host fields from a selected saved endpoint of a network list."""
+        if kind not in (ChannelKind.TCP_CLIENT, ChannelKind.UDP):
+            return
+        entry = self.current_entry()
+        if entry is None or entry.info is None or not entry.present:
+            return
+        if entry.identity == self._filled_network_identity:
+            return
+        parsed = parse_endpoint(entry.info.open_target)
+        if parsed is None:
+            return
+        host, port = parsed
+        self._filled_network_identity = entry.identity
+        self._loading_network = True
+        try:
+            if kind is ChannelKind.TCP_CLIENT:
+                self.net_host.setText(host)
+                self.net_port.setValue(max(1, port))
+            elif not self.udp_reply.isChecked():
+                self.udp_remote_host.setText(host)
+                self.udp_remote_port.setValue(max(1, port))
+        finally:
+            self._loading_network = False
+        self._save_network_settings()
 
     def _on_serial_basic(self, _value: object = None) -> None:
         self._save_serial_settings()
@@ -694,6 +902,9 @@ class ConnectionPanel(QWidget):
             self.advanced.set_manual_levels(
                 self._serial_settings.initial_dtr, self._serial_settings.initial_rts
             )
+            if self._password_published:
+                self.network_advanced.clear_password()
+                self._password_published = False
             self._channel_issue = None
             self._channel_error = ""
         self._sync_connection_state()
@@ -947,16 +1158,34 @@ class ConnectionPanel(QWidget):
             self.parity.setItemText(i, t(f"connection.parity.{item}"))
         for i, item in enumerate(_FLOW):
             self.flow.setItemText(i, t(f"connection.flow.{item}"))
-        self._label_at(self.network_form, 0).setText(t("connection.port"))
+        self._net_host_label.setText(t("connection.network.remote_host"))
+        self._net_port_label.setText(t("connection.port"))
+        self.net_host.setPlaceholderText(t("connection.network.host_placeholder"))
+        self.net_host.setAccessibleName(t("connection.network.remote_host"))
+        self.net_port.setAccessibleName(t("connection.port"))
+        self._udp_bind_host_label.setText(t("connection.network.bind_host"))
+        self._udp_bind_port_label.setText(t("connection.network.bind_port"))
+        self._udp_remote_host_label.setText(t("connection.network.remote_host"))
+        self._udp_remote_port_label.setText(t("connection.network.remote_port"))
+        self.udp_bind_host.setPlaceholderText(t("connection.network.bind_host_placeholder"))
+        self.udp_bind_host.setAccessibleName(t("connection.network.bind_host"))
+        self.udp_bind_port.setAccessibleName(t("connection.network.bind_port"))
+        self.udp_remote_host.setPlaceholderText(t("connection.network.host_placeholder"))
+        self.udp_remote_host.setAccessibleName(t("connection.network.remote_host"))
+        self.udp_remote_port.setAccessibleName(t("connection.network.remote_port"))
+        self.udp_reply.setText(t("connection.network.reply_to_last_sender"))
         if self._channel_issue is not None:
             self._channel_error = t(self._channel_issue.code, **dict(self._channel_issue.args))
         elif self._serial_edit_error:
             self._channel_error = t("serial.error.custom_baud")
+        elif self._network_error_key:
+            self._channel_error = t(self._network_error_key)
         self.more_button.setText(t("connection.more"))
         self.more_hint.setText(t("connection.more_hint"))
         self.connect_button.setText(t("connection.connect"))
         self.connect_reason.setText(t("connection.connect_reason"))
         self.advanced.retranslate()
+        self.network_advanced.retranslate()
         self._sync_serial_capabilities()
         self.canonical.blockSignals(True)
         self.canonical.setChecked(self._ctx.settings.get(CANONICAL_VIEW))
@@ -993,6 +1222,7 @@ class ConnectionPanel(QWidget):
             self._ctx.t("connection.disconnect" if connected else "connection.connect")
         )
         self.advanced.set_connected(state is ChannelState.OPEN)
+        self.network_advanced.set_connected(state is ChannelState.OPEN)
         self.type_combo.setEnabled(not connected)
         self.basic.setEnabled(not connected and self._kind is not None)
         self.endpoint.setEnabled(not connected)
@@ -1123,6 +1353,16 @@ class ConnectionPanel(QWidget):
         )
         page = 1 if kind == ChannelKind.SERIAL else 2 if kind in _NETWORK else 0
         self.basic.setCurrentIndex(page)
+        self._tcp_page.setVisible(kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER))
+        self._udp_page.setVisible(kind is ChannelKind.UDP)
+        self._net_host_label.setText(
+            t(
+                "connection.network.remote_host"
+                if kind is ChannelKind.TCP_CLIENT
+                else "connection.network.bind_host"
+            )
+        )
+        network = kind in _NETWORK
         active = self.channel is not None and self.channel.state in (
             ChannelState.OPENING,
             ChannelState.OPEN,
@@ -1130,6 +1370,9 @@ class ConnectionPanel(QWidget):
         )
         self.basic.setEnabled(not no_type and not active)
         self.more_button.setEnabled(not no_type)
+        expanded = self.more_button.isChecked()
+        self.advanced.setVisible(expanded and kind is ChannelKind.SERIAL)
+        self.network_advanced.setVisible(expanded and network)
         self.refresh_button.setEnabled(not no_type)
         self.canonical.setEnabled(not no_type)
         self._about.setEnabled(not no_type)
@@ -1142,6 +1385,9 @@ class ConnectionPanel(QWidget):
         if not no_type:
             self._fill_devices()
         entry = self.current_entry()
+        if network:
+            self._sync_network_fields(kind)
+            entry = self.current_entry()
         state = self.channel.state if self.channel is not None else ChannelState.CLOSED
         active = state in (ChannelState.OPENING, ChannelState.OPEN, ChannelState.RECONNECTING)
         serial = kind is ChannelKind.SERIAL
@@ -1154,6 +1400,7 @@ class ConnectionPanel(QWidget):
                 self._channel_error = capability_reason
             elif state is not ChannelState.FAILED and not self._serial_edit_error:
                 self._channel_error = ""
+        network_reason = self._network_reason(state) if network else ""
         can_open = (
             serial
             and self.channel is not None
@@ -1162,20 +1409,22 @@ class ConnectionPanel(QWidget):
             and entry.info is not None
             and not capability_reason
             and not self._serial_edit_error
+        ) or (
+            network
+            and self.channel is not None
+            and not network_reason
+            and not self._network_edit_error
         )
         self.connect_button.setEnabled(active or can_open)
-        connect_reason = (
-            reason
-            if no_type
-            else t("connection.absent_reason")
-            if entry is not None and not entry.present
-            else capability_reason
-            if capability_reason
-            else self._channel_error
-            if self._channel_error
-            else t("connection.connect_reason")
-            if not serial
-            else t(f"channel.state.{state.value}")
+        connect_reason = self._connect_reason_text(
+            no_type=no_type,
+            kind=kind,
+            entry=entry,
+            serial=serial,
+            network=network,
+            state=state,
+            capability_reason=capability_reason,
+            network_reason=network_reason,
         )
         self.connect_button.setToolTip(connect_reason)
         self.connect_reason.setText(connect_reason)
@@ -1202,6 +1451,45 @@ class ConnectionPanel(QWidget):
             self.scan_state.setText(t("connection.auto_refresh"))
         self._sync_about()
         self._connect_returning_device()
+
+    def _network_reason(self, state: ChannelState) -> str:
+        """Validate the network form for the current state and update the shown reason."""
+        _candidate, reason_key = self._network_candidate()
+        reason = self._ctx.t(reason_key) if reason_key else ""
+        if reason:
+            self._network_error_key = reason_key
+            self._channel_error = reason
+        elif state is not ChannelState.FAILED and not self._network_edit_error:
+            self._network_error_key = ""
+            self._channel_error = ""
+        return reason
+
+    def _connect_reason_text(
+        self,
+        *,
+        no_type: bool,
+        kind: ChannelKind | None,
+        entry: DeviceEntry | None,
+        serial: bool,
+        network: bool,
+        state: ChannelState,
+        capability_reason: str,
+        network_reason: str,
+    ) -> str:
+        t = self._ctx.t
+        if no_type:
+            return t("connection.choose_type")
+        if kind not in _NETWORK and entry is not None and not entry.present:
+            return t("connection.absent_reason")
+        if capability_reason:
+            return capability_reason
+        if network_reason:
+            return network_reason
+        if self._channel_error:
+            return self._channel_error
+        if serial or network:
+            return t(f"channel.state.{state.value}")
+        return t("connection.connect_reason")
 
     def _sync_about(self) -> None:
         t = self._ctx.t

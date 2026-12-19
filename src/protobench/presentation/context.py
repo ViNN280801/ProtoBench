@@ -13,6 +13,7 @@ from protobench.application.licences import Component
 from protobench.application.settings.facade import Settings
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import ActionSpec
+from protobench.application.transport.channel_state import ChannelKindBook, TlsPasswordBook
 from protobench.application.transport.session import ChannelSession
 from protobench.domain.validation import Issue
 from protobench.presentation.icons import IconProvider
@@ -42,6 +43,9 @@ class UiContext:
     discovery: DiscoveryService | None = None
     aliases: AliasBook | None = None
     channel_sessions: Callable[[str], ChannelSession] | None = None
+    #: Chosen channel kind and one-shot TLS key passwords of open sessions (not persisted).
+    channel_kinds: ChannelKindBook | None = None
+    tls_passwords: TlsPasswordBook | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""
