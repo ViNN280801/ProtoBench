@@ -19,6 +19,7 @@ from protobench.domain.transport import (
     Frame,
     LateResponse,
     LineStatesChanged,
+    PeersChanged,
     RecordedValue,
     Rx,
     SendRequest,
@@ -45,32 +46,30 @@ class EventKind(StrEnum):
     TRANSACTION = "transaction"
     LATE_RESPONSE = "late_response"
     LINES = "lines"
+    PEERS = "peers"
     CLOSED = "closed"
 
 
+_EVENT_KINDS: tuple[tuple[tuple[type[object], ...], EventKind], ...] = (
+    ((Rx,), EventKind.RX),
+    ((Tx,), EventKind.TX),
+    ((Frame,), EventKind.FRAME),
+    ((RecordedValue,), EventKind.RECORDED_VALUE),
+    ((Stats,), EventKind.STATS),
+    ((StateChanged,), EventKind.STATE),
+    ((ChannelError,), EventKind.ERROR),
+    ((TransactionSent, TransactionDone), EventKind.TRANSACTION),
+    ((LateResponse,), EventKind.LATE_RESPONSE),
+    ((LineStatesChanged,), EventKind.LINES),
+    ((PeersChanged,), EventKind.PEERS),
+    ((SessionClosed,), EventKind.CLOSED),
+)
+
+
 def event_kind(event: ControlEvent | BulkEvent) -> EventKind:
-    if isinstance(event, Rx):
-        return EventKind.RX
-    if isinstance(event, Tx):
-        return EventKind.TX
-    if isinstance(event, Frame):
-        return EventKind.FRAME
-    if isinstance(event, RecordedValue):
-        return EventKind.RECORDED_VALUE
-    if isinstance(event, Stats):
-        return EventKind.STATS
-    if isinstance(event, StateChanged):
-        return EventKind.STATE
-    if isinstance(event, ChannelError):
-        return EventKind.ERROR
-    if isinstance(event, TransactionSent | TransactionDone):
-        return EventKind.TRANSACTION
-    if isinstance(event, LateResponse):
-        return EventKind.LATE_RESPONSE
-    if isinstance(event, LineStatesChanged):
-        return EventKind.LINES
-    if isinstance(event, SessionClosed):
-        return EventKind.CLOSED
+    for types, kind in _EVENT_KINDS:
+        if isinstance(event, types):
+            return kind
     raise TypeError(type(event))
 
 

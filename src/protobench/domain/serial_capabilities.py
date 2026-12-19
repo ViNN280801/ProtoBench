@@ -4,13 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from protobench.domain.capabilities import Capability
 from protobench.domain.serial import SerialSettings
-
-
-@dataclass(frozen=True, slots=True)
-class Capability:
-    supported: bool
-    reason_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from protobench.application.transport.delivery import SessionDelivery
-from protobench.application.transport.ports import Backend, Clock, LineStateBackend
+from protobench.application.transport.ports import Backend, Clock, LineStateBackend, PeerBackend
 from protobench.domain.transport import (
     ChannelError,
     ChannelState,
@@ -22,6 +22,7 @@ from protobench.domain.transport import (
     LateResponse,
     LineStates,
     LineStatesChanged,
+    PeersChanged,
     Rx,
     SendRequest,
     SessionClosed,
@@ -106,6 +107,17 @@ class _WriteFailure(Exception):
         self.original = original
 
 
+def _message_key(exc: BaseException) -> str | None:
+    """The translation key an exception carries (a refused capability or network setting)."""
+    key = getattr(exc, "message_key", None)
+    return key if isinstance(key, str) and key else None
+
+
+def _is_permanent(exc: BaseException) -> bool:
+    """True when reconnecting cannot help until the settings change (credentials, files)."""
+    return bool(getattr(exc, "permanent", False))
+
+
 class ChannelWorker:
     """Owns one backend and all of its I/O on one daemon thread.
 
@@ -147,6 +159,7 @@ class ChannelWorker:
         self._rx_parts = bytearray()
         self._reconnect_attempt = 0
         self._last_lines: LineStates | None = None
+        self._last_peers: tuple[str, ...] | None = None
 
     @property
     def daemon(self) -> bool:
@@ -228,12 +241,13 @@ class ChannelWorker:
                             self._backend = None
                         backend = None
                     self._fail_all(ErrorKey.DISCONNECTED)
-                    if self._can_reconnect() and self._wait_reconnect():
+                    if self._can_reconnect() and not _is_permanent(exc) and self._wait_reconnect():
                         continue
                     self._delivery.put(StateChanged(ChannelState.FAILED))
                     break
                 self._reconnect_attempt = 0
                 self._last_lines = None
+                self._last_peers = None
                 with self._lock:
                     self._accepting = True
                 self._delivery.put(StateChanged(ChannelState.OPEN))
@@ -245,7 +259,11 @@ class ChannelWorker:
                 if self._is_closing():
                     break
                 self._fail_all(ErrorKey.DISCONNECTED)
-                if (result.manual_reconnect or self._can_reconnect()) and self._wait_reconnect():
+                if (
+                    (result.manual_reconnect or self._can_reconnect())
+                    and not (result.error is not None and _is_permanent(result.error))
+                    and self._wait_reconnect()
+                ):
                     continue
                 if result.error is not None:
                     self._delivery.put(StateChanged(ChannelState.FAILED))
@@ -276,6 +294,7 @@ class ChannelWorker:
                 timeout_s = self._read_timeout_s()
                 chunk = backend.read(READ_MAX_BYTES, timeout_s)
                 self._poll_lines(backend)
+                self._poll_peers(backend)
                 now_ns = self._clock.monotonic_ns()
                 if self._active is not None and now_ns >= self._active.deadline_ns:
                     self._expire_active(backend)
@@ -306,6 +325,8 @@ class ChannelWorker:
             sent_at_ns + request.timeout_ms * 1_000_000 if request.timeout_ms is not None else None
         )
         self._delivery.put(TransactionSent(request.tx_id, sent_at_ns, attempt))
+        if isinstance(backend, PeerBackend):
+            backend.set_target(request.target)
         remaining = request.data
         try:
             while remaining:
@@ -349,6 +370,14 @@ class ChannelWorker:
             self._last_lines = states
             self._delivery.put(LineStatesChanged(states))
 
+    def _poll_peers(self, backend: Backend) -> None:
+        if not isinstance(backend, PeerBackend):
+            return
+        peers = backend.peers()
+        if peers != self._last_peers:
+            self._last_peers = peers
+            self._delivery.put(PeersChanged(peers))
+
     def _receive(self, chunk: Chunk, now_ns: int) -> None:
         self._rx_parts.extend(chunk.data)
         if not chunk.frame_complete:
@@ -357,8 +386,8 @@ class ChannelWorker:
         self._rx_parts.clear()
         active = self._active
         matched = active.request.tx_id if active is not None else None
-        self._delivery.put(Rx(now_ns, data))
-        self._delivery.put(Frame(now_ns, data, matched))
+        self._delivery.put(Rx(now_ns, data, chunk.peer))
+        self._delivery.put(Frame(now_ns, data, matched, chunk.peer))
         if active is None:
             return
         self._active = None
@@ -515,6 +544,10 @@ class ChannelWorker:
             )
 
     def _error(self, code: str, exc: Exception) -> None:
+        key = _message_key(exc)
+        if key is not None:
+            self._delivery.put(ChannelError(key))
+            return
         detail = " ".join(str(exc).split())[:512] or type(exc).__name__
         self._delivery.put(ChannelError(code, (("detail", detail),)))
 

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import ClassVar, TypeAlias
 
+from protobench.domain.network import check_peer_text
+
 
 class ChannelState(StrEnum):
     CLOSED = "closed"
@@ -53,8 +55,19 @@ class BulkEvent:
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
+    """One received unit: a frame for streams or one datagram, with its peer if any."""
+
     data: bytes
     frame_complete: bool = True
+    peer: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("chunk data must be bytes")
+        if not isinstance(self.frame_complete, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("frame_complete must be bool")
+        if self.peer:
+            check_peer_text(self.peer)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +90,7 @@ class Frame(ControlEvent):
     t_ns: int
     data: bytes
     matched_tx_id: int | None = None
+    peer: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +162,19 @@ class LineStatesChanged(ControlEvent):
 
 
 @dataclass(frozen=True, slots=True)
+class PeersChanged(ControlEvent):
+    """Connected peers of a TCP server, sorted; other backends never emit it."""
+
+    peers: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.peers, tuple):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise ValueError("peers must be a tuple")
+        for peer in self.peers:
+            check_peer_text(peer)
+
+
+@dataclass(frozen=True, slots=True)
 class SessionClosed(ControlEvent):
     pass
 
@@ -181,6 +208,7 @@ class SendRequest:
     timeout_ms: int | None = None
     retries: int = 0
     command_id: str | None = None
+    target: str | None = None
 
     def __post_init__(self) -> None:
         if self.tx_id < 1 or not isinstance(self.data, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -193,3 +221,5 @@ class SendRequest:
             raise ValueError("a response request needs timeout_ms")
         if not 0 <= self.retries <= 100:
             raise ValueError("retry count is out of range")
+        if self.target is not None:
+            check_peer_text(self.target)

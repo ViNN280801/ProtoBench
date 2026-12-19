@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 
 from protobench.application.ports import SyncStatus
@@ -60,6 +62,11 @@ linux_sysfs_tree = pytest.mark.skipif(
     sys.platform == "win32",
     reason="the fake sysfs tree needs ':' in file names and symlinks (refused on Windows)",
 )
+
+
+def private_attribute(target: object, name: str) -> Any:
+    """Read a private attribute or method for a white-box test without a literal getattr."""
+    return getattr(target, name)
 
 
 class MemoryStore:

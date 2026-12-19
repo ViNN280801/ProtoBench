@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 from protobench.application.transport.delivery import SessionDelivery
+from protobench.domain.network import TlsNegotiated
 from protobench.domain.transport import Chunk, ControlOp, LineStates, SendRequest
 
 
@@ -32,6 +33,22 @@ class Backend(Protocol):
 @runtime_checkable
 class LineStateBackend(Protocol):
     def line_states(self) -> LineStates: ...
+
+
+@runtime_checkable
+class PeerBackend(Protocol):
+    """A backend that can address one peer and reports its connected peers (TCP server)."""
+
+    def set_target(self, peer: str | None) -> None: ...
+
+    def peers(self) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
+class TlsInfoBackend(Protocol):
+    """A backend that reports what its TLS handshake negotiated."""
+
+    def tls_info(self) -> TlsNegotiated | None: ...
 
 
 class ChannelWorkerPort(Protocol):
