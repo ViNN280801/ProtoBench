@@ -248,7 +248,10 @@ def check_identity(command: Sequence[str], stage: SmokeStage, timeout_s: float =
             document = cast(dict[str, object], document)
             candidate = document.get("build_id")
             build_id = candidate if isinstance(candidate, str) else ""
-    if build_id == package.source_revision():
+    expected = package.source_revision()
+    if not expected or expected == "unknown" or (line and (not build_id or build_id == "unknown")):
+        raise FrozenSmokeError("unknown frozen build identity")
+    if build_id == expected:
         return
     if not line and result.returncode == 2:
         message = "stale frozen build with a legacy entry"

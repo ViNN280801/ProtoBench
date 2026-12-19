@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import runpy
+import socket
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -86,9 +90,46 @@ def test_unknown_identity_is_a_hard_failure_in_both_stages(tmp_path: Path) -> No
             frozen_serial_smoke.check_identity(command, stage)
 
 
+@pytest.mark.parametrize("build_id", ("", "unknown"))
+def test_unknown_equality_is_a_hard_failure_in_both_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build_id: str
+) -> None:
+    command = [sys.executable, str(identity_entry(tmp_path, build_id))]
+    monkeypatch.setattr(package, "source_revision", lambda: build_id)
+
+    for stage in (frozen_serial_smoke.SmokeStage.TEST, frozen_serial_smoke.SmokeStage.EXE):
+        with pytest.raises(frozen_serial_smoke.FrozenSmokeError, match="unknown"):
+            frozen_serial_smoke.check_identity(command, stage)
+
+
 def test_current_identity_is_required_before_exchange(tmp_path: Path) -> None:
     command = [sys.executable, str(generated_entry(tmp_path))]
     frozen_serial_smoke.check_identity(command, frozen_serial_smoke.SmokeStage.TEST)
     evidence = frozen_serial_smoke.run(command)
 
     assert all(found.build_id == package.source_revision() for found in evidence)
+
+
+def generated_scheme(tmp_path: Path) -> Callable[[str], str]:
+    namespace = runpy.run_path(str(generated_entry(tmp_path)), run_name="frozen_smoke_test")
+    return cast(Callable[[str], str], namespace["_scheme"])
+
+
+@pytest.mark.parametrize("url", ("socket://127.0.0.1:9", "socket://[::1]:9"))
+def test_generated_socket_scheme_accepts_numeric_loopback(tmp_path: Path, url: str) -> None:
+    assert generated_scheme(tmp_path)(url) == "socket"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ("socket://localhost:9", "socket://192.0.2.1:9", "socket://[2001:db8::1]:9"),
+)
+def test_generated_socket_scheme_rejects_names_and_non_loopback_without_dns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    def no_dns(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("DNS resolution is forbidden")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    with pytest.raises(ValueError, match="loopback-only"):
+        generated_scheme(tmp_path)(url)

@@ -210,6 +210,7 @@ def generated_entry() -> str:
     """The normal application entry plus an explicit, loopback-only Serial smoke mode."""
     return """SMOKE_BUILD_ID = __SMOKE_BUILD_ID__
 import argparse
+import ipaddress
 import json
 import sys
 import time
@@ -249,9 +250,14 @@ def _scheme(port):
     if port == "loop://":
         return "loop"
     parsed = urlsplit(port)
-    if parsed.scheme == "socket" and parsed.hostname in ("127.0.0.1", "::1", "localhost"):
-        if parsed.port is not None:
-            return "socket"
+    if parsed.scheme == "socket" and parsed.port is not None:
+        try:
+            address = ipaddress.ip_address(parsed.hostname or "")
+        except ValueError:
+            pass
+        else:
+            if address.is_loopback:
+                return "socket"
     raise ValueError("serial smoke endpoint is not loopback-only")
 
 
