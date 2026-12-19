@@ -526,8 +526,8 @@ class ChannelWorker:
         with self._lock:
             return self._closing
 
-    @staticmethod
-    def _close_backend(backend: Backend) -> None:
+    def _close_backend(self, backend: Backend) -> None:
+        self._rx_parts.clear()
         try:
             backend.close()
         except Exception:

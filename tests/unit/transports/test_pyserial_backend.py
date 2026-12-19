@@ -186,7 +186,7 @@ def test_every_native_windows_setting_reaches_pyserial() -> None:
     assert backend.read(2, 0.005) == Chunk(b"ab")
     assert port.timeout == pytest.approx(0.005)
     assert backend.write(b"xy", 0.02) == 2
-    assert port.write_timeout == pytest.approx(0.02) and port.writes == [b"xy"]
+    assert port.write_timeout == pytest.approx(0.02, abs=0.001) and port.writes == [b"xy"]
     backend.control(ControlOp(ControlKind.DTR, True))
     backend.control(ControlOp(ControlKind.RTS, True))
     backend.control(ControlOp(ControlKind.BREAK, duration_ms=300))
@@ -325,9 +325,9 @@ def test_rfc2217_and_socket_urls_and_write_timeout_are_supported() -> None:
         assert module.urls == [(url, True)]
         backend.write(b"a", 0.05)
         if url.startswith("rfc2217"):
-            assert port._socket.timeouts[-1] == pytest.approx(0.05)
+            assert port._socket.timeouts[-1] == pytest.approx(0.05, abs=0.001)
         elif url.startswith("socket"):
-            assert port.write_timeout == pytest.approx(0.05)
+            assert port.write_timeout == pytest.approx(0.05, abs=0.001)
         backend.cancel()
         if not url.startswith("loop"):
             assert port._socket.shutdown_calls == 1
@@ -442,3 +442,36 @@ def test_macos_software_rs485_applies_both_delays_and_rts_levels() -> None:
     assert clock.sleeps == [pytest.approx(0.002), pytest.approx(0.003)]
     assert port.rts_history == [False, True]
     assert port.flush_calls == 1
+
+
+def test_partial_writes_share_one_deadline_across_pyserial_calls() -> None:
+    class SlowPort(FakePort):
+        def __init__(self, clock: AdvancingClock) -> None:
+            super().__init__()
+            self.clock = clock
+            self.write_timeouts: list[float | None] = []
+
+        def write(self, data: bytes) -> int:
+            self.write_timeouts.append(self.write_timeout)
+            self.clock.sleep(0.015)
+            self.writes.append(bytes(data))
+            return 1
+
+    clock = AdvancingClock()
+    port = SlowPort(clock)
+    module = FakeSerialModule(port)
+    backend = PySerialBackend(
+        SerialSettings(port="COM1"),
+        lambda: cast(PySerialModule, module),
+        platform="win32",
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    backend.open()
+
+    with pytest.raises(TimeoutError):
+        backend.write(b"ab", 0.020)
+
+    assert clock.now == 30_000_000
+    assert port.write_timeouts[0] == pytest.approx(0.020)
+    assert port.write_timeouts[1] == pytest.approx(0.005)

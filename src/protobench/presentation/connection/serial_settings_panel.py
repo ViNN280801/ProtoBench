@@ -319,6 +319,8 @@ class SerialAdvancedSettings(QWidget):
         try:
             self.initial_dtr.setChecked(value.initial_dtr)
             self.initial_rts.setChecked(value.initial_rts)
+            self.dtr_button.setChecked(value.initial_dtr)
+            self.rts_button.setChecked(value.initial_rts)
             self.read_timeout.setValue(value.read_timeout_ms)
             self.write_timeout.setValue(value.write_timeout_ms)
             self.inter_byte_timeout.setValue(value.inter_byte_timeout_ms or 0)
@@ -340,6 +342,15 @@ class SerialAdvancedSettings(QWidget):
         finally:
             self._loading = False
         self._refresh_filter()
+
+    def set_manual_levels(self, dtr: bool, rts: bool) -> None:
+        previous = self._loading
+        self._loading = True
+        try:
+            self.dtr_button.setChecked(dtr)
+            self.rts_button.setChecked(rts)
+        finally:
+            self._loading = previous
 
     def apply(self, value: SerialSettings) -> SerialSettings:
         return replace(
@@ -456,7 +467,8 @@ class SerialAdvancedSettings(QWidget):
             self.changed.emit()
 
     def _emit_line(self, kind: ControlKind, value: bool) -> None:
-        self.control_requested.emit(ControlOp(kind, value))
+        if not self._loading:
+            self.control_requested.emit(ControlOp(kind, value))
 
     def _request_break(self) -> None:
         self.control_requested.emit(

@@ -291,3 +291,32 @@ def test_backend_error_is_translated_again_on_language_switch(qtbot: QtBot, ctx:
     assert panel.connect_reason.text() != english
     assert "port busy" in panel.connect_reason.text()
     assert "channel.error" not in panel.connect_reason.text()
+
+
+def test_manual_line_buttons_follow_applied_settings_at_open_and_reconnect(
+    qtbot: QtBot, ctx: UiContext
+) -> None:
+    panel, worker, session = make_panel(qtbot, ctx)
+    panel.advanced.initial_dtr.setChecked(False)
+    panel.advanced.initial_rts.setChecked(False)
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: session.state is ChannelState.OPEN)
+
+    assert not panel.advanced.dtr_button.isChecked()
+    assert not panel.advanced.rts_button.isChecked()
+    panel.advanced.dtr_button.setChecked(True)
+    panel.advanced.rts_button.setChecked(True)
+    assert worker.controls[:2] == [
+        ControlOp(ControlKind.DTR, True),
+        ControlOp(ControlKind.RTS, True),
+    ]
+
+    session.reconnect()
+    assert worker.delivery is not None
+    worker.delivery.put(StateChanged(ChannelState.OPEN))
+    qtbot.waitUntil(lambda: not panel.advanced.dtr_button.isChecked())
+    assert not panel.advanced.rts_button.isChecked()
+    assert worker.controls[:2] == [
+        ControlOp(ControlKind.DTR, True),
+        ControlOp(ControlKind.RTS, True),
+    ]

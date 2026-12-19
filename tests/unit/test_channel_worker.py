@@ -33,6 +33,7 @@ class FakeBackend:
         self.cancel_calls = 0
         self.thread_ids: list[int] = []
         self.read_calls = 0
+        self.read_results: list[Chunk | None] = []
         self.incoming: queue.Queue[Chunk | None] = queue.Queue()
         self.writes: list[bytes] = []
         self.write_times: list[int] = []
@@ -55,7 +56,9 @@ class FakeBackend:
             error, self.read_error = self.read_error, None
             raise error
         try:
-            return self.incoming.get(timeout=timeout_s)
+            result = self.incoming.get(timeout=timeout_s)
+            self.read_results.append(result)
+            return result
         except queue.Empty:
             return None
 
@@ -545,3 +548,34 @@ def test_partial_writes_use_the_remaining_budget_not_a_fresh_timeout() -> None:
     assert backend.write_timeouts[2] < backend.write_timeouts[1]
     worker.close()
     worker.join(1.0)
+
+
+def test_reconnect_discards_incomplete_bytes_from_the_previous_backend() -> None:
+    from protobench.domain.transport import Rx
+
+    backends = [FakeBackend(), FakeBackend()]
+    created = 0
+
+    def factory() -> FakeBackend:
+        nonlocal created
+        backend = backends[created]
+        created += 1
+        return backend
+
+    events: list[object] = []
+    delivery = SessionDelivery(lambda _lane: None)
+    worker = ChannelWorker(factory, delivery, PerfCounterClock(), read_quantum_s=0.005)
+    worker.start()
+    wait_for(delivery, events, backends[0].opened.is_set)
+    backends[0].incoming.put(Chunk(b"stale-", frame_complete=False))
+    wait_for(delivery, events, lambda: bool(backends[0].read_results))
+
+    worker.reconnect()
+    wait_for(delivery, events, backends[1].opened.is_set)
+    backends[1].incoming.put(Chunk(b"fresh", frame_complete=True))
+    wait_for(delivery, events, lambda: any(isinstance(event, Rx) for event in events))
+    worker.close()
+    worker.join(1.0)
+
+    received = [event.data for event in events if isinstance(event, Rx)]
+    assert received == [b"fresh"]

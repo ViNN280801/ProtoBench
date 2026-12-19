@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from protobench.application.transport.delivery import BULK_PERIOD_NS, DeliveryLane
 from protobench.application.transport.ports import Clock
-from protobench.application.transport.session import ChannelSession
+from protobench.application.transport.session import ChannelSession, EventKind
 from protobench.domain.transport import ChannelState
 
 
@@ -32,6 +32,9 @@ class QtSessionPump(QObject):
         self._close_timer.timeout.connect(self._on_close_timer)
         self._session.delivery.set_notifier(self.work_ready.emit)
         self.work_ready.connect(self._on_work)
+        self._unsubscribe_state = self._session.subscribe(
+            frozenset({EventKind.STATE}), lambda _event: self._sync_close_timer()
+        )
 
     def drain_now(self) -> None:
         """Drain both lanes on the calling GUI thread (also used by deterministic Qt tests)."""
@@ -42,6 +45,7 @@ class QtSessionPump(QObject):
         self._session.check_close_timeout()
 
     def shutdown(self) -> None:
+        self._unsubscribe_state()
         self._session.close()
         self.drain_now()
         self._bulk_timer.stop()

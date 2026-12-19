@@ -691,6 +691,9 @@ class ConnectionPanel(QWidget):
         elif isinstance(event, LineStatesChanged):
             self.advanced.set_line_states(event.states)
         elif isinstance(event, StateChanged) and event.state is ChannelState.OPEN:
+            self.advanced.set_manual_levels(
+                self._serial_settings.initial_dtr, self._serial_settings.initial_rts
+            )
             self._channel_issue = None
             self._channel_error = ""
         self._sync_connection_state()

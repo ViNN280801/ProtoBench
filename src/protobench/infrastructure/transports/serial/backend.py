@@ -214,34 +214,51 @@ class PySerialBackend:
         return Chunk(data) if data else None
 
     def write(self, data: bytes, timeout_s: float) -> int:
+        deadline_ns = self._write_deadline_ns(timeout_s)
         port = self._port()
         self._wait_for_turnaround()
         if self._capabilities.software_rs485 and self._settings.rs485_enabled:
-            written = self._write_software_rs485(port, data, timeout_s)
+            written = self._write_software_rs485(port, data, timeout_s, deadline_ns)
         else:
-            written = self._write_with_byte_delay(port, data, timeout_s)
+            written = self._write_with_byte_delay(port, data, timeout_s, deadline_ns)
+        self._raise_if_write_expired(deadline_ns)
         self._last_write_ns = self._clock.monotonic_ns()
         return written
 
-    def _write_software_rs485(self, port: PySerialPort, data: bytes, timeout_s: float) -> int:
+    def _write_deadline_ns(self, timeout_s: float) -> int | None:
+        if math.isinf(timeout_s):
+            return None
+        return self._clock.monotonic_ns() + max(0, round(timeout_s * 1_000_000_000))
+
+    def _raise_if_write_expired(self, deadline_ns: int | None) -> None:
+        if deadline_ns is not None and self._clock.monotonic_ns() >= deadline_ns:
+            raise TimeoutError("serial write deadline expired")
+
+    def _write_software_rs485(
+        self, port: PySerialPort, data: bytes, timeout_s: float, deadline_ns: int | None
+    ) -> int:
         settings = self._settings
         port.rts = settings.rs485_rts_level_for_tx
         self._delay(settings.rs485_delay_before_tx_ms)
         try:
-            written = self._write_with_byte_delay(port, data, timeout_s)
+            written = self._write_with_byte_delay(port, data, timeout_s, deadline_ns)
             port.flush()
             self._delay(settings.rs485_delay_after_tx_ms)
             return written
         finally:
             port.rts = settings.rs485_rts_level_for_rx
 
-    def _write_with_byte_delay(self, port: PySerialPort, data: bytes, timeout_s: float) -> int:
+    def _write_with_byte_delay(
+        self, port: PySerialPort, data: bytes, timeout_s: float, deadline_ns: int | None
+    ) -> int:
         if not self._settings.byte_delay_ms:
             remaining = data
             total = 0
             while remaining:
-                self._set_write_timeout(port, timeout_s)
+                self._raise_if_write_expired(deadline_ns)
+                self._set_write_timeout(port, timeout_s, deadline_ns)
                 written = port.write(remaining)
+                self._raise_if_write_expired(deadline_ns)
                 if written <= 0 or written > len(remaining):
                     raise OSError("pyserial made no write progress")
                 total += written
@@ -251,8 +268,10 @@ class PySerialBackend:
         for value in data:
             chunk = bytes([value])
             while chunk:
-                self._set_write_timeout(port, timeout_s)
+                self._raise_if_write_expired(deadline_ns)
+                self._set_write_timeout(port, timeout_s, deadline_ns)
                 written = port.write(chunk)
+                self._raise_if_write_expired(deadline_ns)
                 if written <= 0 or written > len(chunk):
                     raise OSError("pyserial made no write progress")
                 total += written
@@ -261,9 +280,13 @@ class PySerialBackend:
                 self._delay(self._settings.byte_delay_ms)
         return total
 
-    def _set_write_timeout(self, port: PySerialPort, timeout_s: float) -> None:
+    def _set_write_timeout(
+        self, port: PySerialPort, timeout_s: float, deadline_ns: int | None
+    ) -> None:
         value: float | None
-        if math.isinf(timeout_s):
+        if deadline_ns is not None:
+            value = max(0.0, (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000)
+        elif math.isinf(timeout_s):
             value = None if self._is_rfc2217 else self._settings.write_timeout_ms / 1000
         else:
             value = timeout_s

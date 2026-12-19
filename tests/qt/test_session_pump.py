@@ -98,3 +98,38 @@ def _record_heartbeat(clock: PerfCounterClock, previous: list[int], gaps: list[i
     now = clock.monotonic_ns()
     gaps.append(now - previous[0])
     previous[0] = now
+
+
+class ManualClock:
+    def __init__(self) -> None:
+        self.now = 0
+
+    def monotonic_ns(self) -> int:
+        return self.now
+
+
+class NoEventStuckWorker(IdleWorker):
+    def close(self) -> None:
+        return
+
+
+def test_close_timer_starts_without_delivery_and_stuck_can_recover(qtbot: QtBot) -> None:
+    clock = ManualClock()
+    worker = NoEventStuckWorker(None)
+    session = ChannelSession("stuck", lambda _delivery: worker, clock)
+    pump = QtSessionPump(session, clock)
+    session.open()
+    session.drain_control()
+    assert not pump._close_timer.isActive()
+
+    session.close()
+
+    assert pump._close_timer.isActive()
+    clock.now = 2_000_000_000
+    qtbot.waitUntil(lambda: session.state is ChannelState.STUCK, timeout=1000)
+    assert not pump._close_timer.isActive()
+
+    worker.alive = False
+    session.open()
+    assert session.state is ChannelState.OPENING
+    pump.shutdown()
