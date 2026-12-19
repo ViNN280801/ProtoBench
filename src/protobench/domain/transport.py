@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import ClassVar, TypeAlias
 
-from protobench.domain.network import check_peer_text
+from protobench.domain.network import TlsNegotiated, check_peer_text
 
 
 class ChannelState(StrEnum):
@@ -172,6 +172,19 @@ class PeersChanged(ControlEvent):
             raise ValueError("peers must be a tuple")
         for peer in self.peers:
             check_peer_text(peer)
+
+
+@dataclass(frozen=True, slots=True)
+class TlsNegotiatedChanged(ControlEvent):
+    """The TLS version and cipher of the current connection, or ``None`` when plain."""
+
+    negotiated: TlsNegotiated | None = None
+
+    def __post_init__(self) -> None:
+        if self.negotiated is not None and not isinstance(  # pyright: ignore[reportUnnecessaryIsInstance]
+            self.negotiated, TlsNegotiated
+        ):
+            raise ValueError("negotiated TLS info has the wrong type")
 
 
 @dataclass(frozen=True, slots=True)

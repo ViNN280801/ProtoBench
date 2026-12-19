@@ -39,6 +39,7 @@ from protobench.domain.network import (
     TLS_CLIENT_AUTH,
     TLS_VERIFY_MODES,
     TcpSettings,
+    TlsNegotiated,
     TlsSettings,
     UdpSettings,
     tls_settings_error,
@@ -122,6 +123,7 @@ class NetworkAdvancedSettings(QWidget):
         self._browse_buttons: list[QToolButton] = []
         self._encrypt_warning_key = ""
         self._tls_error_key = ""
+        self._negotiated: TlsNegotiated | None = None
         self.setObjectName("network_advanced")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -154,6 +156,7 @@ class NetworkAdvancedSettings(QWidget):
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         summary = QLabel(self)
         summary.setProperty("role", "muted")
+        summary.setWordWrap(True)
         content = QWidget(self)
         content.hide()
         outer.addWidget(button)
@@ -365,7 +368,14 @@ class NetworkAdvancedSettings(QWidget):
         )
         self.verify = self._combo(group.content, TLS_VERIFY_MODES)
         self.verify.activated.connect(self._on_verify_chosen)
-        self._row(group, form, "connection.network.tls_verify", self.verify, field="tls.verify")
+        self._row(
+            group,
+            form,
+            "connection.network.tls_verify",
+            self.verify,
+            field="tls.verify",
+            role=_ROLE_CLIENT,
+        )
         self.tls_encrypt_warning = QLabel(group.content)
         self.tls_encrypt_warning.setObjectName("network_tls_encrypt_warning")
         self.tls_encrypt_warning.setProperty("role", "danger")
@@ -422,6 +432,12 @@ class NetworkAdvancedSettings(QWidget):
         self.tls_error.setWordWrap(True)
         self.tls_error.hide()
         form.addRow(self.tls_error)
+        self.tls_negotiated = QLabel(group.content)
+        self.tls_negotiated.setObjectName("network_tls_negotiated")
+        self.tls_negotiated.setProperty("role", "muted")
+        self.tls_negotiated.setWordWrap(True)
+        self.tls_negotiated.hide()
+        form.addRow(self.tls_negotiated)
 
     def _build_multicast(self, outer: QVBoxLayout) -> None:
         group = self._group(outer, "network_multicast", _UDP_KINDS)
@@ -630,6 +646,24 @@ class NetworkAdvancedSettings(QWidget):
         finally:
             self._loading = False
 
+    def set_negotiated(self, info: TlsNegotiated | None) -> None:
+        """Show what the last finished TLS handshake negotiated (W6-05)."""
+        self._negotiated = info
+        self._refresh_negotiated()
+        self._refresh_filter()
+
+    def _refresh_negotiated(self) -> None:
+        if self._negotiated is None:
+            self.tls_negotiated.setText("")
+            return
+        self.tls_negotiated.setText(
+            self._ctx.t(
+                "connection.network.tls_negotiated",
+                version=self._negotiated.version,
+                cipher=self._negotiated.cipher,
+            )
+        )
+
     # ----- state --------------------------------------------------------------------------
     def set_kind(self, kind: ChannelKind | None) -> None:
         self._kind = kind
@@ -695,6 +729,7 @@ class NetworkAdvancedSettings(QWidget):
         self.tls_password.setPlaceholderText(t("connection.network.tls_password_placeholder"))
         self.tls_password.setAccessibleName(t("connection.network.tls_password"))
         self._refresh_tls_notes()
+        self._refresh_negotiated()
         self._refresh_filter()
 
     def _on_changed(self, _value: object = None) -> None:
@@ -792,14 +827,21 @@ class NetworkAdvancedSettings(QWidget):
                 visible_rows += int(visible)
             group.button.setVisible(visible_rows > 0)
             group.summary.setVisible(visible_rows > 0)
-            group.summary.setText(
-                self._ctx.t("connection.advanced.changed_count", count=changed_count)
-            )
+            summary_text = self._ctx.t("connection.advanced.changed_count", count=changed_count)
+            if (
+                group.key == "network_tls"
+                and self._encrypt_warning_key
+                and self._role == _ROLE_CLIENT
+            ):
+                summary_text = f"{summary_text}; {self._ctx.t(self._encrypt_warning_key)}"
+            group.summary.setText(summary_text)
             shown[group.key] = visible_rows > 0
             group.content.setVisible(group.button.isChecked() and visible_rows > 0)
         tls_shown = shown.get("network_tls", False)
-        self.tls_encrypt_warning.setVisible(tls_shown and bool(self._encrypt_warning_key))
+        encrypt_shown = tls_shown and self._role == _ROLE_CLIENT and bool(self._encrypt_warning_key)
+        self.tls_encrypt_warning.setVisible(encrypt_shown)
         self.tls_encrypt_warning.setText(
             self._ctx.t(self._encrypt_warning_key) if self._encrypt_warning_key else ""
         )
         self.tls_error.setVisible(tls_shown and bool(self._tls_error_key))
+        self.tls_negotiated.setVisible(tls_shown and self._negotiated is not None)

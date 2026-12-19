@@ -11,7 +11,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from protobench.application.transport.delivery import SessionDelivery
-from protobench.application.transport.ports import Backend, Clock, LineStateBackend, PeerBackend
+from protobench.application.transport.ports import (
+    Backend,
+    Clock,
+    LineStateBackend,
+    PeerBackend,
+    TlsInfoBackend,
+)
+from protobench.domain.network import TlsNegotiated
 from protobench.domain.transport import (
     ChannelError,
     ChannelState,
@@ -27,6 +34,7 @@ from protobench.domain.transport import (
     SendRequest,
     SessionClosed,
     StateChanged,
+    TlsNegotiatedChanged,
     TransactionDone,
     TransactionSent,
     Tx,
@@ -160,6 +168,7 @@ class ChannelWorker:
         self._reconnect_attempt = 0
         self._last_lines: LineStates | None = None
         self._last_peers: tuple[str, ...] | None = None
+        self._last_tls: TlsNegotiated | None = None
 
     @property
     def daemon(self) -> bool:
@@ -248,6 +257,7 @@ class ChannelWorker:
                 self._reconnect_attempt = 0
                 self._last_lines = None
                 self._last_peers = None
+                self._last_tls = None
                 with self._lock:
                     self._accepting = True
                 self._delivery.put(StateChanged(ChannelState.OPEN))
@@ -295,6 +305,7 @@ class ChannelWorker:
                 chunk = backend.read(READ_MAX_BYTES, timeout_s)
                 self._poll_lines(backend)
                 self._poll_peers(backend)
+                self._poll_tls(backend)
                 now_ns = self._clock.monotonic_ns()
                 if self._active is not None and now_ns >= self._active.deadline_ns:
                     self._expire_active(backend)
@@ -377,6 +388,16 @@ class ChannelWorker:
         if peers != self._last_peers:
             self._last_peers = peers
             self._delivery.put(PeersChanged(peers))
+
+    def _poll_tls(self, backend: Backend) -> None:
+        if not isinstance(backend, TlsInfoBackend):
+            return
+        info = backend.tls_info()
+        if info == self._last_tls:
+            return
+        self._last_tls = info
+        if info is not None:
+            self._delivery.put(TlsNegotiatedChanged(info))
 
     def _receive(self, chunk: Chunk, now_ns: int) -> None:
         self._rx_parts.extend(chunk.data)

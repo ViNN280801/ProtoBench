@@ -9,6 +9,7 @@ import pytest
 
 from protobench.domain.network import (
     NetworkError,
+    TlsNegotiated,
     check_host,
     check_multicast_interface,
     check_path,
@@ -20,6 +21,7 @@ from protobench.domain.transport import (
     PeersChanged,
     RecordedValue,
     SendRequest,
+    TlsNegotiatedChanged,
     TxStatus,
 )
 
@@ -71,6 +73,11 @@ def test_peers_and_send_request_validation() -> None:
         PeersChanged(cast(Any, ["127.0.0.1:1"]))
     with pytest.raises(ValueError):
         PeersChanged(("bad\x00peer",))
+    info = TlsNegotiated(version="TLSv1.3", cipher="TLS_AES_256_GCM_SHA384")
+    assert TlsNegotiatedChanged(info).negotiated == info
+    assert TlsNegotiatedChanged().negotiated is None
+    with pytest.raises(ValueError):
+        TlsNegotiatedChanged(cast(Any, "TLSv1.3"))
     with pytest.raises(ValueError):
         ControlOp(kind=cast(Any, "dtr"), duration_ms=0)
     with pytest.raises(ValueError):

@@ -16,8 +16,14 @@ from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.network_settings import TcpSettingsFacade, UdpSettingsFacade
 from protobench.application.transport.session import ChannelSession
 from protobench.domain.devices import ChannelKind
-from protobench.domain.network import TcpSettings, UdpSettings
-from protobench.domain.transport import ChannelState, ControlOp, SendRequest, StateChanged
+from protobench.domain.network import TcpSettings, TlsNegotiated, UdpSettings
+from protobench.domain.transport import (
+    ChannelState,
+    ControlOp,
+    SendRequest,
+    StateChanged,
+    TlsNegotiatedChanged,
+)
 from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.presentation import messages
 from protobench.presentation.connection.connection_panel import ConnectionPanel
@@ -427,6 +433,34 @@ def test_saved_endpoint_selection_fills_host_and_port(qtbot: QtBot, ctx: UiConte
     assert panel.net_port.value() == 502
     stored = TcpSettingsFacade(ctx.settings).load()
     assert stored.host.lower() == "example.org" and stored.port == 502
+
+
+def test_negotiated_tls_values_are_shown_retranslated_and_cleared(
+    qtbot: QtBot, ctx: UiContext
+) -> None:
+    panel, worker, session = make_panel(qtbot, ctx)
+    ctx.translator.set_language("en")
+    panel.retranslate()
+    panel.set_kind(TCP)
+    panel.more_button.setChecked(True)
+    adv = panel.network_advanced
+    adv.expand_all()
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: session.state is ChannelState.OPEN)
+    info = TlsNegotiated(version="TLSv1.3", cipher="TLS_AES_256_GCM_SHA384")
+    assert worker.delivery is not None
+    worker.delivery.put(TlsNegotiatedChanged(info))
+    expected = ctx.t("connection.network.tls_negotiated", version=info.version, cipher=info.cipher)
+    qtbot.waitUntil(lambda: adv.tls_negotiated.text() == expected)
+    assert adv.tls_negotiated.isVisible()
+    ctx.translator.set_language("ru")
+    panel.retranslate()
+    assert adv.tls_negotiated.text() == ctx.t(
+        "connection.network.tls_negotiated", version=info.version, cipher=info.cipher
+    )
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: session.state is ChannelState.CLOSED)
+    qtbot.waitUntil(lambda: not adv.tls_negotiated.isVisible())
 
 
 def test_real_app_factory_opens_tcp_client_from_panel(qtbot: QtBot, ctx: UiContext) -> None:

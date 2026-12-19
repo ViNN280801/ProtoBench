@@ -26,6 +26,7 @@ from protobench.domain.transport import (
     SessionClosed,
     StateChanged,
     Stats,
+    TlsNegotiatedChanged,
     TransactionDone,
     TransactionSent,
     Tx,
@@ -47,6 +48,7 @@ class EventKind(StrEnum):
     LATE_RESPONSE = "late_response"
     LINES = "lines"
     PEERS = "peers"
+    TLS = "tls"
     CLOSED = "closed"
 
 
@@ -62,6 +64,7 @@ _EVENT_KINDS: tuple[tuple[tuple[type[object], ...], EventKind], ...] = (
     ((LateResponse,), EventKind.LATE_RESPONSE),
     ((LineStatesChanged,), EventKind.LINES),
     ((PeersChanged,), EventKind.PEERS),
+    ((TlsNegotiatedChanged,), EventKind.TLS),
     ((SessionClosed,), EventKind.CLOSED),
 )
 

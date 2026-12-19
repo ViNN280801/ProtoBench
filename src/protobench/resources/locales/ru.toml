@@ -643,6 +643,7 @@ tls_encrypt_warning = "Только шифрование: сертификат �
 tls_encrypt_title = "Только шифрование"
 tls_encrypt_question = "Без проверки сертификата и имени хоста подключение могут перехватить. Включить только шифрование для этого профиля?"
 tls_encrypt_enable = "Включить только шифрование"
+tls_negotiated = "Согласовано: {version}, {cipher}"
 multicast_groups = "Группы multicast"
 multicast_interface = "Интерфейс multicast"
 multicast_ttl = "Время жизни multicast-пакетов (TTL)"

@@ -10,7 +10,7 @@ from collections.abc import Callable
 import pytest
 
 from protobench.application.transport.delivery import SessionDelivery
-from protobench.domain.network import NetworkError, TcpSettings
+from protobench.domain.network import NetworkError, TcpSettings, TlsNegotiated
 from protobench.domain.transport import (
     ChannelError,
     ChannelState,
@@ -22,6 +22,7 @@ from protobench.domain.transport import (
     Rx,
     SendRequest,
     StateChanged,
+    TlsNegotiatedChanged,
     TransactionDone,
     TxStatus,
 )
@@ -291,6 +292,37 @@ def test_tcp_client_worker_round_trip_with_a_raw_server() -> None:
         listener.close()
         worker.close()
         worker.join(1.0)
+
+
+class TlsPeerBackend(PeerBackend):
+    """A fake backend that also implements the TLS negotiation port."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.info: TlsNegotiated | None = None
+
+    def tls_info(self) -> TlsNegotiated | None:
+        return self.info
+
+
+def test_worker_reports_negotiated_tls_values() -> None:
+    backend = TlsPeerBackend()
+    worker, delivery, events = make_worker(lambda: backend)
+    worker.start()
+    wait_for(
+        delivery,
+        events,
+        lambda: any(isinstance(e, StateChanged) and e.state is ChannelState.OPEN for e in events),
+    )
+    assert not any(isinstance(e, TlsNegotiatedChanged) for e in events)
+    backend.info = TlsNegotiated(version="TLSv1.3", cipher="TLS_AES_256_GCM_SHA384")
+    wait_for(delivery, events, lambda: any(isinstance(e, TlsNegotiatedChanged) for e in events))
+    event = next(e for e in events if isinstance(e, TlsNegotiatedChanged))
+    assert event.negotiated == backend.info
+    count = sum(isinstance(e, TlsNegotiatedChanged) for e in events)
+    assert count == 1
+    worker.close()
+    worker.join(1.0)
 
 
 def test_reconnect_policy_validation_and_delay_cap() -> None:

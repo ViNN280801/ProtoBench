@@ -12,11 +12,14 @@ import pytest
 
 from protobench.domain.network import NetworkError, TcpSettings, TlsSettings
 from protobench.domain.transport import Chunk
+from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.infrastructure.transports.tcp import tls as tls_module
 from protobench.infrastructure.transports.tcp.backend import (
     TcpClientBackend,
     TcpServerBackend,
 )
+
+from support import private_attribute
 
 FIXTURES = Path(__file__).resolve().parents[2] / "data" / "tls"
 PASSWORD = "test-pass-123"
@@ -309,6 +312,60 @@ def test_client_certificate_is_required_when_the_server_asks() -> None:
         server.close()
 
 
+def test_tls_1_2_peer_is_accepted_and_reported() -> None:
+    server_tls = TlsSettings(
+        enabled=True, cert_path=pem("server-chain.pem"), key_path=pem("server.key")
+    )
+    client_tls = TlsSettings(enabled=True, ca_source="custom", ca_path=pem("ca.pem"))
+    server_context = tls_module.new_server_context(server_tls)
+    server_context.maximum_version = ssl.TLSVersion.TLSv1_2
+    client_context = tls_module.new_client_context(client_tls)
+    left, right = socket.socketpair()
+    clock = PerfCounterClock()
+    deadline = clock.monotonic_ns() + 5_000_000_000
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            tls_module.server_handshake(right, server_context, deadline, clock, lambda: False)
+        except BaseException as exc:  # noqa: BLE001 - asserted in the main thread
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        wrapped = tls_module.client_handshake(
+            left, client_context, "localhost", client_tls, deadline, clock, lambda: False
+        )
+        thread.join(2.0)
+        assert not errors
+        info = tls_module.negotiated(wrapped)
+        assert info is not None and info.version == "TLSv1.2"
+        wrapped.close()
+    finally:
+        right.close()
+
+
+def test_server_auth_certificate_is_not_a_client_certificate() -> None:
+    port = free_port()
+    server = tls_server(port, client_auth="require")
+    wrong = tls_client(port, client_cert="server-chain.pem", client_key="server.key")
+    server.open()
+    try:
+        try:
+            open_client_while_pumping(server, wrong)
+        except NetworkError:
+            pass
+        deadline = time.perf_counter() + 2.0
+        while server.handshake_failures == 0 and time.perf_counter() < deadline:
+            server.read(64, 0.05)
+        assert server.handshake_failures == 1
+        assert server.peers() == ()
+    finally:
+        wrong.close()
+        server.close()
+
+
 def test_client_certificate_is_optional_when_the_server_requests_it() -> None:
     port = free_port()
     server = tls_server(port, client_auth="request")
@@ -324,6 +381,76 @@ def test_client_certificate_is_optional_when_the_server_requests_it() -> None:
     finally:
         without.close()
         with_cert.close()
+        server.close()
+
+
+def test_client_cancel_interrupts_a_stalled_tls_handshake() -> None:
+    port = free_port()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", port))
+    listener.listen(1)
+    listener.settimeout(2.0)
+    tls = TlsSettings(enabled=True, ca_source="system")
+    client = TcpClientBackend(
+        TcpSettings(host="127.0.0.1", port=port, connect_timeout_ms=5000, tls=tls),
+        platform="win32",
+    )
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            client.open()
+        except BaseException as exc:  # noqa: BLE001 - asserted in the main thread
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    conn, _address = listener.accept()
+    try:
+        time.sleep(0.05)
+        started = time.perf_counter()
+        client.cancel()
+        thread.join(2.0)
+        assert not thread.is_alive()
+        assert time.perf_counter() - started < 1.0
+        assert len(errors) == 1
+        assert isinstance(errors[0], NetworkError)
+        assert errors[0].message_key == "network.error.cancelled"
+    finally:
+        conn.close()
+        listener.close()
+        client.close()
+
+
+def test_slow_handshake_does_not_block_an_established_client() -> None:
+    port = free_port()
+    server = tls_server(port)
+    good = tls_client(port)
+    server.open()
+    slow = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+    try:
+        open_client_while_pumping(server, good)
+        deadline = time.perf_counter() + 2.0
+        while not private_attribute(server, "_handshaking") and time.perf_counter() < deadline:
+            server.read(64, 0.02)
+        assert private_attribute(server, "_handshaking")
+        assert good.write(b"fast", 1.0) == 4
+        started = time.perf_counter()
+        chunk = None
+        while chunk is None and time.perf_counter() - started < 0.4:
+            chunk = server.read(64, 0.02)
+        assert chunk is not None and chunk.data == b"fast"
+        assert time.perf_counter() - started < 0.4
+        assert server.handshake_failures == 0
+        deadline = time.perf_counter() + 2.5
+        while server.handshake_failures == 0 and time.perf_counter() < deadline:
+            server.read(64, 0.05)
+        assert server.handshake_failures == 1
+        assert len(server.peers()) == 1
+        exchange(server, good)
+    finally:
+        slow.close()
+        good.close()
         server.close()
 
 

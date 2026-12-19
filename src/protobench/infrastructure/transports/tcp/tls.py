@@ -165,7 +165,7 @@ def _handshake(
         remaining_ns = deadline_ns - clock.monotonic_ns()
         if remaining_ns <= 0:
             raise NetworkError("network.error.tls_handshake_timeout")
-        wrapped.settimeout(max(0.001, remaining_ns / 1_000_000_000))
+        wrapped.settimeout(min(SELECT_SLICE_S, max(0.001, remaining_ns / 1_000_000_000)))
         try:
             wrapped.do_handshake()
             return
@@ -175,12 +175,18 @@ def _handshake(
             _wait(wrapped, False, deadline_ns, clock, cancelled)
         except TimeoutError:
             continue
-        except ssl.SSLCertVerificationError as exc:
-            raise NetworkError("network.error.tls_verify_failed", permanent=True) from exc
-        except ssl.SSLError as exc:
-            raise NetworkError("network.error.tls_handshake_failed", permanent=True) from exc
-        except OSError as exc:
-            raise NetworkError("network.error.tls_handshake_failed") from exc
+        except (ssl.SSLError, OSError) as exc:
+            raise _handshake_error(exc, cancelled()) from exc
+
+
+def _handshake_error(exc: ssl.SSLError | OSError, was_cancelled: bool) -> NetworkError:
+    if was_cancelled:
+        return NetworkError("network.error.cancelled")
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return NetworkError("network.error.tls_verify_failed", permanent=True)
+    if isinstance(exc, ssl.SSLError):
+        return NetworkError("network.error.tls_handshake_failed", permanent=True)
+    return NetworkError("network.error.tls_handshake_failed")
 
 
 def _wait(

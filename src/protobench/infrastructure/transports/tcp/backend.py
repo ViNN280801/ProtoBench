@@ -45,7 +45,6 @@ from protobench.infrastructure.transports.tcp.tls import (
     negotiated,
     new_client_context,
     new_server_context,
-    server_handshake,
 )
 
 _CONNECT_PENDING = frozenset({errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY})
@@ -298,6 +297,14 @@ class _Client:
     pending: bytearray = field(default_factory=bytearray)
 
 
+@dataclass
+class _Handshake:
+    sock: ssl.SSLSocket
+    peer: str
+    deadline_ns: int
+    wants_write: bool = False
+
+
 class TcpServerBackend:
     """A listening TCP server with bounded clients, per-client buffers and peer targeting."""
 
@@ -320,6 +327,7 @@ class TcpServerBackend:
         self._listener: socket.socket | None = None
         self._context: ssl.SSLContext | None = None
         self._clients: dict[str, _Client] = {}
+        self._handshaking: dict[str, _Handshake] = {}
         self._order: list[str] = []
         self._target: str | None = None
         self._cancel = _CancelFlag()
@@ -332,6 +340,7 @@ class TcpServerBackend:
         self._cancel.clear()
         self._tls = None
         self._clients.clear()
+        self._handshaking.clear()
         self._order.clear()
         self._target = None
         reason = tcp_settings_error(settings)
@@ -382,6 +391,7 @@ class TcpServerBackend:
         deadline_ns = self._clock.monotonic_ns() + wait_ns
         while True:
             self._accept_pending(listener)
+            self._expire_handshakes()
             chunk = self._serve_pending(max_bytes)
             if chunk is not None:
                 return chunk
@@ -397,15 +407,24 @@ class TcpServerBackend:
     def _read_ready(
         self, listener: socket.socket, max_bytes: int, remaining_ns: int
     ) -> Chunk | None:
-        sockets = [listener, *(client.sock for client in self._clients.values())]
+        sockets = [
+            listener,
+            *(client.sock for client in self._clients.values()),
+            *(entry.sock for entry in self._handshaking.values()),
+        ]
+        writable_watch = [entry.sock for entry in self._handshaking.values() if entry.wants_write]
         wait_s = min(SELECT_SLICE_S, max(0.0, remaining_ns / 1_000_000_000))
         try:
-            readable, _writable, _exceptional = select.select(sockets, [], [], wait_s)
+            readable, writable, _exceptional = select.select(sockets, writable_watch, [], wait_s)
         except (OSError, ValueError):
             return None
-        for sock in readable:
+        for sock in dict.fromkeys((*readable, *writable)):
             if sock is listener:
                 self._accept_pending(listener)
+                continue
+            handshake_peer = self._handshake_peer_of(sock)
+            if handshake_peer is not None:
+                self._advance_handshake(handshake_peer)
                 continue
             chunk = self._read_client(sock, max_bytes)
             if chunk is not None:
@@ -420,47 +439,103 @@ class TcpServerBackend:
             except (BlockingIOError, InterruptedError, OSError):
                 return
             peer = format_peer(str(address[0]), int(address[1]))
-            if peer in self._clients or len(self._clients) >= settings.max_clients:
+            busy = peer in self._clients or peer in self._handshaking
+            if busy or len(self._clients) + len(self._handshaking) >= settings.max_clients:
                 self._rejected += 1
                 close_quietly(conn)
                 continue
-            admitted = self._admit(conn)
+            if self._context is not None:
+                started = self._start_handshake(conn)
+                if started is not None:
+                    wrapped, deadline_ns = started
+                    self._handshaking[peer] = _Handshake(wrapped, peer, deadline_ns)
+                continue
+            admitted = self._admit_plain(conn)
             if admitted is None:
                 continue
             self._clients[peer] = _Client(admitted, peer)
             self._order.append(peer)
 
-    def _admit(self, conn: socket.socket) -> socket.socket | None:
-        settings = self._settings
+    def _admit_plain(self, conn: socket.socket) -> socket.socket | None:
         try:
             conn.setblocking(True)
-            apply_tcp_connection_options(conn, settings, self._platform)
+            apply_tcp_connection_options(conn, self._settings, self._platform)
         except (OSError, NetworkError):
             close_quietly(conn)
             self._handshake_failures += 1
             return None
-        admitted: socket.socket = conn
-        if self._context is not None:
-            deadline_ns = self._clock.monotonic_ns() + settings.connect_timeout_ms * 1_000_000
-            try:
-                admitted = server_handshake(
-                    conn,
-                    self._context,
-                    deadline_ns,
-                    self._clock,
-                    self._cancel.is_set,
-                )
-            except (OSError, NetworkError):
-                close_quietly(conn)
-                self._handshake_failures += 1
-                return None
-            self._tls = negotiated(admitted)
         try:
-            admitted.setblocking(False)
+            conn.setblocking(False)
         except OSError:
-            close_quietly(admitted)
+            close_quietly(conn)
             return None
-        return admitted
+        return conn
+
+    def _start_handshake(self, conn: socket.socket) -> tuple[ssl.SSLSocket, int] | None:
+        context = self._context
+        if context is None:
+            close_quietly(conn)
+            return None
+        try:
+            conn.setblocking(True)
+            apply_tcp_connection_options(conn, self._settings, self._platform)
+        except (OSError, NetworkError):
+            close_quietly(conn)
+            self._handshake_failures += 1
+            return None
+        wrapped: ssl.SSLSocket | None = None
+        try:
+            wrapped = context.wrap_socket(conn, server_side=True, do_handshake_on_connect=False)
+            wrapped.setblocking(False)
+        except (ssl.SSLError, ValueError, OSError):
+            close_quietly(wrapped if wrapped is not None else conn)
+            self._handshake_failures += 1
+            return None
+        deadline_ns = self._clock.monotonic_ns() + self._settings.connect_timeout_ms * 1_000_000
+        return wrapped, deadline_ns
+
+    def _advance_handshake(self, peer: str) -> None:
+        entry = self._handshaking.get(peer)
+        if entry is None:
+            return
+        try:
+            entry.sock.do_handshake()
+        except ssl.SSLWantReadError:
+            entry.wants_write = False
+            return
+        except ssl.SSLWantWriteError:
+            entry.wants_write = True
+            return
+        except (ssl.SSLError, OSError):
+            self._fail_handshake(peer, entry)
+            return
+        self._handshaking.pop(peer, None)
+        if self._cancel.is_set() or self._clock.monotonic_ns() > entry.deadline_ns:
+            self._handshake_failures += 1
+            close_quietly(entry.sock)
+            return
+        self._tls = negotiated(entry.sock)
+        self._clients[peer] = _Client(entry.sock, peer)
+        self._order.append(peer)
+
+    def _fail_handshake(self, peer: str, entry: _Handshake) -> None:
+        self._handshaking.pop(peer, None)
+        self._handshake_failures += 1
+        close_quietly(entry.sock)
+
+    def _handshake_peer_of(self, sock: socket.socket) -> str | None:
+        for peer, entry in self._handshaking.items():
+            if entry.sock is sock:
+                return peer
+        return None
+
+    def _expire_handshakes(self) -> None:
+        now = self._clock.monotonic_ns()
+        expired = [peer for peer, entry in self._handshaking.items() if now >= entry.deadline_ns]
+        for peer in expired:
+            entry = self._handshaking.pop(peer)
+            self._handshake_failures += 1
+            close_quietly(entry.sock)
 
     def _read_client(self, sock: socket.socket, max_bytes: int) -> Chunk | None:
         peer = self._peer_of(sock)
@@ -471,7 +546,7 @@ class TcpServerBackend:
         if room <= 0:
             return None
         try:
-            data = sock.recv(min(max_bytes, room))
+            data = sock.recv(room)
         except (BlockingIOError, InterruptedError):
             return None
         except ssl.SSLWantReadError:
@@ -609,10 +684,13 @@ class TcpServerBackend:
         self._cancel.set()
         listener, self._listener = self._listener, None
         clients, self._clients = self._clients, {}
+        handshaking, self._handshaking = self._handshaking, {}
         self._order.clear()
         close_quietly(listener)
         for client in clients.values():
             close_quietly(client.sock)
+        for entry in handshaking.values():
+            close_quietly(entry.sock)
 
     def tls_info(self) -> TlsNegotiated | None:
         return self._tls

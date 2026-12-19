@@ -9,12 +9,13 @@ import ssl
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from support import private_attribute
 
-from protobench.domain.network import NetworkError, TcpSettings
+from protobench.domain.network import NetworkError, TcpSettings, TlsSettings
 from protobench.domain.transport import Chunk, ControlKind, ControlOp
 from protobench.infrastructure.transports.tcp import backend as tcp_module
 from protobench.infrastructure.transports.tcp.backend import (
@@ -378,12 +379,12 @@ def test_server_admit_failures_and_helpers() -> None:
             raise OSError("denied")
 
     bad = BadOptions()
-    assert private_attribute(server, "_admit")(as_sock(bad)) is None
+    assert private_attribute(server, "_admit_plain")(as_sock(bad)) is None
     assert server.handshake_failures == 1 and bad.closed == 1
 
     blocked = EdgeSocket()
     blocked.fail_blocking_second = True
-    assert private_attribute(server, "_admit")(as_sock(blocked)) is None
+    assert private_attribute(server, "_admit_plain")(as_sock(blocked)) is None
     assert blocked.closed == 1
 
     unknown = EdgeSocket()
@@ -532,6 +533,101 @@ def test_server_write_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     assert wait_socket(as_sock(probe), True, None) is True
     fresh.cancel()
     assert wait_socket(as_sock(probe), False, None) is False
+
+
+def test_server_incremental_handshake_edges() -> None:
+    fixtures = Path(__file__).resolve().parents[2] / "data" / "tls"
+    tls = TlsSettings(
+        enabled=True,
+        cert_path=str(fixtures / "server-chain.pem"),
+        key_path=str(fixtures / "server.key"),
+    )
+    server = make_server([EdgeSocket()], tls=tls)
+    server.open()
+
+    class BadOptions(EdgeSocket):
+        def setsockopt(self, level: int, option: int, value: Any) -> None:
+            raise OSError("denied")
+
+    bad = BadOptions()
+    assert private_attribute(server, "_start_handshake")(as_sock(bad)) is None
+    assert server.handshake_failures == 1 and bad.closed == 1
+
+    plain = make_server([])
+    conn = EdgeSocket()
+    assert private_attribute(plain, "_start_handshake")(as_sock(conn)) is None
+    assert conn.closed == 1
+
+    advance = private_attribute(server, "_advance_handshake")
+    advance("missing")
+
+    class FakeTlsSock:
+        def __init__(
+            self,
+            effect: BaseException | None = None,
+            *,
+            version: str | None = "TLSv1.3",
+            cipher: tuple[str, str, int] | None = ("C", "TLSv1.3", 128),
+        ) -> None:
+            self.effect = effect
+            self.closed = 0
+            self._version = version
+            self._cipher = cipher
+
+        def do_handshake(self) -> None:
+            if self.effect is not None:
+                raise self.effect
+
+        def version(self) -> str | None:
+            return self._version
+
+        def cipher(self) -> tuple[str, str, int] | None:
+            return self._cipher
+
+        def close(self) -> None:
+            self.closed += 1
+
+    handshake_type: Any = private_attribute(tcp_module, "_Handshake")
+    handshaking: dict[str, Any] = private_attribute(server, "_handshaking")
+    clock = private_attribute(server, "_clock")
+    future = clock.monotonic_ns() + 5_000_000_000
+    past = clock.monotonic_ns() - 1
+
+    handshaking["p1"] = handshake_type(FakeTlsSock(ssl.SSLWantReadError("r")), "p1", future)
+    advance("p1")
+    assert handshaking["p1"].wants_write is False
+    assert private_attribute(server, "_handshake_peer_of")(handshaking["p1"].sock) == "p1"
+
+    handshaking["p2"] = handshake_type(FakeTlsSock(ssl.SSLWantWriteError("w")), "p2", future)
+    advance("p2")
+    assert handshaking["p2"].wants_write is True
+
+    failing = FakeTlsSock(ssl.SSLError("bad"))
+    handshaking["p3"] = handshake_type(failing, "p3", future)
+    advance("p3")
+    assert "p3" not in handshaking and failing.closed == 1
+
+    expired = FakeTlsSock()
+    handshaking["p4"] = handshake_type(expired, "p4", past)
+    advance("p4")
+    assert "p4" not in handshaking and expired.closed == 1
+
+    value = FakeTlsSock()
+    handshaking["p5"] = handshake_type(value, "p5", future)
+    advance("p5")
+    assert "p5" not in handshaking
+    assert "p5" in server.peers()
+    assert server.tls_info() is not None
+
+    stale = FakeTlsSock()
+    handshaking["p6"] = handshake_type(stale, "p6", past)
+    private_attribute(server, "_expire_handshakes")()
+    assert "p6" not in handshaking and stale.closed == 1
+
+    lingering = FakeTlsSock()
+    handshaking["p7"] = handshake_type(lingering, "p7", future)
+    server.close()
+    assert lingering.closed == 1
 
 
 def test_server_read_loop_with_fake_listener(monkeypatch: pytest.MonkeyPatch) -> None:

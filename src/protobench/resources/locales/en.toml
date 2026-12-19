@@ -636,6 +636,7 @@ tls_encrypt_warning = "Encryption only: the server certificate and host name are
 tls_encrypt_title = "Encryption only"
 tls_encrypt_question = "Without certificate and host name checks the connection can be intercepted. Enable encryption only for this profile?"
 tls_encrypt_enable = "Enable encryption only"
+tls_negotiated = "Negotiated: {version}, {cipher}"
 multicast_groups = "Multicast groups"
 multicast_interface = "Multicast interface"
 multicast_ttl = "Multicast TTL"

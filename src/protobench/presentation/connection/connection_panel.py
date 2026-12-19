@@ -89,6 +89,7 @@ from protobench.domain.transport import (
     ControlOp,
     LineStatesChanged,
     StateChanged,
+    TlsNegotiatedChanged,
 )
 from protobench.presentation.connection.device_text import entry_lines, key_text
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
@@ -898,6 +899,8 @@ class ConnectionPanel(QWidget):
             self._channel_error = self._ctx.t(event.code, **dict(event.args))
         elif isinstance(event, LineStatesChanged):
             self.advanced.set_line_states(event.states)
+        elif isinstance(event, TlsNegotiatedChanged):
+            self.network_advanced.set_negotiated(event.negotiated)
         elif isinstance(event, StateChanged) and event.state is ChannelState.OPEN:
             self.advanced.set_manual_levels(
                 self._serial_settings.initial_dtr, self._serial_settings.initial_rts
@@ -907,6 +910,8 @@ class ConnectionPanel(QWidget):
                 self._password_published = False
             self._channel_issue = None
             self._channel_error = ""
+        elif isinstance(event, StateChanged):
+            self.network_advanced.set_negotiated(None)
         self._sync_connection_state()
 
     def shutdown(self) -> None:
