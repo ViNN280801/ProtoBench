@@ -331,9 +331,13 @@ def test_pyinstaller_command_carries_the_approved_icon(
     platform: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     commands: list[list[str]] = []
+    revision = "0123456789abcdef0123456789abcdef01234567"
 
-    def fake_run(command: list[str], **_kwargs: object) -> None:
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if command == ["git", "rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(command, 0, stdout=f"{revision}\n")
         commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(sys, "platform", platform)
@@ -346,3 +350,5 @@ def test_pyinstaller_command_carries_the_approved_icon(
     icon = package.icon_options(platform)
     index = command.index("--icon")
     assert tuple(command[index : index + 2]) == icon
+    entry = (tmp_path / "work" / "protobench_entry.py").read_text(encoding="utf-8")
+    assert f"SMOKE_BUILD_ID = {revision!r}" in entry
