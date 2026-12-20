@@ -314,7 +314,10 @@ def run(args: argparse.Namespace, started: float) -> int:
                     app.exit(1)
                     return
                 elapsed = (time.perf_counter() - started) * 1000
-                _write_check_start_output(f"{CHECK_START_OK} first_paint_ms={elapsed:.1f}\n")
+                _check_simulator()
+                _write_check_start_output(
+                    f"{CHECK_START_OK} first_paint_ms={elapsed:.1f} simulator=ok\n"
+                )
                 app.exit(0)
 
             def event_loop_failure(
@@ -339,6 +342,23 @@ def run(args: argparse.Namespace, started: float) -> int:
         window.hide()
         window.deleteLater()
         return 1 if failed else code
+
+
+def _check_simulator() -> None:
+    """Exercise the packaged byte simulator without opening any physical channel."""
+    from protobench.domain.simulator import Echo, Scheduler
+    from protobench.infrastructure.transports.loopback import LoopbackBackend
+
+    backend = LoopbackBackend(Echo(), Scheduler())
+    message = b"\x00\x16\x5b\xff"
+    backend.open()
+    try:
+        sent = backend.write(message, 1)
+        reply = backend.read(len(message), 1)
+        if sent != len(message) or reply is None or reply.data != message:
+            raise RuntimeError("simulator exchange failed")
+    finally:
+        backend.close()
 
 
 def _write_check_start_output(text: str) -> None:

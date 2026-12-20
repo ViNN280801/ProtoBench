@@ -18,6 +18,9 @@ tag, published builds). The version lives only in `pyproject.toml`.
 
 ### Added
 
+- Byte-level device simulator with scripted responses, a time-dependent register,
+  repeatable faults, virtual time, local TCP and UDP, and POSIX pseudo-terminals.
+  The packaged startup check now verifies a binary exchange.
 - Main window with session tabs: add, close, rename (undoable), move, next and previous,
   go to 1-9; the sessions, the window geometry and its state come back at the next start.
 - Settings window, changes apply at once: theme, language, keyboard shortcuts, settings
