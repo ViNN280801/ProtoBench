@@ -174,3 +174,21 @@ def test_reopen_after_stuck_worker_drains_its_terminal_event_before_new_open() -
     session.drain_control()
 
     assert current_state(session) is ChannelState.OPEN
+
+
+def test_close_during_backoff_ignores_queued_reconnect_states() -> None:
+    session, worker, _clock = make_session()
+    session.set_experiment_running(True)
+    session.open()
+    session.drain_control()
+    worker.emit(StateChanged(ChannelState.RECONNECTING))
+    session.drain_control()
+    # The worker finishes an attempt before the GUI processes the next delivery.
+    worker.emit(StateChanged(ChannelState.OPEN))
+    worker.emit(StateChanged(ChannelState.RECONNECTING))
+    session.close()
+    session.drain_control()
+    assert current_state(session) is ChannelState.CLOSING
+    worker.emit(StateChanged(ChannelState.CLOSED))
+    session.drain_control()
+    assert current_state(session) is ChannelState.CLOSED

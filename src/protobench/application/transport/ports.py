@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from protobench.application.transport.delivery import SessionDelivery
-from protobench.domain.network import TlsNegotiated
+from protobench.domain.network import TlsNegotiated, TlsSettings
 from protobench.domain.transport import Chunk, ControlOp, LineStates, SendRequest
+
+
+#: A local TLS file check returns the affected field and reason key, or no issue.
+type TlsFileCheck = Callable[[TlsSettings, str, str | None], tuple[str, str] | None]
 
 
 class Clock(Protocol):
@@ -28,6 +33,23 @@ class Backend(Protocol):
     def cancel(self) -> None: ...
 
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class DatagramBackend(Protocol):
+    """Each write is a datagram, including an empty payload."""
+
+    @property
+    def datagram(self) -> bool: ...
+
+
+@runtime_checkable
+class TcpServerStatus(Protocol):
+    @property
+    def setup_failures(self) -> int: ...
+
+    @property
+    def handshake_failures(self) -> int: ...
 
 
 @runtime_checkable
@@ -69,4 +91,13 @@ class ChannelWorkerPort(Protocol):
     def is_alive(self) -> bool: ...
 
 
-type WorkerFactory = Callable[[SessionDelivery], ChannelWorkerPort]
+@dataclass(frozen=True, slots=True)
+class WorkerBinding:
+    """Session policy from the same settings snapshot used to create the backend."""
+
+    worker: ChannelWorkerPort
+    auto_reconnect: bool = False
+    target_required: bool = False
+
+
+type WorkerFactory = Callable[[SessionDelivery], ChannelWorkerPort | WorkerBinding]

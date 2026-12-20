@@ -323,3 +323,28 @@ def test_process_environment_has_no_tls_keylog_side_effect() -> None:
         pytest.skip("SSLKEYLOGFILE is set in this environment")
     context = tls_module.new_client_context(TlsSettings())
     assert getattr(context, "keylog_filename", None) is None
+
+
+def test_tls_file_preflight_is_local_role_aware_and_redacts_credentials(tmp_path: Path) -> None:
+    absent = str(tmp_path / "private-key.pem")
+    secret = "wrong-password"
+    encrypted = TlsSettings(
+        enabled=True, cert_path=pem("server-chain.pem"), key_path=pem("encrypted-server.key")
+    )
+    missing = TlsSettings(enabled=True, cert_path=pem("server-chain.pem"), key_path=absent)
+    assert tls_module.check_tls_files(missing, "client", secret) is None
+    assert tls_module.check_tls_files(missing, "server", secret) == (
+        "key",
+        "network.error.tls_file_unreadable",
+    )
+    assert tls_module.check_tls_files(encrypted, "server", secret) == (
+        "password",
+        "network.error.tls_password_rejected",
+    )
+    assert tls_module.check_tls_files(encrypted, "server", None) == (
+        "password",
+        "network.error.tls_password_required",
+    )
+    assert tls_module.check_tls_files(encrypted, "server", PASSWORD) is None
+    ignored = TlsSettings(enabled=True, verify="encrypt_only", ca_source="custom", ca_path=absent)
+    assert tls_module.check_tls_files(ignored, "client", None) is None

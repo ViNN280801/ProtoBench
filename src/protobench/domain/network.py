@@ -62,6 +62,10 @@ class NetworkError(ValueError):
         self.permanent = permanent
 
 
+class RequestError(NetworkError):
+    """A single send was refused. The transport remains usable."""
+
+
 def check_host(value: str, *, allow_empty: bool) -> None:
     """Refuse a host name or IP literal with control characters, spaces or URL separators."""
     if not isinstance(value, str):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -111,7 +115,7 @@ def format_peer(host: str, port: int) -> str:
     return f"{host}:{port}"
 
 
-def _multicast_groups(value: tuple[str, ...]) -> None:
+def check_multicast_groups(value: tuple[str, ...]) -> None:
     if not isinstance(value, tuple):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise ValueError("multicast groups must be a tuple")
     if len(value) > MAX_MULTICAST_GROUPS:
@@ -274,7 +278,7 @@ class UdpSettings:
         _range(self.recv_buffer, 0, MAX_BUFFER, "receive buffer")
         _range(self.send_buffer, 0, MAX_BUFFER, "send buffer")
         _range(self.max_datagram, 1, MAX_DATAGRAM, "maximum datagram")
-        _multicast_groups(self.multicast_groups)
+        check_multicast_groups(self.multicast_groups)
         check_multicast_interface(self.multicast_interface)
         for flag, name in (
             (self.reply_to_last_sender, "reply to the last sender"),

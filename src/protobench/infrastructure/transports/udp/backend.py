@@ -17,6 +17,7 @@ from typing import Any
 from protobench.application.transport.ports import Clock
 from protobench.domain.network import (
     NetworkError,
+    RequestError,
     UdpSettings,
     format_peer,
     udp_settings_error,
@@ -211,21 +212,25 @@ class UdpBackend:
         self._last_sender = address
         return Chunk(data, True, format_peer(str(address[0]), int(address[1])))
 
+    @property
+    def datagram(self) -> bool:
+        return True
+
     def write(self, data: bytes, timeout_s: float) -> int:
         sock = self._require_sock()
         settings = self._settings
         if len(data) > settings.max_datagram:
-            raise NetworkError("network.error.datagram_too_large")
+            raise RequestError("network.error.datagram_too_large")
         target = self._last_sender if settings.reply_to_last_sender else self._remote
         if target is None:
-            raise NetworkError("network.error.no_sender")
+            raise RequestError("network.error.no_sender")
         if timeout_s <= 0:
-            raise NetworkError("network.error.write_timeout")
+            raise RequestError("network.error.write_timeout")
         sock.settimeout(None if math.isinf(timeout_s) else timeout_s)
         try:
             sent = sock.sendto(data, target)
         except (TimeoutError, BlockingIOError, InterruptedError) as exc:
-            raise NetworkError("network.error.write_timeout") from exc
+            raise RequestError("network.error.write_timeout") from exc
         if sent != len(data):
             raise OSError("UDP datagram was not sent whole")
         return sent

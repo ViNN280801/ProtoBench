@@ -18,6 +18,7 @@ from protobench.domain.transport import (
     ControlOp,
     ErrorKey,
     Frame,
+    LateResponse,
     PeersChanged,
     Rx,
     SendRequest,
@@ -285,7 +286,7 @@ def test_tcp_client_worker_round_trip_with_a_raw_server() -> None:
                 isinstance(e, StateChanged) and e.state is ChannelState.FAILED for e in events
             ),
         )
-        assert any(isinstance(e, ChannelError) for e in events)
+        assert ChannelError("network.error.peer_closed") in events
     finally:
         if conn is not None:
             conn.close()
@@ -423,3 +424,71 @@ def test_worker_cancels_a_queued_future_request() -> None:
     assert backend.writes == []
     worker.close()
     worker.join(1.0)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_targeted_matcher_keeps_other_peers_separate(*, cancel: bool) -> None:
+    backend = PeerBackend()
+    worker, delivery, events = make_worker(lambda: backend)
+    worker.start()
+    try:
+        worker.submit(SendRequest(1, b"?", target="A", expect_response=True, timeout_ms=2000))
+        wait_for(delivery, events, lambda: backend.writes == [b"?"])
+        if cancel:
+            worker.cancel(1)
+            wait_for(delivery, events, lambda: any(isinstance(e, TransactionDone) for e in events))
+        backend.incoming.put(Chunk(b"answer ", False, "A"))
+        backend.incoming.put(Chunk(b"status B", True, "B"))
+        backend.incoming.put(Chunk(b"A", True, "A"))
+        wait_for(delivery, events, lambda: sum(isinstance(e, Frame) for e in events) == 2)
+        assert [(e.data, e.peer, e.matched_tx_id) for e in events if isinstance(e, Frame)] == [
+            (b"status B", "B", None),
+            (b"answer A", "A", 1),
+        ]
+        assert [(e.data, e.peer) for e in events if isinstance(e, Rx)] == [
+            (b"status B", "B"),
+            (b"answer A", "A"),
+        ]
+        done = [e for e in events if isinstance(e, TransactionDone)]
+        assert len(done) == 1
+        if cancel:
+            assert done[0].status is TxStatus.CANCELLED
+            assert [e.data for e in events if isinstance(e, LateResponse)] == [b"answer A"]
+        else:
+            assert done[0].status is TxStatus.ANSWERED and done[0].response == b"answer A"
+    finally:
+        worker.close()
+        assert worker.join(1.0)
+
+
+def test_plain_option_failure_never_reports_a_tls_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from protobench.infrastructure.transports.tcp import backend as tcp
+
+    calls = 0
+
+    def reject_first(_sock: socket.socket, _settings: TcpSettings, _platform: str) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("TCP option rejected")
+
+    monkeypatch.setattr(tcp, "apply_tcp_connection_options", reject_first)
+    address = ("127.0.0.1", free_port())
+    server = TcpServerBackend(
+        TcpSettings(role="server", host=address[0], port=address[1]), platform="win32"
+    )
+    worker, delivery, events = make_worker(lambda: server)
+    worker.start()
+    try:
+        wait_for(delivery, events, lambda: StateChanged(ChannelState.OPEN) in events)
+        with socket.create_connection(address, timeout=2):
+            wait_for(delivery, events, lambda: calls == 1)
+        with socket.create_connection(address, timeout=2) as good:
+            good.sendall(b"alive")
+            wait_for(delivery, events, lambda: any(isinstance(e, Frame) for e in events))
+        assert ChannelError("network.error.tls_handshake_failed") not in events
+        assert ChannelError("network.error.tcp_setup_failed") in events
+        assert server.handshake_failures == 0 and server.setup_failures == 1
+    finally:
+        worker.close()
+        assert worker.join(1)

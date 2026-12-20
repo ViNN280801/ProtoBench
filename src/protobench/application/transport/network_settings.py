@@ -46,6 +46,7 @@ from protobench.domain.network import (
     UdpSettings,
     check_host,
     check_multicast_interface,
+    check_multicast_groups,
     check_path,
 )
 
@@ -99,6 +100,14 @@ def _multicast_interface(name: str, default: str) -> SettingKey[str]:
     return SettingKey(name, default, StrCodec(MAX_HOST_LENGTH), validator=valid, in_profile=False)
 
 
+def _valid_multicast_groups(value: tuple[str, ...]) -> bool:
+    try:
+        check_multicast_groups(value)
+    except ValueError:
+        return False
+    return True
+
+
 TCP_ROLE = _choice("tcp/role", "client", TCP_ROLES)
 TCP_HOST = _host("tcp/host", "127.0.0.1")
 TCP_PORT = _int("tcp/port", DEFAULT_TCP_PORT, 1, MAX_PORT)
@@ -145,6 +154,7 @@ UDP_MULTICAST_GROUPS = SettingKey(
     "udp/multicast_groups",
     (),
     StrListCodec(max_items=MAX_MULTICAST_GROUPS, max_item_length=64),
+    validator=_valid_multicast_groups,
     in_profile=False,
 )
 UDP_MULTICAST_INTERFACE = _multicast_interface("udp/multicast_interface", "")

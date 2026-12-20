@@ -43,6 +43,7 @@ def tls_server(
     key: str | None = "server.key",
     ca_source: str = "custom",
     client_auth: str = "none",
+    client_buffer_bytes: int = 1024 * 1024,
     password: str | None = None,
 ) -> TcpServerBackend:
     tls = TlsSettings(
@@ -53,7 +54,14 @@ def tls_server(
         key_path=pem(key) if key else "",
         client_auth=client_auth,
     )
-    settings = TcpSettings(role="server", host=host, port=port, connect_timeout_ms=1000, tls=tls)
+    settings = TcpSettings(
+        role="server",
+        host=host,
+        port=port,
+        connect_timeout_ms=1000,
+        tls=tls,
+        client_buffer_bytes=client_buffer_bytes,
+    )
     provider = (lambda: password) if password is not None else None
     return TcpServerBackend(settings, platform="win32", password=provider)
 
@@ -533,3 +541,67 @@ def test_system_trust_does_not_accept_the_test_ca() -> None:
     finally:
         client.close()
         server.close()
+
+
+def test_server_drains_one_tls_record_in_capped_reads_without_more_input() -> None:
+    port = free_port()
+    server = tls_server(port, client_buffer_bytes=1024)
+    first, second = tls_client(port), tls_client(port)
+    server.open()
+    try:
+        open_client_while_pumping(server, first)
+        open_client_while_pumping(server, second)
+        payload = bytes(range(256)) * 16
+        assert first.write(payload, 1.0) == len(payload)
+        pieces = [server.read(len(payload), 0.5) for _ in range(4)]
+        assert all(chunk and len(chunk.data) == 1024 for chunk in pieces)
+        assert b"".join(chunk.data for chunk in pieces if chunk) == payload
+        exchange(server, second)
+    finally:
+        first.close()
+        second.close()
+        server.close()
+
+
+def test_server_handshake_failures_are_reported_safely_without_losing_clients() -> None:
+    from protobench.application.transport.delivery import SessionDelivery
+    from protobench.domain.transport import ChannelError, ChannelState, Frame, StateChanged
+    from protobench.infrastructure.transports.worker import ChannelWorker
+
+    port = free_port()
+    server = tls_server(port, client_auth="require")
+    good = tls_client(port, client_cert="client-chain.pem", client_key="client.key")
+    delivery = SessionDelivery(lambda _lane: None)
+    worker = ChannelWorker(lambda: server, delivery, PerfCounterClock(), read_quantum_s=0.005)
+    worker.start()
+    try:
+        deadline = time.perf_counter() + 2
+        while StateChanged(ChannelState.OPEN) not in delivery.drain_control():
+            assert time.perf_counter() < deadline
+            time.sleep(0.001)
+        good.open()
+        for _ in range(3):
+            bad = tls_client(port)
+            try:
+                bad.open()
+            except NetworkError as exc:
+                assert exc.message_key == "network.error.tls_handshake_failed"
+            finally:
+                bad.close()
+        good.write(b"alive", 1)
+        deadline = time.perf_counter() + 2
+        events: list[object] = []
+        while time.perf_counter() < deadline:
+            events.extend(delivery.drain_control())
+            if server.handshake_failures == 3 and any(isinstance(e, Frame) for e in events):
+                break
+            time.sleep(0.001)
+        assert server.handshake_failures == 3
+        assert [e.data for e in events if isinstance(e, Frame)] == [b"alive"]
+        assert [e for e in events if isinstance(e, ChannelError)] == [
+            ChannelError("network.error.tls_handshake_failed")
+        ]
+    finally:
+        good.close()
+        worker.close()
+        assert worker.join(1)

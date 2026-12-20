@@ -78,11 +78,47 @@ def _load_trust(context: ssl.SSLContext, tls: TlsSettings, purpose: ssl.Purpose)
             raise NetworkError("network.error.tls_ca_rejected", permanent=True) from exc
 
 
+class _KeyFileError(NetworkError):
+    """An error reading a separate key rather than the certificate file."""
+
+
+def check_tls_files(tls: TlsSettings, role: str, password: str | None) -> tuple[str, str] | None:
+    """Check active local files using the same bounded loaders as the transport."""
+    if not tls.enabled:
+        return None
+    server = role == "server"
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    _disallow_keylog(context)
+    verify = tls.client_auth != "none" if server else tls.verify == "verify"
+    if verify and tls.ca_source == "custom":
+        try:
+            purpose = ssl.Purpose.CLIENT_AUTH if server else ssl.Purpose.SERVER_AUTH
+            _load_trust(context, tls, purpose)
+        except NetworkError as exc:
+            return "ca", exc.message_key
+    if server or tls.present_client_cert:
+        try:
+            _load_certificate(context, tls.cert_path, tls.key_path, password)
+        except _KeyFileError as exc:
+            return "key", exc.message_key
+        except NetworkError as exc:
+            if exc.message_key in (
+                "network.error.tls_password_rejected",
+                "network.error.tls_password_required",
+            ):
+                return "password", exc.message_key
+            return "cert", exc.message_key
+    return None
+
+
 def _load_certificate(
     context: ssl.SSLContext, cert_path: str, key_path: str, password: str | None
 ) -> None:
     certificate = read_pem_bytes(cert_path)
-    key = read_pem_bytes(key_path) if key_path else None
+    try:
+        key = read_pem_bytes(key_path) if key_path else None
+    except NetworkError as exc:
+        raise _KeyFileError(exc.message_key, permanent=True) from exc
     combined = key if key is not None else certificate
     encrypted = _is_encrypted(combined)
     if password is None and encrypted:
@@ -94,7 +130,8 @@ def _load_certificate(
         cert_file = str(directory / "cert.pem")
         key_file = str(directory / "key.pem") if key is not None else None
         try:
-            context.load_cert_chain(cert_file, key_file, password=password)
+            # Never let OpenSSL ask for input if a PEM marker went unrecognized.
+            context.load_cert_chain(cert_file, key_file, password=password or "")
         except ssl.SSLError as exc:
             key_name = _certificate_error_key(
                 exc, encrypted=encrypted, has_password=password is not None
