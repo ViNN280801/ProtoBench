@@ -1,58 +1,62 @@
 # Versioning
 
-A ProtoBench version has four components, `MAJOR.MINOR.PATCH.TWEAK`, set in one place:
-`version` in `pyproject.toml`. The program reads it from the installed package metadata
-(`src/protobench/version.py`), so nothing else holds a number. The changelog is `CHANGELOG.md`
-(Keep a Changelog, in English): every version gets its section. A release is a commit tagged
-`vMAJOR.MINOR.PATCH.TWEAK`; tags and the move of a section from "in development" to a dated
-version are made when the maintainer asks for a release, not by a change that happens to be
-merged.
+ProtoBench uses `MAJOR.MINOR.PATCH.TWEAK`. The first three components follow
+[Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html), including any guarantees
+of binary compatibility. The fourth number, `TWEAK`, is a project extension.
 
-These rules follow those of LumTemplateEditor2 (`VERSIONING.md` there), turned to this
-program: what a library calls its API is here what the user does in the window and the
-command line (`--settings-file`, `--check-start`, `--version`) that scripts and other programs
-start it with; what it calls its ABI is the format of the files ProtoBench writes and reads:
-the settings file and the exported settings profile now, the protocol, project and program
-files from the milestones that add them.
+## How to choose a component
 
-## What raises which component
+Compare all changes in the release with the last published version on the same release
+line. If several rows apply, increment the highest applicable component and reset every
+component to its right to zero.
 
-| Component | Raised when a release contains | Examples |
-| --- | --- | --- |
-| MAJOR | an incompatible change for the user or for a program that starts ProtoBench: what worked with the previous version has to be done differently or redone | a command line option stops working or changes its meaning; a settings profile or a protocol file saved by this version cannot be read by the previous one and the old one is not read any more; a command of the window is removed; the meaning of a stored setting changes |
-| MINOR | a change of the format of the files or of the saved settings that this version converts by itself: nothing to redo, but what it saves is of a new kind | `CURRENT_FORMAT` of the settings raised with a migration (`Settings.migrate`); a setting renamed or moved with its value carried over; a new element that the writer now puts in every protocol file, with older files still read |
-| PATCH | a functional change that keeps the files and the settings as they were | a bug fix; a new setting with a default; a new UI language or a corrected UI string; a new theme; a new command line option (older callers simply do not pass it); a change of what a window shows |
-| TWEAK | no functional change | tests and fuzzing; documentation and comments; build scripts, packaging and CI (`deploy.py`, `buildtools/`, `ci.py`, `ci-presets.json`, the workflows); refactoring that keeps the behaviour; bundled resources such as icons and licence texts |
+| Component | When to increment it | Example change | After `2.3.4.5` |
+| --- | --- | --- | --- |
+| `MAJOR` | A change breaks the public API or a binary compatibility guarantee (ABI). | Removing `--settings-file` prevents existing scripts from selecting a separate INI file. | `3.0.0.0` |
+| `MINOR` | A new feature preserves API and ABI compatibility, or a public feature is deprecated. | A new optional command-line switch selects the UI language. Without it, ProtoBench uses the saved preference as before. | `2.4.0.0` |
+| `PATCH` | A bug fix preserves API and ABI compatibility. | The TCP server once again serves connected clients while a new client completes its TLS handshake. | `2.3.5.0` |
+| `TWEAK` | All changes leave functionality, behavior and compatibility unchanged. | A new test checks that keyboard shortcuts survive a profile export and import. Profile contents and shortcut behavior stay the same. | `2.3.4.6` |
 
-When a release contains several kinds of change, the highest one decides and the components
-after it restart at 0: `1.0.2.3` is followed by `1.0.3.0` for a functional change, by
-`1.1.0.0` for a change of the file or settings format.
+A release with a bug fix and new tests increments `PATCH`. Add a compatible feature to
+the same release and it increments `MINOR`. A fix that breaks a public contract requires
+`MAJOR`.
 
-A number belongs to a release, not to a single change: everything merged before a release
-goes out under that release's number. Between releases the section of the coming release in
-`CHANGELOG.md` is marked "in development", and `pyproject.toml` already carries the number
-the release will have.
+## What to check for compatibility
 
-## Where the project stands
+- **Public interface.** Check commands in the window and the [command line](src/protobench/app.py).
+  Existing scripts must still be able to select a settings file with `--settings-file`,
+  read the version with `--version` and verify startup with `--check-start`. Check the
+  exit code and the `CHECK-START OK` line that build scripts rely on.
+- **Settings and profiles.** Open saved settings and [import a profile](src/protobench/application/settings/profile.py)
+  from the previous version. Check that values survive and that importing a profile leaves
+  sessions and window layout alone. If older versions must read new files, test that
+  direction too.
+- **ABI.** Where binary compatibility is guaranteed, verify that existing binaries still
+  work without recompilation. Check file formats separately.
 
-`pyproject.toml` holds `0.1.0.0`, milestone M0 in development. Nothing has been released or
-tagged. While the major version is 0 the file formats may still change; every such change is
-still a MINOR step with a migration, so that saved settings keep working.
+Before `1.0.0.0`, public interfaces may change. On the `0.x` line a settings format change
+requires at least a `MINOR` increment and a migration in
+[Settings.migrate()](src/protobench/application/settings/facade.py) that preserves existing
+values. The `meta/format` key stores the settings format number (`CURRENT_FORMAT`), which
+is independent of the application version.
 
-## Where the version is written
+## Writing and comparing versions
 
-- `python -m protobench --version` and the built program's `--version` print it.
-- The splash screen, the About box and the licences window show it.
-- The release folder carries it in its name:
-  `ProtoBench-<version>-pyinstaller-<PyInstaller version>-python<major.minor>-<os>-<arch>`,
-  and so do the packages made from it: `<folder name>.AppImage` on Linux, `<folder
-  name>.zip` on Windows and macOS.
-- The settings file stores the format number (`meta/format`), not the program version.
-- Not yet: the Windows version resource (`FileVersion`, `ProductVersion`) of
-  `ProtoBench.exe`; it joins with the first Windows release.
+Each component is a nonnegative integer. Compare components numerically from left to
+right. For example, `2.3.4.9 < 2.3.4.10 < 2.3.5.0`.
 
-## Published releases do not change
+Set `version` only in [pyproject.toml](pyproject.toml). The program reads the installed
+package metadata through [version.py](src/protobench/version.py). Check the number printed
+by `python -m protobench --version` and by the packaged executable against the splash
+screen, About box, licences window, release folder and package name.
 
-A pushed tag and its changelog section stay as they are. A wrong version number is corrected
-by the next release and noted in the section of the release that got it; a defective release
-is noted in its section and superseded by the next one.
+Collect changes under `in development` in [CHANGELOG.md](CHANGELOG.md). At release time,
+date the section and tag the release commit `vMAJOR.MINOR.PATCH.TWEAK`.
+
+In three-component SemVer, a prerelease follows a hyphen and precedes the corresponding
+release in version order, as in `2.4.0-rc.1 < 2.4.0`. Build metadata follows a plus sign,
+as in `2.4.0+build.17`, and does not affect precedence. In the four-component scheme,
+`TWEAK` counts when comparing versions.
+
+Keep published versions and their contents unchanged. Publish any correction under a new
+version number.
