@@ -237,6 +237,7 @@ def test_run_check_start_prints_ok_and_exits_zero(
     out = capsys.readouterr().out
     assert out.startswith(app_module.CHECK_START_OK)
     assert "first_paint_ms=" in out
+    assert "simulator=ok" in out
     assert RecordingTimer.shots == [60_000]
     assert len(windows) == 1
     assert not windows[0].isVisible()
@@ -605,3 +606,11 @@ def test_make_splash_installs_the_application_icon(qtbot: QtBot, tmp_path: Path)
         assert not app.windowIcon().pixmap(256, 256).isNull()
     finally:
         splash.finish()
+
+
+def test_check_start_rejects_bad_simulator_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    from protobench.infrastructure.transports.loopback import LoopbackBackend
+
+    monkeypatch.setattr(LoopbackBackend, "read", lambda *_: None)
+    with pytest.raises(RuntimeError, match="simulator exchange failed"):
+        app_module._check_simulator()
