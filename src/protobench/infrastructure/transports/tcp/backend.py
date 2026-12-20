@@ -22,6 +22,7 @@ from typing import Any
 from protobench.application.transport.ports import Clock
 from protobench.domain.network import (
     NetworkError,
+    RequestError,
     TcpSettings,
     TlsNegotiated,
     check_peer_text,
@@ -48,7 +49,10 @@ from protobench.infrastructure.transports.tcp.tls import (
 )
 
 _CONNECT_PENDING = frozenset({errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY})
-_PEER_CLOSED = "the peer closed the connection"
+
+
+class _PeerClosed(ConnectionError):
+    message_key = "network.error.peer_closed"
 
 
 class _CancelFlag:
@@ -217,17 +221,17 @@ class TcpClientBackend:
         except ssl.SSLZeroReturnError as exc:
             if self._cancel.is_set():
                 return None
-            raise ConnectionError(_PEER_CLOSED) from exc
+            raise _PeerClosed() from exc
         except ssl.SSLError as exc:
             if isinstance(exc, ssl.SSLEOFError):
                 if self._cancel.is_set():
                     return None
-                raise ConnectionError(_PEER_CLOSED) from exc
+                raise _PeerClosed() from exc
             raise
         if not data:
             if self._cancel.is_set():
                 return None
-            raise ConnectionError(_PEER_CLOSED)
+            raise _PeerClosed()
         return Chunk(data)
 
     def write(self, data: bytes, timeout_s: float) -> int:
@@ -241,10 +245,10 @@ class TcpClientBackend:
             raise NetworkError("network.error.write_timeout") from exc
         except ssl.SSLError as exc:
             if isinstance(exc, ssl.SSLZeroReturnError | ssl.SSLEOFError):
-                raise ConnectionError(_PEER_CLOSED) from exc
+                raise _PeerClosed() from exc
             raise
         if sent <= 0 or sent > len(data):
-            raise ConnectionError(_PEER_CLOSED)
+            raise _PeerClosed()
         return sent
 
     def control(self, op: ControlOp) -> None:
@@ -333,6 +337,7 @@ class TcpServerBackend:
         self._cancel = _CancelFlag()
         self._tls: TlsNegotiated | None = None
         self._rejected = 0
+        self._setup_failures = 0
         self._handshake_failures = 0
 
     def open(self) -> None:
@@ -456,18 +461,25 @@ class TcpServerBackend:
             self._clients[peer] = _Client(admitted, peer)
             self._order.append(peer)
 
-    def _admit_plain(self, conn: socket.socket) -> socket.socket | None:
+    def _prepare_client(self, conn: socket.socket) -> bool:
+        """Apply TCP options before admission or TLS negotiation."""
         try:
             conn.setblocking(True)
             apply_tcp_connection_options(conn, self._settings, self._platform)
         except (OSError, NetworkError):
             close_quietly(conn)
-            self._handshake_failures += 1
+            self._setup_failures += 1
+            return False
+        return True
+
+    def _admit_plain(self, conn: socket.socket) -> socket.socket | None:
+        if not self._prepare_client(conn):
             return None
         try:
             conn.setblocking(False)
         except OSError:
             close_quietly(conn)
+            self._setup_failures += 1
             return None
         return conn
 
@@ -476,12 +488,7 @@ class TcpServerBackend:
         if context is None:
             close_quietly(conn)
             return None
-        try:
-            conn.setblocking(True)
-            apply_tcp_connection_options(conn, self._settings, self._platform)
-        except (OSError, NetworkError):
-            close_quietly(conn)
-            self._handshake_failures += 1
+        if not self._prepare_client(conn):
             return None
         wrapped: ssl.SSLSocket | None = None
         try:
@@ -571,8 +578,13 @@ class TcpServerBackend:
         self._order.append(self._order.pop(0))
         for peer in list(self._order):
             client = self._clients.get(peer)
-            if client is not None and client.pending:
+            if client is None:
+                continue
+            if client.pending:
                 return self._take(client, max_bytes)
+            # Decrypted bytes can be ready even when select sees no socket activity.
+            if isinstance(client.sock, ssl.SSLSocket) and client.sock.pending():
+                return self._read_client(client.sock, max_bytes)
         return None
 
     @staticmethod
@@ -607,9 +619,9 @@ class TcpServerBackend:
     def write(self, data: bytes, timeout_s: float) -> int:
         targets = self._targets()
         if not targets:
-            raise NetworkError("network.error.no_clients")
+            raise RequestError("network.error.no_clients")
         if timeout_s <= 0:
-            raise NetworkError("network.error.write_timeout")
+            raise RequestError("network.error.write_timeout")
         deadline_ns = (
             None
             if math.isinf(timeout_s)
@@ -620,15 +632,17 @@ class TcpServerBackend:
             if self._send_all(client, data, deadline_ns):
                 delivered += 1
         if delivered == 0:
-            raise NetworkError("network.error.send_failed")
+            raise RequestError("network.error.send_failed")
         return len(data)
 
     def _targets(self) -> list[_Client]:
         if self._target is None:
+            if self._settings.send_target == "selected":
+                raise RequestError("network.error.peer_required")
             return [self._clients[peer] for peer in self._order if peer in self._clients]
         client = self._clients.get(self._target)
         if client is None:
-            raise NetworkError("network.error.peer_not_connected")
+            raise RequestError("network.error.peer_not_connected")
         return [client]
 
     def _send_all(self, client: _Client, data: bytes, deadline_ns: int | None) -> bool:
@@ -639,11 +653,15 @@ class TcpServerBackend:
                 sent = client.sock.send(view[offset:])
             except (BlockingIOError, InterruptedError, ssl.SSLWantWriteError):
                 if not self._wait_socket(client.sock, False, deadline_ns):
-                    raise NetworkError("network.error.write_timeout") from None
+                    # A partial frame or pending TLS write cannot be safely resumed.
+                    self._drop(client.peer)
+                    raise RequestError("network.error.write_timeout") from None
                 continue
             except ssl.SSLWantReadError:
                 if not self._wait_socket(client.sock, True, deadline_ns):
-                    raise NetworkError("network.error.write_timeout") from None
+                    # A partial frame or pending TLS write cannot be safely resumed.
+                    self._drop(client.peer)
+                    raise RequestError("network.error.write_timeout") from None
                 continue
             except (OSError, ssl.SSLError):
                 self._drop(client.peer)
@@ -698,6 +716,10 @@ class TcpServerBackend:
     @property
     def rejected_clients(self) -> int:
         return self._rejected
+
+    @property
+    def setup_failures(self) -> int:
+        return self._setup_failures
 
     @property
     def handshake_failures(self) -> int:

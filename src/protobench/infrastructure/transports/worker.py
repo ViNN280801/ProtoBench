@@ -14,11 +14,13 @@ from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.ports import (
     Backend,
     Clock,
+    DatagramBackend,
     LineStateBackend,
     PeerBackend,
+    TcpServerStatus,
     TlsInfoBackend,
 )
-from protobench.domain.network import TlsNegotiated
+from protobench.domain.network import RequestError, TlsNegotiated
 from protobench.domain.transport import (
     ChannelError,
     ChannelState,
@@ -164,7 +166,9 @@ class ChannelWorker:
         self._manual_reconnect = False
         self._pending: deque[SendRequest] = deque()
         self._active: _Active | None = None
-        self._rx_parts = bytearray()
+        self._rx_parts: dict[str, bytearray] = {}
+        self._server_failures: dict[str, int] = {}
+        self._next_server_warning_ns: dict[str, int] = {}
         self._reconnect_attempt = 0
         self._last_lines: LineStates | None = None
         self._last_peers: tuple[str, ...] | None = None
@@ -252,12 +256,14 @@ class ChannelWorker:
                     self._fail_all(ErrorKey.DISCONNECTED)
                     if self._can_reconnect() and not _is_permanent(exc) and self._wait_reconnect():
                         continue
-                    self._delivery.put(StateChanged(ChannelState.FAILED))
+                    if not self._is_closing():
+                        self._delivery.put(StateChanged(ChannelState.FAILED))
                     break
                 self._reconnect_attempt = 0
                 self._last_lines = None
                 self._last_peers = None
                 self._last_tls = None
+                self._server_failures.clear()
                 with self._lock:
                     self._accepting = True
                 self._delivery.put(StateChanged(ChannelState.OPEN))
@@ -275,7 +281,7 @@ class ChannelWorker:
                     and self._wait_reconnect()
                 ):
                     continue
-                if result.error is not None:
+                if result.error is not None and not self._is_closing():
                     self._delivery.put(StateChanged(ChannelState.FAILED))
                 break
         finally:
@@ -313,6 +319,8 @@ class ChannelWorker:
                     self._receive(chunk, now_ns)
             except _WriteFailure as exc:
                 self._error("channel.error.write_failed", exc.original)
+                if isinstance(exc.original, RequestError):
+                    continue
                 return _RunResult(error=exc.original)
             except Exception as exc:
                 self._error("channel.error.read_failed", exc)
@@ -336,18 +344,23 @@ class ChannelWorker:
             sent_at_ns + request.timeout_ms * 1_000_000 if request.timeout_ms is not None else None
         )
         self._delivery.put(TransactionSent(request.tx_id, sent_at_ns, attempt))
-        if isinstance(backend, PeerBackend):
-            backend.set_target(request.target)
         remaining = request.data
         try:
-            while remaining:
+            if isinstance(backend, PeerBackend):
+                backend.set_target(request.target)
+            elif request.target is not None:
+                raise RequestError("network.error.peer_not_connected")
+            datagram = isinstance(backend, DatagramBackend) and backend.datagram
+            while remaining or datagram:
                 timeout_s = (
                     math.inf
                     if deadline_ns is None
                     else max(0.0, (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000)
                 )
                 written = backend.write(remaining, timeout_s)
-                if written <= 0 or written > len(remaining):
+                if datagram and written == len(remaining):
+                    break
+                if datagram or written <= 0 or written > len(remaining):
                     raise OSError("backend made no write progress")
                 remaining = remaining[written:]
         except Exception as exc:
@@ -387,7 +400,23 @@ class ChannelWorker:
         peers = backend.peers()
         if peers != self._last_peers:
             self._last_peers = peers
+            for peer in self._rx_parts.keys() - set(peers):
+                del self._rx_parts[peer]
             self._delivery.put(PeersChanged(peers))
+
+        if isinstance(backend, TcpServerStatus):
+            self._server_warning("network.error.tcp_setup_failed", backend.setup_failures)
+            self._server_warning("network.error.tls_handshake_failed", backend.handshake_failures)
+
+    def _server_warning(self, key: str, failures: int) -> None:
+        """An option failure must not hide a TLS failure in the same second."""
+        if failures == self._server_failures.get(key, 0):
+            return
+        self._server_failures[key] = failures
+        now = self._clock.monotonic_ns()
+        if now >= self._next_server_warning_ns.get(key, 0):
+            self._delivery.put(ChannelError(key))
+            self._next_server_warning_ns[key] = now + 1_000_000_000
 
     def _poll_tls(self, backend: Backend) -> None:
         if not isinstance(backend, TlsInfoBackend):
@@ -400,12 +429,14 @@ class ChannelWorker:
             self._delivery.put(TlsNegotiatedChanged(info))
 
     def _receive(self, chunk: Chunk, now_ns: int) -> None:
-        self._rx_parts.extend(chunk.data)
         if not chunk.frame_complete:
+            self._rx_parts.setdefault(chunk.peer, bytearray()).extend(chunk.data)
             return
-        data = bytes(self._rx_parts)
-        self._rx_parts.clear()
+        prefix = self._rx_parts.pop(chunk.peer, None)
+        data = bytes(prefix) + chunk.data if prefix else chunk.data
         active = self._active
+        if active is not None and active.request.target not in (None, chunk.peer):
+            active = None
         matched = active.request.tx_id if active is not None else None
         self._delivery.put(Rx(now_ns, data, chunk.peer))
         self._delivery.put(Frame(now_ns, data, matched, chunk.peer))

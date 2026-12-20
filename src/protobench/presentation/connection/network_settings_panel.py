@@ -46,6 +46,7 @@ from protobench.domain.network import (
 )
 from protobench.domain.network_capabilities import network_capabilities_for
 from protobench.presentation import messages
+from protobench.presentation.connection.tls_validation import TlsValidation
 from protobench.presentation.context import UiContext
 
 _TCP_KINDS = frozenset({ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER})
@@ -109,10 +110,13 @@ class NetworkAdvancedSettings(QWidget):
     """Every TCP, UDP and TLS setting beyond the basic connection fields."""
 
     changed = Signal()
+    validation_changed = Signal()
 
     def __init__(self, ctx: UiContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._ctx = ctx
+        self._validation = TlsValidation(ctx.check_tls_files, self)
+        self._validation.finished.connect(self._validation_finished)
         self._platform = "win32"
         self._kind: ChannelKind | None = None
         self._role = _ROLE_CLIENT
@@ -219,11 +223,12 @@ class NetworkAdvancedSettings(QWidget):
         edit.textChanged.connect(self._on_changed)
         return edit
 
-    def _combo(self, parent: QWidget, values: tuple[str, ...]) -> QComboBox:
+    def _combo(self, parent: QWidget, values: tuple[str, ...], *, notify: bool = True) -> QComboBox:
         combo = QComboBox(parent)
         for value in values:
             combo.addItem("", value)
-        combo.currentIndexChanged.connect(self._on_changed)
+        if notify:
+            combo.currentIndexChanged.connect(self._on_changed)
         return combo
 
     def _path_row(
@@ -233,7 +238,7 @@ class NetworkAdvancedSettings(QWidget):
         label_key: str,
         field: str,
         role: str = "",
-    ) -> QLineEdit:
+    ) -> tuple[QLineEdit, QLabel]:
         host = QWidget(group.content)
         row = QHBoxLayout(host)
         row.setContentsMargins(0, 0, 0, 0)
@@ -246,14 +251,19 @@ class NetworkAdvancedSettings(QWidget):
         self._browse_buttons.append(browse)
         row.addWidget(edit, 1)
         row.addWidget(browse)
-        self._row(group, form, label_key, host, field=field, role=role)
-        return edit
+        reason = self._row(group, form, label_key, host, field=field, role=role)
+        return edit, reason
 
     def _browse(self, edit: QLineEdit, title_key: str) -> None:
         path, _selected = QFileDialog.getOpenFileName(
             self, self._ctx.t(title_key), edit.text(), self._ctx.t("connection.network.pem_filter")
         )
-        if path:
+        if not path:
+            return
+        if path == edit.text():
+            # Replacing a file on disk does not trigger QLineEdit.textChanged.
+            self._on_changed()
+        else:
             edit.setText(path)
 
     def _build_local(self, outer: QVBoxLayout) -> None:
@@ -366,7 +376,8 @@ class NetworkAdvancedSettings(QWidget):
         self._row(
             group, form, "connection.network.tls_enabled", self.tls_enabled, field="tls.enabled"
         )
-        self.verify = self._combo(group.content, TLS_VERIFY_MODES)
+        self._confirmed_verify = "verify"
+        self.verify = self._combo(group.content, TLS_VERIFY_MODES, notify=False)
         self.verify.activated.connect(self._on_verify_chosen)
         self._row(
             group,
@@ -386,7 +397,7 @@ class NetworkAdvancedSettings(QWidget):
         self._row(
             group, form, "connection.network.tls_ca_source", self.ca_source, field="tls.ca_source"
         )
-        self.tls_ca_path = self._path_row(
+        self.tls_ca_path, self.tls_ca_reason = self._path_row(
             group, form, "connection.network.tls_ca_path", "tls.ca_path"
         )
         self.server_name = self._line(group.content)
@@ -398,10 +409,10 @@ class NetworkAdvancedSettings(QWidget):
             field="tls.server_name",
             role=_ROLE_CLIENT,
         )
-        self.tls_cert_path = self._path_row(
+        self.tls_cert_path, self.tls_cert_reason = self._path_row(
             group, form, "connection.network.tls_cert_path", "tls.cert_path"
         )
-        self.tls_key_path = self._path_row(
+        self.tls_key_path, self.tls_key_reason = self._path_row(
             group, form, "connection.network.tls_key_path", "tls.key_path"
         )
         self.present_client_cert = self._check(group.content)
@@ -425,7 +436,9 @@ class NetworkAdvancedSettings(QWidget):
         self.tls_password = self._line(group.content)
         self.tls_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.tls_password.setObjectName("network_tls_password")
-        self._row(group, form, "connection.network.tls_password", self.tls_password)
+        self.tls_password_reason = self._row(
+            group, form, "connection.network.tls_password", self.tls_password
+        )
         self.tls_error = QLabel(group.content)
         self.tls_error.setObjectName("network_tls_error")
         self.tls_error.setProperty("role", "danger")
@@ -552,6 +565,7 @@ class NetworkAdvancedSettings(QWidget):
             self.linger_s.setValue(value.linger_s)
             tls = value.tls
             self.tls_enabled.setChecked(tls.enabled)
+            self._confirmed_verify = tls.verify
             self._select(self.verify, tls.verify)
             self._select(self.ca_source, tls.ca_source)
             self.tls_ca_path.setText(tls.ca_path)
@@ -565,12 +579,10 @@ class NetworkAdvancedSettings(QWidget):
         self._refresh_tls_notes()
         self._refresh_filter()
 
-    def apply_tcp(self, base: TcpSettings) -> TcpSettings:
-        """Read the form over ``base``; ``base`` carries the chosen role."""
-        tls = replace(
-            base.tls,
+    def _tls_settings(self) -> TlsSettings:
+        return TlsSettings(
             enabled=self.tls_enabled.isChecked(),
-            verify=str(self.verify.currentData()),
+            verify=self._confirmed_verify,
             ca_source=str(self.ca_source.currentData()),
             ca_path=self.tls_ca_path.text().strip(),
             server_name=self.server_name.text().strip(),
@@ -579,6 +591,9 @@ class NetworkAdvancedSettings(QWidget):
             present_client_cert=self.present_client_cert.isChecked(),
             client_auth=str(self.client_auth.currentData()),
         )
+
+    def apply_tcp(self, base: TcpSettings) -> TcpSettings:
+        """Read the form over ``base``; ``base`` carries the chosen role."""
         return replace(
             base,
             local_host=self.local_host.text().strip(),
@@ -599,7 +614,7 @@ class NetworkAdvancedSettings(QWidget):
             reuse_address=self.reuse_address.isChecked(),
             linger=self.linger.isChecked(),
             linger_s=self.linger_s.value(),
-            tls=tls,
+            tls=self._tls_settings(),
         )
 
     def set_udp(self, value: UdpSettings) -> None:
@@ -676,6 +691,8 @@ class NetworkAdvancedSettings(QWidget):
         self._sync_enabled()
 
     def set_connected(self, connected: bool) -> None:
+        if self._connected and not connected:
+            self._refresh_tls_notes()
         self._connected = connected
         self._sync_enabled()
 
@@ -728,7 +745,7 @@ class NetworkAdvancedSettings(QWidget):
             button.setAccessibleName(t("connection.browse"))
         self.tls_password.setPlaceholderText(t("connection.network.tls_password_placeholder"))
         self.tls_password.setAccessibleName(t("connection.network.tls_password"))
-        self._refresh_tls_notes()
+        self._refresh_tls_notes(validate=False)
         self._refresh_negotiated()
         self._refresh_filter()
 
@@ -740,8 +757,16 @@ class NetworkAdvancedSettings(QWidget):
         self.changed.emit()
 
     def _on_verify_chosen(self, _index: int) -> None:
-        if self._loading or str(self.verify.currentData()) != "encrypt_only":
+        choice = str(self.verify.currentData())
+        if self._loading or choice == self._confirmed_verify:
             return
+        if choice == "encrypt_only" and not self._confirm_encryption_only():
+            self._select(self.verify, self._confirmed_verify)
+            return
+        self._confirmed_verify = choice
+        self._on_changed()
+
+    def _confirm_encryption_only(self) -> bool:
         answer = messages.ask(
             self,
             self._ctx.t("connection.network.tls_encrypt_title"),
@@ -752,36 +777,54 @@ class NetworkAdvancedSettings(QWidget):
             ],
             default=1,
         )
-        if answer != 0:
-            self._loading = True
-            try:
-                self._select(self.verify, "verify")
-            finally:
-                self._loading = False
-            self._on_changed()
+        return answer == 0
 
-    def _refresh_tls_notes(self) -> None:
+    @property
+    def tls_file_error(self) -> str:
+        issue = self._validation.issue
+        return issue[1] if issue else ""
+
+    def _validation_finished(self) -> None:
+        self._refresh_tls_notes(validate=False)
+        self._refresh_filter()
+        self.validation_changed.emit()
+
+    def _refresh_tls_notes(self, *, validate: bool = True) -> None:
         if self._tls_group is None:
             return
-        verify = str(self.verify.currentData())
+        verify = self._confirmed_verify
         self._encrypt_warning_key = (
             "connection.network.tls_encrypt_warning" if verify == "encrypt_only" else ""
         )
-        tls = TlsSettings(
-            enabled=self.tls_enabled.isChecked(),
-            verify=verify,
-            ca_source=str(self.ca_source.currentData()),
-            ca_path=self.tls_ca_path.text().strip(),
-            server_name=self.server_name.text().strip(),
-            cert_path=self.tls_cert_path.text().strip(),
-            key_path=self.tls_key_path.text().strip(),
-            present_client_cert=self.present_client_cert.isChecked(),
-            client_auth=str(self.client_auth.currentData()),
-        )
-        self._tls_error_key = (
-            tls_settings_error(tls, self._role) if self.tls_enabled.isChecked() else ""
-        )
+        try:
+            tls = self._tls_settings()
+            self._tls_error_key = tls_settings_error(tls, self._role)
+        except ValueError:
+            tls = None
+            self._tls_error_key = "connection.network.error.invalid"
+        if validate:
+            candidate = tls if self._kind in _TCP_KINDS and not self._tls_error_key else None
+            self._validation.update(candidate, self._role, self.password_text())
+        field, key = self._validation.issue or ("", "")
+        for name, label in (
+            ("ca", self.tls_ca_reason),
+            ("cert", self.tls_cert_reason),
+            ("key", self.tls_key_reason),
+            ("password", self.tls_password_reason),
+        ):
+            pair_error = (
+                name == "key"
+                and key == "network.error.tls_cert_rejected"
+                and bool(self.tls_key_path.text().strip())
+            )
+            self._reason(label, key if field == name or pair_error else "")
         self.tls_error.setText(self._ctx.t(self._tls_error_key) if self._tls_error_key else "")
+
+    def _tcp_candidate(self) -> TcpSettings | None:
+        try:
+            return self.apply_tcp(TcpSettings())
+        except ValueError:
+            return None
 
     def _refresh_filter(self, _value: object = None) -> None:
         if self._loading:
@@ -789,8 +832,15 @@ class NetworkAdvancedSettings(QWidget):
         kind = self._kind
         needle = self.search.text().strip().casefold()
         only_changed = self.only_changed.isChecked()
-        tcp_candidate = self.apply_tcp(TcpSettings())
         tcp_defaults = TcpSettings()
+        tcp_candidate = self._tcp_candidate()
+        text_edits = {
+            "local_host": self.local_host,
+            "tls.server_name": self.server_name,
+            "tls.ca_path": self.tls_ca_path,
+            "tls.cert_path": self.tls_cert_path,
+            "tls.key_path": self.tls_key_path,
+        }
         try:
             udp_candidate: UdpSettings | None = self.apply_udp(UdpSettings())
         except ValueError:
@@ -812,6 +862,10 @@ class NetworkAdvancedSettings(QWidget):
                             changed = _field_value(udp_candidate, row.field) != _field_value(
                                 udp_defaults, row.field
                             )
+                    elif tcp_candidate is None:
+                        # Keep invalid text reachable with the changed-only filter enabled.
+                        edit = text_edits.get(row.field)
+                        changed = edit is not None and bool(edit.text().strip())
                     else:
                         changed = _field_value(tcp_candidate, row.field) != _field_value(
                             tcp_defaults, row.field

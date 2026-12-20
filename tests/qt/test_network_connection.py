@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import socket
+import threading
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QToolButton
 from pytestqt.qtbot import QtBot
 
 from protobench.app import build
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.network_settings import TcpSettingsFacade, UdpSettingsFacade
-from protobench.application.transport.session import ChannelSession
+from protobench.application.transport.session import ChannelSession, EventKind, SessionStateError
 from protobench.domain.devices import ChannelKind
-from protobench.domain.network import TcpSettings, TlsNegotiated, UdpSettings
+from protobench.domain.network import TcpSettings, TlsNegotiated, TlsSettings, UdpSettings
 from protobench.domain.transport import (
+    ChannelError,
     ChannelState,
+    Frame,
+    PeersChanged,
+    TxStatus,
     ControlOp,
     SendRequest,
     StateChanged,
@@ -39,6 +44,7 @@ pytestmark = pytest.mark.qt
 TCP = ChannelKind.TCP_CLIENT
 SERVER = ChannelKind.TCP_SERVER
 UDP = ChannelKind.UDP
+PEM = Path(__file__).resolve().parents[1] / "data" / "tls"
 
 
 class PanelWorker:
@@ -268,7 +274,8 @@ def test_tls_configuration_errors_block_connect(qtbot: QtBot, ctx: UiContext) ->
     assert adv.tls_error.text() == expected and adv.tls_error.isVisible()
     assert not panel.connect_button.isEnabled()
     assert panel.connect_reason.text() == expected
-    adv.tls_ca_path.setText("C:/tls/ca.pem")
+    adv.tls_ca_path.setText(str(PEM / "ca.pem"))
+    qtbot.waitUntil(panel.connect_button.isEnabled)
     assert not adv.tls_error.isVisible()
     assert panel.connect_button.isEnabled()
 
@@ -276,8 +283,8 @@ def test_tls_configuration_errors_block_connect(qtbot: QtBot, ctx: UiContext) ->
     adv.tls_ca_path.setText("")
     assert adv.tls_error.text() == ctx.t("network.error.tls_cert_required")
     assert not panel.connect_button.isEnabled()
-    adv.tls_cert_path.setText("C:/tls/server.pem")
-    assert panel.connect_button.isEnabled()
+    adv.tls_cert_path.setText(str(PEM / "server-combined.pem"))
+    qtbot.waitUntil(panel.connect_button.isEnabled)
 
 
 def test_encrypt_only_requires_confirmation_and_warns(
@@ -289,9 +296,12 @@ def test_encrypt_only_requires_confirmation_and_warns(
     adv = panel.network_advanced
     adv.expand_all()
     answers: list[int] = []
+    changes: list[str] = []
+    ctx.settings.subscribe(changes.append)
 
     def answer(value: int) -> object:
         def ask(*_args: object, **_kwargs: object) -> int:
+            assert TcpSettingsFacade(ctx.settings).load().tls.verify == "verify"
             answers.append(value)
             return value
 
@@ -303,6 +313,7 @@ def test_encrypt_only_requires_confirmation_and_warns(
     adv.verify.activated.emit(index)
     assert str(adv.verify.currentData()) == "verify"
     assert answers == [1]
+    assert "tcp/tls/verify" not in changes
     assert not adv.tls_encrypt_warning.isVisible()
 
     monkeypatch.setattr(messages, "ask", answer(0))
@@ -310,6 +321,8 @@ def test_encrypt_only_requires_confirmation_and_warns(
     adv.verify.activated.emit(index)
     assert str(adv.verify.currentData()) == "encrypt_only"
     assert answers == [1, 0]
+    assert changes.count("tcp/tls/verify") == 1
+    assert TcpSettingsFacade(ctx.settings).load().tls.verify == "encrypt_only"
     assert adv.tls_encrypt_warning.isVisible()
     assert adv.tls_encrypt_warning.text() == ctx.t("connection.network.tls_encrypt_warning")
 
@@ -412,9 +425,9 @@ def test_tls_password_is_published_once_and_cleared_on_open(qtbot: QtBot, ctx: U
     adv.expand_all()
     adv.tls_enabled.setChecked(True)
     adv.ca_source.setCurrentIndex(adv.ca_source.findData("custom"))
-    adv.tls_ca_path.setText("C:/tls/ca.pem")
+    adv.tls_ca_path.setText(str(PEM / "ca.pem"))
     adv.tls_password.setText("secret-pass")
-    assert panel.connect_button.isEnabled()
+    qtbot.waitUntil(panel.connect_button.isEnabled)
     panel.connect_button.click()
     qtbot.waitUntil(lambda: session.state is ChannelState.OPEN)
     assert ctx.channel_kinds is not None and ctx.channel_kinds.get(session.session_id) is TCP
@@ -524,3 +537,322 @@ def test_real_app_factory_opens_tcp_server_and_udp(qtbot: QtBot, ctx: UiContext)
     finally:
         udp_session.close()
     wait_session_state(qtbot, udp_session, ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_server_session_addresses_one_or_all(
+    qtbot: QtBot, ctx: UiContext, *, selected: bool
+) -> None:
+    assert ctx.channel_sessions is not None and ctx.channel_kinds is not None
+    addr = ("127.0.0.1", free_port())
+    TcpSettingsFacade(ctx.settings).save(
+        TcpSettings(
+            role="server", host=addr[0], port=addr[1], send_target="selected" if selected else "all"
+        )
+    )
+    ctx.channel_kinds.set("target", SERVER)
+    session = ctx.channel_sessions("target")
+    peers: list[tuple[str, ...]] = []
+    session.subscribe(
+        frozenset({EventKind.PEERS}),
+        lambda e: peers.append(e.peers) if isinstance(e, PeersChanged) else None,
+    )
+
+    def has_peers(count: int) -> bool:
+        session.drain_control()
+        return bool(peers) and len(peers[-1]) == count
+
+    session.open()
+    try:
+        wait_session_state(qtbot, session, ChannelState.OPEN)
+        lease = session.acquire("test")
+        if not selected:
+            early = session.send_raw(lease, b"early")
+            qtbot.waitUntil(lambda: (session.drain_control(), early.status is TxStatus.ERROR)[1])
+            assert session.state is ChannelState.OPEN
+        with socket.create_connection(addr, timeout=1) as b:
+            with socket.create_connection(addr, timeout=1) as a:
+                peer = f"127.0.0.1:{a.getsockname()[1]}"
+                qtbot.waitUntil(lambda: has_peers(2))
+                if selected:
+                    with pytest.raises(SessionStateError, match="peer_required"):
+                        session.send_raw(lease, b"unsafe")
+                    session.send_raw(lease, b"X", target=peer)
+                    assert a.recv(16) == b"X"
+                    b.settimeout(0.15)
+                    with pytest.raises(TimeoutError):
+                        b.recv(16)
+                else:
+                    session.send_raw(lease, b"B")
+                    assert a.recv(16) == b.recv(16) == b"B"
+            qtbot.waitUntil(lambda: has_peers(1))
+            stale = session.send_raw(lease, b"old", target=peer)
+            qtbot.waitUntil(lambda: (session.drain_control(), stale.status is TxStatus.ERROR)[1])
+            assert session.state is ChannelState.OPEN
+            session.send_raw(lease, b"Y", target=f"127.0.0.1:{b.getsockname()[1]}")
+            b.settimeout(1)
+            assert b.recv(16) == b"Y"
+    finally:
+        session.close()
+        wait_session_state(qtbot, session, ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize("reply", [True, False])
+def test_udp_session_datagrams(qtbot: QtBot, ctx: UiContext, *, reply: bool) -> None:
+    assert ctx.channel_sessions is not None and ctx.channel_kinds is not None
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        addr = ("127.0.0.1", free_udp_port())
+        UdpSettingsFacade(ctx.settings).save(
+            UdpSettings(
+                bind_host=addr[0],
+                bind_port=addr[1],
+                remote_host=addr[0],
+                remote_port=receiver.getsockname()[1],
+                reply_to_last_sender=reply,
+            )
+        )
+        ctx.channel_kinds.set("udp", UDP)
+        session = ctx.channel_sessions("udp")
+        events: list[object] = []
+        session.subscribe(frozenset({EventKind.ERROR, EventKind.FRAME}), events.append)
+        session.open()
+        try:
+            wait_session_state(qtbot, session, ChannelState.OPEN)
+            lease = session.acquire("test")
+            if reply:
+                tx = session.send_raw(lease, b"early")
+                qtbot.waitUntil(
+                    lambda: (
+                        session.drain_control(),
+                        ChannelError("network.error.no_sender") in events,
+                    )[1]
+                )
+                assert tx.status is TxStatus.ERROR and session.state is ChannelState.OPEN
+                receiver.sendto(b"request", addr)
+                qtbot.waitUntil(
+                    lambda: (session.drain_control(), any(isinstance(e, Frame) for e in events))[1]
+                )
+            session.send_raw(lease, b"")
+            assert receiver.recvfrom(32) == (b"", addr)
+            receiver.settimeout(0.1)
+            with pytest.raises(TimeoutError):
+                receiver.recvfrom(32)
+        finally:
+            session.close()
+            wait_session_state(qtbot, session, ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "experiment"), [(True, False), (False, False), (False, True), (True, True)]
+)
+def test_tcp_session_reconnect_policy(
+    qtbot: QtBot, ctx: UiContext, *, enabled: bool, experiment: bool
+) -> None:
+    assert ctx.channel_sessions is not None and ctx.channel_kinds is not None
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+        TcpSettingsFacade(ctx.settings).save(
+            TcpSettings(host="127.0.0.1", port=listener.getsockname()[1], auto_reconnect=enabled)
+        )
+        ctx.channel_kinds.set("policy", TCP)
+        session = ctx.channel_sessions("policy")
+        session.set_experiment_running(experiment)
+        session.open()
+        try:
+            wait_session_state(qtbot, session, ChannelState.OPEN)
+            listener.accept()[0].close()
+            if enabled or experiment:
+                wait_session_state(qtbot, session, ChannelState.RECONNECTING)
+                wait_session_state(qtbot, session, ChannelState.OPEN)
+                session.set_experiment_running(False)
+                listener.accept()[0].close()
+            wait_session_state(
+                qtbot, session, ChannelState.RECONNECTING if enabled else ChannelState.CLOSED
+            )
+        finally:
+            session.close()
+            wait_session_state(qtbot, session, ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize("field", ["server_name", "local_host"])
+def test_invalid_advanced_host_edits_recover(qtbot: QtBot, ctx: UiContext, field: str) -> None:
+    panel, _worker, _session = make_panel(qtbot, ctx)
+    panel.set_kind(TCP)
+    panel.more_button.setChecked(True)
+    adv = panel.network_advanced
+    adv.expand_all()
+    adv.tls_enabled.setChecked(True)
+    edit = adv.server_name if field == "server_name" else adv.local_host
+    QTest.keyClicks(edit, "test device")
+    for language in ("ru", "en"):
+        ctx.translator.set_language(language)
+        panel.retranslate()
+        assert not panel.connect_button.isEnabled()
+        assert panel.connect_reason.text() == ctx.t("connection.network.error.invalid")
+    edit.selectAll()
+    QTest.keyClicks(edit, "127.0.0.1")
+    assert panel.connect_button.isEnabled()
+
+
+@pytest.mark.parametrize("groups", ['["127.0.0.1"]', '["239.1.1.1","239.1.1.1"]', '["bad"]'])
+def test_panel_recovers_only_bad_multicast_groups(
+    qtbot: QtBot, ctx: UiContext, groups: str
+) -> None:
+    from support import MemoryStore
+    from protobench.application.settings.facade import Settings
+
+    ctx.settings = Settings(
+        MemoryStore({"udp/multicast_groups": groups, "udp/bind_port": "6201"}),
+        ctx.settings.registry,
+    )
+    panel, _worker, _session = make_panel(qtbot, ctx)
+    panel.set_kind(UDP)
+    assert panel.network_advanced.multicast_groups.text() == ""
+    assert panel.udp_bind_port.value() == 6201
+
+
+def test_tls_file_errors_are_local_and_checked_off_gui(
+    qtbot: QtBot, ctx: UiContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from protobench.infrastructure.transports.tcp import tls
+    from protobench.infrastructure.transports.tcp.tls_files import read_pem_bytes
+
+    reads: list[int] = []
+
+    def recording_read(path: str) -> bytes:
+        reads.append(threading.get_ident())
+        return read_pem_bytes(path)
+
+    monkeypatch.setattr(tls, "read_pem_bytes", recording_read)
+    panel, _worker, _session = make_panel(qtbot, ctx)
+    panel.set_kind(TCP)
+    panel.more_button.setChecked(True)
+    adv = panel.network_advanced
+    adv.expand_all()
+    adv.tls_enabled.setChecked(True)
+    adv.ca_source.setCurrentIndex(adv.ca_source.findData("custom"))
+    adv.tls_ca_path.setText(str(tmp_path / "missing.pem"))
+    assert not panel.connect_button.isEnabled()
+    qtbot.waitUntil(
+        lambda: panel.connect_reason.text() == ctx.t("network.error.tls_file_unreadable")
+    )
+    assert adv.tls_ca_reason.text() == panel.connect_reason.text() and adv.tls_ca_reason.isVisible()
+    adv.tls_ca_path.setText(str(PEM / "ca.pem"))
+    qtbot.waitUntil(panel.connect_button.isEnabled)
+    panel.set_kind(SERVER)
+    bad = tmp_path / "broken.pem"
+    bad.write_bytes(b"invalid certificate")
+    adv.tls_cert_path.setText(str(bad))
+    qtbot.waitUntil(lambda: adv.tls_cert_reason.text() == ctx.t("network.error.tls_cert_rejected"))
+    assert not panel.connect_button.isEnabled() and adv.tls_cert_reason.isVisible()
+    for language in ("en", "ru"):
+        ctx.translator.set_language(language)
+        panel.retranslate()
+        assert adv.tls_cert_reason.text() == ctx.t("network.error.tls_cert_rejected")
+    adv.tls_cert_path.setText(str(PEM / "server-chain.pem"))
+    adv.tls_key_path.setText(str(tmp_path / "missing.key"))
+    qtbot.waitUntil(lambda: adv.tls_key_reason.text() == ctx.t("network.error.tls_file_unreadable"))
+    assert not panel.connect_button.isEnabled() and adv.tls_key_reason.isVisible()
+    adv.tls_key_path.setText(str(PEM / "client.key"))
+    qtbot.waitUntil(lambda: adv.tls_cert_reason.text() == ctx.t("network.error.tls_cert_rejected"))
+    assert adv.tls_key_reason.text() == adv.tls_cert_reason.text()
+    assert not panel.connect_button.isEnabled()
+    adv.tls_key_path.setText(str(PEM / "server.key"))
+    qtbot.waitUntil(panel.connect_button.isEnabled)
+    assert reads and threading.get_ident() not in reads
+
+
+def test_tls_validation_discards_old_results_and_does_not_block_qt(
+    qtbot: QtBot, ctx: UiContext
+) -> None:
+    started = threading.Event()
+    finish = threading.Event()
+    calls: list[str] = []
+
+    def validate(tls: TlsSettings, role: str, password: str | None) -> tuple[str, str] | None:
+        del role, password
+        calls.append(tls.ca_path)
+        if tls.ca_path == "old.pem":
+            started.set()
+            finish.wait(3)
+            return None
+        return ("ca", "network.error.tls_ca_rejected")
+
+    ctx.check_tls_files = validate
+    panel, _worker, _session = make_panel(qtbot, ctx)
+    panel.set_kind(TCP)
+    adv = panel.network_advanced
+    adv.tls_enabled.setChecked(True)
+    adv.ca_source.setCurrentIndex(adv.ca_source.findData("custom"))
+    adv.tls_ca_path.setText("old.pem")
+    try:
+        qtbot.waitUntil(started.is_set)
+        assert not panel.connect_button.isEnabled()
+        adv.tls_ca_path.setText("skipped.pem")
+        adv.tls_ca_path.setText("current.pem")
+        assert not panel.connect_button.isEnabled()
+    finally:
+        finish.set()
+    qtbot.waitUntil(lambda: panel.connect_reason.text() == ctx.t("network.error.tls_ca_rejected"))
+    assert calls == ["old.pem", "current.pem"]
+    assert not panel.connect_button.isEnabled()
+    adv.tls_enabled.setChecked(False)
+    assert panel.connect_button.isEnabled()
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "network.error.peer_closed",
+        "network.error.tls_handshake_failed",
+        "network.error.tcp_setup_failed",
+    ],
+)
+def test_network_events_stay_localized_across_language_switch(
+    qtbot: QtBot, ctx: UiContext, reason: str
+) -> None:
+    panel, worker, session = make_panel(qtbot, ctx)
+    panel.set_kind(TCP if "peer_closed" in reason else SERVER)
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: session.state is ChannelState.OPEN)
+    assert worker.delivery is not None
+    worker.delivery.put(ChannelError(reason))
+    if "peer_closed" in reason:
+        worker.delivery.put(StateChanged(ChannelState.FAILED))
+        worker.delivery.put(StateChanged(ChannelState.CLOSED))
+    qtbot.waitUntil(lambda: panel.connect_reason.text() == ctx.t(reason))
+    for language in ("ru", "en"):
+        ctx.translator.set_language(language)
+        panel.retranslate()
+        assert panel.connect_reason.text() == ctx.t(reason)
+
+
+def test_reselecting_same_ca_path_rechecks_restored_file(
+    qtbot: QtBot, ctx: UiContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel, _worker, _session = make_panel(qtbot, ctx)
+    panel.set_kind(TCP)
+    panel.more_button.setChecked(True)
+    adv = panel.network_advanced
+    adv.expand_all()
+    adv.tls_enabled.setChecked(True)
+    adv.ca_source.setCurrentIndex(adv.ca_source.findData("custom"))
+    path = tmp_path / "restored.pem"
+    adv.tls_ca_path.setText(str(path))
+    qtbot.waitUntil(lambda: adv.tls_ca_reason.text() == ctx.t("network.error.tls_file_unreadable"))
+    assert not panel.connect_button.isEnabled()
+
+    path.write_bytes((PEM / "ca.pem").read_bytes())
+    browse = adv.findChild(QToolButton, "network_browse_tls_ca_path")
+    assert browse is not None
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
+    browse.click()
+    assert adv.tls_ca_path.text() == str(path)
+    assert panel.connect_reason.text() == ctx.t("network.error.tls_checking")
+    assert not panel.connect_button.isEnabled()
+    qtbot.waitUntil(panel.connect_button.isEnabled)
+    assert not adv.tls_ca_reason.isVisible()

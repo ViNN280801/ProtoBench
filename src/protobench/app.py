@@ -28,6 +28,7 @@ from protobench.application.transport.network_settings import (
     TcpSettingsFacade,
     UdpSettingsFacade,
 )
+from protobench.application.transport.ports import WorkerBinding
 from protobench.application.transport.policy import SwitchIntervalPolicy
 from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
 from protobench.application.transport.session import ChannelSession
@@ -64,6 +65,7 @@ from protobench.infrastructure.qt_guard import (
 from protobench.infrastructure.settings_qt import QSettingsStore
 from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.infrastructure.transports.serial.backend import PySerialBackend
+from protobench.infrastructure.transports.tcp.tls import check_tls_files
 from protobench.infrastructure.transports.tcp.backend import TcpClientBackend, TcpServerBackend
 from protobench.infrastructure.transports.udp.backend import UdpBackend
 from protobench.infrastructure.transports.worker import ChannelWorker
@@ -215,12 +217,12 @@ def build(app: QApplication, path: Path) -> UiContext:
     clock = PerfCounterClock()
 
     def make_channel_session(session_id: str) -> ChannelSession:
-        def make_worker(delivery: SessionDelivery) -> ChannelWorker:
+        def make_worker(delivery: SessionDelivery) -> ChannelWorker | WorkerBinding:
             platform = sys.platform
             kind = channel_kinds.get(session_id)
             if kind is ChannelKind.TCP_CLIENT:
                 tcp_current = replace(tcp_settings.load(), role="client")
-                return ChannelWorker(
+                worker = ChannelWorker(
                     lambda: TcpClientBackend(
                         tcp_current,
                         platform=platform,
@@ -230,9 +232,10 @@ def build(app: QApplication, path: Path) -> UiContext:
                     delivery,
                     clock,
                 )
+                return WorkerBinding(worker, auto_reconnect=tcp_current.auto_reconnect)
             if kind is ChannelKind.TCP_SERVER:
                 server_current = replace(tcp_settings.load(), role="server")
-                return ChannelWorker(
+                worker = ChannelWorker(
                     lambda: TcpServerBackend(
                         server_current,
                         platform=platform,
@@ -241,6 +244,9 @@ def build(app: QApplication, path: Path) -> UiContext:
                     ),
                     delivery,
                     clock,
+                )
+                return WorkerBinding(
+                    worker, target_required=server_current.send_target == "selected"
                 )
             if kind is ChannelKind.UDP:
                 udp_current = udp_settings.load()
@@ -277,6 +283,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         channel_sessions=make_channel_session,
         channel_kinds=channel_kinds,
         tls_passwords=tls_passwords,
+        check_tls_files=check_tls_files,
     )
 
 

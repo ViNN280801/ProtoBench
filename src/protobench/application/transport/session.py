@@ -8,7 +8,12 @@ from enum import StrEnum
 
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.lease import Lease
-from protobench.application.transport.ports import ChannelWorkerPort, Clock, WorkerFactory
+from protobench.application.transport.ports import (
+    ChannelWorkerPort,
+    Clock,
+    WorkerBinding,
+    WorkerFactory,
+)
 from protobench.domain.transport import (
     BulkEvent,
     ChannelError,
@@ -201,6 +206,8 @@ class ChannelSession:
         self._tx_ids = itertools.count(1)
         self._listeners: list[tuple[frozenset[EventKind], EventListener]] = []
         self._experiment_running = False
+        self._auto_reconnect = False
+        self._target_required = False
         self._active_lease: Lease | None = None
 
     @property
@@ -221,10 +228,14 @@ class ChannelSession:
         if self._state not in (ChannelState.CLOSED, ChannelState.FAILED):
             raise SessionStateError("channel.error.invalid_state")
         self._transactions.clear()
-        self._worker = self._worker_factory(self.delivery)
+        created = self._worker_factory(self.delivery)
+        binding = created if isinstance(created, WorkerBinding) else WorkerBinding(created)
+        self._worker = binding.worker
+        self._auto_reconnect = binding.auto_reconnect
+        self._target_required = binding.target_required
         self._close_deadline_ns = None
         self._set_state(ChannelState.OPENING)
-        self._worker.set_reconnect_enabled(self._experiment_running)
+        self._worker.set_reconnect_enabled(self._auto_reconnect or self._experiment_running)
         self._worker.start()
 
     def close(self) -> None:
@@ -247,10 +258,10 @@ class ChannelSession:
         self._worker.reconnect()
 
     def set_experiment_running(self, running: bool) -> None:
-        """The P10 hook: only a running experiment may enable automatic reconnect."""
+        """Force reconnect throughout an experiment and then restore the user's policy."""
         self._experiment_running = running
         if self._worker is not None:
-            self._worker.set_reconnect_enabled(running)
+            self._worker.set_reconnect_enabled(self._auto_reconnect or running)
 
     def acquire(self, owner: str) -> Lease:
         if self._active_lease is not None and not self._active_lease.released:
@@ -259,17 +270,22 @@ class ChannelSession:
         self._active_lease = lease
         return lease
 
-    def send_raw(self, lease: Lease, data: bytes, *, at_ns: int | None = None) -> Transaction:
+    def send_raw(
+        self, lease: Lease, data: bytes, *, at_ns: int | None = None, target: str | None = None
+    ) -> Transaction:
         if self._state is not ChannelState.OPEN or self._worker is None:
             raise SessionStateError("channel.error.not_open")
         if lease is not self._active_lease or lease.released:
             raise SessionStateError("channel.error.lease_released")
         if not lease.manual_open:
             raise SessionStateError("channel.error.manual_gate_closed")
+        if self._target_required and target is None:
+            raise SessionStateError("network.error.peer_required")
         tx_id = next(self._tx_ids)
+        request = SendRequest(tx_id, data, at_ns=at_ns, target=target)
         transaction = Transaction(tx_id, self.session_id, lease, self._worker.cancel)
         self._transactions[tx_id] = transaction
-        self._worker.submit(SendRequest(tx_id, data, at_ns=at_ns))
+        self._worker.submit(request)
         return transaction
 
     def cancel_lease(self, lease: Lease) -> None:
@@ -323,6 +339,12 @@ class ChannelSession:
 
     def _apply(self, event: ControlEvent) -> None:
         if isinstance(event, StateChanged):
+            # Reconnect may already have queued a result when the GUI requests close.
+            if (
+                self._state in (ChannelState.CLOSING, ChannelState.STUCK)
+                and event.state is not ChannelState.CLOSED
+            ):
+                return
             self._set_state(event.state)
             if event.state is ChannelState.CLOSED:
                 self._close_deadline_ns = None

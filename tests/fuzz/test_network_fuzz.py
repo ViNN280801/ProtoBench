@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from hypothesis import example, given
@@ -255,3 +256,16 @@ def test_peer_validation_accepts_or_refuses_any_text(text: str) -> None:
         check_peer_text(text)
     except ValueError:
         assert not text or len(text) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in text)
+
+
+@given(groups=st.lists(st.one_of(st.text(max_size=65), st.ip_addresses().map(str)), max_size=12))
+@example(groups=["127.0.0.1"])
+@example(groups=["239.0.0.1", "239.0.0.1"])
+def test_saved_multicast_list_never_invalidates_other_udp_settings(groups: list[str]) -> None:
+    store = MemoryStore({"udp/multicast_groups": json.dumps(groups), "udp/bind_port": "5001"})
+    actual = UdpSettingsFacade(Settings(store, SettingsRegistry(NETWORK_KEYS))).load()
+    try:
+        expected = UdpSettings(multicast_groups=tuple(groups), bind_port=5001)
+    except ValueError:
+        expected = UdpSettings(bind_port=5001)
+    assert actual == expected

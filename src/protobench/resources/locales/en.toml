@@ -694,6 +694,10 @@ keepalive_count_windows = "Windows cannot set the keep-alive probe count: only t
 reuse_port_windows = "Windows has no SO_REUSEPORT: several sockets cannot listen on the same port."
 
 [network.error]
+tcp_setup_failed = "Could not configure the incoming TCP connection. Check the socket options."
+tls_checking = "Checking TLS files..."
+peer_required = "Select a connected client before sending."
+peer_closed = "The remote device closed the connection."
 host_required = "Enter the host name or address of the remote device."
 remote_required = "Enter the remote host or turn on the reply to the last sender."
 tls_cert_required = "TLS on a server needs a certificate file."

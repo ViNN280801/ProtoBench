@@ -380,12 +380,14 @@ def test_server_admit_failures_and_helpers() -> None:
 
     bad = BadOptions()
     assert private_attribute(server, "_admit_plain")(as_sock(bad)) is None
-    assert server.handshake_failures == 1 and bad.closed == 1
+    assert server.handshake_failures == 0 and bad.closed == 1
+    assert server.setup_failures == 1
 
     blocked = EdgeSocket()
     blocked.fail_blocking_second = True
     assert private_attribute(server, "_admit_plain")(as_sock(blocked)) is None
     assert blocked.closed == 1
+    assert server.setup_failures == 2 and server.handshake_failures == 0
 
     unknown = EdgeSocket()
     assert private_attribute(server, "_peer_of")(as_sock(unknown)) is None
@@ -489,11 +491,14 @@ def test_server_write_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     fresh = make_server([])
     probe = EdgeSocket()
     attach_client(fresh, probe, peer="127.0.0.1:1")
-    probe.send_effects.append(BlockingIOError())
+    probe.send_effects.extend([1, BlockingIOError()])
+    attach_client(fresh, EdgeSocket(), peer="127.0.0.1:2")
+    fresh.set_target("127.0.0.1:1")
     monkeypatch.setattr(select, "select", lambda *_a: ([], [], []))
     with pytest.raises(NetworkError) as found:
         fresh.write(b"ab", 0.02)
     assert found.value.message_key == "network.error.write_timeout"
+    assert fresh.peers() == ("127.0.0.1:2",)
 
     fresh = make_server([])
     probe = EdgeSocket()
@@ -551,7 +556,8 @@ def test_server_incremental_handshake_edges() -> None:
 
     bad = BadOptions()
     assert private_attribute(server, "_start_handshake")(as_sock(bad)) is None
-    assert server.handshake_failures == 1 and bad.closed == 1
+    assert server.handshake_failures == 0 and bad.closed == 1
+    assert server.setup_failures == 1
 
     plain = make_server([])
     conn = EdgeSocket()
@@ -606,6 +612,7 @@ def test_server_incremental_handshake_edges() -> None:
     handshaking["p3"] = handshake_type(failing, "p3", future)
     advance("p3")
     assert "p3" not in handshaking and failing.closed == 1
+    assert server.handshake_failures == 1
 
     expired = FakeTlsSock()
     handshaking["p4"] = handshake_type(expired, "p4", past)
@@ -623,6 +630,7 @@ def test_server_incremental_handshake_edges() -> None:
     handshaking["p6"] = handshake_type(stale, "p6", past)
     private_attribute(server, "_expire_handshakes")()
     assert "p6" not in handshaking and stale.closed == 1
+    assert server.handshake_failures == 3
 
     lingering = FakeTlsSock()
     handshaking["p7"] = handshake_type(lingering, "p7", future)

@@ -14,6 +14,7 @@ from protobench.application.settings.facade import Settings
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import ActionSpec
 from protobench.application.transport.channel_state import ChannelKindBook, TlsPasswordBook
+from protobench.application.transport.ports import TlsFileCheck
 from protobench.application.transport.session import ChannelSession
 from protobench.domain.validation import Issue
 from protobench.presentation.icons import IconProvider
@@ -38,6 +39,7 @@ class UiContext:
     licence_text: Callable[[str], str]
     settings_path: Path
     version: str
+    check_tls_files: TlsFileCheck
     startup_issues: tuple[Issue, ...] = field(default=())
     #: Device discovery (A79) and the alias registry (A77); ``None`` in tests without them.
     discovery: DiscoveryService | None = None

@@ -600,6 +600,7 @@ class ConnectionPanel(QWidget):
         self.advanced.changed.connect(self._on_serial_advanced)
         self.advanced.control_requested.connect(self._on_line_control)
         self.network_advanced.changed.connect(self._on_network_advanced)
+        self.network_advanced.validation_changed.connect(self._sync)
         for edit in (self.net_host, self.udp_bind_host, self.udp_remote_host):
             edit.textChanged.connect(self._on_network_basic)
         for spin in (self.net_port, self.udp_bind_port, self.udp_remote_port):
@@ -638,6 +639,8 @@ class ConnectionPanel(QWidget):
 
     def set_kind(self, kind: ChannelKind | None) -> None:
         """Choose the channel type (as the user does in the drop-down)."""
+        if kind != self._kind:
+            self._channel_issue = None
         self._kind = kind
         self.type_combo.setCurrentIndex(0 if kind is None else KIND_ORDER.index(kind) + 1)
         self._selected = ""
@@ -776,13 +779,18 @@ class ConnectionPanel(QWidget):
                 tcp = self.network_advanced.apply_tcp(tcp_base)
             except ValueError:
                 return None, "connection.network.error.invalid"
-            reason = tcp_capability_reason(tcp, self._platform) or tcp_settings_error(tcp)
+            reason = (
+                tcp_capability_reason(tcp, self._platform)
+                or tcp_settings_error(tcp)
+                or self.network_advanced.tls_file_error
+            )
             return tcp, reason
         return None, ""
 
     def _save_network_settings(self) -> None:
         if self._kind not in _NETWORK:
             return
+        self._channel_issue = None
         candidate, reason_key = self._network_candidate()
         if candidate is None:
             self._network_edit_error = True
@@ -1464,6 +1472,10 @@ class ConnectionPanel(QWidget):
         if reason:
             self._network_error_key = reason_key
             self._channel_error = reason
+        elif self._channel_issue is not None:
+            self._channel_error = self._ctx.t(
+                self._channel_issue.code, **dict(self._channel_issue.args)
+            )
         elif state is not ChannelState.FAILED and not self._network_edit_error:
             self._network_error_key = ""
             self._channel_error = ""
