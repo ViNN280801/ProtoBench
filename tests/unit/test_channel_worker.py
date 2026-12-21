@@ -520,34 +520,44 @@ def test_submit_during_backoff_fails_disconnected_and_is_not_sent_later() -> Non
 
 
 def test_partial_writes_use_the_remaining_budget_not_a_fresh_timeout() -> None:
+    from unit.test_channel_session import FakeClock
+
+    from protobench.domain.transport import Frame, Rx
+
+    clock = FakeClock()
+
     class PartialBackend(FakeBackend):
         def write(self, data: bytes, timeout_s: float) -> int:
             self.write_timeouts.append(timeout_s)
-            time.sleep(0.002)
-            self.writes.append(bytes(data[:1]))
+            self.writes.append(data[:1])
+            clock.now += 2_000_000
+            if len(self.writes) == 3:
+                self.incoming.put(Chunk(b"ok"))
             return 1
 
     backend = PartialBackend()
-    worker, delivery, events = make_worker(backend)
+    events: list[object] = []
+    delivery = SessionDelivery(lambda _lane: None)
+    worker = ChannelWorker(lambda: backend, delivery, clock, read_quantum_s=0.005)
     worker.start()
-    wait_for(delivery, events, backend.opened.is_set)
-    worker.submit(SendRequest(55, b"abc", expect_response=True, timeout_ms=50))
-    wait_for(delivery, events, lambda: len(backend.writes) == 3)
-    backend.incoming.put(Chunk(b"ok"))
-    wait_for(
-        delivery,
-        events,
-        lambda: any(
-            isinstance(event, TransactionDone) and event.status is TxStatus.ANSWERED
-            for event in events
-        ),
-    )
+    try:
+        wait_for(delivery, events, backend.opened.is_set)
+        worker.submit(SendRequest(55, b"abc", expect_response=True, timeout_ms=50))
+        wait_for(delivery, events, lambda: any(isinstance(e, TransactionDone) for e in events))
 
-    assert len(backend.write_timeouts) == 3
-    assert backend.write_timeouts[1] < backend.write_timeouts[0]
-    assert backend.write_timeouts[2] < backend.write_timeouts[1]
-    worker.close()
-    worker.join(1.0)
+        assert backend.writes == [b"a", b"b", b"c"]
+        assert backend.write_timeouts == [0.050, 0.048, 0.046]
+        (done,) = [e for e in events if isinstance(e, TransactionDone)]
+        assert done == TransactionDone(
+            55, TxStatus.ANSWERED, sent_at_ns=0, received_at_ns=6_000_000, response=b"ok"
+        )
+        assert [e for e in events if isinstance(e, Rx)] == [Rx(6_000_000, b"ok", matched_tx_id=55)]
+        assert [e for e in events if isinstance(e, Frame)] == [
+            Frame(6_000_000, b"ok", matched_tx_id=55)
+        ]
+    finally:
+        worker.close()
+        assert worker.join(1.0)
 
 
 def test_reconnect_discards_incomplete_bytes_from_the_previous_backend() -> None:
