@@ -17,12 +17,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSplitter,
+    QScrollArea,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from protobench.application.exchange import Exchange
+from protobench.application.transport.session import EventKind
+from protobench.domain.transport import ChannelState
+from protobench.application.settings.monitor import LIMIT
+from protobench.domain.devices import ChannelKind
 from protobench.application.sessions import Session
 from protobench.application.settings.app_keys import DETAILS_OPEN, THEME, language_key
 from protobench.application.themes import THEME_ORDER
@@ -59,6 +65,7 @@ class SessionTab(QWidget):
         self._connection_overlay_open = False
         self._connection_mark_name = "disconnected"
         self._full_panel_width = 0
+        self._panel_percent = 25
         self.setObjectName(f"session_{session.id}")
         self.bridge = bridge or DiscoveryBridge(None, None, parent=self)
         card = QFrame(self)
@@ -108,7 +115,8 @@ class SessionTab(QWidget):
         self._details_layout_timer = QTimer(self)
         self._details_layout_timer.setSingleShot(True)
         self._details_layout_timer.timeout.connect(self._update_layout_modes)
-        self.rail = QFrame()
+        self.rail = QFrame(self)
+        self.rail.hide()
         self.rail.setObjectName("connection_rail")
         self.rail.setProperty("role", "rail")
         self.rail.setFixedWidth(40)
@@ -136,8 +144,25 @@ class SessionTab(QWidget):
         self._connection_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.panel_overlay)
         self._connection_escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._connection_escape.activated.connect(self.hide_connection_overlay)
-        terminal_page = QWidget(self.work)
+        scroll = QScrollArea(self.work)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        terminal_page = QWidget()
+        scroll.setWidget(terminal_page)
         self.terminal = TerminalArea(ctx, terminal_page, on_not_implemented)
+        self.log = Exchange(session.id, ctx.settings.get(LIMIT))
+        channel = self.panel.channel
+        if channel:
+            channel.delivery.observer = self.log.post
+            channel.delivery.configure = self.log.configure
+            self.destroyed.connect(
+                channel.subscribe(frozenset({EventKind.STATE}), lambda _: self._on_kind())
+            )
+        self.terminal.bind(channel, self.log)
+        self.card = card
+        self.panel.kind_changed.connect(self._on_kind)
+        self.panel.network_advanced.tls_enabled.toggled.connect(self._on_kind)
+        self._on_kind()
         # No alignment flag on the card: a box layout honours the word-wrapped hint's
         # height-for-width only for items without alignment; side stretches centre it.
         card.setMaximumWidth(card.fontMetrics().averageCharWidth() * 64)
@@ -155,12 +180,12 @@ class SessionTab(QWidget):
         self.protocol = ProtocolArea(ctx, self.work, on_not_implemented)
         self.programs = ProgramsArea(ctx, self.work, on_not_implemented)
         self.plots = PlotsArea(ctx, self.work, on_not_implemented)
-        for page in (terminal_page, self.protocol, self.programs, self.plots):
+        for page in (scroll, self.protocol, self.programs, self.plots):
             self.work.addTab(page, "")
         self.splitter.setStretchFactor(2, 1)
         em = self.fontMetrics().averageCharWidth()
-        self.panel.setMinimumWidth(em * 30)  # from the font, not pixels (quality gates 4)
-        self.splitter.setSizes([em * 40, em * 70, em * 110])
+        self.panel.setMinimumWidth(em * 40)  # from the font, not pixels (quality gates 4)
+        self.splitter.setSizes([em * 64, em * 70, em * 110])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.splitter)
@@ -175,6 +200,23 @@ class SessionTab(QWidget):
         self.retranslate()
         self._apply_details_open(ctx.settings.get(DETAILS_OPEN))
         self._update_connection_mode()
+
+    def _on_kind(self) -> None:
+        kind = self.panel.kind
+        self.card.setVisible(kind is None)
+        channel = self.panel.channel
+        # The editor previews the next open. Never reclassify an active connection.
+        if channel is None or channel.state in (ChannelState.CLOSED, ChannelState.FAILED):
+            self.log.configure(
+                kind or ChannelKind.SERIAL,
+                kind in (ChannelKind.TCP_SERVER, ChannelKind.TCP_CLIENT)
+                and self.panel.network_advanced.tls_enabled.isChecked(),
+            )
+        self.terminal.set_server_mode(self.log.channel == ChannelKind.TCP_SERVER)
+
+    def shutdown(self) -> None:
+        self.terminal.shutdown()
+        self.panel.shutdown()
 
     def retranslate(self) -> None:
         """Texts and combo items in the current language; selection from the settings."""
@@ -253,7 +295,7 @@ class SessionTab(QWidget):
             return
         self.hide_details()
         self._connection_overlay_open = True
-        if self.panel.parentWidget() is not self.panel_overlay:
+        if self._panel_overlay_layout.indexOf(self.panel) < 0:
             self._panel_overlay_layout.addWidget(self.panel)
         self._fit_panel_overlay()
         self.panel_overlay.show()
@@ -286,6 +328,12 @@ class SessionTab(QWidget):
             self._fit_panel_overlay()
         self._update_details_mode()
 
+    def set_panel_percent(self, percent: int) -> None:
+        self._panel_percent = percent
+        self._full_panel_width = self.width() * percent // 100
+        if not self._rail_mode:
+            self._set_connection_splitter_width(self._full_panel_width)
+
     def _set_connection_splitter_width(self, width: int) -> None:
         sizes = self.splitter.sizes()
         if len(sizes) < 2:
@@ -306,9 +354,11 @@ class SessionTab(QWidget):
                 self.hide_connection_overlay(False)
                 sizes = self.splitter.sizes()
                 if sizes:
-                    self._full_panel_width = sizes[0]
+                    if self.isVisible():
+                        self._panel_percent = max(1, min(95, 100 * sizes[0] // max(1, sum(sizes))))
                 if self.splitter.widget(0) is self.panel:
                     self.splitter.replaceWidget(0, self.rail)
+                    self.panel.setParent(self.panel_overlay)
                 self._set_connection_splitter_width(40)
                 self._rail_mode = True
             self.rail.show()
@@ -319,9 +369,8 @@ class SessionTab(QWidget):
         if self._rail_mode:
             if self.splitter.widget(0) is self.rail:
                 self.splitter.replaceWidget(0, self.panel)
-            self._set_connection_splitter_width(
-                self._full_panel_width or self.panel.sizeHint().width()
-            )
+                self.rail.setParent(self)
+            self._set_connection_splitter_width(self.width() * self._panel_percent // 100)
             self._rail_mode = False
         self.rail.hide()
         self.panel.show()
@@ -397,8 +446,8 @@ class SessionTab(QWidget):
 
     def _needs_details_overlay(self) -> bool:
         available = self.splitter.contentsRect().width()
-        if available <= 0:
-            return False
+        if self._rail_mode or available <= 0:
+            return True
         panel_width = self.rail.width() if self._rail_mode else self.panel.sizeHint().width()
         required = (
             panel_width

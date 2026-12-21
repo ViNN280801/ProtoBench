@@ -275,6 +275,16 @@ label = "action.session_reconnect"
 icon = "reconnect"
 keys = ["Ctrl+Shift+K"]
 
+[capture_start]
+group = "session"
+label = "monitor.start"
+icon = "save-log"
+
+[capture_stop]
+group = "session"
+label = "monitor.stop"
+icon = "stop"
+
 [session_clear_exchange]
 group = "session"
 label = "exchange.clear"

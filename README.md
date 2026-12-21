@@ -4,9 +4,8 @@ A desktop workbench for devices that speak a byte protocol over a serial port, U
 network. You describe the protocol once, then send frames, watch the exchange, run small
 programs and plot the values. It is written in Python with PySide6 (Qt 6).
 
-**Status:** milestone M0, the skeleton. The window has session tabs, settings, languages,
-themes, editable shortcuts, undo and the licences window. There is no connection, protocol
-editor, terminal, program or plot yet; those come with the next milestones. The version is
+**In development**. The terminal supports serial ports, TCP clients and servers,
+TLS and UDP. Protocol editing, programs and plots are planned. The version is
 `0.1.0.0` and nothing has been released.
 
 ## Requirements
@@ -28,6 +27,54 @@ venv312/bin/python -m protobench  # starts the program
 --version` prints the version; `--check-start` paints the main window, prints
 `CHECK-START OK first_paint_ms=...` and exits (used by the build check); `--settings-file
 PATH` uses another settings file.
+
+## Terminal and exchange
+
+Choose the connection type and endpoint, connect, then enter HEX bytes (`00 FF 41`)
+or UTF-8 text. In text mode, `\r`, `\n`, `\t`, `\\` and `\xNN` insert literal bytes.
+Choose the line ending separately. Press Enter to send. Up and Down recall previous
+sends until the tab closes. **Add** explicitly saves a command in the local settings
+file. Avoid storing passwords there. Right-click a button to rename it, replace its
+command with the current line, or delete it.
+
+**Start repeat** sends immediately, then at the selected interval. The send count includes the
+first send. Zero repeats until stopped. A busy channel can delay a send. Disconnecting ends the repeat.
+For a TCP server, choose all clients or a single connected peer.
+
+**Exchange** shows the active session by default. Select all sessions or a subset
+for a merged timeline. The filter menu controls direction, client, visible columns
+and timestamp precision. Decoding shows transport details and request IDs when
+available. Scrolling up pauses following. Ctrl+J restores a collapsed dock.
+**View > Panel layouts** manages named arrangements. Settings > Behaviour changes
+the default limit of 200000 records per session. The per-session ring also has a 64 MiB
+budget including record metadata and payloads. Older records leave the display first.
+
+### Saving and capturing
+
+**Save** writes the displayed records in the selected format. **Start capture**
+records new exchanges for the current session independently of filters, display
+limits and Clear. Multiple formats can record at once. Capture never restarts
+automatically. Recordings can contain sensitive bytes, including TLS plaintext.
+Keep them in a private folder. No TLS keys are exported.
+
+The default directory is `ProtoBench Captures` under Documents. Each file uses
+the session ID, UTC start time, a random suffix and segment number, for example
+`protobench_s7_20261221T091230123456Z_a1b2c3d4_seg001-reconstructed.pcapng`.
+Files are created exclusively. By default a writer stops after ten 64 MiB segments
+or if the 16 MiB queue fills. The capture status shows the last confirmed record.
+Previous segments remain in place. Open **Capture status and recent errors** in
+the capture menu to inspect the last 32 close errors until the window closes.
+When a tab closes, writers share a 0.5 s wait. Pending writers keep reporting
+their status after the tab closes.
+
+- Text uses the selected byte and time formats and the language at capture start. CSV quotes cells and prefixes
+  possible spreadsheet formulas. JSON Lines keeps the bytes as hex with metadata.
+  Binary concatenates payloads in exchange order without headers.
+- pcapng exports application traffic for Wireshark. TCP uses Upper PDU with the
+  data dissector. UDP uses synthetic raw IPv4 or IPv6 packets with checksums.
+  Select a concrete local IP address for UDP. A wildcard binding cannot identify
+  the local endpoint for reconstruction. Generic serial traffic has no standard
+  link type. Use another format for serial devices.
 
 ## Settings
 

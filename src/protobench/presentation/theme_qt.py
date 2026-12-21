@@ -52,6 +52,9 @@ def build_stylesheet(colors: Mapping[str, str], base: BaseTokens) -> str:
         f" border: {base.focus_px}px solid {c['highlight']}; }}\n"
         f"QPushButton:focus, QToolButton:focus, QCheckBox:focus, QRadioButton:focus {{"
         f" outline: {base.focus_px}px solid {c['highlight']}; }}\n"
+        f'QLineEdit[invalid="true"] {{ border: 2px solid {c["danger"]}; }}\n'
+        f'QPushButton[role="send"]:enabled {{ background: {c["highlight"]};'
+        f"color: {c['highlighted_text']}; padding:3px 12px; border-radius:{base.radius_px}px; }}\n"
         f'QLabel[role="muted"] {{ color: {c["muted_text"]}; }}\n'
         f'QLabel[role="danger"] {{ color: {c["danger"]}; }}\n'
         f'QFrame[role="banner"] {{ background: {c["danger_bg"]}; border: 1px solid {c["danger"]};'

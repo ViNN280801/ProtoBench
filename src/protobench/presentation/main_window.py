@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup
+from protobench.application.settings import monitor
+from protobench.presentation.settings_window import PathLabel
 from PySide6.QtWidgets import (
     QApplication,
     QInputDialog,
@@ -30,6 +32,7 @@ from protobench.domain.validation import Issue, issue
 from protobench.presentation import messages
 from protobench.presentation.actions_qt import ActionManager, default_keys, normalise
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_layouts import PanelLayouts
 from protobench.presentation.session_tab import SessionTab
 from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
 
@@ -45,10 +48,6 @@ _MOCK_ACTIONS = (
     "file_save_as",
     "file_import_protocol",
     "file_export_protocol",
-    "view_layout_terminal",
-    "view_layout_protocol",
-    "view_layout_measure",
-    "view_reset_layout",
     "session_connect",
     "session_disconnect",
     "session_reconnect",
@@ -89,6 +88,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(MIN_SIZE)
         self._painted = False
         self._closing_confirmed = False
+        self._capture_close_failed = False
         self._final_save_failed = False
         self._status: Issue = issue("status.ready")
         self._unsubscribe: list[Callable[[], None]] = []
@@ -116,11 +116,23 @@ class MainWindow(QMainWindow):
         # Start compact: at the minimum window size the session area needs the height
         # (a saved window state restores the user's own dock height later).
         self.resizeDocks(
-            [self.exchange], [self.exchange.minimumSizeHint().height()], Qt.Orientation.Vertical
+            [self.exchange],
+            [self.exchange.minimumSizeHint().height() + self.fontMetrics().height() * 3],
+            Qt.Orientation.Vertical,
         )
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}
+        self.capture_status = PathLabel("", self)
+        self.statusBar().addPermanentWidget(self.capture_status, 1)
+        self.capture_status.hide()
+        self.rates = PathLabel("", self)
+        self.statusBar().addPermanentWidget(self.rates)
+        self.statusBar().addWidget(self.exchange.strip, 1)
+        self.exchange.strip.hide()
+        self._rate_timer = QTimer(self)
+        self._rate_timer.timeout.connect(self._rates)
+        self._rate_timer.start(500)
         self._menus: dict[str, QMenu] = {}
         self._theme_group = QActionGroup(self)
         self._language_group = QActionGroup(self)
@@ -134,6 +146,9 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.installEventFilter(self._undo_filter)
         self._restore()
+        self.layouts.restore()
+        if ctx.settings.get(monitor.COLLAPSED):
+            self.exchange.collapse_panel()
         self.retranslate()
 
     # ----- construction -------------------------------------------------------------------
@@ -170,6 +185,7 @@ class MainWindow(QMainWindow):
         m["view"].addSeparator()
         m["view"].addActions([a["view_exchange"], a["view_events"], a["view_problems"]])
         m["view"].addSeparator()
+        self.layouts = PanelLayouts(self, m["view"])
         m["view"].addMenu(self._theme_menu)
         m["view"].addMenu(self._language_menu)
         m["view"].addSeparator()
@@ -192,6 +208,7 @@ class MainWindow(QMainWindow):
         m["session"].addMenu(go_menu)
         m["session"].addSeparator()
         m["session"].addActions([a["session_devices"], a["session_clear_exchange"]])
+        m["session"].addActions([a["capture_start"], a["capture_stop"]])
         a["view_exchange"].setCheckable(True)
         a["view_exchange"].setChecked(True)
         a["view_connection_panel"].setCheckable(True)
@@ -241,7 +258,9 @@ class MainWindow(QMainWindow):
         a["help_about"].triggered.connect(self.show_about)
         for action_id in _MOCK_ACTIONS:
             a[action_id].triggered.connect(self.not_implemented)
-        a["view_exchange"].toggled.connect(self.exchange.setVisible)
+        a["view_exchange"].toggled.connect(self._toggle_dock)
+        a["capture_start"].triggered.connect(lambda: self.exchange.capture.start())
+        a["capture_stop"].triggered.connect(self.exchange.capture.stop)
         self.exchange.visibilityChanged.connect(self._on_exchange_visible)
         a["view_connection_panel"].toggled.connect(self._show_connection_panels)
         a["session_profiles"].triggered.connect(self.open_profiles)
@@ -311,13 +330,17 @@ class MainWindow(QMainWindow):
     def _sync_tabs(self) -> None:
         sessions = self.sessions.sessions
         ids = [s.id for s in sessions]
+        # Removing the current tab emits currentChanged and would replace the names
+        # used for final capture reports before the writer has been closed.
+        self.tabs.blockSignals(True)
         for sid in [sid for sid in self._tab_of if sid not in ids]:
             tab = self._tab_of.pop(sid)
+            tab.shutdown()
             self.undo_group.removeStack(tab.history.stack)
             tab.history.stack.deleteLater()
             self.tabs.removeTab(self.tabs.indexOf(tab))
             tab.deleteLater()
-        self.tabs.blockSignals(True)
+        self.exchange.capture.close_sessions(set(ids))
         for index, session in enumerate(sessions):
             tab = self._tab_of.get(session.id) or self._make_tab(session)
             current = self.tabs.indexOf(tab)
@@ -344,6 +367,7 @@ class MainWindow(QMainWindow):
     def _on_session_changed(self, session: Session) -> None:
         if session.id in self._tab_of:
             self._update_tab_title(session)
+            self._sync_dock()
             self._persist_sessions()
 
     def _update_tab_title(self, session: Session) -> None:
@@ -358,7 +382,41 @@ class MainWindow(QMainWindow):
                 return
             tab = self._tab_of[self.sessions.sessions[index].id]
             self.undo_group.setActiveStack(tab.history.stack)
+            self._sync_dock()
             self._persist_sessions()
+
+    def _toggle_dock(self, on: bool) -> None:
+        if on:
+            self.exchange.restore_panel()
+        else:
+            self.exchange.hide()
+
+    def _rates(self) -> None:
+        controls = self.exchange.capture
+        self.capture_status.setVisible(controls.has_status and not controls.status.isVisible())
+        if controls.has_status:
+            label = controls.status.text()
+            self.capture_status.setText(label)
+            self.capture_status.setToolTip(label)
+            self.capture_status.setAccessibleName(label)
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, SessionTab):
+            terminal = tab.terminal
+            text = self.ctx.t(
+                "monitor.rates", tx=f"{terminal.tx_rate:.1f}", rx=f"{terminal.rx_rate:.1f}"
+            )
+            self.rates.setText(text)
+            self.rates.setToolTip(text)
+            self.rates.setMinimumWidth(self.rates.fontMetrics().horizontalAdvance(text) + 4)
+
+    def _sync_dock(self) -> None:
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, SessionTab):
+            self.exchange.bind(
+                {sid: t.log for sid, t in self._tab_of.items()},
+                {sid: t.session.name for sid, t in self._tab_of.items()},
+                tab.session.id,
+            )
 
     def _on_tab_moved(self, src: int, dst: int) -> None:
         self.sessions.move(src, dst)
@@ -413,6 +471,7 @@ class MainWindow(QMainWindow):
         for action in self._language_group.actions():
             action.setText(t(f"languages.{action.data()}"))
         self.actions_.retranslate()
+        self.layouts.retranslate()
         self.tabs.setAccessibleName(t("session.tabs"))
         self.new_tab_button.setAccessibleName(self.actions_.label("file_new_session"))
         self.exchange.retranslate()
@@ -425,7 +484,9 @@ class MainWindow(QMainWindow):
         self._check_current(self._theme_group, self.ctx.themes.choice)
         self._check_current(self._language_group, self.ctx.translator.language)
         self._refresh_undo()
-        self.statusBar().showMessage(self.ctx.issue_text(self._status))
+        self._sync_dock()
+        if self.exchange.strip.isHidden():
+            self.statusBar().showMessage(self.ctx.issue_text(self._status))
 
     @staticmethod
     def _check_current(group: QActionGroup, value: str) -> None:
@@ -515,6 +576,8 @@ class MainWindow(QMainWindow):
         self.show_status(issue("common.not_implemented"))
 
     def _on_exchange_visible(self, visible: bool) -> None:
+        if not self.exchange.strip.isHidden():
+            self.statusBar().clearMessage()
         action = self.actions_["view_exchange"]
         if action.isChecked() != visible and not self.isMinimized():
             action.blockSignals(True)
@@ -590,11 +653,15 @@ class MainWindow(QMainWindow):
         """Show ``found`` in the status bar; it stays (and follows the language) until the
         next status."""
         self._status = found
-        self.statusBar().showMessage(self.ctx.issue_text(found))
+        if not self.exchange.strip.isHidden():
+            self.statusBar().clearMessage()
+        else:
+            self.statusBar().showMessage(self.ctx.issue_text(found))
 
     def save_window_state(self) -> None:
         """Store geometry, state and sessions."""
         settings = self.ctx.settings
+        self.layouts.persist()
         settings.set(keys.MAIN_GEOMETRY, bytes(self.saveGeometry().data()))
         settings.set(keys.MAIN_STATE, bytes(self.saveState().data()))
         self._persist_sessions()
@@ -626,6 +693,16 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.shutdown()
+        if self._capture_close_failed:
+            t = self.ctx.t
+            messages.inform(
+                self,
+                t("monitor.capture"),
+                self.exchange.capture.summary,
+                t("common.close"),
+                details=self.exchange.capture.details,
+                error=True,
+            )
         if self._final_save_failed:
             t = self.ctx.t
             messages.inform(
@@ -645,6 +722,10 @@ class MainWindow(QMainWindow):
             return
         self._closing_confirmed = True
         # The bridge joins discovery and flushes aliases before the final settings sync.
+        self._rate_timer.stop()
+        for tab in self._tab_of.values():
+            tab.shutdown()
+        self._capture_close_failed = not self.exchange.capture.close_sessions(set())
         self.bridge.stop()
         self.save_window_state()
         app = QApplication.instance()

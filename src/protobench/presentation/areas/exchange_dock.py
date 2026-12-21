@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from functools import partial
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QMenu, QHeaderView, QApplication
+from protobench.application.settings import monitor
+from protobench.application.exchange import Exchange, VIEWS, TIMES
+from protobench.presentation.areas.capture import CaptureControls
+from protobench.presentation.areas.records import Records, EXCHANGE_COLUMNS
+from protobench.presentation.settings_window import PathLabel
 from PySide6.QtGui import QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from protobench.presentation.context import UiContext
 
-EXCHANGE_COLUMNS = ("time", "session", "direction", "client", "bytes", "decoded")
+
 EVENT_COLUMNS = ("time", "source", "message")
 PROBLEM_COLUMNS = ("severity", "where", "what")
 SCOPES = ("current", "all")
@@ -44,6 +51,7 @@ class _EmptyList(QWidget):
         self.view.verticalHeader().hide()
         self.view.horizontalHeader().setStretchLastSection(True)
         self._empty = QLabel(self)
+        self.empty = self._empty
         self._empty.setProperty("role", "muted")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.box = QVBoxLayout(self)
@@ -57,9 +65,10 @@ class _EmptyList(QWidget):
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.addWidget(self.view)
         self.splitter.addWidget(pane)
-        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setSizes([3000, 1000])
         self.box.insertWidget(self.box.indexOf(self._empty), self.splitter, 1)
 
     def set_texts(self, headers: list[str], empty: str, name: str) -> None:
@@ -80,7 +89,7 @@ class ExchangeDock(QDockWidget):
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
-        self._on_not_implemented = on_not_implemented
+        del on_not_implemented
         self.setObjectName("exchange_dock")
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("exchange_tabs")
@@ -98,6 +107,7 @@ class ExchangeDock(QDockWidget):
         self.tabs.addTab(self.events_list, "")
         self.tabs.addTab(self.problems_list, "")
         self.setWidget(self.tabs)
+        self._install()
         self.retranslate()
 
     def _build_toolbar(self) -> QHBoxLayout:
@@ -127,7 +137,7 @@ class ExchangeDock(QDockWidget):
         for button in (self.clear, self.collapse):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.clear.clicked.connect(self.clear_log)
-        self.collapse.clicked.connect(self._not_implemented)
+
         row.addWidget(self.scope)
         row.addWidget(self.decode)
         row.addWidget(self.pause)
@@ -141,11 +151,11 @@ class ExchangeDock(QDockWidget):
         return row
 
     def _icon_button(self, name: str) -> QToolButton:
-        """An icon-only tool button that reports "not implemented" (the skeleton)."""
+        """An icon-only tool button with a translated accessible label."""
         button = QToolButton(self)
         button.setObjectName(name)
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        button.clicked.connect(self._not_implemented)
+
         return button
 
     def _build_detail(self) -> QFrame:
@@ -153,7 +163,7 @@ class ExchangeDock(QDockWidget):
         self.detail = QFrame(self)
         self.detail.setObjectName("exchange_detail")
         self.detail.setFrameShape(QFrame.Shape.StyledPanel)
-        self.detail.setMinimumWidth(self.detail.fontMetrics().averageCharWidth() * 24)
+        self.detail.setMinimumWidth(self.detail.fontMetrics().averageCharWidth() * 46)
         self.detail_title = QLabel(self.detail)
         self.detail_title.setObjectName("exchange_detail_title")
         self.detail_title.setWordWrap(True)
@@ -162,6 +172,7 @@ class ExchangeDock(QDockWidget):
         self.detail_hint = QLabel(self.detail)
         self.detail_hint.setObjectName("exchange_detail_hint")
         self.detail_hint.setProperty("role", "muted")
+        self.detail_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.detail_hint.setWordWrap(True)
         self.detail_hint.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         head = QHBoxLayout()
@@ -170,25 +181,36 @@ class ExchangeDock(QDockWidget):
         box = QVBoxLayout(self.detail)
         box.setContentsMargins(4, 2, 4, 2)
         box.addLayout(head)
-        box.addWidget(self.detail_hint, 1)
+        from PySide6.QtWidgets import QScrollArea
+
+        scroller = QScrollArea(self.detail)
+        scroller.setWidgetResizable(True)
+        scroller.setFrameShape(QFrame.Shape.NoFrame)
+        scroller.setWidget(self.detail_hint)
+        box.addWidget(scroller, 1)
         return self.detail
 
     def _on_decode(self, on: bool) -> None:
+        self._loading = True
+        self.table.decode = on
+        if self._ctx.settings.get(monitor.DECODE) != on:
+            self._ctx.settings.set(monitor.DECODE, on)
+        self.view.setColumnHidden(4, on and self._hide_payload)
         self.detail.setVisible(on)
         self.view.setColumnHidden(EXCHANGE_COLUMNS.index("decoded"), not on)
+        self._loading = False
+        self._detail()
 
     def clear_log(self) -> None:
         """Remove every exchange record, keeping the Events and Problems tabs."""
-        self.exchange_list.model.removeRows(0, self.exchange_list.model.rowCount())
+        for log in self.selected():
+            log.clear()
+        self.reset()
 
     def show_tab(self, index: int) -> None:
         """Open Exchange, Events or Problems and make the dock visible."""
         self.tabs.setCurrentIndex(index)
-        self.setVisible(True)
-
-    def _not_implemented(self) -> None:
-        if self._on_not_implemented is not None:
-            self._on_not_implemented()
+        self.restore_panel()
 
     def retranslate(self) -> None:
         """Every text in the current language."""
@@ -200,7 +222,21 @@ class ExchangeDock(QDockWidget):
         self.tabs.setTabText(2, t("problems.title"))
         for index, scope in enumerate(SCOPES):
             self.scope.setItemText(index, t(f"exchange.scope.{scope}"))
+        self.scope.setItemText(2, t("monitor.scope"))
         self.scope.setAccessibleName(t("exchange.scope.label"))
+        self.byte_mode.setAccessibleName(t("monitor.view_mode"))
+        self.clock.setAccessibleName(t("monitor.time"))
+        for i, v in enumerate(VIEWS):
+            self.byte_mode.setItemText(i, t(f"monitor.view.{v}"))
+        for i, v in enumerate(TIMES):
+            self.clock.setItemText(i, t(f"monitor.clock.{v}"))
+        for i, b in enumerate(self.strip_tabs):
+            b.setText(self.tabs.tabText(i))
+        self.capture.retranslate()
+        self.table.headerDataChanged.emit(
+            Qt.Orientation.Horizontal, 0, self.table.columnCount() - 1
+        )
+        self.view.viewport().update()
         self.scope.setToolTip(t("exchange.scope.label"))
         self.decode.setText(t("exchange.decode"))
         self.decode.setToolTip(t("exchange.decode_tip"))
@@ -245,3 +281,339 @@ class ExchangeDock(QDockWidget):
             t("problems.empty"),
             t("problems.title"),
         )
+
+        self._detail()
+        self.reset()
+
+    def _install(self) -> None:
+        self.logs: dict[str, Exchange] = {}
+        self.current = ""
+        self.chosen: set[str] = set()
+        self._new = 0
+        self._moving = False
+        self._loading = True
+        self.table = Records(self._ctx, self)
+        self.view.setModel(self.table)
+        self.view.setAlternatingRowColors(True)
+        self.view.setWordWrap(False)
+        header = self.view.horizontalHeader()
+        header.setSectionsMovable(True)
+        header.setStretchLastSection(False)
+        self.view.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        for i, size in enumerate((24, 15, 19, 30, 38, 36, 18)):
+            self.view.setColumnWidth(i, size * self.fontMetrics().averageCharWidth())
+        self._restore_columns()
+        self._hide_payload = self.view.isColumnHidden(4)
+        self.decode.setChecked(self._ctx.settings.get(monitor.DECODE))
+        self._on_decode(self.decode.isChecked())
+        self._loading = False
+        header.sectionResized.connect(self._store_columns)
+        header.sectionMoved.connect(self._store_columns)
+        self.view.selectionModel().currentChanged.connect(self._detail)
+        self.scope.addItem("")
+        self.scope.activated.connect(self._choose)
+        self.scope.currentIndexChanged.connect(self.reset)
+        self.search.textChanged.connect(self.reset)
+        self.pause.setChecked(not self._ctx.settings.get(monitor.FOLLOW))
+        self.pause.toggled.connect(self._pause)
+        self.view.verticalScrollBar().valueChanged.connect(self._scroll)
+        self.collapse.clicked.connect(self.collapse_panel)
+        self.float.clicked.connect(lambda: self.setFloating(not self.isFloating()))
+        self.copy.clicked.connect(self._copy)
+        self.detail_copy.clicked.connect(self._copy_detail)
+        self.save.clicked.connect(self._save)
+        self.filter.clicked.connect(self._filter_menu)
+        self.view.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.view.horizontalHeader().customContextMenuRequested.connect(self._filter_menu)
+        self.strip = QWidget(self.parentWidget() or self)
+        self.strip.hide()
+        strip = QHBoxLayout(self.strip)
+        strip.setContentsMargins(0, 0, 0, 0)
+        self.strip_tabs: list[QToolButton] = []
+        for i in range(3):
+            button = QToolButton()
+            button.clicked.connect(partial(self.show_tab, i))
+            self.strip_tabs.append(button)
+            strip.addWidget(button)
+        self.last = PathLabel("", self.strip)
+        self.counts = QLabel()
+        strip.addWidget(self.last, 1)
+        strip.addWidget(self.counts)
+        self.capture = CaptureControls(self._ctx)
+        self.tail = QToolButton()
+        self.tail.clicked.connect(lambda: self.pause.setChecked(False))
+        self.lost = QLabel()
+        self.lost.setProperty("role", "danger")
+        self.byte_mode = QComboBox()
+        for value in VIEWS:
+            self.byte_mode.addItem("", value)
+        self.clock = QComboBox()
+        for value in TIMES:
+            self.clock.addItem("", value)
+        self.byte_mode.setCurrentIndex(self.byte_mode.findData(self.table.view))
+        self.clock.setCurrentIndex(self.clock.findData(self.table.clock))
+        self.byte_mode.currentIndexChanged.connect(self._options)
+        self.clock.currentIndexChanged.connect(self._options)
+        row = QHBoxLayout()
+        for widget in (self.byte_mode, self.clock, self.tail, self.lost):
+            row.addWidget(widget)
+        row.addWidget(self.capture, 1)
+        self.exchange_list.box.insertLayout(1, row)
+        self.exchange_list.box.setSpacing(2)
+        self.tail.hide()
+        self.lost.hide()
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+        self.destroyed.connect(self._ctx.settings.subscribe(self._setting))
+
+    def _restore_columns(self) -> None:
+        values = self._ctx.settings.get(monitor.COLUMNS)
+        if len(values) != len(EXCHANGE_COLUMNS):
+            return
+        try:
+            parsed = [tuple(map(int, x.split(","))) for x in values]
+            if not all(len(x) == 3 for x in parsed):
+                return
+            if sorted(x[0] for x in parsed) != list(range(len(parsed))):
+                return
+            if not all(0 <= width <= 8192 and hidden in (0, 1) for _, width, hidden in parsed):
+                return
+        except ValueError:
+            return
+        h = self.view.horizontalHeader()
+        for pos, (index, width, hidden) in enumerate(parsed):
+            h.moveSection(h.visualIndex(index), pos)
+            self.view.setColumnHidden(index, bool(hidden))
+            if width:
+                self.view.setColumnWidth(index, width)
+
+    def _store_columns(self) -> None:
+        if self._loading:
+            return
+        h = self.view.horizontalHeader()
+        sections = (h.logicalIndex(i) for i in range(h.count()))
+        values = tuple(
+            f"{i},{min(h.sectionSize(i), 8192)},"
+            f"{int(self._hide_payload if i == 4 else h.isSectionHidden(i))}"
+            for i in sections
+        )
+        self._ctx.settings.set(monitor.COLUMNS, values)
+
+    def _setting(self, key: str) -> None:
+        settings = self._ctx.settings
+        if key == monitor.LIMIT.name:
+            for log in self.logs.values():
+                log.resize(settings.get(monitor.LIMIT))
+            self.reset()
+        if key == monitor.DECODE.name:
+            self.decode.setChecked(settings.get(monitor.DECODE))
+        if key == monitor.FOLLOW.name:
+            self.pause.setChecked(not settings.get(monitor.FOLLOW))
+        if key in (monitor.VIEW.name, monitor.CLOCK.name, monitor.PRECISION.name):
+            self.table.options()
+            self.byte_mode.setCurrentIndex(self.byte_mode.findData(self.table.view))
+            self.clock.setCurrentIndex(self.clock.findData(self.table.clock))
+            self.view.viewport().update()
+
+    def _options(self) -> None:
+        self._ctx.settings.set(monitor.VIEW, str(self.byte_mode.currentData()))
+        self._ctx.settings.set(monitor.CLOCK, str(self.clock.currentData()))
+
+    def _filter_menu(self) -> None:
+        t = self._ctx.t
+        menu = QMenu(self)
+        f = self.table.filter
+        directions = menu.addMenu(t("monitor.direction"))
+        for key in ("", "tx", "rx", "event", "errors"):
+            title = {"": "monitor.direction", "errors": "monitor.only_errors"}.get(
+                key, f"monitor.dir.{key}"
+            )
+            act = directions.addAction(t(title), partial(self._direction, key))
+            act.setCheckable(True)
+            act.setChecked(f.direction == key)
+        clients = menu.addMenu(t("exchange.column.client"))
+        peers = sorted({r.peer for log in self.selected() for r in log.since(0).records if r.peer})
+        for peer in ("", *peers):
+            act = clients.addAction(peer or t("monitor.peer"), partial(self._client, peer))
+            act.setCheckable(True)
+            act.setChecked(f.client == peer)
+        cols = menu.addMenu(t("monitor.columns"))
+        for i, name in enumerate(EXCHANGE_COLUMNS):
+            act = cols.addAction(t(f"exchange.column.{name}"))
+            act.setCheckable(True)
+            act.setChecked(not self.view.isColumnHidden(i))
+            act.setEnabled(i not in (2, 5) and (self.decode.isChecked() or i != 4))
+            act.toggled.connect(partial(self._column, i))
+        digits = menu.addMenu(t("monitor.digits"))
+        for n in range(7):
+            act = digits.addAction(str(n), partial(self._ctx.settings.set, monitor.PRECISION, n))
+            act.setCheckable(True)
+            act.setChecked(n == self.table.precision)
+        follow = menu.addAction(t("monitor.follow"))
+        follow.setCheckable(True)
+        follow.setChecked(not self.pause.isChecked())
+
+        def set_follow(checked: bool) -> None:
+            self.pause.setChecked(not checked)
+
+        follow.toggled.connect(set_follow)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(self.filter.mapToGlobal(self.filter.rect().bottomLeft()))
+
+    def _column(self, index: int, on: bool) -> None:
+        if index == 4:
+            self._hide_payload = not on
+        self.view.setColumnHidden(index, not on)
+        self._store_columns()
+
+    def _direction(self, key: str) -> None:
+        self._filter(key, self.table.filter.client)
+
+    def _client(self, peer: str) -> None:
+        self._filter(self.table.filter.direction, peer)
+
+    def _filter(self, direction: str, peer: str) -> None:
+        self.table.filter.direction = direction
+        self.table.filter.client = peer
+        self.reset()
+
+    def bind(self, logs: dict[str, Exchange], names: dict[str, str], current: str) -> None:
+        changed = current != self.current or logs != self.logs
+        self.current = current
+        self.logs = logs
+        self.table.names = names
+        self.capture.names = names
+        self.capture.log = logs.get(current)
+        self.capture.refresh()
+        self.chosen.intersection_update(logs)
+        if changed:
+            self.table.filter.client = ""
+            self.reset()
+        self.view.viewport().update()
+
+    def _choose(self, index: int) -> None:
+        if index != 2:
+            return
+        menu = QMenu(self)
+        for sid, name in self.table.names.items():
+            act = menu.addAction(name.replace("&", "&&"))
+            act.setCheckable(True)
+            act.setChecked(sid in self.chosen)
+            act.toggled.connect(partial(self._select, sid))
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(self.scope.mapToGlobal(self.scope.rect().bottomLeft()))
+
+    def _select(self, sid: str, checked: bool) -> None:
+        if checked:
+            self.chosen.add(sid)
+        else:
+            self.chosen.discard(sid)
+        self.reset()
+
+    def selected(self) -> list[Exchange]:
+        scope = self.scope.currentIndex()
+        if scope == 1:
+            return list(self.logs.values())
+        keys = {self.current} if scope == 0 else self.chosen
+        return [log for sid, log in self.logs.items() if sid in keys]
+
+    def reset(self) -> None:
+        self._new = 0
+        self.table.filter.search = self.search.text()
+        self.refresh(True)
+
+    def refresh(self, reset: bool = False) -> None:
+        logs = self.selected()
+        self._moving = True
+        count = self.table.collect(logs, reset)
+        t = self._ctx.t
+        self.counts.setText(
+            t(
+                "monitor.counts",
+                tx=sum(log.stats.tx_bytes for log in logs),
+                rx=sum(log.stats.rx_bytes for log in logs),
+            )
+        )
+
+        if reset or self.capture.has_status or self.capture.fmt == "pcapng":
+            self.capture.refresh()
+        if any(log.channel.value == "tcp_server" for log in logs) and not self._ctx.settings.has(
+            monitor.COLUMNS
+        ):
+            self._loading = True
+            self.view.setColumnHidden(3, False)
+            self._loading = False
+        if not reset and not count and self.table.lost == 0:
+            self._moving = False
+            return
+        if self.pause.isChecked():
+            self._new += count
+        else:
+            self.view.scrollToBottom()
+        self._moving = False
+        self.tail.setVisible(self.pause.isChecked())
+        self.tail.setText(t("monitor.tail", n=self._new))
+        self.lost.setVisible(self.table.lost > 0)
+        self.lost.setText(t("monitor.lost", n=self.table.lost))
+        empty = self.exchange_list.empty
+        empty.setVisible(not self.table.rows)
+        empty.setText(t("monitor.no_matches" if self.search.text() else "exchange.empty"))
+        self.last.setText("")
+        if self.table.rows:
+            item = self.table.rows[-1]
+            self.last.setText("  ".join(self.table.cell(item, c) for c in (0, 2, 4)))
+        self.last.setToolTip(self.last.text())
+
+    def _scroll(self, value: int) -> None:
+        if not self._moving:
+            self.pause.setChecked(value < self.view.verticalScrollBar().maximum())
+
+    def _pause(self, on: bool) -> None:
+        self._ctx.settings.set(monitor.FOLLOW, not on)
+        if not on:
+            self._new = 0
+            self.view.scrollToBottom()
+        self.tail.setVisible(on)
+        self.tail.setText(self._ctx.t("monitor.tail", n=self._new))
+
+    def _save(self) -> None:
+        if self.table.rows:
+            self.capture.start(tuple(self.table.rows))
+
+    def _copy(self) -> None:
+        selected = sorted(i.row() for i in self.view.selectionModel().selectedRows())
+        if not selected:
+            return
+        rows = self.table.rows
+        text = "\n".join(
+            "\t".join(
+                self.table.cell(rows[i], j, True)
+                for j in range(self.table.columnCount())
+                if not self.view.isColumnHidden(j)
+            )
+            for i in selected
+        )
+        QApplication.clipboard().setText(text)
+
+    def _detail(self) -> None:
+        index = self.view.currentIndex()
+        text = self._ctx.t("exchange.detail.hint")
+        if self.decode.isChecked() and index.isValid() and index.row() < len(self.table.rows):
+            text = self.table.detail(self.table.rows[index.row()])
+        self.detail_hint.setText(text)
+
+    def _copy_detail(self) -> None:
+        if self.view.currentIndex().isValid():
+            QApplication.clipboard().setText(self.detail_hint.text())
+
+    def collapse_panel(self) -> None:
+        self._ctx.settings.set(monitor.COLLAPSED, True)
+        self.strip.show()
+        self.hide()
+
+    def restore_panel(self) -> None:
+        self._ctx.settings.set(monitor.COLLAPSED, False)
+        self.strip.hide()
+        self.show()

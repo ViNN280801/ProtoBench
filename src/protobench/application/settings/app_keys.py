@@ -17,6 +17,7 @@ from protobench.application.settings.keys import (
     SettingsRegistry,
     StrListCodec,
 )
+from protobench.application.settings.monitor import KEYS as MONITOR_KEYS
 from protobench.application.themes import THEME_ORDER
 
 LANGUAGES = ("en", "ru")
@@ -64,6 +65,7 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
         [
             language_key(default_language),
             THEME,
+            *MONITOR_KEYS,
             MAIN_GEOMETRY,
             MAIN_STATE,
             SETTINGS_GEOMETRY,

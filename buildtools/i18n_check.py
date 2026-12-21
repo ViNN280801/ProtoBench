@@ -38,7 +38,14 @@ YO = ("\u0451", "\u0401")
 DECIMAL_COMMA = re.compile(r"\d,\d")
 #: Values that are the same in every language (names, symbols).
 SAME_EVERYWHERE = frozenset(
-    {"app.name", "languages.en", "languages.ru", "profile.change_line", "terminal.mode.hex"}
+    {
+        "app.name",
+        "languages.en",
+        "languages.ru",
+        "profile.change_line",
+        "terminal.mode.hex",
+        "monitor.end.crlf",
+    }
 )
 WIDGET_METHODS = frozenset(
     {

@@ -250,6 +250,7 @@ class ConnectionPanel(QWidget):
 
     details_requested = Signal()
     selection_changed = Signal()
+    kind_changed = Signal()
     status_requested = Signal(object)
 
     def __init__(
@@ -656,6 +657,7 @@ class ConnectionPanel(QWidget):
         if kind in _NETWORK:
             self._save_network_settings()
         self._sync()
+        self.kind_changed.emit()
 
     def select(self, identity: str) -> None:
         """Select the device entry with ``identity``."""

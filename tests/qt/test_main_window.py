@@ -591,9 +591,13 @@ def test_work_area_events_problems_and_clear_exchange_actions(window: MainWindow
     assert window.exchange.tabs.currentIndex() == 1
     window.actions_["view_problems"].trigger()
     assert window.exchange.tabs.currentIndex() == 2
-    window.exchange.exchange_list.model.setRowCount(3)
+    from protobench.domain.transport import Rx
+
+    tab.log.post(Rx(1, b"abc"))
+    window.exchange.refresh()
+    assert window.exchange.table.rowCount() == 1
     window.actions_["session_clear_exchange"].trigger()
-    assert window.exchange.exchange_list.model.rowCount() == 0
+    assert window.exchange.table.rowCount() == 0
 
 
 def test_alias_undo_conflict_is_a_translated_status(window: MainWindow, ui_ctx: UiContext) -> None:

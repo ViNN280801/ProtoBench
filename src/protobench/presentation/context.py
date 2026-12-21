@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from protobench.application.exchange import CaptureFactory
 from protobench.application.devices.aliases import AliasBook
 from protobench.application.devices.ports import DiscoveryService
 from protobench.application.i18n.translator import Translator
@@ -48,6 +49,7 @@ class UiContext:
     #: Chosen channel kind and one-shot TLS key passwords of open sessions (not persisted).
     channel_kinds: ChannelKindBook | None = None
     tls_passwords: TlsPasswordBook | None = None
+    capture_factory: CaptureFactory | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

@@ -153,7 +153,7 @@ def test_terminal_repeat_toggle_is_one_button_that_releases_itself(
     assert terminal.findChild(QWidget, "terminal_repeat_start") is None
     assert terminal.findChild(QWidget, "terminal_repeat_stop") is None
     toggle.click()
-    assert calls == [1] and not toggle.isChecked()
+    assert not calls and not toggle.isEnabled() and not toggle.isChecked()
     toggle.setChecked(True)
     assert toggle.text() == ctx.t("terminal.repeat.stop")
     assert terminal.mode.itemText(0) == "HEX"
@@ -170,7 +170,7 @@ def test_exchange_dock_buttons_and_detail_pane(qtbot: QtBot, ctx: UiContext) -> 
         assert button is not None
         assert button.toolTip() and button.accessibleName() and not button.icon().isNull()
         button.click()
-    assert calls == [1] * len(names)
+    assert not calls and dock.isFloating()
     assert dock.detail.isVisible() and dock.decode.isChecked()
     assert dock.detail_title.text() == ctx.t("exchange.detail.title")
     dock.decode.setChecked(False)
@@ -180,7 +180,7 @@ def test_exchange_dock_buttons_and_detail_pane(qtbot: QtBot, ctx: UiContext) -> 
     assert dock.detail.isVisible()
     assert not dock.view.isColumnHidden(5)
     dock.detail_copy.click()
-    assert calls[-1] == 1 and len(calls) == len(names) + 1
+    assert not calls
 
 
 def test_protocol_status_header_has_a_tooltip_and_no_text(qtbot: QtBot, ctx: UiContext) -> None:

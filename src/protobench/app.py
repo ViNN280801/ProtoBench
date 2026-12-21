@@ -222,6 +222,7 @@ def build(app: QApplication, path: Path) -> UiContext:
             kind = channel_kinds.get(session_id)
             if kind is ChannelKind.TCP_CLIENT:
                 tcp_current = replace(tcp_settings.load(), role="client")
+                delivery.configure(kind, tcp_current.tls.enabled)
                 worker = ChannelWorker(
                     lambda: TcpClientBackend(
                         tcp_current,
@@ -235,6 +236,7 @@ def build(app: QApplication, path: Path) -> UiContext:
                 return WorkerBinding(worker, auto_reconnect=tcp_current.auto_reconnect)
             if kind is ChannelKind.TCP_SERVER:
                 server_current = replace(tcp_settings.load(), role="server")
+                delivery.configure(kind, server_current.tls.enabled)
                 worker = ChannelWorker(
                     lambda: TcpServerBackend(
                         server_current,
@@ -250,12 +252,14 @@ def build(app: QApplication, path: Path) -> UiContext:
                 )
             if kind is ChannelKind.UDP:
                 udp_current = udp_settings.load()
+                delivery.configure(kind, False)
                 return ChannelWorker(
                     lambda: UdpBackend(udp_current, platform=platform, clock=clock),
                     delivery,
                     clock,
                 )
             serial_current = serial_settings.load()
+            delivery.configure(ChannelKind.SERIAL, False)
             return ChannelWorker(
                 lambda: PySerialBackend(
                     serial_current, lazy.serial, platform=platform, clock=clock
@@ -266,7 +270,12 @@ def build(app: QApplication, path: Path) -> UiContext:
 
         return ChannelSession(session_id, make_worker, clock)
 
+    from protobench.infrastructure.capture import Writer
+
     return UiContext(
+        capture_factory=lambda options: Writer(
+            options, Translator(catalogues, translator.language)
+        ),
         translator=translator,
         settings=settings,
         profiles=ProfileService(settings, IniProfileFile()),

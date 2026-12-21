@@ -13,10 +13,15 @@ tag, published builds). The version lives only in `pyproject.toml`.
 
 ## [0.1.0.0] - in development
 
-> Milestone M0: the skeleton of the program, its checks and its build. No connection,
-> protocol, terminal, program or plot yet.
+The current build includes channel connections and a terminal. Protocol editing,
+programs and plots are planned.
 
 ### Added
+
+- HEX and text terminal with history, saved buttons, repeated sends and statistics.
+- Shared exchange log with filtering, per-session recording and export to text,
+  CSV, JSON Lines, binary and pcapng.
+- Collapsible exchange dock and named panel layouts.
 
 - Byte-level device simulator with scripted responses, a time-dependent register,
   repeatable faults, virtual time, local TCP and UDP, and POSIX pseudo-terminals.

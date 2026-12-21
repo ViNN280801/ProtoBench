@@ -7,7 +7,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPainter, QPaintEvent
+from protobench.application.settings import monitor
 from PySide6.QtWidgets import (
+    QSpinBox,
     QButtonGroup,
     QCheckBox,
     QDialog,
@@ -331,6 +333,14 @@ class SettingsWindow(QDialog):
             box.toggled.connect(self._behaviour_toggler(key))
             self.behaviour[name] = (box, key)
             layout.addWidget(box)
+        self.record_limit = QSpinBox(page)
+        self.record_limit.setRange(1, 2000000)
+        self._texts.append((self.record_limit.setPrefix, "monitor.limit_label"))
+        self._texts.append((self.record_limit.setAccessibleName, "monitor.limit_label"))
+        self.record_limit.valueChanged.connect(
+            lambda: self._ctx.settings.set(monitor.LIMIT, self.record_limit.value())
+        )
+        layout.addWidget(self.record_limit)
         layout.addStretch(1)
 
     def _language_toggler(self, code: str) -> Callable[[bool], None]:
@@ -389,6 +399,7 @@ class SettingsWindow(QDialog):
             button.blockSignals(True)
             button.setChecked(True)
             button.blockSignals(False)
+        self.record_limit.setValue(settings.get(monitor.LIMIT))
         for box, key in self.behaviour.values():
             box.blockSignals(True)
             box.setChecked(settings.get(key))
