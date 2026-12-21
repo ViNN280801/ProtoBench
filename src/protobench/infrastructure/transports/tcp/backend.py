@@ -234,6 +234,17 @@ class TcpClientBackend:
             raise _PeerClosed()
         return Chunk(data)
 
+    def endpoints(self) -> tuple[str, str]:
+        sock = self._require_sock()
+        try:
+            local = sock.getsockname()
+            remote = sock.getpeername()
+        except (AttributeError, OSError):
+            return "", ""
+        return format_peer(str(local[0]), int(local[1])), format_peer(
+            str(remote[0]), int(remote[1])
+        )
+
     def write(self, data: bytes, timeout_s: float) -> int:
         sock = self._require_sock()
         if timeout_s <= 0:
@@ -617,6 +628,11 @@ class TcpServerBackend:
         self._target = peer
 
     def write(self, data: bytes, timeout_s: float) -> int:
+        return self.write_to_peers(data, timeout_s, lambda _peer, _accepted: None)
+
+    def write_to_peers(
+        self, data: bytes, timeout_s: float, report: Callable[[str, int], None]
+    ) -> int:
         targets = self._targets()
         if not targets:
             raise RequestError("network.error.no_clients")
@@ -629,7 +645,7 @@ class TcpServerBackend:
         )
         delivered = 0
         for client in targets:
-            if self._send_all(client, data, deadline_ns):
+            if self._send_all(client, data, deadline_ns, report):
                 delivered += 1
         if delivered == 0:
             raise RequestError("network.error.send_failed")
@@ -645,32 +661,42 @@ class TcpServerBackend:
             raise RequestError("network.error.peer_not_connected")
         return [client]
 
-    def _send_all(self, client: _Client, data: bytes, deadline_ns: int | None) -> bool:
+    def _send_all(
+        self,
+        client: _Client,
+        data: bytes,
+        deadline_ns: int | None,
+        report: Callable[[str, int], None],
+    ) -> bool:
         view = memoryview(data)
         offset = 0
-        while offset < len(data):
-            try:
-                sent = client.sock.send(view[offset:])
-            except (BlockingIOError, InterruptedError, ssl.SSLWantWriteError):
-                if not self._wait_socket(client.sock, False, deadline_ns):
-                    # A partial frame or pending TLS write cannot be safely resumed.
+        try:
+            while offset < len(data):
+                try:
+                    sent = client.sock.send(view[offset:])
+                except (BlockingIOError, InterruptedError, ssl.SSLWantWriteError):
+                    if not self._wait_socket(client.sock, False, deadline_ns):
+                        # A partial frame or pending TLS write cannot be safely resumed.
+                        self._drop(client.peer)
+                        raise RequestError("network.error.write_timeout") from None
+                    continue
+                except ssl.SSLWantReadError:
+                    if not self._wait_socket(client.sock, True, deadline_ns):
+                        # A partial frame or pending TLS write cannot be safely resumed.
+                        self._drop(client.peer)
+                        raise RequestError("network.error.write_timeout") from None
+                    continue
+                except (OSError, ssl.SSLError):
                     self._drop(client.peer)
-                    raise RequestError("network.error.write_timeout") from None
-                continue
-            except ssl.SSLWantReadError:
-                if not self._wait_socket(client.sock, True, deadline_ns):
-                    # A partial frame or pending TLS write cannot be safely resumed.
+                    return False
+                if sent <= 0 or sent > len(data) - offset:
                     self._drop(client.peer)
-                    raise RequestError("network.error.write_timeout") from None
-                continue
-            except (OSError, ssl.SSLError):
-                self._drop(client.peer)
-                return False
-            if sent <= 0 or sent > len(data) - offset:
-                self._drop(client.peer)
-                return False
-            offset += sent
-        return True
+                    return False
+                offset += sent
+            return True
+        finally:
+            if offset:
+                report(client.peer, offset)
 
     def _wait_socket(self, sock: socket.socket, readable: bool, deadline_ns: int | None) -> bool:
         while True:

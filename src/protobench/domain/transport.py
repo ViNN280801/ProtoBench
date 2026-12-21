@@ -75,6 +75,8 @@ class Rx(BulkEvent):
     t_ns: int
     data: bytes
     peer: str = ""
+    local: str = ""
+    matched_tx_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +85,8 @@ class Tx(BulkEvent):
     data: bytes
     tx_id: int
     attempt: int = 1
+    peer: str = ""
+    local: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -36,11 +36,25 @@ class Backend(Protocol):
 
 
 @runtime_checkable
+class EndpointBackend(Protocol):
+    def endpoints(self) -> tuple[str, str]: ...
+
+
+@runtime_checkable
 class DatagramBackend(Protocol):
     """Each write is a datagram, including an empty payload."""
 
     @property
     def datagram(self) -> bool: ...
+
+
+@runtime_checkable
+class PeerWriteBackend(Protocol):
+    """Report bytes accepted by each local socket independently of the group outcome."""
+
+    def write_to_peers(
+        self, data: bytes, timeout_s: float, report: Callable[[str, int], None]
+    ) -> int: ...
 
 
 @runtime_checkable

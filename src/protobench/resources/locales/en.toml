@@ -289,6 +289,9 @@ source = "Source code"
 used = "What is used"
 
 # Areas of a session and the bottom dock (mock-ups).
+[monitor]
+timeout = "Reply timed out"
+
 [exchange]
 title = "Exchange"
 scope.label = "Sessions shown"

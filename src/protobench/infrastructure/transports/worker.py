@@ -8,15 +8,17 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.ports import (
     Backend,
     Clock,
     DatagramBackend,
+    EndpointBackend,
     LineStateBackend,
     PeerBackend,
+    PeerWriteBackend,
     TcpServerStatus,
     TlsInfoBackend,
 )
@@ -70,6 +72,14 @@ class _Active:
     attempts_left: int
     attempt: int
     cancelled: bool = False
+    # A token per attempt avoids retaining an entire request in an unfinished fragment.
+    token: object = field(default_factory=object)
+
+
+@dataclass(slots=True)
+class _Partial:
+    token: object | None
+    data: bytearray = field(default_factory=bytearray)
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,7 +176,7 @@ class ChannelWorker:
         self._manual_reconnect = False
         self._pending: deque[SendRequest] = deque()
         self._active: _Active | None = None
-        self._rx_parts: dict[str, bytearray] = {}
+        self._rx_parts: dict[str, _Partial] = {}
         self._server_failures: dict[str, int] = {}
         self._next_server_warning_ns: dict[str, int] = {}
         self._reconnect_attempt = 0
@@ -309,6 +319,8 @@ class ChannelWorker:
                     break
                 timeout_s = self._read_timeout_s()
                 chunk = backend.read(READ_MAX_BYTES, timeout_s)
+                # Expiry below can start another attempt after this read already returned.
+                owner = self._active
                 self._poll_lines(backend)
                 self._poll_peers(backend)
                 self._poll_tls(backend)
@@ -316,7 +328,16 @@ class ChannelWorker:
                 if self._active is not None and now_ns >= self._active.deadline_ns:
                     self._expire_active(backend)
                 if chunk is not None:
-                    self._receive(chunk, now_ns)
+                    self._receive(
+                        chunk,
+                        now_ns,
+                        owner,
+                        *(
+                            backend.endpoints()
+                            if isinstance(backend, EndpointBackend)
+                            else ("", "")
+                        ),
+                    )
             except _WriteFailure as exc:
                 self._error("channel.error.write_failed", exc.original)
                 if isinstance(exc.original, RequestError):
@@ -344,25 +365,12 @@ class ChannelWorker:
             sent_at_ns + request.timeout_ms * 1_000_000 if request.timeout_ms is not None else None
         )
         self._delivery.put(TransactionSent(request.tx_id, sent_at_ns, attempt))
-        remaining = request.data
         try:
             if isinstance(backend, PeerBackend):
                 backend.set_target(request.target)
             elif request.target is not None:
                 raise RequestError("network.error.peer_not_connected")
-            datagram = isinstance(backend, DatagramBackend) and backend.datagram
-            while remaining or datagram:
-                timeout_s = (
-                    math.inf
-                    if deadline_ns is None
-                    else max(0.0, (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000)
-                )
-                written = backend.write(remaining, timeout_s)
-                if datagram and written == len(remaining):
-                    break
-                if datagram or written <= 0 or written > len(remaining):
-                    raise OSError("backend made no write progress")
-                remaining = remaining[written:]
+            self._write(backend, request, sent_at_ns, attempt, deadline_ns)
         except Exception as exc:
             self._delivery.put(
                 TransactionDone(
@@ -373,7 +381,6 @@ class ChannelWorker:
                 )
             )
             raise _WriteFailure(exc) from exc
-        self._delivery.put(Tx(sent_at_ns, request.data, request.tx_id, attempt))
         if not request.expect_response:
             self._delivery.put(TransactionDone(request.tx_id, TxStatus.SENT, sent_at_ns=sent_at_ns))
             return
@@ -384,6 +391,60 @@ class ChannelWorker:
             deadline_ns,
             attempts_left,
             attempt,
+        )
+
+    def _write(
+        self,
+        backend: Backend,
+        request: SendRequest,
+        sent_at_ns: int,
+        attempt: int,
+        deadline_ns: int | None,
+    ) -> None:
+        def remaining_time() -> float:
+            if deadline_ns is None:
+                return math.inf
+            return max(0.0, (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000)
+
+        if isinstance(backend, PeerWriteBackend):
+
+            def report(peer: str, accepted: int) -> None:
+                self._delivery.put(
+                    Tx(sent_at_ns, request.data[:accepted], request.tx_id, attempt, peer)
+                )
+
+            backend.write_to_peers(request.data, remaining_time(), report)
+            return
+
+        remaining = request.data
+        try:
+            datagram = isinstance(backend, DatagramBackend) and backend.datagram
+            while remaining or datagram:
+                written = backend.write(remaining, remaining_time())
+                if datagram and written == len(remaining):
+                    break
+                if datagram or written <= 0 or written > len(remaining):
+                    raise OSError("backend made no write progress")
+                remaining = remaining[written:]
+        except Exception:
+            accepted = len(request.data) - len(remaining)
+            if accepted:
+                self._publish_tx(backend, request, sent_at_ns, attempt, request.data[:accepted])
+            raise
+        self._publish_tx(backend, request, sent_at_ns, attempt, request.data)
+
+    def _publish_tx(
+        self, backend: Backend, request: SendRequest, sent_at_ns: int, attempt: int, data: bytes
+    ) -> None:
+        local, peer = "", ""
+        if isinstance(backend, EndpointBackend):
+            try:
+                local, peer = backend.endpoints()
+            except (OSError, RuntimeError):
+                # A broken connection can lose endpoint metadata after a successful write.
+                pass
+        self._delivery.put(
+            Tx(sent_at_ns, data, request.tx_id, attempt, request.target or peer, local)
         )
 
     def _poll_lines(self, backend: Backend) -> None:
@@ -428,17 +489,29 @@ class ChannelWorker:
         if info is not None:
             self._delivery.put(TlsNegotiatedChanged(info))
 
-    def _receive(self, chunk: Chunk, now_ns: int) -> None:
-        if not chunk.frame_complete:
-            self._rx_parts.setdefault(chunk.peer, bytearray()).extend(chunk.data)
-            return
-        prefix = self._rx_parts.pop(chunk.peer, None)
-        data = bytes(prefix) + chunk.data if prefix else chunk.data
+    def _receive(
+        self, chunk: Chunk, now_ns: int, owner: _Active | None, local: str = "", peer: str = ""
+    ) -> None:
         active = self._active
-        if active is not None and active.request.target not in (None, chunk.peer):
+        if active is not owner or (
+            active is not None and active.request.target not in (None, chunk.peer)
+        ):
             active = None
+        token = active.token if active is not None else None
+        part = self._rx_parts.get(chunk.peer)
+        if not chunk.frame_complete:
+            if part is None:
+                part = self._rx_parts[chunk.peer] = _Partial(token)
+            part.data.extend(chunk.data)
+            return
+        data = chunk.data
+        if part is not None:
+            del self._rx_parts[chunk.peer]
+            data = bytes(part.data) + data
+            if part.token is not token:
+                active = None
         matched = active.request.tx_id if active is not None else None
-        self._delivery.put(Rx(now_ns, data, chunk.peer))
+        self._delivery.put(Rx(now_ns, data, chunk.peer or peer, local, matched))
         self._delivery.put(Frame(now_ns, data, matched, chunk.peer))
         if active is None:
             return

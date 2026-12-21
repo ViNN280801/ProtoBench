@@ -270,6 +270,26 @@ class ChannelSession:
         self._active_lease = lease
         return lease
 
+    @property
+    def target_required(self) -> bool:
+        return self._target_required
+
+    @property
+    def manual_allowed(self) -> bool:
+        return self._active_lease is None and not self._experiment_running
+
+    def send_manual(self, data: bytes, target: str | None = None) -> Transaction:
+        if not self.manual_allowed:
+            raise SessionStateError("channel.error.session_busy")
+        lease = self.acquire("terminal")
+        try:
+            transaction = self.send_raw(lease, data, target=target)
+        except SessionStateError:
+            lease.release()
+            raise
+        transaction.on_done(lambda _: lease.release())
+        return transaction
+
     def send_raw(
         self, lease: Lease, data: bytes, *, at_ns: int | None = None, target: str | None = None
     ) -> Transaction:
@@ -353,7 +373,7 @@ class ChannelSession:
             if transaction is not None:
                 transaction.apply_sent(event)
         elif isinstance(event, TransactionDone):
-            transaction = self._transactions.get(event.tx_id)
+            transaction = self._transactions.pop(event.tx_id, None)
             if transaction is not None:
                 transaction.apply_done(event)
         elif isinstance(event, SessionClosed):

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import TypeAlias
 
+from protobench.domain.devices import ChannelKind
 from protobench.domain.transport import BulkEvent, ControlEvent, SessionEvent
 
 BULK_PERIOD_NS = 33_333_333
@@ -31,6 +32,9 @@ class SessionDelivery:
 
     def __init__(self, notify: Callable[[DeliveryLane], None]) -> None:
         self._notify = notify
+        # Composition supplies the actual settings before the worker starts.
+        self.configure: Callable[[ChannelKind, bool], None] = lambda _kind, _tls: None
+        self.observer: Callable[[Event], None] | None = None
         self._lock = threading.Lock()
         self._control: deque[ControlEvent] = deque()
         self._bulk: deque[BulkEvent] = deque()
@@ -43,6 +47,8 @@ class SessionDelivery:
 
     def put(self, event: Event) -> None:
         with self._lock:
+            if self.observer is not None:
+                self.observer(event)
             if isinstance(event, ControlEvent):
                 lane = DeliveryLane.CONTROL
                 self._control.append(event)

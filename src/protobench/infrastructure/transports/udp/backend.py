@@ -212,6 +212,17 @@ class UdpBackend:
         self._last_sender = address
         return Chunk(data, True, format_peer(str(address[0]), int(address[1])))
 
+    def endpoints(self) -> tuple[str, str]:
+        """Bound address (possibly wildcard) and last resolved send target."""
+        sock = self._require_sock()
+        target = self._last_sender if self._settings.reply_to_last_sender else self._remote
+        try:
+            local = sock.getsockname()
+        except (AttributeError, OSError):
+            return "", ""
+        peer = format_peer(str(target[0]), int(target[1])) if target else ""
+        return format_peer(str(local[0]), int(local[1])), peer
+
     @property
     def datagram(self) -> bool:
         return True
