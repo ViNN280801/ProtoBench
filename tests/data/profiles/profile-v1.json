@@ -1,0 +1,45 @@
+{
+  "format": "protobench.profile",
+  "format_version": 1,
+  "app": {
+    "version": "0.1.0.0"
+  },
+  "name": "Meter",
+  "kind": "serial",
+  "settings": {
+    "port": "COM1",
+    "baudrate": 115200,
+    "data_bits": 8,
+    "parity": "none",
+    "stop_bits": "1",
+    "flow_control": "none",
+    "initial_dtr": true,
+    "initial_rts": true,
+    "read_timeout_ms": 100,
+    "write_timeout_ms": 1000,
+    "rx_buffer_size": 4096,
+    "tx_buffer_size": 4096,
+    "flush_on_open": true,
+    "rs485_enabled": false,
+    "rs485_rts_level_for_tx": true,
+    "rs485_rts_level_for_rx": false,
+    "rs485_delay_before_tx_ms": 0,
+    "rs485_delay_after_tx_ms": 0,
+    "rs485_loopback": false,
+    "exclusive": true,
+    "min_frame_gap_ms": 0,
+    "byte_delay_ms": 0,
+    "xon_byte": 17,
+    "xoff_byte": 19,
+    "break_duration_ms": 250
+  },
+  "reconnect": {
+    "enabled": false,
+    "initial_ms": 500,
+    "maximum_ms": 30000
+  },
+  "device": {
+    "tier": "path",
+    "value": "COM1"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "format": "protobench.aliases",
+  "format_version": 1,
+  "app": {
+    "version": "0.1.0.0"
+  },
+  "aliases": [
+    {
+      "id": "0",
+      "kind": "serial",
+      "key": {
+        "tier": "path",
+        "value": "COM1"
+      },
+      "alias": "Meter",
+      "fingerprint": {
+        "system_name": "COM1",
+        "description": "",
+        "manufacturer": "",
+        "product": "",
+        "vid": "",
+        "pid": ""
+      },
+      "first_seen": 0,
+      "last_seen": 0
+    }
+  ]
+}

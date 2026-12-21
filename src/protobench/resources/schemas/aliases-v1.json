@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "protobench.aliases"
+    },
+    "format_version": {
+      "const": 1
+    },
+    "app": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": true,
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      }
+    },
+    "aliases": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "kind": {
+            "enum": [
+              "serial",
+              "tcp_client",
+              "tcp_server",
+              "udp",
+              "ethernet",
+              "usb",
+              "hid"
+            ]
+          },
+          "key": {
+            "type": "object",
+            "properties": {
+              "tier": {
+                "enum": [
+                  "serial",
+                  "location",
+                  "path",
+                  "mac",
+                  "os_id",
+                  "endpoint"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              }
+            },
+            "required": [
+              "tier",
+              "value"
+            ],
+            "additionalProperties": true,
+            "propertyNames": {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+            }
+          },
+          "alias": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1
+          },
+          "fingerprint": {
+            "type": "object",
+            "properties": {
+              "system_name": {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 0
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 0
+              },
+              "manufacturer": {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 0
+              },
+              "product": {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 0
+              },
+              "vid": {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 0
+              },
+              "pid": {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 0
+              }
+            },
+            "required": [
+              "system_name",
+              "description",
+              "manufacturer",
+              "product",
+              "vid",
+              "pid"
+            ],
+            "additionalProperties": true,
+            "propertyNames": {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+            }
+          },
+          "first_seen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1099511627775
+          },
+          "last_seen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1099511627775
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "key",
+          "alias",
+          "fingerprint",
+          "first_seen",
+          "last_seen"
+        ],
+        "additionalProperties": true,
+        "propertyNames": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+        }
+      }
+    }
+  },
+  "required": [
+    "format",
+    "format_version",
+    "app",
+    "aliases"
+  ],
+  "additionalProperties": true,
+  "propertyNames": {
+    "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+  }
+}

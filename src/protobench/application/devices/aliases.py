@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from uuid import NAMESPACE_URL, uuid5
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import cast
@@ -24,6 +26,7 @@ from protobench.application.settings.keys import (
     StrListCodec,
 )
 from protobench.domain.devices import (
+    MAX_VALUE,
     TIER_ORDER,
     ChannelKind,
     DeviceInfo,
@@ -43,6 +46,8 @@ _MAX_FIELD = 256
 ERROR_TAKEN = "devices.error.alias_taken"
 ERROR_TOO_LONG = "devices.error.alias_too_long"
 ERROR_FULL = "devices.error.registry_full"
+ERROR_REFERENCE = "devices.error.alias_reference"
+ERROR_ID = "devices.error.alias_id"
 ERROR_CONFLICT = "devices.error.alias_conflict"
 
 
@@ -82,6 +87,11 @@ class Fingerprint:
         )
 
 
+def default_id(kind: str, tier: str, key: str) -> str:
+    """Stable portable ID, independent of display name and record order."""
+    return str(uuid5(NAMESPACE_URL, f"protobench:aliases:{kind}:{tier}:{key}"))
+
+
 @dataclass(frozen=True, slots=True)
 class AliasRecord:
     """One alias: the key it was made with, the name, the fingerprint, seen times (Unix s)."""
@@ -92,6 +102,12 @@ class AliasRecord:
     fingerprint: Fingerprint
     first_seen: int = 0
     last_seen: int = 0
+    extras: str = ""
+    entry_id: str = ""
+
+    @property
+    def portable_id(self) -> str:
+        return self.entry_id or default_id(self.kind.value, self.key.tier, self.key.value)
 
 
 def check_alias(text: str) -> str:
@@ -105,9 +121,10 @@ def check_alias(text: str) -> str:
 class AliasRegistry:
     """Immutable set of aliases; every change returns a new registry."""
 
-    __slots__ = ("_records",)
+    __slots__ = ("_records", "extras")
 
-    def __init__(self, records: Iterable[AliasRecord] = ()) -> None:
+    def __init__(self, records: Iterable[AliasRecord] = (), extras: str = "") -> None:
+        self.extras = extras
         self._records: dict[tuple[ChannelKind, DeviceKey], AliasRecord] = {}
         for record in records:
             self._records[(record.kind, record.key)] = record
@@ -116,10 +133,14 @@ class AliasRegistry:
         return len(self._records)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, AliasRegistry) and self._records == other._records
+        return (
+            isinstance(other, AliasRegistry)
+            and self._records == other._records
+            and self.extras == other.extras
+        )
 
     def __hash__(self) -> int:
-        return hash(frozenset(self._records.items()))
+        return hash((frozenset(self._records.items()), self.extras))
 
     def records(self, kind: ChannelKind | None = None) -> tuple[AliasRecord, ...]:
         """Every record, or the records of ``kind``, in insertion order."""
@@ -160,10 +181,19 @@ class AliasRegistry:
         clean = Fingerprint(
             **{n: clean_text(getattr(fingerprint, n), _MAX_FIELD) for n in _FP_FIELDS}
         )
-        record = AliasRecord(kind, key, text, clean, first, now)
+        record = AliasRecord(
+            kind,
+            key,
+            text,
+            clean,
+            first,
+            now,
+            old.extras if old else "",
+            old.entry_id if old else "",
+        )
         records = dict(self._records)
         records[(kind, key)] = record
-        return AliasRegistry(records.values())
+        return AliasRegistry(records.values(), self.extras)
 
     def with_record(
         self, kind: ChannelKind, key: DeviceKey, record: AliasRecord | None
@@ -190,7 +220,7 @@ class AliasRegistry:
             return self
         records = dict(self._records)
         records[(kind, key)] = checked
-        return AliasRegistry(records.values())
+        return AliasRegistry(records.values(), self.extras)
 
     def without(self, kind: ChannelKind, key: DeviceKey) -> AliasRegistry:
         """Forget the alias of ``key`` (UX103 "forget")."""
@@ -198,7 +228,7 @@ class AliasRegistry:
             return self
         records = dict(self._records)
         del records[(kind, key)]
-        return AliasRegistry(records.values())
+        return AliasRegistry(records.values(), self.extras)
 
     def touched(self, kind: ChannelKind, keys: Iterable[DeviceKey], now: int) -> AliasRegistry:
         """Set ``last_seen`` of the records of ``keys`` to ``now``."""
@@ -209,7 +239,7 @@ class AliasRegistry:
             if old is not None and old.last_seen != now:
                 records[(kind, key)] = replace(old, last_seen=now)
                 changed = True
-        return AliasRegistry(records.values()) if changed else self
+        return AliasRegistry(records.values(), self.extras) if changed else self
 
     # --- JSON -------------------------------------------------------------------------
 
@@ -217,6 +247,8 @@ class AliasRegistry:
         """The stored text (compact JSON, non-ASCII kept)."""
         items = [
             {
+                **({"extras": r.extras} if r.extras else {}),
+                **({"id": r.entry_id} if r.entry_id else {}),
                 "kind": r.kind.value,
                 "tier": r.key.tier,
                 "key": r.key.value,
@@ -235,7 +267,13 @@ class AliasRegistry:
             for r in self._records.values()
         ]
         return json.dumps(
-            {"format": FORMAT, "aliases": items}, ensure_ascii=False, separators=(",", ":")
+            {
+                "format": FORMAT,
+                "aliases": items,
+                **({"extras": self.extras} if self.extras else {}),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
 
     @classmethod
@@ -250,7 +288,7 @@ class AliasRegistry:
             return cls()
         try:
             loaded: object = json.loads(text)
-        except (json.JSONDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise AliasFormatError("not JSON") from exc
         if not isinstance(loaded, dict):
             raise AliasFormatError("not an object")
@@ -273,7 +311,20 @@ class AliasRegistry:
                 continue
             seen_alias.add(folded)
             records.append(record)
-        return cls(records)
+        return cls(records, _stored_extras(doc))
+
+
+def _stored_extras(data: Mapping[str, object]) -> str:
+    text = data.get("extras")
+    if not isinstance(text, str) or not text:
+        return ""
+    try:
+        decoded: object = json.loads(text)
+        if isinstance(decoded, dict):
+            return text
+    except (ValueError, RecursionError):
+        pass
+    return ""
 
 
 def _text(value: object, limit: int = _MAX_FIELD) -> str | None:
@@ -292,12 +343,17 @@ def _record_of(item: object) -> AliasRecord | None:
     if not isinstance(item, dict):
         return None
     data = cast(dict[str, object], item)
-    kind_text, tier, key_text = data.get("kind"), data.get("tier"), _text(data.get("key"))
+    kind_text, tier, key_text = (
+        data.get("kind"),
+        data.get("tier"),
+        _text(data.get("key"), MAX_VALUE),
+    )
     alias = _text(data.get("alias"), MAX_ALIAS)
     first, last = _seconds(data.get("first_seen", 0)), _seconds(data.get("last_seen", 0))
     fp = data.get("fingerprint", {})
     if (
-        kind_text not in {k.value for k in ChannelKind}
+        not isinstance(kind_text, str)
+        or kind_text not in {k.value for k in ChannelKind}
         or tier not in TIER_ORDER
         or not key_text
         or not alias
@@ -314,13 +370,18 @@ def _record_of(item: object) -> AliasRecord | None:
         key = DeviceKey(tier, key_text)
     except ValueError:
         return None
+    entry_id = data.get("id", "")
+    if not isinstance(entry_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", entry_id):
+        return None
     return AliasRecord(
         kind=ChannelKind(kind_text),
+        entry_id=entry_id,
         key=key,
         alias=alias,
         fingerprint=Fingerprint(**{k: v or "" for k, v in texts.items()}),
         first_seen=first,
         last_seen=last,
+        extras=_stored_extras(data),
     )
 
 
@@ -429,6 +490,45 @@ class AliasBook:
             return None
         return AliasEdit(self, kind, key, before, None, "forget_device", before.alias)
 
+    def import_command(
+        self, incoming: AliasRegistry, replace_name: Callable[[AliasRecord, AliasRecord], bool]
+    ) -> AliasImport | None:
+        """Resolve every conflict before committing the batch, including name swaps."""
+        _check_ids(self.registry, incoming)
+        _check_references(self.registry, incoming)
+        changed: list[AliasRecord] = []
+        for record in incoming.records():
+            old = self.registry.get(record.kind, record.key)
+            if old:
+                if old.alias != record.alias and not replace_name(old, record):
+                    # Keeping the local name must not discard the incoming ID and
+                    # leave imported extension references pointing at a missing record.
+                    record = replace(record, alias=old.alias)
+                record = _import_record(old, record)
+                if record == old:
+                    continue
+            changed.append(record)
+        if incoming.extras and self.registry.extras and self.registry.extras != incoming.extras:
+            raise AliasError(ERROR_CONFLICT)
+        extras = incoming.extras or self.registry.extras
+        if not changed and extras == self.registry.extras:
+            return None
+        keys = {(r.kind, r.key) for r in changed}
+        before = tuple(r for r in self.registry.records() if (r.kind, r.key) in keys)
+        command = AliasImport(self, before, tuple(changed), extras)
+        command.validate(True)
+        return command
+
+    def apply_import(self, records: AliasRegistry) -> None:
+        self._store(records)
+
+    def check_import(self, records: AliasRegistry) -> None:
+        merged = self._merge(records)
+        try:
+            ALIASES.encode(merged.to_json())
+        except ValueError as exc:
+            raise AliasError(ERROR_FULL) from exc
+
     def observe(self, kind: ChannelKind, present: Iterable[DeviceKey], now: int) -> None:
         """Note which keys of ``kind`` a scan saw; persist when the aliased set changes."""
         keys = frozenset(present)
@@ -461,6 +561,10 @@ class AliasBook:
         if registry == self._registry and not force:
             return
         merged = self._merge(registry)
+        try:
+            ALIASES.encode(merged.to_json())
+        except ValueError as exc:
+            raise AliasError(ERROR_FULL) from exc
         self._registry = merged
         self._dirty = False
         self._settings.set(ALIASES, merged.to_json())
@@ -484,7 +588,10 @@ class AliasBook:
             for record in registry.records()
             for key in ((record.kind, record.key),)
         }
-        merged = AliasRegistry()
+        old = self._baseline.extras
+        if old != desired.extras and old != external.extras and desired.extras != external.extras:
+            raise AliasError(ERROR_CONFLICT)
+        merged = AliasRegistry(extras=external.extras if old == desired.extras else desired.extras)
         for kind, key in sorted(
             keys, key=lambda item: (item[0].value, item[1].rank, item[1].value)
         ):
@@ -494,7 +601,53 @@ class AliasBook:
             record = _merged_record(before, own, other)
             if record is not None:
                 merged = merged.with_record(kind, key, record)
+        _check_ids(merged)
+        _check_references(external, merged, complete=True)
         return merged
+
+
+def _check_ids(*registries: AliasRegistry) -> None:
+    owners: dict[str, tuple[ChannelKind, DeviceKey]] = {}
+    for registry in registries:
+        for record in registry.records():
+            owner = (record.kind, record.key)
+            if owners.setdefault(record.portable_id, owner) != owner:
+                raise AliasError(ERROR_ID)
+
+
+def _check_references(
+    current: AliasRegistry, incoming: AliasRegistry, *, complete: bool = False
+) -> None:
+    """An extension anywhere in the old document may reference any ID.
+
+    At commit, also check extensions added since the preview. Undo can remove
+    the extensions and restore the previous ID in one transaction.
+    """
+    changed = any(
+        (complete or record.entry_id)
+        and (previous := current.get(record.kind, record.key))
+        and previous.portable_id != record.portable_id
+        for record in incoming.records()
+    )
+    if not changed:
+        return
+    if current.extras and (not complete or current.extras == incoming.extras):
+        raise AliasError(ERROR_REFERENCE)
+    for record in current.records():
+        if record.extras:
+            updated = incoming.get(record.kind, record.key)
+            if not complete or (updated and updated.extras == record.extras):
+                raise AliasError(ERROR_REFERENCE)
+
+
+def _import_record(old: AliasRecord, record: AliasRecord) -> AliasRecord:
+    if old.extras and record.extras and record.extras != old.extras:
+        raise AliasError(ERROR_CONFLICT)
+    return replace(
+        old if old.alias == record.alias else record,
+        extras=record.extras or old.extras,
+        entry_id=record.entry_id or old.entry_id,
+    )
 
 
 def _core(record: AliasRecord) -> AliasRecord:
@@ -561,4 +714,58 @@ class AliasEdit:
 
     def merge(self, other: Edit) -> bool:
         """Alias changes never merge."""
+        return False
+
+
+class AliasImport:
+    """One history step containing just the records the user accepted."""
+
+    merge_key: str | None = None
+    label_key = "connection_profiles.import_names"
+
+    def __init__(
+        self,
+        book: AliasBook,
+        before: tuple[AliasRecord, ...],
+        after: tuple[AliasRecord, ...],
+        extras: str,
+    ) -> None:
+        self.book = book
+        self.old_extras = book.registry.extras
+        self.new_extras = extras
+        self.before = before
+        self.after = after
+        self.label_args: dict[str, str] = {}
+
+    def _result(self, redo: bool) -> AliasRegistry:
+        if self.book.registry.extras != (self.old_extras if redo else self.new_extras):
+            raise AliasError(ERROR_CONFLICT)
+        result = AliasRegistry(
+            self.book.registry.records(), self.new_extras if redo else self.old_extras
+        )
+        expected = {(r.kind, r.key): r for r in (self.before if redo else self.after)}
+        for item in self.after:
+            old = expected.get((item.kind, item.key))
+            actual = result.get(item.kind, item.key)
+            if actual != old and (not actual or not old or _core(actual) != _core(old)):
+                raise AliasError(ERROR_CONFLICT)
+            result = result.without(item.kind, item.key)
+        for record in self.after if redo else self.before:
+            result = result.with_record(record.kind, record.key, record)
+        try:
+            ALIASES.encode(result.to_json())
+        except ValueError as exc:
+            raise AliasError(ERROR_FULL) from exc
+        return result
+
+    def validate(self, redo: bool) -> None:
+        self.book.check_import(self._result(redo))
+
+    def redo(self) -> None:
+        self.book.apply_import(self._result(True))
+
+    def undo(self) -> None:
+        self.book.apply_import(self._result(False))
+
+    def merge(self, other: Edit) -> bool:
         return False

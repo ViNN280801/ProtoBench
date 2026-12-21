@@ -550,6 +550,10 @@ detail.last_used = "Last connection"
 detail.file = "File"
 detail.copies = "Backup copies"
 
+[connection_profiles]
+import_names = "Import device names"
+choose_device = "Select a device before saving the profile."
+
 # GUI skeleton: work area tabs, connection panel, device facts, aliases (UX section 07).
 
 [work]
@@ -975,7 +979,9 @@ error.scan_failed = "The device search of this type failed; details are in the l
 error.library_missing = "The library for this device type is not installed."
 error.alias_taken = "Another device of this type already has this name."
 error.alias_too_long = "The name is too long."
-error.registry_full = "Too many own names; forget some first."
+error.registry_full = "The device list would exceed 200 names or 65536 characters. Remove some entries first."
+error.alias_reference = "Changing a device ID could break references in existing extensions. No device names or IDs were imported."
+error.alias_id = "The same identifier is assigned to different devices. No names were imported. Check the device IDs in the file."
 error.alias_conflict = "This device name changed in another running copy. Your change was not saved; review it and try again."
 warning.no_access = "No access rights to the device for this user (on Linux: group dialout or a udev rule)."
 warning.no_identity = "Nothing tells this device apart from others: an own name is not possible."
