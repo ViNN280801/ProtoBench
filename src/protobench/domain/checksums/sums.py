@@ -2,7 +2,7 @@
 
 Sources: SUM8 / SUM16 are the modular sums of the bytes; XOR is the block check character
 (the XOR of the bytes); LRC is the two's complement of SUM8 (Modbus over serial line V1.02,
-6.2.1, the same value as the Intel HEX record checksum); INTERNET is the RFC 1071 checksum
+6.2.1, the same value as the Intel HEX record checksum); RFC1071 is the Internet checksum
 (16-bit one's complement of the one's complement sum of big-endian words, an odd byte padded
 with zero); FLETCHER-16 is Fletcher's checksum with modulo 255 sums (Fletcher, IEEE Trans.
 Commun. 30 (1), 1982); ADLER-32 is RFC 1950 section 8.2.
@@ -40,9 +40,10 @@ def lrc8(data: Buffer) -> int:
     return -sum(as_bytes(data)) & 0xFF
 
 
-def internet16(data: Buffer) -> int:
+def rfc1071(data: Buffer) -> int:
     """RFC 1071: one's complement of the one's complement sum of big-endian 16-bit words."""
     view = as_bytes(data)
+    # An unpaired final byte is the high octet of a word with a zero low octet.
     total = (sum(view[0::2]) << 8) + sum(view[1::2])
     while total > 0xFFFF:
         total = (total & 0xFFFF) + (total >> 16)
@@ -86,7 +87,7 @@ SUMS: tuple[Sum, ...] = (
     Sum("SUM16", 16, sum16),
     Sum("XOR", 8, xor8),
     Sum("LRC", 8, lrc8),
-    Sum("INTERNET", 16, internet16),
+    Sum("RFC1071", 16, rfc1071),
     Sum("FLETCHER-16", 16, fletcher16),
     Sum("ADLER-32", 32, adler32),
 )

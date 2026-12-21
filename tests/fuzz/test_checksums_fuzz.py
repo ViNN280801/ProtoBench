@@ -11,7 +11,7 @@ from checksum_reference import (
     catalogue_lines,
     crc_bitwise,
     fletcher16_reference,
-    internet_reference,
+    rfc1071_reference,
 )
 from hypothesis import example, given
 from hypothesis import strategies as st
@@ -100,7 +100,7 @@ def test_sums_equal_their_references(data: bytes) -> None:
     assert value("SUM16") == total % 65536
     assert value("XOR") == xor
     assert value("LRC") == (256 - total % 256) % 256
-    assert value("INTERNET") == internet_reference(data)
+    assert value("RFC1071") == rfc1071_reference(data)
     assert value("FLETCHER-16") == fletcher16_reference(data)
     assert value("ADLER-32") == adler32_reference(data)
 

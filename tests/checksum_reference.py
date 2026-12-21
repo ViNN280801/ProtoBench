@@ -34,7 +34,7 @@ def crc_bitwise(
     return reg ^ xorout
 
 
-def internet_reference(data: bytes) -> int:
+def rfc1071_reference(data: bytes) -> int:
     """RFC 1071 section 4.1 (the C routine), word by word with end-around carry."""
     if len(data) % 2:
         data += b"\x00"

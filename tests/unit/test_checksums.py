@@ -16,7 +16,7 @@ Reference vectors and their sources:
 from __future__ import annotations
 
 import pytest
-from checksum_reference import CatalogueLine, catalogue_lines, crc_bitwise, internet_reference
+from checksum_reference import CatalogueLine, catalogue_lines, crc_bitwise, rfc1071_reference
 
 from protobench.domain.checksums import (
     CATALOGUE,
@@ -355,13 +355,21 @@ def test_reflect() -> None:
 def test_names_list_sums_then_catalogue() -> None:
     all_names = names()
     assert len(all_names) == len(set(all_names)) == len(SUMS) + 113
-    assert all_names[: len(SUMS)] == tuple(s.name for s in SUMS)
+    assert all_names[: len(SUMS)] == (
+        "SUM8",
+        "SUM16",
+        "XOR",
+        "LRC",
+        "RFC1071",
+        "FLETCHER-16",
+        "ADLER-32",
+    )
     assert all_names[len(SUMS) :] == tuple(line.name for line in LINES)
 
 
 def test_unknown_names_are_refused() -> None:
     assert isinstance(algorithm("TWOS-COMPLEMENT"), Rejected)  # LRC is the one name
-    for bad in ("CRC-16/NOPE", "crc-16/modbus"):
+    for bad in ("CRC-16/NOPE", "crc-16/modbus", "rfc1071", "RFC 1071"):
         got = algorithm(bad)
         assert codes(got) == [("checksum.error.unknown", "algorithm")]
         assert isinstance(got, Rejected) and got.issues[0].arguments() == {"name": bad}
@@ -403,8 +411,8 @@ def test_a_refusal_needs_an_issue() -> None:
         ("XOR", CHECK_INPUT, 0x31),
         ("LRC", CHECK_INPUT, 0x23),
         ("LRC", bytes.fromhex("03003000 02337A"), 0x1E),  # Intel HEX :0300300002337A1E
-        ("INTERNET", bytes.fromhex("0001f203f4f5f6f7"), 0x220D),  # RFC 1071 section 3
-        ("INTERNET", bytes.fromhex("0001f203f4f5f6"), 0x2304),  # odd: padded with 00
+        ("RFC1071", bytes.fromhex("0001f203f4f5f6f7"), 0x220D),  # RFC 1071 section 3
+        ("RFC1071", bytes.fromhex("0001f203f4f5f6"), 0x2304),  # odd: padded with 00
         ("FLETCHER-16", b"abcde", 0xC8F0),
         ("FLETCHER-16", b"abcdef", 0x2057),
         ("FLETCHER-16", b"abcdefgh", 0x0627),
@@ -424,7 +432,7 @@ def test_sum_vectors(name: str, data: bytes, value: int) -> None:
         ("SUM16", 16, 0),
         ("XOR", 8, 0),
         ("LRC", 8, 0),
-        ("INTERNET", 16, 0xFFFF),
+        ("RFC1071", 16, 0xFFFF),
         ("FLETCHER-16", 16, 0),
         ("ADLER-32", 32, 1),
     ],
@@ -436,13 +444,13 @@ def test_sum_widths_and_empty_input(name: str, width: int, empty: int) -> None:
     assert algo.compute(memoryview(b"")) == empty
 
 
-def test_lrc_makes_the_byte_sum_zero_and_internet_folds_carries() -> None:
+def test_lrc_makes_the_byte_sum_zero_and_rfc1071_folds_carries() -> None:
     data = bytes(range(1, 200))
     assert (sum(data) + found("LRC").compute(data)) & 0xFF == 0
     # 0xFFFF + 0xFFFF = 0x1FFFE folds to 0xFFFF; its complement is 0.
-    assert found("INTERNET").compute(b"\xff\xff\xff\xff") == 0
+    assert found("RFC1071").compute(b"\xff\xff\xff\xff") == 0
     # Many words: the carry folds more than once.
-    assert found("INTERNET").compute(b"\xff\xfe" * 70000) == internet_reference(b"\xff\xfe" * 70000)
+    assert found("RFC1071").compute(b"\xff\xfe" * 70000) == rfc1071_reference(b"\xff\xfe" * 70000)
     assert found("FLETCHER-16").compute(b"\xff" * 1000) == 0
 
 
