@@ -271,16 +271,11 @@ class NetworkAdvancedSettings(QWidget):
         form = self._form(group)
         self.local_host = self._line(group.content)
         self.local_port = self._numeric(group.content, 0, MAX_PORT)
+        # Shared policy editor beside Connect drives this TCP settings binding.
         self.auto_reconnect = self._check(group.content)
+        self.auto_reconnect.hide()
         self._row(group, form, "connection.network.local_host", self.local_host, field="local_host")
         self._row(group, form, "connection.network.local_port", self.local_port, field="local_port")
-        self._row(
-            group,
-            form,
-            "connection.network.auto_reconnect",
-            self.auto_reconnect,
-            field="auto_reconnect",
-        )
 
     def _build_server(self, outer: QVBoxLayout) -> None:
         group = self._group(outer, "network_server", frozenset({ChannelKind.TCP_SERVER}))
@@ -765,6 +760,15 @@ class NetworkAdvancedSettings(QWidget):
             return
         self._confirmed_verify = choice
         self._on_changed()
+
+    def confirm_profile(self, settings: object) -> bool:
+        if (
+            isinstance(settings, TcpSettings)
+            and settings.role == "client"
+            and settings.tls.verify == "encrypt_only"
+        ):
+            return self._confirm_encryption_only()
+        return True
 
     def _confirm_encryption_only(self) -> bool:
         answer = messages.ask(

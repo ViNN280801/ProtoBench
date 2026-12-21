@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSplitter,
     QScrollArea,
     QTabWidget,
@@ -30,6 +31,7 @@ from protobench.domain.transport import ChannelState
 from protobench.application.settings.monitor import LIMIT
 from protobench.domain.devices import ChannelKind
 from protobench.application.sessions import Session
+from protobench.application.edits import Edit
 from protobench.application.settings.app_keys import DETAILS_OPEN, THEME, language_key
 from protobench.application.themes import THEME_ORDER
 from protobench.presentation.areas.plots import PlotsArea
@@ -53,6 +55,7 @@ class SessionTab(QWidget):
         history: QtHistory,
         bridge: DiscoveryBridge | None = None,
         on_not_implemented: Callable[[], None] | None = None,
+        push_window: Callable[[Edit], None] | None = None,
     ) -> None:
         super().__init__()
         self._ctx = ctx
@@ -87,6 +90,8 @@ class SessionTab(QWidget):
         self._form = QFormLayout()
         self._form.addRow(QLabel(card), self.language)
         self._form.addRow(QLabel(card), self.theme)
+        self.open_profile = QPushButton(card)
+        self._form.addRow(self.open_profile)
         inner = QVBoxLayout(card)
         inner.addWidget(self._title)
         inner.addWidget(self._hint)
@@ -95,9 +100,15 @@ class SessionTab(QWidget):
         self.splitter.setObjectName("session_splitter")
         self.splitter.setChildrenCollapsible(False)
         self.panel = ConnectionPanel(
-            ctx, self.bridge, on_not_implemented, parent=self.splitter, push=self.history.push
+            ctx,
+            self.bridge,
+            on_not_implemented,
+            parent=self.splitter,
+            push=push_window or self.history.push,
         )
+        self.open_profile.clicked.connect(self.panel.profiles_requested.emit)
         self.details = DeviceDetailsFrame(ctx, self.hide_details, self.splitter)
+        self.details.profile_names = self.panel.matching_profiles
         self.details.hide()
         self._details_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.details)
         self._details_escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -223,6 +234,7 @@ class SessionTab(QWidget):
         t = self._ctx.t
         self._title.setText(t("start.title"))
         self._hint.setText(t("start.hint"))
+        self.open_profile.setText(t("action.session_profiles"))
         for row, key in ((0, "start.language"), (1, "start.theme")):
             label = self._form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget()
             if isinstance(label, QLabel):

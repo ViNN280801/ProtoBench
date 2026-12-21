@@ -16,6 +16,8 @@ from protobench.application.settings.keys import (
     SettingKey,
     SettingsRegistry,
     StrListCodec,
+    StrCodec,
+    MAX_TEXT,
 )
 from protobench.application.settings.monitor import KEYS as MONITOR_KEYS
 from protobench.application.themes import THEME_ORDER
@@ -42,6 +44,13 @@ DETAILS_OPEN = SettingKey("session/details_open", False, BoolCodec(), in_profile
 CONFIRM_EXIT = SettingKey("behaviour/confirm_exit", True, BoolCodec())
 RESTORE_SESSIONS = SettingKey("behaviour/restore_sessions", True, BoolCodec())
 
+SESSION_PROFILES = SettingKey(
+    "session/profile_ids", (), StrListCodec(max_items=64, max_item_length=40), in_profile=False
+)
+SESSION_DRAFTS = tuple(
+    SettingKey(f"session/draft_{index}", "", StrCodec(MAX_TEXT), in_profile=False)
+    for index in range(64)
+)
 KEYS_GROUP = "keys"
 MAX_STORED_KEYS = 16
 """Keys stored for one action: its defaults (never cut) plus the user's own."""
@@ -73,6 +82,8 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             LICENCES_GEOMETRY,
             SESSION_NAMES,
             SESSION_AUTO_NUMBERS,
+            SESSION_PROFILES,
+            *SESSION_DRAFTS,
             SESSION_CURRENT,
             DETAILS_OPEN,
             CONFIRM_EXIT,

@@ -49,6 +49,8 @@ from protobench.domain.devices import ChannelKind
 from protobench.domain.validation import Issue, issue
 from protobench.infrastructure.discovery.factory import build_discoveries
 from protobench.infrastructure.discovery.poller import DiscoveryPoller
+from protobench.infrastructure.connection_files import ConnectionFiles
+from protobench.infrastructure.transports.worker import ReconnectPolicy
 from protobench.infrastructure.paths import config_dir, settings_path
 from protobench.infrastructure.profile_ini import (
     IniProfileFile,
@@ -220,6 +222,13 @@ def build(app: QApplication, path: Path) -> UiContext:
         def make_worker(delivery: SessionDelivery) -> ChannelWorker | WorkerBinding:
             platform = sys.platform
             kind = channel_kinds.get(session_id)
+            retry = channel_kinds.policy(session_id)
+            enabled = retry.enabled if retry else False
+            policy = (
+                ReconnectPolicy(retry.initial_ms * 1_000_000, retry.maximum_ms * 1_000_000)
+                if retry
+                else ReconnectPolicy()
+            )
             if kind is ChannelKind.TCP_CLIENT:
                 tcp_current = replace(tcp_settings.load(), role="client")
                 delivery.configure(kind, tcp_current.tls.enabled)
@@ -232,6 +241,7 @@ def build(app: QApplication, path: Path) -> UiContext:
                     ),
                     delivery,
                     clock,
+                    reconnect=policy,
                 )
                 return WorkerBinding(worker, auto_reconnect=tcp_current.auto_reconnect)
             if kind is ChannelKind.TCP_SERVER:
@@ -246,26 +256,37 @@ def build(app: QApplication, path: Path) -> UiContext:
                     ),
                     delivery,
                     clock,
+                    reconnect=policy,
                 )
                 return WorkerBinding(
-                    worker, target_required=server_current.send_target == "selected"
+                    worker,
+                    auto_reconnect=enabled,
+                    target_required=server_current.send_target == "selected",
                 )
             if kind is ChannelKind.UDP:
                 udp_current = udp_settings.load()
                 delivery.configure(kind, False)
-                return ChannelWorker(
-                    lambda: UdpBackend(udp_current, platform=platform, clock=clock),
-                    delivery,
-                    clock,
+                return WorkerBinding(
+                    ChannelWorker(
+                        lambda: UdpBackend(udp_current, platform=platform, clock=clock),
+                        delivery,
+                        clock,
+                        reconnect=policy,
+                    ),
+                    auto_reconnect=enabled,
                 )
             serial_current = serial_settings.load()
             delivery.configure(ChannelKind.SERIAL, False)
-            return ChannelWorker(
-                lambda: PySerialBackend(
-                    serial_current, lazy.serial, platform=platform, clock=clock
+            return WorkerBinding(
+                ChannelWorker(
+                    lambda: PySerialBackend(
+                        serial_current, lazy.serial, platform=platform, clock=clock
+                    ),
+                    delivery,
+                    clock,
+                    reconnect=policy,
                 ),
-                delivery,
-                clock,
+                auto_reconnect=enabled,
             )
 
         return ChannelSession(session_id, make_worker, clock)
@@ -284,6 +305,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         action_specs=specs,
         licences=load_licences(read_resource("licences.toml")),
         licence_text=lambda name: read_licence_resource(name).decode("utf-8"),
+        connection_files=ConnectionFiles(path.parent / "profiles", version()),
         settings_path=path,
         version=version(),
         startup_issues=startup_issues(check.dropped, check.format_error, check.unreadable),

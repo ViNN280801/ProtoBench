@@ -10,6 +10,7 @@ it has its own undo, the session history otherwise.
 from __future__ import annotations
 
 import zlib
+from itertools import count
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QObject
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLineEdit, QPlainT
 
 from protobench.application.edits import Edit
 
+_TRANSITIONS = count(1)
 UNDO_LIMIT = 1000  # A55: steps per session
 
 type Label = Callable[[str, dict[str, str]], str]
@@ -29,6 +31,7 @@ class UndoCommandAdapter(QUndoCommand):
     def __init__(self, edit: Edit, label: Label) -> None:
         super().__init__()
         self.edit = edit
+        self.last_transition = 0
         self._label = label
         self.retranslate()
 
@@ -38,9 +41,11 @@ class UndoCommandAdapter(QUndoCommand):
 
     def redo(self) -> None:
         self.edit.redo()
+        self.last_transition = next(_TRANSITIONS)
 
     def undo(self) -> None:
         self.edit.undo()
+        self.last_transition = next(_TRANSITIONS)
 
     def id(self) -> int:
         key = self.edit.merge_key
@@ -51,6 +56,7 @@ class UndoCommandAdapter(QUndoCommand):
             return False
         merged = self.edit.merge(other.edit)
         if merged:
+            self.last_transition = other.last_transition
             self.retranslate()
         return merged
 
@@ -65,6 +71,15 @@ class QtHistory:
 
     def push(self, command: Edit) -> None:
         self.stack.push(UndoCommandAdapter(command, self._label))
+
+    @staticmethod
+    def transition(stack: QUndoStack, redo: bool) -> int:
+        """When the next candidate in this direction last changed the document."""
+        index = stack.index() if redo else stack.index() - 1
+        if not 0 <= index < stack.count():
+            return -1
+        command = stack.command(index)
+        return command.last_transition if isinstance(command, UndoCommandAdapter) else 0
 
     def can_undo(self) -> bool:
         return self.stack.canUndo()

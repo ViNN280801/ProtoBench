@@ -42,12 +42,14 @@ class DeviceDetailsFrame(QFrame):
         self._ctx = ctx
         self._on_close = on_close
         self._entry: DeviceEntry | None = None
+        self.profile_names: Callable[[DeviceEntry], tuple[str, ...]] = lambda entry: ()
         self.setObjectName("device_details")
         self.setProperty("role", "card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self._title = QLabel(self)
         self._title.setObjectName("device_details_title")
         self._title.setWordWrap(True)
+        self._title.setTextFormat(Qt.TextFormat.PlainText)
         self._title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         font = self._title.font()
         font.setBold(True)
@@ -136,11 +138,13 @@ class DeviceDetailsFrame(QFrame):
             (t("device.prop.last_seen"), seen_text(self._ctx, entry.last_seen)),
         ]
         if entry.record is not None:
-            rows.extend(
-                (
-                    (t("device.prop.first_seen"), seen_text(self._ctx, entry.record.first_seen)),
-                    (t("device.prop.profiles"), t("connection.profiles_none")),
-                )
+            rows.append(
+                (t("device.prop.first_seen"), seen_text(self._ctx, entry.record.first_seen))
+            )
+        names = self.profile_names(entry)
+        if names or entry.record:
+            rows.append(
+                (t("device.prop.profiles"), ", ".join(names) or t("connection.profiles_none"))
             )
         if entry.info is not None:
             rows.append((t("device.prop.open_target"), entry.info.open_target))

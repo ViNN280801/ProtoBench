@@ -6,11 +6,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup
-from protobench.application.settings import monitor
-from protobench.presentation.settings_window import PathLabel
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QInputDialog,
     QMainWindow,
     QMenu,
@@ -22,9 +21,13 @@ from protobench.presentation.areas.exchange_dock import ExchangeDock
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 
 from protobench.application.devices.aliases import AliasEdit as DeviceAliasEdit
-from protobench.application.devices.aliases import AliasError
+from protobench.application.devices.aliases import AliasError, AliasImport
+from protobench.application.edits import Edit
+from protobench.application.connection_profiles import ProfileEntry, ProfileConflict
+from protobench.presentation.connection.profile_tools import file_task
 from protobench.application.sessions import MAX_SESSIONS, Session, SessionManager
 from protobench.application.settings import app_keys as keys
+from protobench.application.settings import monitor
 from protobench.application.shortcut_settings import load_shortcuts
 from protobench.application.shortcuts import ShortcutMap
 from protobench.application.themes import THEME_ORDER
@@ -34,6 +37,7 @@ from protobench.presentation.actions_qt import ActionManager, default_keys, norm
 from protobench.presentation.context import UiContext
 from protobench.presentation.panel_layouts import PanelLayouts
 from protobench.presentation.session_tab import SessionTab
+from protobench.presentation.settings_window import PathLabel
 from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
 
 if TYPE_CHECKING:
@@ -50,7 +54,6 @@ _MOCK_ACTIONS = (
     "file_export_protocol",
     "session_connect",
     "session_disconnect",
-    "session_reconnect",
     "program_run",
     "program_pause",
     "program_stop",
@@ -93,6 +96,9 @@ class MainWindow(QMainWindow):
         self._status: Issue = issue("status.ready")
         self._unsubscribe: list[Callable[[], None]] = []
         self.undo_group = QUndoGroup(self)
+        self.window_history = QtHistory(lambda key, args: self.ctx.t(key, **args), self)
+        self._profile_entries: list[ProfileEntry] = []
+        self._restoring = True
         self.actions_ = ActionManager(ctx.action_specs, ctx.translator, ctx.icons, self)
         self.shortcuts = self._load_shortcuts()
         self.actions_.apply_shortcuts(self.shortcuts)
@@ -207,6 +213,7 @@ class MainWindow(QMainWindow):
         go_menu.addActions([a[f"session_go_{i}"] for i in range(1, 10)])
         m["session"].addMenu(go_menu)
         m["session"].addSeparator()
+        m["session"].addAction(a["session_reconnect"])
         m["session"].addActions([a["session_devices"], a["session_clear_exchange"]])
         m["session"].addActions([a["capture_start"], a["capture_stop"]])
         a["view_exchange"].setCheckable(True)
@@ -264,6 +271,7 @@ class MainWindow(QMainWindow):
         self.exchange.visibilityChanged.connect(self._on_exchange_visible)
         a["view_connection_panel"].toggled.connect(self._show_connection_panels)
         a["session_profiles"].triggered.connect(self.open_profiles)
+        a["session_reconnect"].triggered.connect(self._reconnect)
         a["session_devices"].triggered.connect(self.open_devices)
         self._theme_group.triggered.connect(self._on_theme_action)
         self._language_group.triggered.connect(self._on_language_action)
@@ -322,6 +330,7 @@ class MainWindow(QMainWindow):
         command = session.rename_command(name)
         if command is not None:
             self._tab_of[session.id].history.push(command)
+            self._refresh_undo()
 
     def tab_for(self, session: Session) -> SessionTab:
         """The tab widget of ``session``."""
@@ -356,7 +365,12 @@ class MainWindow(QMainWindow):
 
     def _make_tab(self, session: Session) -> SessionTab:
         history = QtHistory(lambda key, args: self.ctx.t(key, **args), self)
-        tab = SessionTab(self.ctx, session, history, self.bridge, self.not_implemented)
+        tab = SessionTab(
+            self.ctx, session, history, self.bridge, self.not_implemented, self.push_window
+        )
+        tab.panel.profiles_requested.connect(self.open_profiles)
+        tab.panel.set_profiles(self._profile_entries)
+        tab.panel.draft_changed.connect(lambda: self._persist_draft(session))
         tab.set_connection_panel_visible(self.actions_["view_connection_panel"].isChecked())
         tab.panel.status_requested.connect(self.show_status)
         self._tab_of[session.id] = tab
@@ -383,6 +397,7 @@ class MainWindow(QMainWindow):
             tab = self._tab_of[self.sessions.sessions[index].id]
             self.undo_group.setActiveStack(tab.history.stack)
             self._sync_dock()
+            self._refresh_undo()
             self._persist_sessions()
 
     def _toggle_dock(self, on: bool) -> None:
@@ -430,6 +445,66 @@ class MainWindow(QMainWindow):
         )
         settings.set(keys.SESSION_CURRENT, max(0, self.sessions.current_index))
 
+        if not self._restoring:
+            for session in self.sessions.sessions:
+                self._persist_draft(session)
+            for stale in keys.SESSION_DRAFTS[len(self.sessions.sessions) :]:
+                settings.reset(stale)
+
+    def _persist_draft(self, session: Session) -> None:
+        if (
+            self._restoring
+            or session.id not in self._tab_of
+            or session not in self.sessions.sessions
+        ):
+            return
+        order = self.sessions.sessions
+        panel = self._tab_of[session.id].panel
+        settings = self.ctx.settings
+        ids = tuple(
+            entry.path.name if (entry := self._tab_of[s.id].panel.saved) else "" for s in order
+        )
+        settings.set(keys.SESSION_PROFILES, ids)
+        key = keys.SESSION_DRAFTS[order.index(session)]
+        draft = panel.draft()
+        if draft:
+            settings.set(key, self.ctx.connection_files.encode_draft(draft))
+        else:
+            settings.reset(key)
+
+    def _restore_drafts(self, ids: tuple[str, ...], texts: tuple[str, ...]) -> None:
+        for index, session in enumerate(self.sessions.sessions):
+            if index >= len(texts):
+                break
+            saved = next(
+                (
+                    e
+                    for e in self._profile_entries
+                    if index < len(ids) and e.path.name == ids[index]
+                ),
+                None,
+            )
+            try:
+                if texts[index]:
+                    draft = self.ctx.connection_files.decode_draft(texts[index])
+                elif saved:
+                    draft = saved.profile.channel
+                else:
+                    continue
+                self._tab_of[session.id].panel.apply_draft(draft, saved)
+            except ValueError:
+                self.show_status(issue("connection_profiles.invalid"))
+
+    def _load_profiles(self) -> None:
+        try:
+            self._profile_entries, errors = file_task(self.ctx.connection_files.list_profiles)
+        except (OSError, ValueError):
+            errors = 1
+        if errors:
+            self.show_status(issue("connection_profiles.invalid"))
+        for tab in self._tab_of.values():
+            tab.panel.set_profiles(self._profile_entries)
+
     # ----- settings, language, theme --------------------------------------------------------
     def _set_language(self, lang: str) -> None:
         self.ctx.settings.set(keys.language_key(lang), lang)
@@ -465,6 +540,7 @@ class MainWindow(QMainWindow):
             menu.setTitle(t(f"menu.{name}"))
         self._theme_menu.setTitle(t("menu.theme"))
         self._language_menu.setTitle(t("menu.language"))
+        self.window_history.retranslate()
         self._go_menu.setTitle(t("menu.session_go"))
         for action in self._theme_group.actions():
             action.setText(t(f"theme.{action.data()}"))
@@ -515,38 +591,60 @@ class MainWindow(QMainWindow):
 
         return select
 
+    def push_window(self, command: Edit) -> None:
+        self.window_history.push(command)
+        self._refresh_undo()
+
+    def _history(self, redo: bool) -> QUndoStack:
+        """Compare the current session with the window, never with an inactive tab."""
+        window = self.window_history.stack
+        session = self.undo_group.activeStack()
+        if session and QtHistory.transition(session, redo) > QtHistory.transition(window, redo):
+            return session
+        return window
+
     def _undo(self) -> None:
         self._undo_or_redo(False)
 
     def _redo(self) -> None:
         self._undo_or_redo(True)
 
-    def _undo_or_redo(self, redo: bool) -> None:
+    def _undo_or_redo(self, redo: bool, *, window_only: bool = False) -> None:
         aliases = self.ctx.aliases
         before = aliases.registry if aliases is not None else None
         try:
-            self._validate_alias_history(redo)
+            history = self.window_history.stack if window_only else self._history(redo)
+            self._prepare_history(history, redo)
             if redo:
-                self.undo_group.redo()
+                history.redo()
             else:
-                self.undo_group.undo()
+                history.undo()
+            self._refresh_undo()
         except AliasError as exc:
             self.show_status(issue(exc.message_id))
+            return
+        except ProfileConflict:
+            self.show_status(issue("connection_profiles.write_conflict"))
+            return
+        except (ValueError, OSError):
+            self.show_status(issue("connection_profiles.failed"))
             return
         if aliases is not None and aliases.registry is not before:
             self.flush_settings()
 
-    def _validate_alias_history(self, redo: bool) -> None:
-        tab = self.tabs.currentWidget()
-        if not isinstance(tab, SessionTab):
-            return
-        stack = tab.history.stack
+    def _prepare_history(self, stack: QUndoStack, redo: bool) -> None:
         index = stack.index() if redo else stack.index() - 1
         if not 0 <= index < stack.count():
             return
         command = stack.command(index)
-        if isinstance(command, UndoCommandAdapter) and isinstance(command.edit, DeviceAliasEdit):
-            command.edit.validate(redo)
+        from protobench.presentation.areas.profiles_window import ProfileEdit
+
+        if isinstance(command, UndoCommandAdapter):
+            if isinstance(command.edit, (DeviceAliasEdit, AliasImport)):
+                command.edit.validate(redo)
+            elif isinstance(command.edit, ProfileEdit):
+                command.edit.prepare(redo)
+                self._load_profiles()
 
     def _on_undo_signal(self, _value: object) -> None:
         self._refresh_undo()
@@ -554,10 +652,11 @@ class MainWindow(QMainWindow):
     def _refresh_undo(self) -> None:
         t = self.ctx.t
         undo, redo = self.actions_["edit_undo"], self.actions_["edit_redo"]
-        undo.setEnabled(self.undo_group.canUndo())
-        redo.setEnabled(self.undo_group.canRedo())
-        undo_text = self.undo_group.undoText()
-        redo_text = self.undo_group.redoText()
+        past, future = self._history(False), self._history(True)
+        undo.setEnabled(past.canUndo())
+        redo.setEnabled(future.canRedo())
+        undo_text = past.undoText()
+        redo_text = future.redoText()
         undo.setText(
             t("action.edit_undo_named", label=undo_text) if undo_text else t("action.edit_undo")
         )
@@ -589,19 +688,45 @@ class MainWindow(QMainWindow):
             tab.set_connection_panel_visible(on)
 
     # ----- windows --------------------------------------------------------------------------
+    def _reconnect(self) -> None:
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, SessionTab):
+            tab.panel.reconnect()
+
+    def _dialog_history(self, dialog: QDialog, refresh: Callable[[], None] | None = None) -> None:
+        """Use the user's own undo and redo keys even inside a modal window editor."""
+
+        def step(redo: bool) -> None:
+            self._undo_or_redo(redo, window_only=True)
+            if refresh:
+                refresh()
+
+        for name in ("edit_undo", "edit_redo"):
+            action = QAction(dialog)
+            action.setObjectName("window_" + name)
+            action.setText(self.actions_[name].text())
+            action.setShortcuts(self.actions_[name].shortcuts())
+            action.triggered.connect(lambda checked=False, redo=name == "edit_redo": step(redo))
+            dialog.addAction(action)
+
     def open_profiles(self) -> None:
-        """File, Connection profiles: the profile manager (mock-up)."""
+        """File, Connection profiles: the profile manager."""
         from protobench.presentation.areas.profiles_window import ProfilesWindow
 
-        ProfilesWindow(self.ctx, self, self.not_implemented).exec()
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, SessionTab):
+            dialog = ProfilesWindow(self.ctx, self, panel=tab.panel, push=self.push_window)
+            self._dialog_history(dialog, dialog.history_changed)
+            dialog.exec()
+            dialog.deleteLater()
+            self._load_profiles()
 
     def open_devices(self) -> None:
         """Session, Devices: every alias of this PC (UX108)."""
         from protobench.presentation.connection.devices_window import DevicesWindow
 
-        tab = self.tabs.currentWidget()
-        push = tab.history.push if isinstance(tab, SessionTab) else None
-        dialog = DevicesWindow(self.ctx, self.ctx.aliases, self, push=push)
+        dialog = DevicesWindow(self.ctx, self.ctx.aliases, self, push=self.push_window)
+        self._dialog_history(dialog)
         dialog.status_requested.connect(self.show_status)
         dialog.exec()
         dialog.deleteLater()
@@ -645,7 +770,12 @@ class MainWindow(QMainWindow):
             self.restoreState(state)
         names = settings.get(keys.SESSION_NAMES) if settings.get(keys.RESTORE_SESSIONS) else ()
         automatic = _auto_numbers(names, settings.get(keys.SESSION_AUTO_NUMBERS))
+        ids = settings.get(keys.SESSION_PROFILES)
+        drafts = tuple(settings.get(k) for k in keys.SESSION_DRAFTS[: len(names)])
+        self._load_profiles()
         self.sessions.restore(names, settings.get(keys.SESSION_CURRENT), automatic)
+        self._restore_drafts(ids, drafts)
+        self._restoring = False
         if self.ctx.startup_issues:
             self.show_status(self.ctx.startup_issues[-1])
 

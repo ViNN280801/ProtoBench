@@ -60,6 +60,8 @@ from protobench.application.devices.endpoints import (
     parse_endpoint,
 )
 from protobench.application.edits import Edit
+from protobench.application.connection_profiles import ChannelDraft, ProfileEntry, Retry
+from protobench.presentation.connection.profile_tools import RetryEditor
 from protobench.application.transport.network_settings import (
     TcpSettingsFacade,
     UdpSettingsFacade,
@@ -81,7 +83,7 @@ from protobench.domain.network import (
     udp_settings_error,
 )
 from protobench.domain.network_capabilities import tcp_capability_reason, udp_capability_reason
-from protobench.domain.serial import FLOW_CONTROLS
+from protobench.domain.serial import FLOW_CONTROLS, SerialSettings
 from protobench.domain.serial_capabilities import capabilities_for, serial_capability_reason
 from protobench.domain.transport import (
     ChannelError,
@@ -248,6 +250,8 @@ class AliasEdit(QLineEdit):
 class ConnectionPanel(QWidget):
     """One session's connection panel."""
 
+    profiles_requested = Signal()
+    draft_changed = Signal()
     details_requested = Signal()
     selection_changed = Signal()
     kind_changed = Signal()
@@ -270,6 +274,11 @@ class ConnectionPanel(QWidget):
         self._push = push
         self._not_implemented = on_not_implemented
         self._clock = clock
+        self.saved: ProfileEntry | None = None
+        self._applying = False
+        self._profile_device: DeviceKey | None = None
+        self._profile_names: dict[tuple[ChannelKind, DeviceKey], list[str]] = {}
+        self._saved_targets: dict[ChannelKind, tuple[DeviceKey, ...]] = {}
         self._kind: ChannelKind | None = None
         self._models: dict[ChannelKind, DeviceListModel] = {}
         self._selected = ""
@@ -312,6 +321,18 @@ class ConnectionPanel(QWidget):
 
     # ----- construction -------------------------------------------------------------------
     def _build(self) -> None:
+        self.profile_button = QPushButton(self)
+        self.profile_button.setObjectName("profile_manager")
+        self.profile_button.setIcon(self._ctx.icons.icon("conn-profile"))
+        self.profile_button.clicked.connect(self.profiles_requested.emit)
+        self.profile_name = QLabel(self)
+        self.profile_name.setTextFormat(Qt.TextFormat.PlainText)
+        self.profile_name.setWordWrap(True)
+        self.retry = RetryEditor(self._ctx, self)
+        self.retry.changed.connect(self._on_retry)
+        self.reconnect_button = QPushButton(self)
+        self.reconnect_button.setIcon(self._ctx.icons.icon("reconnect"))
+        self.reconnect_button.clicked.connect(self.reconnect)
         self._heading = QLabel(self)
         font = self._heading.font()
         font.setBold(True)
@@ -382,6 +403,8 @@ class ConnectionPanel(QWidget):
         inner = QWidget(self)
         layout = QVBoxLayout(inner)
         layout.addWidget(self._heading)
+        layout.addWidget(self.profile_button)
+        layout.addWidget(self.profile_name)
         layout.addWidget(self._type_label)
         layout.addWidget(self.type_combo)
         layout.addWidget(self._device_label)
@@ -397,7 +420,9 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.advanced)
         layout.addWidget(self.network_advanced)
         layout.addStretch(1)
+        layout.addWidget(self.retry)
         layout.addWidget(self.connect_button)
+        layout.addWidget(self.reconnect_button)
         layout.addWidget(self.connection_state)
         layout.addWidget(self.connect_reason)
         scroll = QScrollArea(self)
@@ -435,6 +460,7 @@ class ConnectionPanel(QWidget):
             self.about_warning,
         ):
             label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.alias_edit = AliasEdit(frame)
         self.alias_edit.setObjectName("alias_edit")
@@ -643,6 +669,15 @@ class ConnectionPanel(QWidget):
         if kind != self._kind:
             self._channel_issue = None
         self._kind = kind
+        self._profile_device = None
+        if not self._applying:
+            self.retry.load(
+                Retry(
+                    self._tcp_settings.auto_reconnect
+                    if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER)
+                    else False
+                )
+            )
         self.type_combo.setCurrentIndex(0 if kind is None else KIND_ORDER.index(kind) + 1)
         self._selected = ""
         self._scan_message = ""
@@ -650,8 +685,8 @@ class ConnectionPanel(QWidget):
         if kind is not None and kind not in self._models:
             self._models[kind] = DeviceListModel(kind)
             last = self._bridge.last(kind)
-            if last is not None:
-                self._apply_scan(last)
+            if last is not None or self._saved_targets.get(kind):
+                self._apply_scan(last or ScanResult(kind))
         self._bridge.want(id(self), kind if self.isVisible() else None)
         self.network_advanced.set_kind(kind)
         if kind in _NETWORK:
@@ -677,6 +712,7 @@ class ConnectionPanel(QWidget):
         if data == _USB_ALL:
             self._show_all_usb()
             return
+        self._profile_device = None
         self._selected = data if isinstance(data, str) else ""
         self.cancel_rename()
         self._save_serial_port()
@@ -692,6 +728,157 @@ class ConnectionPanel(QWidget):
         self.advanced.setVisible(on and self._kind is ChannelKind.SERIAL)
         self.network_advanced.setVisible(on and self._kind in _NETWORK)
         self.more_button.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+
+    def draft(self) -> ChannelDraft | None:
+        entry = self.current_entry()
+        key = entry.key if entry else self._profile_device
+        settings: SerialSettings | TcpSettings | UdpSettings
+        if self.kind == ChannelKind.SERIAL:
+            if self._serial_edit_error:
+                return None
+            port = self._serial_port() if entry is None or entry.present else ""
+            if entry is None and key is None and not self._selected:
+                port = ""
+            settings = replace(self._serial_settings, port=port)
+        elif self.kind in _NETWORK:
+            if self._network_edit_error:
+                return None
+            settings = self._udp_settings if self.kind == ChannelKind.UDP else self._tcp_settings
+            if (
+                isinstance(settings, UdpSettings)
+                and settings.reply_to_last_sender
+                and key
+                and key.tier == "endpoint"
+            ):
+                key = None
+            if isinstance(settings, TcpSettings) and settings.role == "client" and settings.host:
+                key = endpoint_key(settings.host, settings.port)
+            elif (
+                isinstance(settings, UdpSettings)
+                and settings.remote_host
+                and not settings.reply_to_last_sender
+            ):
+                key = endpoint_key(settings.remote_host, settings.remote_port)
+        else:
+            return None
+        return ChannelDraft(settings, self.retry.value(), key)
+
+    def modified(self) -> bool:
+        if self.saved is None:
+            return False
+        saved = self.saved.profile.channel
+        current = self.draft()
+        return current is None or replace(saved, device=saved.effective_key) != replace(
+            current, device=current.effective_key
+        )
+
+    def _sync_profile(self) -> None:
+        self.profile_name.setVisible(self.saved is not None)
+        if self.saved:
+            name = self.saved.profile.name
+            text = (
+                self._ctx.t("connection_profiles.modified", name=name) if self.modified() else name
+            )
+            hint = self.saved.profile.alias
+            if (
+                hint
+                and self._ctx.aliases
+                and not self._ctx.aliases.registry.get(hint.kind, hint.key)
+            ):
+                text += "\n" + self._ctx.t("connection_profiles.hint", name=hint.alias)
+            self.profile_name.setText(text)
+        self.draft_changed.emit()
+
+    def matching_profiles(self, entry: DeviceEntry) -> tuple[str, ...]:
+        if entry.key is None:
+            return ()
+        return tuple(self._profile_names.get((entry.kind, entry.key), ()))
+
+    def set_profiles(self, entries: list[ProfileEntry]) -> None:
+        """Make stored network targets available without adding them to recent history."""
+        if self.saved is not None:
+            path = self.saved.path
+            self.saved = next((e for e in entries if e.path == path), None)
+        self._profile_names.clear()
+        for entry in entries:
+            channel = entry.profile.channel
+            if device := channel.effective_key:
+                self._profile_names.setdefault((channel.kind, device), []).append(
+                    entry.profile.name
+                )
+        for kind in (ChannelKind.TCP_CLIENT, ChannelKind.UDP):
+            targets = tuple(
+                device
+                for profile_kind, device in self._profile_names
+                if profile_kind == kind and device.tier == "endpoint"
+            )
+            if targets != self._saved_targets.get(kind, ()):
+                self._saved_targets[kind] = targets
+                if kind in self._models:
+                    self._apply_scan(self._bridge.last(kind) or ScanResult(kind))
+                    if kind == self._kind:
+                        self._fill_devices()
+        self._sync_profile()
+
+    def apply_draft(self, draft: ChannelDraft, saved: ProfileEntry | None) -> None:
+        """Restore a session draft or open a saved profile, without opening any device."""
+        self._applying = True
+        try:
+            self.saved = saved
+            self.network_advanced.clear_password()
+            self._channel_error = ""
+            self._network_edit_error = self._serial_edit_error = False
+            self.retry.load(draft.retry)
+            self._load_settings(draft)
+            self.set_kind(draft.kind)
+            self._profile_device = draft.device
+            key = draft.effective_key
+            manual_path = isinstance(draft.settings, SerialSettings) and bool(draft.settings.port)
+            if key and (key.tier == "endpoint" or (key.tier == "path" and manual_path)):
+                self._history.add(draft.kind, key)
+            self._selected = f"{key.tier}:{key.value}" if key else ""
+            self._filled_network_identity = self._selected
+            self._apply_scan(self._bridge.last(draft.kind) or ScanResult(draft.kind))
+            self._sync()
+        finally:
+            self._applying = False
+        self._sync_profile()
+        self.selection_changed.emit()
+
+    def _load_settings(self, draft: ChannelDraft) -> None:
+        value = draft.settings
+        if isinstance(value, SerialSettings):
+            self._serial_settings = value
+            self._restore_serial_basics()
+            self.advanced.set_settings(value)
+        elif isinstance(value, TcpSettings):
+            self._tcp_settings = value
+            self._restore_network_basics()
+            self.network_advanced.set_tcp(value)
+        else:
+            self._udp_settings = value
+            self._restore_network_basics()
+            self.network_advanced.set_udp(value)
+
+    def _on_retry(self) -> None:
+        if self.kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
+            self.network_advanced.auto_reconnect.setChecked(self.retry.enabled.isChecked())
+        self._sync_profile()
+
+    def reconnect(self) -> None:
+        if self.channel is None:
+            return
+        try:
+            if self.channel.state == ChannelState.OPEN:
+                self.channel.reconnect()
+            elif (
+                self.channel.state in (ChannelState.CLOSED, ChannelState.FAILED)
+                and self.connect_button.isEnabled()
+            ):
+                self._on_connect()
+        except SessionStateError as exc:
+            self._channel_error = self._ctx.t(exc.message_key)
+        self._sync_connection_state()
 
     def _on_connect(self) -> None:
         if self._kind is None or self._kind not in (ChannelKind.SERIAL, *_NETWORK):
@@ -732,6 +919,7 @@ class ConnectionPanel(QWidget):
         session_id = self.channel.session_id
         if self._ctx.channel_kinds is not None:
             self._ctx.channel_kinds.set(session_id, kind)
+            self._ctx.channel_kinds.set_policy(session_id, self.retry.value())
         password = ""
         if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
             password = self.network_advanced.password_text()
@@ -793,6 +981,10 @@ class ConnectionPanel(QWidget):
         if self._kind not in _NETWORK:
             return
         self._channel_issue = None
+        if self._kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
+            enabled = self.network_advanced.auto_reconnect.isChecked()
+            if enabled != self.retry.enabled.isChecked():
+                self.retry.load(replace(self.retry.value(), enabled=enabled))
         candidate, reason_key = self._network_candidate()
         if candidate is None:
             self._network_edit_error = True
@@ -823,7 +1015,7 @@ class ConnectionPanel(QWidget):
 
     def _sync_network_fields(self, kind: ChannelKind | None) -> None:
         """Fill the host fields from a selected saved endpoint of a network list."""
-        if kind not in (ChannelKind.TCP_CLIENT, ChannelKind.UDP):
+        if self._applying or kind not in (ChannelKind.TCP_CLIENT, ChannelKind.UDP):
             return
         entry = self.current_entry()
         if entry is None or entry.info is None or not entry.present:
@@ -848,6 +1040,8 @@ class ConnectionPanel(QWidget):
         self._save_network_settings()
 
     def _on_serial_basic(self, _value: object = None) -> None:
+        if self._applying:
+            return
         self._save_serial_settings()
         self._sync()
 
@@ -928,6 +1122,12 @@ class ConnectionPanel(QWidget):
         pump, self._pump = self._pump, None
         if pump is not None:
             pump.shutdown()
+        if self.channel is not None:
+            session_id = self.channel.session_id
+            if self._ctx.channel_kinds:
+                self._ctx.channel_kinds.forget(session_id)
+            if self._ctx.tls_passwords:
+                self._ctx.tls_passwords.clear(session_id)
 
     def _show_manual_path(self) -> None:
         self.device_combo.setCurrentIndex(self.device_combo.findData(self._selected))
@@ -965,6 +1165,7 @@ class ConnectionPanel(QWidget):
         self.alias_error.hide()
         self.endpoint.clear()
         self._apply_scan(self._bridge.last(kind) or ScanResult(kind))
+        self._profile_device = None
         self._selected = f"{key.tier}:{key.value}"
         self._save_serial_port()
         self._sync()
@@ -1018,7 +1219,8 @@ class ConnectionPanel(QWidget):
         if scan.kind in _LOCAL_NETWORK:
             scan = merge_interface_identities(scan, self._bridge.last(ChannelKind.ETHERNET))
         if scan.kind in _HISTORY_KINDS:
-            scan = merge_history(scan, self._history.keys(scan.kind))
+            targets = self._saved_targets.get(scan.kind, ())
+            scan = merge_history(scan, (*targets, *self._history.keys(scan.kind)))
         book = self._bridge.aliases
         if book is None:
             from protobench.application.devices.aliases import AliasRegistry
@@ -1140,6 +1342,9 @@ class ConnectionPanel(QWidget):
     def retranslate(self) -> None:
         """Every text in the current language."""
         t = self._ctx.t
+        self.retry.retranslate()
+        self.profile_button.setText(t("action.session_profiles"))
+        self.reconnect_button.setText(t("action.session_reconnect"))
         self._heading.setText(t("connection.title"))
         self._type_label.setText(t("connection.type"))
         self._device_label.setText(t("connection.device"))
@@ -1231,6 +1436,12 @@ class ConnectionPanel(QWidget):
 
     def _sync_connection_state(self) -> None:
         state = self.channel.state if self.channel is not None else ChannelState.CLOSED
+        supported = self._kind in (ChannelKind.SERIAL, *_NETWORK)
+        self.retry.setVisible(supported)
+        self.retry.setEnabled(state in (ChannelState.CLOSED, ChannelState.FAILED))
+        self.reconnect_button.setVisible(state == ChannelState.OPEN)
+        if not self._applying:
+            self._sync_profile()
         self.connection_state.setText(self._ctx.t(f"channel.state.{state.value}"))
         connected = state in (ChannelState.OPENING, ChannelState.OPEN, ChannelState.RECONNECTING)
         self.connect_button.setText(
@@ -1317,9 +1528,11 @@ class ConnectionPanel(QWidget):
         entries = self.entries()
         found = combo.findData(self._selected) if self._selected else -1
         if found < 0 and not self._selected and entries:
-            self._selected = entries[0].identity
-            found = combo.findData(self._selected)
-        if found < 0 and self._selected:
+            # Listing saved addresses must not replace a manually edited draft.
+            if self._kind is None or entries[0].key not in self._saved_targets.get(self._kind, ()):
+                self._selected = entries[0].identity
+                found = combo.findData(self._selected)
+        if found < 0 and (self._selected or entries):
             combo.setCurrentIndex(-1)
         else:
             combo.setCurrentIndex(max(0, found))
@@ -1562,6 +1775,8 @@ class ConnectionPanel(QWidget):
         return tuple(f"{t(key)}: {value}" for key, value in rows if value)
 
     def _connect_returning_device(self) -> None:
+        if self._applying:
+            return
         entry = self.current_entry()
         if entry is None or not entry.present:
             return

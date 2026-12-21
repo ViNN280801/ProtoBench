@@ -71,7 +71,10 @@ def seen_text(ctx: UiContext, seconds: int) -> str:
     """Last-seen time in the current language's numeric date format."""
     if seconds <= 0:
         return ""
-    local = time.localtime(seconds)
+    try:
+        local = time.localtime(seconds)
+    except (OSError, OverflowError, ValueError):
+        return ""
     return format_text(
         ctx.t("device.date_format"),
         {

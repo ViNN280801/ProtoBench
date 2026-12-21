@@ -28,6 +28,11 @@ programs and plots are planned.
   The packaged startup check now verifies a binary exchange.
 - Main window with session tabs: add, close, rename (undoable), move, next and previous,
   go to 1-9; the sessions, the window geometry and its state come back at the next start.
+- Named connection profiles for Serial, TCP and UDP. Each session keeps its own draft.
+  Export a profile with or without a protocol and recover earlier versions from backups.
+- Device name import and export, with conflict resolution and window-level undo for
+  profile and device name changes.
+- Automatic reconnect with adjustable initial and maximum delays.
 - Settings window, changes apply at once: theme, language, keyboard shortcuts, settings
   profile (export, import with a list of changes, reset) and behaviour (confirm on exit,
   restore sessions).

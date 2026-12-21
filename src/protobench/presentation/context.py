@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from protobench.application.connection_profiles import ProfileFiles
 from protobench.application.exchange import CaptureFactory
 from protobench.application.devices.aliases import AliasBook
 from protobench.application.devices.ports import DiscoveryService
@@ -41,6 +42,7 @@ class UiContext:
     settings_path: Path
     version: str
     check_tls_files: TlsFileCheck
+    connection_files: ProfileFiles
     startup_issues: tuple[Issue, ...] = field(default=())
     #: Device discovery (A79) and the alias registry (A77); ``None`` in tests without them.
     discovery: DiscoveryService | None = None

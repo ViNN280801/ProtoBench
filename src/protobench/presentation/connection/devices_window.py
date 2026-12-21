@@ -26,8 +26,12 @@ from PySide6.QtWidgets import (
 
 from protobench.application.devices.aliases import AliasBook, AliasError, AliasRecord
 from protobench.application.edits import Edit
+from protobench.application.connection_profiles import ImportIssue, ProfileConflict
+from protobench.domain.validation import Issue, issue
+from protobench.presentation.connection.profile_tools import import_error, extension_paths
 from protobench.presentation.connection.device_text import seen_text
 from protobench.presentation.context import UiContext
+from protobench.presentation.connection.profile_tools import choose_json, import_names, file_task
 
 _COLUMNS = ("kind", "alias", "identified_by", "system_name", "last_seen")
 
@@ -62,14 +66,24 @@ class DevicesWindow(QDialog):
         self.empty = QLabel(self)
         self.empty.setProperty("role", "muted")
         self.empty.setWordWrap(True)
+        self._notice: Issue | ImportIssue | None = None
+        self._paths: list[str] = []
         self.error = QLabel(self)
         self.error.setProperty("role", "danger")
         self.error.hide()
+        self.error.setWordWrap(True)
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.import_button = QPushButton(self)
+        self.export_button = QPushButton(self)
+        self.import_button.clicked.connect(self._import)
+        self.export_button.clicked.connect(self._export)
         self.forget_button = QPushButton(self)
         self.forget_button.setObjectName("devices_forget")
         self.close_button = QPushButton(self)
         buttons = QHBoxLayout()
         buttons.addWidget(self.forget_button)
+        buttons.addWidget(self.import_button)
+        buttons.addWidget(self.export_button)
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
@@ -88,6 +102,10 @@ class DevicesWindow(QDialog):
                 unsubscribe()
 
             self.finished.connect(drop)
+            self.destroyed.connect(unsubscribe)
+        unsubscribe_language = ctx.translator.subscribe(lambda lang: self.retranslate())
+        self.finished.connect(unsubscribe_language)
+        self.destroyed.connect(unsubscribe_language)
         self.retranslate()
 
     def retranslate(self) -> None:
@@ -97,9 +115,26 @@ class DevicesWindow(QDialog):
         self.table.setHorizontalHeaderLabels([t(f"devices.window.column.{c}") for c in _COLUMNS])
         self.table.setAccessibleName(t("devices.window.title"))
         self.empty.setText(t("devices.window.empty"))
+        self.import_button.setText(t("connection_profiles.import_names"))
+        self.export_button.setText(t("connection_profiles.export_names"))
         self.forget_button.setText(t("connection.forget"))
         self.close_button.setText(t("common.close"))
+        self._tell(self._notice, self._paths)
         self.fill()
+
+    def _tell(self, problem: Issue | ImportIssue | None, paths: list[str] | None = None) -> None:
+        self._notice = problem
+        self._paths = paths or []
+        text = ""
+        if isinstance(problem, ImportIssue):
+            text = import_error(self._ctx, problem)
+        elif problem:
+            text = self._ctx.issue_text(problem)
+        if paths:
+            text += " " + self._ctx.t("connection_profiles.extra", paths=", ".join(paths)[:220])
+        self.error.setText(text.strip())
+        self.error.setToolTip("\n".join(self._paths))
+        self.error.setVisible(bool(text))
 
     def fill(self) -> None:
         """Rows from the registry."""
@@ -122,6 +157,20 @@ class DevicesWindow(QDialog):
                 self.table.setItem(row, column, item)
         self._filling = False
         self.empty.setVisible(not self._records)
+        if not self.isVisible() or self.table.rowCount() == 1:
+            header = self.table.horizontalHeader()
+            limit = self.table.fontMetrics().averageCharWidth() * 33
+            for i in range(self.table.columnCount()):
+                minimum = header.sectionSizeHint(i)
+                desired = max(
+                    minimum,
+                    min(
+                        limit,
+                        self.table.sizeHintForColumn(i)
+                        + self.table.fontMetrics().averageCharWidth(),
+                    ),
+                )
+                self.table.setColumnWidth(i, desired)
         self._sync_buttons()
 
     def forget_selected(self) -> None:
@@ -138,8 +187,7 @@ class DevicesWindow(QDialog):
                         command.validate(True)
                         self._push(command)
             except AliasError as exc:
-                self.error.setText(self._ctx.t(exc.message_id))
-                self.error.show()
+                self._tell(issue(exc.message_id))
                 return
             self._save()
 
@@ -160,20 +208,53 @@ class DevicesWindow(QDialog):
                     command.validate(True)
                     self._push(command)
         except AliasError as exc:
-            self.error.setText(self._ctx.t(exc.message_id))
-            self.error.show()
+            self._tell(issue(exc.message_id))
             self.fill()
             return
         self._save()
 
     def _save(self) -> None:
         found = self._ctx.settings.sync()
-        if found is None:
-            self.error.hide()
+        self._tell(found)
+        if found:
+            self.status_requested.emit(found)
+
+    def _import(self) -> None:
+        if not self._book:
             return
-        self.error.setText(self._ctx.issue_text(found))
-        self.error.show()
-        self.status_requested.emit(found)
+        path = choose_json(self, self._ctx, "connection_profiles.import_names")
+        if not path:
+            return
+        try:
+            registry, migrated = file_task(lambda: self._ctx.connection_files.read_aliases(path))
+            import_names(self, self._ctx, self._book, registry, self._push)
+            self._save()
+            paths = extension_paths(registry.extras)
+            for i, record in enumerate(registry.records()):
+                paths.extend(extension_paths(record.extras, f"$.aliases[{i}]"))
+            if (paths or migrated) and self.error.isHidden():
+                self._tell(issue("connection_profiles.migrated_names") if migrated else None, paths)
+        except ImportIssue as problem:
+            self._tell(problem)
+        except AliasError as exc:
+            self._tell(issue(exc.message_id))
+        except (OSError, ValueError):
+            self._tell(issue("connection_profiles.invalid"))
+
+    def _export(self) -> None:
+        if self._book and (
+            path := choose_json(self, self._ctx, "connection_profiles.export_names", True)
+        ):
+            registry = self._book.registry
+            try:
+                file_task(lambda: self._ctx.connection_files.export_aliases(path, registry))
+                self._tell(None)
+            except ProfileConflict:
+                self._tell(issue("connection_profiles.write_conflict"))
+            except (OSError, ValueError):
+                self._tell(issue("connection_profiles.failed"))
 
     def _sync_buttons(self) -> None:
+        self.import_button.setEnabled(self._book is not None)
+        self.export_button.setEnabled(bool(self._records))
         self.forget_button.setEnabled(self.table.currentRow() >= 0 and bool(self._records))

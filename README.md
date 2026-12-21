@@ -76,6 +76,50 @@ their status after the tab closes.
   the local endpoint for reconstruction. Generic serial traffic has no standard
   link type. Use another format for serial devices.
 
+## Connection profiles
+
+Choose Serial, TCP client, TCP server or UDP in **Connection**. Set up the channel
+and choose **Connection profiles > New** to save it. **Use profile** loads a saved
+configuration into the current session. You still choose when to connect.
+A changed profile is marked **modified** until you select **Save changes**.
+Each session keeps its own draft when you restart.
+
+Use **Reconnect automatically** to enable retries after a temporary failure.
+The initial delay defaults to 500 ms and doubles to a maximum of 30000 ms.
+Use **Disconnect** to stop retries.
+
+Profiles live in the `profiles` folder beside the settings file. Each save keeps
+a copy in the adjacent `backups` folder, up to 20 per file. Use **Restore from
+backup** to load an earlier copy. After deleting a profile you can restore it
+immediately or import its `.bak` file later. Only one window can write to a
+profile library or export folder at a time. If another save is in progress,
+reopen the list and retry.
+
+Use **Export** to share a profile. You can attach a protocol JSON file and
+choose whether to include it. ProtoBench checks the protocol file structure
+and stores it without running commands. Check the addresses and TLS file
+paths before sharing. The TLS password is never saved. Imports reject the
+whole document if a field name ends in `password`, `passphrase`, `private_key`
+or `secret`, ignoring case. This check includes extensions and attached
+protocols.
+
+**Session > Devices** imports and exports the device names on this computer.
+If a device already has a different name, you can keep yours or use the name
+from the file. You can also decline a device name offered by a profile.
+Changes to device names and saved profiles share one window undo history.
+
+Portable files use the version 1 JSON schemas for
+[`protobench.profile`](src/protobench/resources/schemas/profile-v1.json) and
+[`protobench.aliases`](src/protobench/resources/schemas/aliases-v1.json).
+Import converts version 0 in memory, adding default retry delays to profiles
+and identifiers to alias records. It leaves the source file unchanged.
+The device list keeps imported IDs. Entries without IDs use UUIDv5 derived
+from the channel kind, key tier and key value. If the same ID identifies two
+different devices, the import stops without changing any names. When a file
+assigns a new ID to the same device, keeping the local name still imports
+the new ID. If existing extensions could reference the previous ID, the
+whole import is refused.
+
 ## Settings
 
 The settings live in one INI file: `~/.config/ProtoBench/ProtoBench.ini` on Linux and macOS
