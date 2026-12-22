@@ -206,7 +206,7 @@ def test_check_lazy_modules_fails_a_build_without_a_hidden_import(
     monkeypatch.setattr(
         package,
         "pyz_module_names",
-        lambda exe: {"psutil", "serial.tools.list_ports", *SERIAL_URL_HANDLERS},
+        lambda exe: {"regex", "yaml", "psutil", "serial.tools.list_ports", *SERIAL_URL_HANDLERS},
     )
     assert "psutil: in the program" in package.check_lazy_modules(folder)
 

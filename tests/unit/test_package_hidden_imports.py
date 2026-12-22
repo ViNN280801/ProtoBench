@@ -22,5 +22,5 @@ def test_every_shipped_lazy_module_is_a_hidden_import() -> None:
     assert set(LAZY_MODULES) - set(NOT_SHIPPED_YET) <= roots
 
 
-def test_discovery_on_linux_needs_only_pyserial_and_psutil() -> None:
-    assert {m.split(".")[0] for m in HIDDEN_IMPORTS} == {"serial", "psutil"}
+def test_protocol_and_discovery_imports_on_linux() -> None:
+    assert {m.split(".")[0] for m in HIDDEN_IMPORTS} == {"serial", "psutil", "regex", "yaml"}

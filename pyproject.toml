@@ -25,9 +25,11 @@ dependencies = [
     # only, through the bundled libusb) and hidapi.
     "pyserial>=3.5",
     "psutil>=7.2.2",
+    "regex>=2026.12.19",
     "pyusb>=1.3.1; sys_platform != 'linux'",
     "libusb-package>=1.0.30.1; sys_platform != 'linux'",
     "hidapi>=0.16.0; sys_platform != 'linux'",
+    "PyYAML>=6.0.4",
 ]
 
 [project.scripts]

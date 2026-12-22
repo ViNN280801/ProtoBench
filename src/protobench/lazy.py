@@ -24,6 +24,7 @@ LAZY_MODULES: tuple[str, ...] = (
     "libusb_package",
     "serial",
     "psutil",
+    "regex",
 )
 
 

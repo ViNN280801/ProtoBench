@@ -89,8 +89,8 @@ commit of the tag, libfuse (statically linked, LGPL-2.1) and squashfuse. They go
 AppImage as a source bundle (``runtime_sources``); the licence text offers it."""
 CHECK_OK = "CHECK-START OK"
 #: Libraries the program imports through ``protobench.lazy`` (``importlib``), which PyInstaller
-#: does not see: device discovery and pyserial's dynamic URL handlers on every OS, plus USB and
-#: HID outside Linux.
+#: does not see. Protocol parsers, discovery and pyserial URL handlers ship on every OS.
+#: USB and HID drivers are included outside Linux.
 HIDDEN_IMPORTS = (
     "serial.tools.list_ports",
     "serial.urlhandler.protocol_loop",
@@ -98,9 +98,11 @@ HIDDEN_IMPORTS = (
     "serial.urlhandler.protocol_rfc2217",
     "serial.rfc2217",
     "psutil",
+    "regex",
+    "yaml",
 )
 HIDDEN_IMPORTS_NOT_LINUX = ("usb", "usb.backend.libusb1", "hid", "libusb_package")
-NOT_SHIPPED_YET = ("pyqtgraph", "numpy", "yaml")
+NOT_SHIPPED_YET = ("pyqtgraph", "numpy")
 """Lazy modules of later milestones: not dependencies yet, so no build carries them."""
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
 """Plugins removed from a Linux build (paths inside ``_internal``)."""

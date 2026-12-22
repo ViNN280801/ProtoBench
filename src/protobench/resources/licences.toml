@@ -860,3 +860,54 @@ source = "https://github.com/trezor/cython-hidapi"
 used = "the list of USB HID devices (Windows, macOS); used under the BSD option of its three licences"
 text = "hidapi-BSD-3-Clause.txt"
 packages = ["hidapi"]
+
+[[component]]
+id = "regex"
+name = "regex"
+group = "runtime"
+version = "2026.12.19"
+licence = "Apache-2.0 AND CNRI-Python"
+copyright = "Copyright (c) 1998-2001 Secret Labs AB, 2020 Matthew Barnett"
+source = "https://github.com/mrabarnett/mrab-regex"
+used = "regular expressions with a timeout for receive framing"
+text = "regex.txt"
+extra_texts = ["CNRI-Python.txt"]
+packages = ["regex"]
+files = ["_internal/regex/*", "_internal/regex-*.dist-info/*"]
+
+[[component]]
+id = "pyyaml"
+name = "PyYAML"
+group = "runtime"
+version = "6.0.4"
+licence = "MIT"
+copyright = "Copyright (c) 2017-2021 Ingy döt Net, 2006-2016 Kirill Simonov"
+source = "https://github.com/yaml/pyyaml"
+used = "protocol documents"
+text = "PyYAML.txt"
+packages = ["PyYAML"]
+files = ["_internal/yaml/*", "_internal/pyyaml-*.dist-info/*"]
+
+[[component]]
+id = "libyaml"
+name = "LibYAML"
+group = "runtime"
+version = "0.2.6"
+licence = "MIT"
+copyright = "Copyright (c) 2017-2020 Ingy döt Net, 2006-2016 Kirill Simonov"
+source = "https://github.com/yaml/libyaml"
+used = "included in the PyYAML extension"
+text = "LibYAML.txt"
+files = ["_internal/yaml/_yaml*"]
+
+[[component]]
+id = "regex-unicode-data"
+name = "Unicode Character Database"
+group = "runtime"
+version = "18.0.0"
+licence = "Unicode-3.0"
+copyright = "Copyright (C) 1991-2026 Unicode, Inc."
+source = "https://www.unicode.org/Public/18.0.0/ucd/"
+used = "character tables compiled into the regex extension"
+text = "regex-unicode-data.txt"
+files = ["_internal/regex/_regex*"]
