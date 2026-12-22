@@ -1,1 +1,1 @@
-"""Frame engine: build and receive sides (byte stuffing so far). Stdlib only."""
+"""Frame construction and byte stuffing. Stdlib only."""

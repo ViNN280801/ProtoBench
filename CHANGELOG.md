@@ -20,6 +20,8 @@ programs and plots are planned.
 
 - Channel benchmarks for serial throughput, exchange display time, worker and
   Qt signal latency, and UDP recording. CI checks throughput and display time.
+- Frame builder with typed fields, per-channel and per-command overrides,
+  checksums, escaping and an optional byte-by-byte trace.
 
 - HEX and text terminal with history, saved buttons, repeated sends and statistics.
 - Shared exchange log with filtering, per-session recording and export to text,
