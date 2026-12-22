@@ -96,7 +96,11 @@ def as_socket(value: object) -> socket.socket:
     return cast("socket.socket", value)
 
 
-def keepalive_command() -> int:
+@pytest.fixture
+def keepalive_command(monkeypatch: pytest.MonkeyPatch) -> int:
+    # Only simulated Windows sockets need a sentinel on non-Windows hosts.
+    if sys.platform != "win32" and not hasattr(socket, "SIO_KEEPALIVE_VALS"):
+        monkeypatch.setattr(socket, "SIO_KEEPALIVE_VALS", 12345, raising=False)
     command = getattr(socket, "SIO_KEEPALIVE_VALS", None)
     assert isinstance(command, int)
     return command
@@ -175,7 +179,7 @@ def test_reuse_port_reaches_the_socket_where_the_os_has_it() -> None:
     assert fake.options == [(socket.SOL_SOCKET, reuse_port_option(), 1)]
 
 
-def test_windows_tcp_options_reach_the_socket() -> None:
+def test_windows_tcp_options_reach_the_socket(keepalive_command: int) -> None:
     fake = RecordingSocket()
     settings = TcpSettings(
         keepalive=True,
@@ -190,7 +194,7 @@ def test_windows_tcp_options_reach_the_socket() -> None:
     assert (socket.IPPROTO_TCP, socket.TCP_NODELAY, 0) in fake.options
     assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in fake.options
     assert (socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 5)) in fake.options
-    assert fake.ioctls == [(keepalive_command(), (1, 7000, 3000))]
+    assert fake.ioctls == [(keepalive_command, (1, 7000, 3000))]
 
 
 def test_disabled_options_leave_the_socket_defaults() -> None:
@@ -218,7 +222,7 @@ def test_posix_tcp_options_reach_the_socket() -> None:
     assert (socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 5)) in fake.options
 
 
-def test_client_backend_applies_every_setting_to_its_socket() -> None:
+def test_client_backend_applies_every_setting_to_its_socket(keepalive_command: int) -> None:
     fake = FakeSocket()
     settings = client_settings(
         5001,
@@ -247,7 +251,7 @@ def test_client_backend_applies_every_setting_to_its_socket() -> None:
     assert (socket.IPPROTO_TCP, socket.TCP_NODELAY, 0) in fake.options
     assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in fake.options
     assert (socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 5)) in fake.options
-    assert fake.ioctls == [(keepalive_command(), (1, 7000, 3000))]
+    assert fake.ioctls == [(keepalive_command, (1, 7000, 3000))]
     assert fake.binds == [("127.0.0.1", 0)]
     assert len(fake.connect_calls) == 1
     assert fake.blocking == [False, True]
