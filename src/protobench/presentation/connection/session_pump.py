@@ -60,7 +60,8 @@ class QtSessionPump(QObject):
                 self._last_bulk_ns = now_ns
         elif self._session.drain_bulk(now_ns):
             self._last_bulk_ns = now_ns
-        if lane is DeliveryLane.BULK or self._bulk_timer.isActive():
+            self._bulk_timer.stop()
+        elif lane is DeliveryLane.BULK and not self._session.delivery.empty:
             self._schedule_bulk(now_ns)
         self._sync_close_timer()
 
@@ -68,13 +69,17 @@ class QtSessionPump(QObject):
         if self._last_bulk_ns is None or self._bulk_timer.isActive():
             return
         remaining_ns = BULK_PERIOD_NS - (now_ns - self._last_bulk_ns)
-        self._bulk_timer.start(max(1, math.ceil(remaining_ns / 1_000_000)))
+        if remaining_ns > 0:
+            self._bulk_timer.start(math.ceil(remaining_ns / 1_000_000))
 
     def _on_bulk_timer(self) -> None:
         now_ns = self._clock.monotonic_ns()
-        if self._session.drain_bulk(now_ns, force=True):
+        # A coarse timer may fire early, or a control wake may have drained since
+        # scheduling. Keep the same deadline check as the normal delivery path.
+        if self._session.drain_bulk(now_ns):
             self._last_bulk_ns = now_ns
-        self._schedule_bulk(now_ns)
+        elif not self._session.delivery.empty:
+            self._schedule_bulk(now_ns)
 
     def _on_close_timer(self) -> None:
         self._session.check_close_timeout()

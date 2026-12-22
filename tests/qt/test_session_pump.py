@@ -133,3 +133,39 @@ def test_close_timer_starts_without_delivery_and_stuck_can_recover(qtbot: QtBot)
     session.open()
     assert session.state is ChannelState.OPENING
     pump.shutdown()
+
+
+def test_stale_bulk_timer_cannot_bypass_period_or_poll_when_idle(qtbot: QtBot) -> None:
+    from protobench.application.transport.delivery import BULK_PERIOD_NS
+
+    clock = ManualClock()
+    session = ChannelSession("paced", IdleWorker, clock)
+    pump = QtSessionPump(session, clock)
+    received: list[object] = []
+    session.subscribe(frozenset({EventKind.RX}), received.append)
+    session.open()
+    try:
+        session.delivery.put(StateChanged(ChannelState.OPEN))
+        session.delivery.put(Rx(0, b"first"))
+        clock.now = BULK_PERIOD_NS - 1
+        session.delivery.put(Rx(clock.now, b"second"))
+        assert pump._bulk_timer.isActive()
+        # A control notification can drain bulk before its queued timeout fires.
+        clock.now += 1
+        pump.work_ready.emit(DeliveryLane.CONTROL)
+        assert len(received) == 2
+        clock.now += 1
+        session.delivery.put(Rx(clock.now, b"third"))
+        pump._bulk_timer.stop()
+        pump._on_bulk_timer()
+        assert len(received) == 2
+        assert pump._bulk_timer.isActive()
+        clock.now = 2 * BULK_PERIOD_NS
+        pump._bulk_timer.stop()
+        pump._on_bulk_timer()
+        assert len(received) == 3
+        assert not pump._bulk_timer.isActive()
+        pump._on_bulk_timer()
+        assert not pump._bulk_timer.isActive()
+    finally:
+        pump.shutdown()
