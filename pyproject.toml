@@ -178,8 +178,8 @@ forbidden_modules = ["PySide6", "shiboken6"]
 
 [tool.mutmut]
 # Quality gates section 1: the frame engine, checksums, overrides, serializers and i18n are
-# mutated: so far that is the i18n engine, the INI and connection file serializers, the checksums, the byte
-# stuffing and the expression language. The rest of the package is copied into mutants/
+# mutated: so far that is the i18n engine, the INI and connection file serializers, the checksums, the frame
+# builder and the expression language. The rest of the package is copied into mutants/
 # unchanged, so the tests import it from there.
 source_paths = ["src/protobench/"]
 only_mutate = [
@@ -188,7 +188,9 @@ only_mutate = [
     "src/protobench/infrastructure/connection_tree.py",
     "src/protobench/infrastructure/connection_json.py",
     "src/protobench/domain/checksums/*",
-    "src/protobench/domain/frame/escape.py",
+    "src/protobench/domain/frame/*",
+    "src/protobench/domain/model/*",
+    "src/protobench/domain/resolve/*",
     "src/protobench/domain/expr/*",
 ]
 also_copy = ["buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
