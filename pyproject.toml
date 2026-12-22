@@ -193,6 +193,8 @@ only_mutate = [
     "src/protobench/domain/frame/*",
     "src/protobench/domain/model/*",
     "src/protobench/domain/resolve/*",
+    "src/protobench/domain/receive/*",
+    "src/protobench/infrastructure/receive_regex.py",
     "src/protobench/domain/expr/*",
 ]
 also_copy = ["buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]

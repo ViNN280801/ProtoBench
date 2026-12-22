@@ -36,7 +36,7 @@ class BuiltFrame:
     counter_used: bool = False
 
 
-def _length(b: Length, count: int, order: Order) -> bytes:
+def length_bytes(b: Length, count: int, order: Order) -> bytes:
     if type(b.size) is not int or b.size not in (1, 2, 4) or type(b.adjust) is not int:
         reject(b.id)
     n = count + b.adjust
@@ -54,7 +54,7 @@ def _length(b: Length, count: int, order: Order) -> bytes:
     return digits.zfill(width).encode("ascii")
 
 
-def _algorithm(b: Checksum) -> checksums.Checksum:
+def checksum_algorithm(b: Checksum) -> checksums.Checksum:
     a = b.algorithm
     if isinstance(a, str):
         found = checksums.algorithm(a)
@@ -78,8 +78,8 @@ def _sum(b: Checksum, method: checksums.Checksum, data: bytes, order: Order) -> 
     return method.compute(data).to_bytes(method.size, order)
 
 
-def _checksum(b: Checksum, data: bytes, order: Order) -> bytes:
-    method = _algorithm(b)
+def checksum_bytes(b: Checksum, data: bytes, order: Order) -> bytes:
+    method = checksum_algorithm(b)
     if b.check is not None:
         if b.check_input is None and b.input_word_reverse is not None:
             reject(b.id)
@@ -110,7 +110,7 @@ def _initial(block: Block, values: Values) -> bytes:
                 return bytes(bounded(block.width or 0, block.id, 1))
             width = bounded(block.size, block.id, 1, 4)
         else:
-            width = _algorithm(block).size * (1 if block.form == "binary" else 2)
+            width = checksum_algorithm(block).size * (1 if block.form == "binary" else 2)
         if f"layout.{block.id}.representation" in values.resolved.provenance:
             width *= 2
         return bytes(width)
@@ -126,7 +126,7 @@ def _fill(resolved: ResolvedCommand, buffer: Buffer, order: Order) -> None:
         if isinstance(block, Length):
             lo, hi = buffer.bounds(block.range)
             buffer.fill(
-                block, _payload_form(resolved, block, _length(block, hi - lo, order)), "length"
+                block, _payload_form(resolved, block, length_bytes(block, hi - lo, order)), "length"
             )
     buffer.snapshot("length")
     for i, block in enumerate(resolved.blocks):
@@ -137,7 +137,9 @@ def _fill(resolved: ResolvedCommand, buffer: Buffer, order: Order) -> None:
                 raise Invalid(issue("frame.error.dependency", block.id))
             buffer.fill(
                 block,
-                _payload_form(resolved, block, _checksum(block, buffer.read(block.range), order)),
+                _payload_form(
+                    resolved, block, checksum_bytes(block, buffer.read(block.range), order)
+                ),
                 "checksum",
             )
     buffer.snapshot("checksum")

@@ -44,7 +44,7 @@ class Snapshot:
     data: bytes
 
 
-def _scheme(options: Escaping) -> EscapeScheme:
+def escape_scheme(options: Escaping) -> EscapeScheme:
     if options.preset in ("dle", "slip", "hdlc"):
         return PRESETS[options.preset.upper()]
     if (
@@ -214,7 +214,7 @@ class Buffer:
 
     def escape(self, options: Escaping) -> None:
         if options.enabled:
-            scheme = _scheme(options)
+            scheme = escape_scheme(options)
             if options.range:
                 lo, hi = self.bounds(options.range)
             else:
