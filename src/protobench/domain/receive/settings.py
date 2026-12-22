@@ -23,7 +23,7 @@ from protobench.domain.model.layout import (
     default_escape_bounds,
 )
 from protobench.domain.model.protocol import Receive, Settings, Table
-from protobench.domain.model.types import Invalid, bounded, reject
+from protobench.domain.model.types import Invalid, bounded, reject, represent
 from protobench.domain.resolve.resolver import ResolvedCommand
 from protobench.domain.validation import Issue, issue
 
@@ -181,7 +181,12 @@ def _window(settings: Settings, blocks: tuple[Block, ...] | None, code: bytes | 
     if not e.enabled:
         return Window()
     scheme = escape_scheme(e)
+    r = settings.receive
     if blocks is None:
+        if r.mode in ("terminator", "start_end"):
+            # Without layout blocks, the wire markers delimit the stuffed body.
+            preamble = _preamble(r, r.max_frame or MAX_FRAME)
+            return Window(scheme, len(preamble), len(r.terminator or b""))
         return Window(scheme)
     if e.range is None:
         lo, hi = default_escape_bounds(blocks)
@@ -191,7 +196,6 @@ def _window(settings: Settings, blocks: tuple[Block, ...] | None, code: bytes | 
         if not 0 <= lo < hi:
             reject("escaping.range")
     prefix = _span_size(blocks[:lo], code)
-    r = settings.receive
     if r.mode in ("fixed", "length") and all(
         not b.optional and width(b, code) is not None for b in blocks[lo:hi]
     ):
@@ -300,6 +304,50 @@ def _layout(blocks: tuple[Block, ...], code: bytes | None) -> tuple[int | None, 
 
 
 @dataclass(frozen=True, slots=True)
+class Trailer:
+    """Shift-And masks for the unstuffed bytes immediately before a marker.
+
+    Constants must match, other fields have known widths but arbitrary bytes.
+    Two sets of 16 nibble masks need 32 bits per trailer byte.
+    """
+
+    masks: tuple[int, ...]
+    size: int
+
+    def advance(self, matches: int, c: int, aligned: bool) -> int:
+        # Bit i means a possible trailer through byte i ends here.
+        return ((matches << 1) | aligned) & self.masks[c >> 4] & self.masks[16 + (c & 15)]
+
+
+def _trailer(
+    window: Window, end: bytes, blocks: tuple[Block, ...], widths: tuple[int | None, ...]
+) -> Trailer | None:
+    size = window.suffix - len(end)
+    if size <= 0:
+        return None
+    masks = [bytearray((size + 7) // 8) for _ in range(32)]
+    any_byte = bytearray((size + 7) // 8)
+    pos = window.suffix
+    for b, n in zip(reversed(blocks), reversed(widths), strict=True):
+        assert n is not None  # _span_size checked the entire trailer.
+        pos -= n
+        if pos < size:
+            data = represent(b.data, b.representation, b.id) if isinstance(b, Const) else None
+            for i in range(pos, min(pos + n, size)):
+                byte, bit = divmod(i, 8)
+                if data is None:
+                    any_byte[byte] |= 1 << bit
+                else:
+                    c = data[i - pos]
+                    masks[c >> 4][byte] |= 1 << bit
+                    masks[16 + (c & 15)][byte] |= 1 << bit
+        if not pos:
+            break
+    wildcard = int.from_bytes(any_byte, "little")
+    return Trailer(tuple(int.from_bytes(m, "little") | wildcard for m in masks), size)
+
+
+@dataclass(frozen=True, slots=True)
 class Marker:
     """One immutable KMP fallback table per marker, shared across all peers."""
 
@@ -333,6 +381,8 @@ class ReceivePlan:
     window: Window = field(init=False)
     prefix: Marker = field(init=False, repr=False)
     delimiter: Marker = field(init=False, repr=False)
+    guard_escape: int | None = field(init=False, repr=False)
+    trailer: Trailer | None = field(init=False, repr=False)
     search: Search | None = field(init=False, default=None)
 
     widths: tuple[int | None, ...] = field(init=False)
@@ -360,6 +410,14 @@ class ReceivePlan:
         end = (r.terminator or b"") if r.mode in ("start_end", "terminator") else b""
         object.__setattr__(self, "prefix", Marker(_preamble(r, r.max_frame or MAX_FRAME)))
         object.__setattr__(self, "delimiter", Marker(end))
+        scheme = self.window.scheme
+        guard = None
+        trailer = None
+        if scheme and end and any(y == end[0] for _, y in scheme.table):
+            guard = scheme.escape
+            trailer = _trailer(self.window, end, self.blocks or (), widths)
+        object.__setattr__(self, "guard_escape", guard)
+        object.__setattr__(self, "trailer", trailer)
         if r.mode == "regex":
             if self.compiler is None:
                 reject("receive.pattern")

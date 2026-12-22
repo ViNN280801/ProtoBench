@@ -45,11 +45,74 @@ class _Marker:
         return True
 
 
+class _Terminator(_Marker):
+    """A wire marker cannot start on the substitute of an escape pair.
+
+    Track pair alignment only for bytes ruled out by KMP. Its unmatched
+    prefix is already stored in the marker, even while discarding overruns.
+    Unescaping and reporting malformed pairs still happen after framing.
+    """
+
+    def __init__(self, plan: ReceivePlan):
+        super().__init__(plan.delimiter)
+        self._start = plan.window.start
+        self._escape = plan.guard_escape
+        self._trailer = plan.trailer
+        self._minimum = plan.fixed - self._start - plan.window.suffix if self._trailer else 0
+        self.reset()
+
+    def reset(self) -> None:
+        self.index = 0
+        self._literal = self._start
+        self._remaining = self._minimum
+        self._pending = False
+        self._matches = 0
+
+    def _consume(self, c: int) -> None:
+        if self._literal:
+            self._literal -= 1
+            return
+        if self._trailer and not self._remaining:
+            self._matches = self._trailer.advance(self._matches, c, not self._pending)
+        self._pending = not self._pending and c == self._escape
+        if not self._pending and self._remaining > 0:
+            self._remaining -= 1
+
+    def _inside_pair(self) -> bool:
+        # A real literal trailer may itself end in the escape byte. Only
+        # accept it if it fits and started at a complete body byte boundary.
+        return self._pending and not (
+            self._trailer and self._matches.bit_length() == self._trailer.size
+        )
+
+    def preamble(self, data: bytes) -> None:
+        if self._escape is not None:
+            for c in data:
+                self._consume(c)
+
+    def _fallback(self) -> None:
+        keep = self._marker.back[self.index - 1]
+        for i in range(self.index - keep):
+            self._consume(self.data[i])
+        self.index = keep
+
+    def found(self, c: int) -> bool:
+        if self._escape is not None:
+            while self.index and self.data[self.index] != c:
+                self._fallback()
+                while self.index and self._inside_pair():
+                    self._fallback()
+            if not self.index and (self._inside_pair() or self.data[0] != c):
+                self._consume(c)
+                return False
+        return super().found(c)
+
+
 class Deframer:
     """Use one instance per peer and connection. Time stamps are monotonic nanoseconds.
 
-    O(cap) retained bytes. Linear scans except for regex, where the first complete
-    match on any prefix delimits the frame and all searches share one CPU budget.
+    O(cap) retained bytes. Marker scans are linear, plus one bitset update per
+    byte for an extra unstuffed trailer. Regex searches share one CPU budget.
     """
 
     def __init__(self, plan: ReceivePlan, *, datagram: bool = False):
@@ -66,7 +129,7 @@ class Deframer:
             else 0
         )
         self._sync = _Marker(plan.prefix)
-        self._end = _Marker(plan.delimiter)
+        self._end = _Terminator(plan)
         self._wire = bytearray()
         self._logical = bytearray()
         scheme = plan.window.scheme
@@ -74,13 +137,14 @@ class Deframer:
         self._last = 0
         self._reset()
 
-    def _reset(self) -> None:
+    def _reset(self, *, discard: bool = False) -> None:
         self._wire.clear()
         self._logical.clear()
         self._pending = False
-        self._discard = False
+        self._discard = discard
         self._skip_pos = 0
-        self._end.index = 0
+        if not discard:
+            self._end.reset()
         self._sync.index = 0
         self._size = self._r.size if self._r.mode == "fixed" else None
         self._budget = min(self._r.timeout_ms or 100, 100) * 1_000_000
@@ -110,7 +174,7 @@ class Deframer:
             raise Invalid(data.issues[0])
         return bytes(self._wire[: w.start]) + data + bytes(self._wire[stop:])
 
-    def _emit(self, t: int, problem: Issue | None = None) -> Received:
+    def _emit(self, t: int, problem: Issue | None = None, *, discard: bool = False) -> Received:
         readings: tuple[Reading, ...] = ()
         matches = False
         data = bytes(self._logical)
@@ -123,7 +187,7 @@ class Deframer:
         result = Received(bytes(self._wire), data, t, problem, readings, matches)
         if problem:
             self.errors += 1
-        self._reset()
+        self._reset(discard=discard)
         return result
 
     def _escaped(self, c: int) -> int | None:
@@ -216,11 +280,7 @@ class Deframer:
             self._skip(c)
             return None
         if len(self._wire) >= self._cap:
-            tail = self._end.index
-            bad = self._emit(t, issue("receive.error.limit"))
-            self._end.index = tail
-            self._discard = not self._end.found(c)
-            return bad
+            return self._emit(t, issue("receive.error.limit"), discard=not self._end.found(c))
         self._wire.append(c)
         if self._logical_mode:
             try:
@@ -257,6 +317,8 @@ class Deframer:
                     return self._reject_logical(t, issue("receive.error.limit"))
             elif self.plan.search:
                 return self._regex(t)
+            else:
+                self._end.preamble(self._sync.data)
             return None
         return self._put(c, t)
 

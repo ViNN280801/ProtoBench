@@ -320,3 +320,165 @@ def test_regex_oversize_packet_seeks_the_next_sync() -> None:
         bad, good = d.feed(data, 1)
         assert bad.problem and bad.problem.code == "receive.error.limit"
         assert good.matches and good.wire == b"Xy!" and d.errors == 1
+
+
+DLE = Escaping(True, "dle")
+STX = b"\x10\x02"
+ETX = b"\x10\x03"
+DLE_BLOCKS = (Const("prefix", STX), Payload("body"), Const("suffix", ETX))
+DLE_RX = Receive("start_end", start=STX, terminator=ETX)
+
+
+@pytest.mark.parametrize("rx", [DLE_RX, Receive("terminator", terminator=ETX, sync=STX)])
+@pytest.mark.parametrize("layout", [True, False])
+def test_dle_body_contains_end_marker_at_every_cut(rx: Receive, layout: bool) -> None:
+    plan = ReceivePlan(Settings(receive=rx, escaping=DLE), DLE_BLOCKS if layout else None)
+    wire = STX + b"\x10\x10\x03" + ETX
+    logical = STX + ETX + ETX
+    for mask in range(1 << (len(wire) - 1)):
+        d = Deframer(plan)
+        start = 0
+        for end in range(1, len(wire)):
+            if mask & (1 << (end - 1)):
+                assert not d.feed(wire[start:end], 0)
+                start = end
+        first, second = d.feed(wire[start:] + wire, 1)
+        for f in (first, second):
+            assert f.wire == wire and f.logical == logical and f.matches
+        assert d.at_boundary and not d.errors
+
+
+def test_dle_markers_without_blocks_are_literal() -> None:
+    d = reader(DLE_RX, DLE)
+    (frame,) = d.feed(STX + b"A" + ETX, 0)
+    assert frame.matches and frame.logical == frame.wire == STX + b"A" + ETX
+
+
+@pytest.mark.parametrize("cap", [4, 5, 6])
+def test_overflow_discards_through_real_dle_end(cap: int) -> None:
+    d = reader(Receive("terminator", terminator=ETX, max_frame=cap), DLE)
+    wire = b"abcX\x10\x10\x03" + ETX
+    bad, good = d.feed(wire + b"x" + ETX, 0)
+    assert bad.problem and bad.problem.code == "receive.error.limit"
+    assert bad.wire == wire[:cap] and not bad.matches
+    assert good.matches and good.logical == b"x" + ETX and d.errors == 1
+
+
+def test_explicit_range_ignores_literal_escape_before_stuffed_body() -> None:
+    rx = Receive("terminator", terminator=ETX)
+    blocks = (Const("head", b"\x10"), Payload("x"), Const("end", ETX))
+    settings = Settings(receive=rx, escaping=replace(DLE, range=SpanRange("x", "x")))
+    d = Deframer(ReceivePlan(settings, blocks))
+    (f,) = d.feed(b"\x10\x10\x10\x03" + ETX, 0)
+    assert f.matches and f.logical == b"\x10" + ETX + ETX
+
+
+def test_hdlc_substitute_cannot_start_overlapping_terminator() -> None:
+    d = reader(Receive("terminator", terminator=b"^^"), HDLC)
+    (f,) = d.feed(b"}^^^", 0)
+    assert f.matches and f.logical == b"~^^" and f.wire == b"}^^^"
+
+
+def test_slip_unknown_substitute_rejected_before_next_valid_frame() -> None:
+    # RFC 1055 wire codes. The receive policy rejects unknown substitutions.
+    d = reader(Receive("terminator", terminator=b"\xc0"), Escaping(True, "slip"))
+    assert not d.feed(b"\xdb", 0)
+    bad, good = d.feed(b"\x01\xc0\xdb\xdc\xc0", 1)
+    assert bad.problem and bad.problem.code == "escape.error.substitute"
+    assert not bad.matches and bad.wire == b"\xdb\x01\xc0"
+    assert good.matches and good.logical == b"\xc0\xc0" and d.errors == 1
+
+
+def test_literal_escape_after_selected_body_is_not_an_escape_introducer() -> None:
+    settings = Settings(
+        receive=Receive("terminator", terminator=ETX),
+        escaping=replace(DLE, range=SpanRange("body", "body")),
+    )
+    blocks = (Payload("body"), Const("tail", b"\x10"), Const("suffix", ETX))
+    d = Deframer(ReceivePlan(settings, blocks))
+    (f,) = d.feed(b"A\x10" + ETX, 0)
+    assert f.matches and f.logical == b"A\x10" + ETX
+
+
+def test_sync_can_end_inside_selected_escape_pair() -> None:
+    settings = Settings(
+        receive=replace(DLE_RX, sync=STX + b"\x10"),
+        escaping=DLE,
+    )
+    d = Deframer(ReceivePlan(settings, DLE_BLOCKS))
+    assert not d.feed(b"\x10" + STX + b"\x10", 0)
+    (f,) = d.feed(ETX + ETX, 1)
+    assert f.matches and f.logical == STX + ETX + ETX
+
+
+def test_extra_literal_after_selected_body_does_not_end_body_early() -> None:
+    settings = Settings(
+        receive=Receive("terminator", terminator=ETX),
+        escaping=replace(DLE, range=SpanRange("body", "body")),
+    )
+    blocks = (Payload("body"), Const("tail", b"X"), Const("suffix", ETX))
+    d = Deframer(ReceivePlan(settings, blocks))
+    (f,) = d.feed(b"\x10" + ETX + b"X" + ETX, 0)
+    assert f.matches and f.logical == ETX + b"X" + ETX
+
+
+def test_dle_overlap_fallback_skips_candidate_inside_previous_pair() -> None:
+    marker = b"\x10\x10\x03"
+    d = reader(Receive("terminator", terminator=marker), DLE)
+    assert not d.feed(b"\x10\x10\x10\x03", 0)
+    (f,) = d.feed(marker, 1)
+    assert f.problem and f.problem.code == "escape.error.substitute"
+    assert f.wire == b"\x10\x10\x10\x03" + marker
+
+
+def test_literal_field_before_end_marker_can_hold_an_escape_byte() -> None:
+    from protobench.domain.model.layout import Field
+
+    settings = Settings(
+        receive=Receive("terminator", terminator=ETX),
+        escaping=replace(DLE, range=SpanRange("body", "body")),
+    )
+    blocks = (Payload("body"), Field("tail", "u8"), Const("suffix", ETX))
+    (f,) = Deframer(ReceivePlan(settings, blocks)).feed(b"A\x10" + ETX, 0)
+    assert f.matches and f.blocks[1].value == 16
+
+
+def test_fixed_stuffed_body_then_unstuffed_field_and_marker() -> None:
+    from protobench.domain.model.layout import Field
+
+    settings = Settings(
+        receive=Receive("terminator", terminator=ETX),
+        escaping=replace(DLE, range=SpanRange("body", "body")),
+    )
+    blocks = (Field("body", "u16"), Field("tail", "u8"), Const("suffix", ETX))
+    d = Deframer(ReceivePlan(settings, blocks))
+    (f,) = d.feed(b"\x10" + ETX + b"\x10" + ETX, 0)
+    assert f.matches and f.logical == ETX + b"\x10" + ETX
+
+
+@pytest.mark.parametrize("body", [b"", ETX, b"B" + ETX, b"A", b"\x10"])
+def test_literal_trailer_must_fit_and_match_before_accepting_dle_marker(body: bytes) -> None:
+    settings = Settings(
+        receive=Receive("terminator", terminator=ETX),
+        escaping=replace(DLE, range=SpanRange("body", "body")),
+    )
+    blocks = (Payload("body"), Const("tail", b"A\x10"), Const("suffix", ETX))
+    plan = ReceivePlan(settings, blocks)
+    wire = body.replace(b"\x10", b"\x10\x10") + b"A\x10" + ETX
+    for cut in range(len(wire) + 1):
+        d = Deframer(plan)
+        (f,) = d.feed(wire[:cut], 0) + d.feed(wire[cut:], 0)
+        assert f.matches and f.wire == wire and f.blocks[0].raw == body
+        assert d.errors == 0 and d.at_boundary
+
+
+def test_dle_trailer_cannot_start_on_second_byte_of_stuffed_pair() -> None:
+    settings = Settings(
+        receive=Receive("terminator", terminator=ETX),
+        escaping=replace(DLE, range=SpanRange("body", "body")),
+    )
+    blocks = (Payload("body"), Const("tail", b"\x10\x10"), Const("suffix", ETX))
+    d = Deframer(ReceivePlan(settings, blocks))
+    assert not d.feed(b"\x10" * 4 + b"\x03", 1)
+    (f,) = d.feed(b"\x10\x10" + ETX, 2)
+    assert f.matches and f.blocks[0].raw == b"\x10\x10\x03" and d.errors == 0

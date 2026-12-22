@@ -3,11 +3,11 @@
 from dataclasses import replace
 from functools import partial
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from protobench import lazy
 from protobench.domain.frame.escape import PRESETS
-from protobench.domain.model.layout import Field
+from protobench.domain.model.layout import Const, Field, Payload, SpanRange
 from protobench.domain.model.protocol import Escaping, Receive, Settings
 from protobench.domain.model.types import Invalid
 from protobench.domain.receive import Deframer, ReceivePlan, Received
@@ -95,3 +95,50 @@ def test_pattern_compiler_refuses_bad_patterns_without_leaking_errors(
         assert isinstance(search(data, 0.01), bool)
     except (Invalid, TimeoutError):
         return
+
+
+@given(
+    st.lists(
+        st.lists(st.sampled_from(b"\x10\x02\x03\x10A"), max_size=12).map(bytes),
+        min_size=1,
+        max_size=5,
+    ),
+    CUTS,
+)
+@example([b"\x10\x03", b"\x10\x03"], [3, 4, 7])
+def test_dle_stuffed_payloads_between_literal_markers(bodies: list[bytes], cuts: list[int]) -> None:
+    start, end = b"\x10\x02", b"\x10\x03"
+    rx = Receive("start_end", start=start, terminator=end)
+    plan = ReceivePlan(Settings(receive=rx, escaping=Escaping(True, "dle")))
+    wire = [start + PRESETS["DLE"].apply(body) + end for body in bodies]
+    frames = collect(plan, b"".join(wire), cuts)
+    assert [f.wire for f in frames] == wire
+    assert [f.logical for f in frames if f.matches] == [start + b + end for b in bodies]
+
+
+@given(
+    st.lists(st.sampled_from(b"\x10\x03\x02B"), max_size=32).map(bytes),
+    st.integers(0, 255),
+    CUTS,
+)
+@example(b"\x10\x03", 0x10, [1, 2, 3])
+def test_dle_extra_trailer_and_variable_body(body: bytes, value: int, cuts: list[int]) -> None:
+    end = b"\x10\x03"
+    blocks = (
+        Payload("body"),
+        Const("tag", b"A"),
+        Field("status", "u8"),
+        Const("suffix", b"\x10" + end),
+    )
+    plan = ReceivePlan(
+        Settings(
+            receive=Receive("terminator", terminator=end),
+            escaping=Escaping(True, "dle", SpanRange("body", "body")),
+        ),
+        blocks,
+    )
+    tail = b"A" + bytes([value, 0x10]) + end
+    wire = PRESETS["DLE"].apply(body) + tail
+    frames = collect(plan, wire * 2, cuts)
+    assert [f.logical for f in frames if f.matches] == [body + tail] * 2
+    assert [f.wire for f in frames] == [wire] * 2
