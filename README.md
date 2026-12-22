@@ -178,7 +178,8 @@ then ends with `CI OK` and still names what was not checked. The quality gates:
   engine and the INI parser killed, with timeouts reported separately and capped at 5 % of
   the total; missing or inconsistent outcomes fail the stage;
 - bench: paired base/current start-up comparison, first paint and wall time over a fresh
-  `import PySide6.QtWidgets` reference, with regressions above 1.5x;
+  `import PySide6.QtWidgets` reference, with regressions above 1.5x, plus absolute
+  channel throughput and GUI batch limits;
 - exe: the release build starts (`--check-start`), the folder and the AppImage;
 - licences: a record for every shipped package and, in a Linux build, for every file.
 
@@ -202,6 +203,42 @@ reference compare medians, with regressions only above 1.5x and a repeat when th
 attempt is suspicious. The same metric must regress in both attempts. History is appended as
 telemetry and does not decide the paired result. `python -m buildtools.bench` without
 arguments retains the legacy history gate.
+
+### Channel benchmarks
+
+Paired mode also runs a current-tree channel check in a fresh process. It appends
+every attempt to `build/bench/<host>-channels.jsonl`. The same limit must fail
+twice to fail the stage. An incomplete stream, measurement error or timeout fails
+immediately. The history is diagnostic only.
+
+- A virtual serial source supplies complete 1000-byte reads to the channel worker.
+  The real session, Qt pump and exchange table receive the data. After warm-up, the
+  median of five unpaced runs of 12000 reads must reach **1 MB/s** (decimal) and
+  **1000 frames/s**, counting through the final display update. This checks software
+  capacity independently of physical ports, baud rates and drivers.
+- A separate four-second stream schedules one read every millisecond. Its GUI
+  batch p99 must stay at or below **33.33 ms**. In this controlled workload the
+  benchmark stops the dock's independent refresh timer. Each nonempty dispatch
+  by the production session pump runs the table refresh and synchronous viewport
+  repaint within the same timed interval. At least 100 updates must add received
+  rows, and all 4000 received rows must be collected within timed batches. Only
+  batches adding received rows enter the percentile. A premature drain invalidates
+  the measurement. The paced rate includes startup and the final drain.
+  `target_drains_s` measures
+  cadence between the first and last nonempty drain. `target_early_drains`
+  counts intervals shorter than the intended 30 Hz period.
+- Diagnostic runs measure worker wake lateness after a 5 ms sleep and queued
+  Qt signal delivery (300 samples, nearest-rank p99). Compare the default Python
+  switch interval and the application's 1 ms policy under 2 ms GUI work slices.
+  The latter also runs idle. The host clock and 5 ms event and queue waits are
+  recorded separately. Timing limits await Windows calibration.
+- The UDP writer receives 1000 synthetic datagrams at one per millisecond in a
+  temporary folder. History includes the confirmed sequence, observed peak
+  outstanding records (including writes in progress), file size, queue and segment
+  limits. This exercises normal capture without filling the disk.
+
+Run `python -m buildtools.channel_bench` for one diagnostic JSON sample without
+history. Use the same Qt platform for comparisons. Linux CI uses offscreen Qt.
 
 ### Cache cleanup
 

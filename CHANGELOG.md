@@ -18,6 +18,9 @@ programs and plots are planned.
 
 ### Added
 
+- Channel benchmarks for serial throughput, exchange display time, worker and
+  Qt signal latency, and UDP recording. CI checks throughput and display time.
+
 - HEX and text terminal with history, saved buttons, repeated sends and statistics.
 - Shared exchange log with filtering, per-session recording and export to text,
   CSV, JSON Lines, binary and pcapng.
@@ -112,6 +115,9 @@ programs and plots are planned.
   timeout into a clear startup-stage failure.
 
 ### Fixed
+
+- Session timers now respect the 30 Hz bulk delivery limit even after a control
+  notification drains queued data. Idle sessions stop polling.
 
 - Failed settings saves are reported on the Keys page and when the application closes. A
   sticky `QSettings` status no longer hides a successful write, and `--check-start` stays

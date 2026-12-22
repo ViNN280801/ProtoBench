@@ -4,7 +4,8 @@ Each round runs a Qt import reference and the program with ``--check-start``. Pa
 and alternates an offline archived base with the current tree, gating first-paint and
 reference-adjusted wall-time ratios above :data:`REGRESSION_FACTOR` after a confirming repeat.
 History is appended as telemetry and never decides the paired verdict. With no arguments the
-legacy single-current history gate remains unchanged.
+legacy single-current history gate remains unchanged. Paired mode also checks channel
+capacity and GUI batch time against absolute limits in the current tree.
 
 Every record line names when (UTC), the Python version and the commit it was measured on.
 Checksum throughput (MB/s of the table engine, the stdlib fast paths, two sums and byte
@@ -453,10 +454,64 @@ def paired_main(revision: str | None = None) -> int:
             rates = measure_checksums()
             print("checksums MB/s: " + ", ".join(f"{k} {v}" for k, v in rates.items()))
             print(f"checksum history: {record_checksums(rates)}")
-            return paired_verdict(base_root, base_commit, current_commit)
+            startup = paired_verdict(base_root, base_commit, current_commit)
+        path = history_file()
+        channels = channel_verdict(path.with_name(path.stem + "-channels.jsonl"), measure_channels)
+        return startup or channels
     except BaseUnavailable as exc:
         print(f"BASE UNAVAILABLE: {exc}")
         return 1
+
+
+def measure_channels() -> dict[str, float]:
+    """Isolate Qt state, GIL policy and worker threads in a bounded current-tree process."""
+    done = subprocess.run(
+        [sys.executable, "-m", "buildtools.channel_bench"],
+        cwd=ROOT,
+        env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=150,
+        check=True,
+    )
+    return {name: float(value) for name, value in json.loads(done.stdout).items()}
+
+
+def channel_verdict(path: Path, measure_once: Callable[[], dict[str, float]]) -> int:
+    """Require the same limit to be missed twice. History never changes the limits."""
+    previous: list[str] = []
+    for attempt in (1, 2):
+        sample = measure_once()
+        if not {"mb_s", "frames_s", "batch_p99_ms"} <= sample.keys() or any(
+            not math.isfinite(value) or value < 0 for value in sample.values()
+        ):
+            raise ValueError("invalid channel benchmark")
+        found = [key for key, low in (("mb_s", 1.0), ("frames_s", 1000)) if sample[key] < low]
+        if sample["batch_p99_ms"] > 33.33:
+            found.append("batch_p99_ms")
+        data = {
+            "when": utc_now(),
+            **provenance(),
+            "platform": sys.platform,
+            "attempt": attempt,
+            "regressed_metrics": found,
+            **sample,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, allow_nan=False) + "\n")
+        print("channels: " + ", ".join(f"{k} {v:.3f}" for k, v in sample.items()))
+        print(f"channel history: {path}")
+        if not found:
+            return 0
+        if attempt == 1:
+            print(f"channel limits exceeded ({', '.join(found)}), measuring again")
+            previous = found
+    confirmed = [key for key in previous if key in found]
+    if confirmed:
+        print("REGRESSION: " + ", ".join(confirmed))
+        return 1
+    return 0
 
 
 CHECKSUM_CASES = (
