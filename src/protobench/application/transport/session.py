@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.lease import Lease
@@ -37,6 +38,9 @@ from protobench.domain.transport import (
     Tx,
     TxStatus,
 )
+
+if TYPE_CHECKING:
+    from protobench.domain.receive import ReceivePlan
 
 CLOSE_TIMEOUT_NS = 2_000_000_000
 
@@ -291,7 +295,13 @@ class ChannelSession:
         return transaction
 
     def send_raw(
-        self, lease: Lease, data: bytes, *, at_ns: int | None = None, target: str | None = None
+        self,
+        lease: Lease,
+        data: bytes,
+        *,
+        at_ns: int | None = None,
+        target: str | None = None,
+        receive: ReceivePlan | None = None,
     ) -> Transaction:
         if self._state is not ChannelState.OPEN or self._worker is None:
             raise SessionStateError("channel.error.not_open")
@@ -302,7 +312,17 @@ class ChannelSession:
         if self._target_required and target is None:
             raise SessionStateError("network.error.peer_required")
         tx_id = next(self._tx_ids)
-        request = SendRequest(tx_id, data, at_ns=at_ns, target=target)
+        timing = receive.settings.timing if receive else None
+        request = SendRequest(
+            tx_id,
+            data,
+            at_ns=at_ns,
+            target=target,
+            receive=receive,
+            expect_response=receive is not None,
+            timeout_ms=(timing.response_timeout_ms or 500) if timing else None,
+            retries=(timing.retries or 0) if timing else 0,
+        )
         transaction = Transaction(tx_id, self.session_id, lease, self._worker.cancel)
         self._transactions[tx_id] = transaction
         self._worker.submit(request)

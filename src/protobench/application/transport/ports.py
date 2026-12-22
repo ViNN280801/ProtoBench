@@ -49,6 +49,13 @@ class DatagramBackend(Protocol):
 
 
 @runtime_checkable
+class ReplyPeerBackend(Protocol):
+    """Snapshot the expected unicast sender after a write. None for a group."""
+
+    def reply_peer(self) -> str | None: ...
+
+
+@runtime_checkable
 class PeerWriteBackend(Protocol):
     """Report bytes accepted by each local socket independently of the group outcome."""
 

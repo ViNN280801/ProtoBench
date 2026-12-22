@@ -5,9 +5,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import ClassVar, TypeAlias
+from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
 from protobench.domain.network import TlsNegotiated, check_peer_text
+
+
+if TYPE_CHECKING:
+    from protobench.domain.receive import ReceivePlan, Received
 
 
 class ChannelState(StrEnum):
@@ -95,6 +99,7 @@ class Frame(ControlEvent):
     data: bytes
     matched_tx_id: int | None = None
     peer: str = ""
+    received: Received | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +231,7 @@ class SendRequest:
     retries: int = 0
     command_id: str | None = None
     target: str | None = None
+    receive: ReceivePlan | None = None
 
     def __post_init__(self) -> None:
         if self.tx_id < 1 or not isinstance(self.data, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -236,6 +242,8 @@ class SendRequest:
             raise ValueError("timeout_ms must be positive")
         if self.timeout_ms is None and self.expect_response:
             raise ValueError("a response request needs timeout_ms")
+        if self.receive is not None and not self.expect_response:
+            raise ValueError("a receive plan needs an outstanding request")
         if not 0 <= self.retries <= 100:
             raise ValueError("retry count is out of range")
         if self.target is not None:

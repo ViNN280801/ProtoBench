@@ -9,6 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.ports import (
@@ -19,6 +20,7 @@ from protobench.application.transport.ports import (
     LineStateBackend,
     PeerBackend,
     PeerWriteBackend,
+    ReplyPeerBackend,
     TcpServerStatus,
     TlsInfoBackend,
 )
@@ -45,7 +47,13 @@ from protobench.domain.transport import (
     TxStatus,
 )
 
+if TYPE_CHECKING:
+    from protobench.domain.receive import Deframer, Received
+
 READ_MAX_BYTES = 65536
+# Group UDP has no connection limit. At most 8 MiB of pending frame bytes
+# across senders (64 times 64 KiB each for wire and logical data).
+MAX_GROUP_INPUTS = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,12 +73,22 @@ class ReconnectPolicy:
 
 
 @dataclass(slots=True)
+class _Input:
+    reader: Deframer
+    peer: str
+    local: str
+
+
+@dataclass(slots=True)
 class _Active:
     request: SendRequest
     sent_at_ns: int
     deadline_ns: int
     attempts_left: int
     attempt: int
+    inputs: dict[str, _Input] = field(default_factory=dict[str, _Input])
+    recipients: set[str] | None = None
+    datagram: bool = False
     cancelled: bool = False
     # A token per attempt avoids retaining an entire request in an unfinished fragment.
     token: object = field(default_factory=object)
@@ -385,13 +403,14 @@ class ChannelWorker:
             self._delivery.put(TransactionDone(request.tx_id, TxStatus.SENT, sent_at_ns=sent_at_ns))
             return
         assert deadline_ns is not None
-        self._active = _Active(
-            request,
-            sent_at_ns,
-            deadline_ns,
-            attempts_left,
-            attempt,
-        )
+        active = _Active(request, sent_at_ns, deadline_ns, attempts_left, attempt)
+        self._active = active
+        if request.receive is not None:
+            active.datagram = isinstance(backend, DatagramBackend) and backend.datagram
+            if isinstance(backend, PeerBackend):
+                active.recipients = set(backend.peers())
+            elif isinstance(backend, ReplyPeerBackend) and (peer := backend.reply_peer()):
+                active.recipients = {peer}
 
     def _write(
         self,
@@ -463,6 +482,11 @@ class ChannelWorker:
             self._last_peers = peers
             for peer in self._rx_parts.keys() - set(peers):
                 del self._rx_parts[peer]
+            active = self._active
+            if active and active.recipients is not None:
+                active.recipients.intersection_update(peers)
+                for peer in active.inputs.keys() - active.recipients:
+                    self._finish_reader(active, active.inputs.pop(peer), self._clock.monotonic_ns())
             self._delivery.put(PeersChanged(peers))
 
         if isinstance(backend, TcpServerStatus):
@@ -499,6 +523,19 @@ class ChannelWorker:
             active = None
         token = active.token if active is not None else None
         part = self._rx_parts.get(chunk.peer)
+        if active and active.request.receive and (part is None or part.token is token):
+            sender = chunk.peer or peer
+            if active.recipients is None or sender in active.recipients:
+                # Explicitly fragmented backend messages retain the attempt token until
+                # their last fragment, even when the request expired in the meantime.
+                if not chunk.frame_complete:
+                    self._rx_parts[chunk.peer] = _Partial(token)
+                elif part is not None:
+                    del self._rx_parts[chunk.peer]
+                self._protocol(active, chunk, now_ns, sender, local)
+                return
+            active = None
+            token = None
         if not chunk.frame_complete:
             if part is None:
                 part = self._rx_parts[chunk.peer] = _Partial(token)
@@ -529,14 +566,101 @@ class ChannelWorker:
                 )
             )
 
+    def _protocol(
+        self, active: _Active, chunk: Chunk, now_ns: int, sender: str, local: str
+    ) -> None:
+        from protobench.domain.receive import Deframer
+
+        source = active.inputs.get(sender)
+        if source is None:
+            plan = active.request.receive
+            assert plan is not None
+            source = _Input(Deframer(plan, datagram=active.datagram), sender, local)
+            active.inputs[sender] = source
+        for frame in source.reader.feed(chunk.data, now_ns, complete=chunk.frame_complete):
+            self._publish(active, source, frame)
+        if active is not self._active:
+            self._finish_inputs(active, now_ns)
+        elif active.recipients is None:
+            if not active.datagram:
+                active.recipients = {sender}
+            elif source.reader.at_boundary:
+                del active.inputs[sender]
+            elif len(active.inputs) > MAX_GROUP_INPUTS:
+                self._finish_reader(active, active.inputs.pop(sender), now_ns)
+                # Once we lose a prefix, a tail from that sender can look like
+                # a complete reply. Freeze membership for this attempt instead
+                # of keeping an unbounded list of dropped senders.
+                active.recipients = set(active.inputs)
+
+    def _publish(self, active: _Active, source: _Input, frame: Received) -> None:
+        # A read can contain more frames after the one that completed the request.
+        matches = frame.matches and active is self._active and frame.t_ns < active.deadline_ns
+        tx = active.request.tx_id if matches else None
+        self._delivery.put(Rx(frame.t_ns, frame.wire, source.peer, source.local, tx))
+        self._delivery.put(Frame(frame.t_ns, frame.wire, tx, source.peer, frame))
+        if frame.problem:
+            self._delivery.put(ChannelError(frame.problem.code, frame.problem.args))
+        if tx is None:
+            return
+        if active.cancelled:
+            self._delivery.put(LateResponse(tx, frame.t_ns, frame.wire))
+            return
+        self._active = None
+        self._delivery.put(
+            TransactionDone(
+                tx,
+                TxStatus.ANSWERED,
+                sent_at_ns=active.sent_at_ns,
+                received_at_ns=frame.t_ns,
+                response=frame.wire,
+            )
+        )
+
+    def _finish_reader(self, active: _Active, source: _Input, t_ns: int) -> None:
+        for frame in source.reader.finish(t_ns):
+            self._publish(active, source, frame)
+
+    def _finish_inputs(self, active: _Active, t_ns: int) -> None:
+        for source in active.inputs.values():
+            self._finish_reader(active, source, t_ns)
+        active.inputs.clear()
+
+    @staticmethod
+    def _same_recipients(backend: Backend, active: _Active) -> bool:
+        """Never redirect a retry to a new connection or the latest UDP sender."""
+        if not active.request.receive or active.recipients is None:
+            return True
+        if isinstance(backend, PeerBackend):
+            target = active.request.target
+            if target is not None:
+                return target in active.recipients
+            return set(backend.peers()) == active.recipients
+        if isinstance(backend, ReplyPeerBackend) and (peer := backend.reply_peer()):
+            return peer in active.recipients
+        return True
+
     def _expire_active(self, backend: Backend) -> None:
         active = self._active
-        if active is None or self._clock.monotonic_ns() < active.deadline_ns:
+        if active is None:
             return
+        now = self._clock.monotonic_ns()
+        until = min(now, active.deadline_ns - 1)
+        for source in sorted(active.inputs.values(), key=lambda s: s.reader.due_ns or 0):
+            for frame in source.reader.poll(until):
+                self._publish(active, source, frame)
+            if active.recipients is None and source.reader.at_boundary:
+                del active.inputs[source.peer]
+        if active is not self._active:
+            self._finish_inputs(active, until)
+            return
+        if now < active.deadline_ns:
+            return
+        self._finish_inputs(active, active.deadline_ns)
         self._active = None
         if active.cancelled:
             return
-        if active.attempts_left:
+        if active.attempts_left and self._same_recipients(backend, active):
             self._send_attempt(
                 backend, active.request, active.attempts_left - 1, active.attempt + 1
             )
@@ -553,7 +677,11 @@ class ChannelWorker:
     def _read_timeout_s(self) -> float:
         if self._active is None:
             return self._read_quantum_s
-        remaining_ns = self._active.deadline_ns - self._clock.monotonic_ns()
+        until = self._active.deadline_ns
+        for source in self._active.inputs.values():
+            if source.reader.due_ns is not None:
+                until = min(until, source.reader.due_ns)
+        remaining_ns = until - self._clock.monotonic_ns()
         return max(0.0, min(self._read_quantum_s, remaining_ns / 1_000_000_000))
 
     def _wait_at(self, request: SendRequest) -> bool:
@@ -685,6 +813,8 @@ class ChannelWorker:
             return self._closing
 
     def _close_backend(self, backend: Backend) -> None:
+        if self._active and self._active.inputs:
+            self._finish_inputs(self._active, self._clock.monotonic_ns())
         self._rx_parts.clear()
         try:
             backend.close()

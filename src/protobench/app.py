@@ -69,6 +69,7 @@ from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.infrastructure.transports.serial.backend import PySerialBackend
 from protobench.infrastructure.transports.tcp.tls import check_tls_files
 from protobench.infrastructure.transports.tcp.backend import TcpClientBackend, TcpServerBackend
+from protobench.infrastructure.discovery.network import psutil_snapshot
 from protobench.infrastructure.transports.udp.backend import UdpBackend
 from protobench.infrastructure.transports.worker import ChannelWorker
 from protobench.presentation.context import UiContext
@@ -268,7 +269,12 @@ def build(app: QApplication, path: Path) -> UiContext:
                 delivery.configure(kind, False)
                 return WorkerBinding(
                     ChannelWorker(
-                        lambda: UdpBackend(udp_current, platform=platform, clock=clock),
+                        lambda: UdpBackend(
+                            udp_current,
+                            platform=platform,
+                            clock=clock,
+                            network=psutil_snapshot(lazy.psutil),
+                        ),
                         delivery,
                         clock,
                         reconnect=policy,

@@ -24,6 +24,7 @@ from protobench.domain.network import (
 )
 from protobench.domain.network_capabilities import udp_capability_reason
 from protobench.domain.transport import Chunk, ControlOp
+from protobench.infrastructure.discovery.network import NetSnapshot
 from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.infrastructure.transports.network_options import (
     SELECT_SLICE_S,
@@ -125,6 +126,28 @@ def _resolve_remote(host: str, port: int, family: int) -> Any:
     return infos[0][4]
 
 
+def _directed_broadcast(host: str, network: Callable[[], NetSnapshot] | None) -> bool:
+    """Trust only local interface broadcasts. An unknown subnet stays pinned."""
+    if network is None:
+        return False
+    try:
+        for addresses in network().addrs.values():
+            for addr in addresses:
+                if addr.family != socket.AF_INET:
+                    continue
+                if addr.broadcast:
+                    if addr.broadcast == host:
+                        return True
+                elif addr.netmask:
+                    # Some hosts expose only the mask. /31 and /32 have no broadcast.
+                    subnet = ipaddress.IPv4Network((addr.address, addr.netmask), strict=False)
+                    if subnet.prefixlen < 31 and str(subnet.broadcast_address) == host:
+                        return True
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
+    return False
+
+
 class UdpBackend:
     """One UDP endpoint; implements the Backend port with datagram boundaries kept."""
 
@@ -135,8 +158,10 @@ class UdpBackend:
         platform: str,
         clock: Clock | None = None,
         socket_factory: Callable[..., socket.socket] = socket.socket,
+        network: Callable[[], NetSnapshot] | None = None,
     ) -> None:
         self._settings = settings
+        self._network = network
         self._platform = platform
         self._clock = clock or PerfCounterClock()
         self._socket_factory = socket_factory
@@ -211,6 +236,19 @@ class UdpBackend:
             return None
         self._last_sender = address
         return Chunk(data, True, format_peer(str(address[0]), int(address[1])))
+
+    def reply_peer(self) -> str | None:
+        settings = self._settings
+        target = self._last_sender if settings.reply_to_last_sender else self._remote
+        if not target:
+            return None
+        if not settings.reply_to_last_sender:
+            host = str(target[0])
+            if ipaddress.ip_address(host).is_multicast or host == "255.255.255.255":
+                return None
+            if settings.broadcast and _directed_broadcast(host, self._network):
+                return None
+        return format_peer(str(target[0]), int(target[1]))
 
     def endpoints(self) -> tuple[str, str]:
         """Bound address (possibly wildcard) and last resolved send target."""

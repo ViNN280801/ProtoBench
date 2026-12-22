@@ -22,6 +22,8 @@ programs and plots are planned.
   Qt signal latency, and UDP recording. CI checks throughput and display time.
 - Frame builder with typed fields, per-channel and per-command overrides,
   checksums, escaping and an optional byte-by-byte trace.
+- Receive framing for streams and messages, with bounded regular expressions,
+  length and checksum checks, and typed response blocks.
 
 - HEX and text terminal with history, saved buttons, repeated sends and statistics.
 - Shared exchange log with filtering, per-session recording and export to text,
