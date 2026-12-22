@@ -10,6 +10,8 @@ from typing import Any, Literal, TypeAliasType, cast, get_args, get_origin, get_
 from protobench.domain.model.layout import (
     BitField,
     Block,
+    Field,
+    PatchLiteral,
     Insert,
     Move,
     Operation,
@@ -94,6 +96,12 @@ class Layout:
 
     def _change(self, index: int, block: Block, op: Set, scope: str) -> bool:
         props: dict[str, Any] = dict(op.props)
+        value = props.get("value")
+        if isinstance(value, PatchLiteral) and isinstance(block, Field):
+            try:
+                props["value"] = value.resolve(props.get("type", block.type))
+            except ValueError:
+                return False
         hints = _editable(type(block))
         if len(props) != len(op.props) or not props:
             return False

@@ -33,37 +33,52 @@ def items(obj: object, path: str = "expected list") -> list[object]:
 def _pairs(pairs: list[tuple[str, object]]) -> Tree:
     result: Tree = {}
     for key, value in pairs:
-        if key in result or not _KEY.fullmatch(key) or len(key) > MAX_TEXT_BYTES:
+        if key in result or len(key) > MAX_TEXT_BYTES:
             raise ValueError("duplicate or invalid key")
         result[key] = value
     return result
 
 
-def _count(obj: object, path: tuple[str, ...], alias_list: object = None) -> int:
+def secret_key(key: str) -> bool:
+    return key.lower().endswith(("password", "passphrase", "private_key", "secret"))
+
+
+def _count(
+    obj: object, path: tuple[str, ...], alias_list: object = None, *, protocol: bool = False
+) -> int:
     if len(path) > MAX_DEPTH:
         raise ValueError("depth")
     if isinstance(obj, dict):
         total = 1
         for key, value in cast(Tree, obj).items():
             child = (*path, "." + key)
-            if key.lower().endswith(("password", "passphrase", "private_key", "secret")):
+            parameter_map = protocol and path[-1] in (".example", ".params", ".params_expr")
+            if secret_key(key) or not (_ID if parameter_map else _KEY).fullmatch(key):
                 raise ValueError("".join(child))
-            total += _count(value, child, alias_list)
+            total += _count(
+                value,
+                child,
+                alias_list,
+                protocol=protocol
+                or child == ("$", ".protocol")
+                and cast(Tree, obj).get("format") == "protobench.profile",
+            )
         return total
     if isinstance(obj, list):
-        return _count_list(cast(list[object], obj), path, obj is alias_list)
+        return _count_list(cast(list[object], obj), path, obj is alias_list, protocol)
     _check_scalar(obj)
     return 1
 
 
-def _count_list(values: list[object], path: tuple[str, ...], aliases: bool) -> int:
+def _count_list(values: list[object], path: tuple[str, ...], aliases: bool, protocol: bool) -> int:
     ids: set[str] = set()
     total = 1
     for index, value in enumerate(values):
         child = (*path, f"[{index}]")
-        total += _count(value, child)
+        total += _count(value, child, protocol=protocol)
+        # Protocol lists may be opaque. The protocol decoder validates record IDs.
         # Alias records have version-specific ID rules, checked by the file codec.
-        if isinstance(value, dict) and not aliases:
+        if isinstance(value, dict) and not aliases and not protocol:
             key = cast(Tree, value).get("id")
             if not isinstance(key, str) or not _ID.fullmatch(key) or key in ids:
                 raise ValueError("".join(child) + ".id")
@@ -115,7 +130,10 @@ def parse(data: bytes) -> Tree:
         _preflight(data)
         tree = mapping(json.loads(data.decode("utf-8"), object_pairs_hook=_pairs))
         aliases = tree.get("aliases") if tree.get("format") == "protobench.aliases" else None
-        if _count(tree, ("$",), aliases) > MAX_NODES:
+        if (
+            _count(tree, ("$",), aliases, protocol=tree.get("format") == "protobench.protocol")
+            > MAX_NODES
+        ):
             raise ValueError("node limit")
         return tree
     except RecursionError as exc:

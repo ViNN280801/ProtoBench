@@ -196,6 +196,8 @@ only_mutate = [
     "src/protobench/domain/receive/*",
     "src/protobench/infrastructure/receive_regex.py",
     "src/protobench/domain/expr/*",
+    "src/protobench/domain/formats/*",
+    "src/protobench/infrastructure/formats/*",
 ]
 also_copy = ["buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
 pytest_add_cli_args = ["-p", "no:cacheprovider", "-p", "no:xdist"]

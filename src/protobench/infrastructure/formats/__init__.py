@@ -1,0 +1,223 @@
+"""Protocol interchange. Call from a worker, injecting protobench.lazy.load."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from configparser import Error as ConfigError
+from dataclasses import dataclass
+from functools import partial
+from types import ModuleType
+from typing import Any, cast
+
+from protobench.application.connection_profiles import ConnectionProfile
+from protobench.domain.formats.descriptors import VERSION, Tree, schema
+from protobench.domain.formats.document import Decoder, Finding, Node, fail
+from protobench.domain.formats.document import FormatError as FormatError
+from protobench.domain.formats.migrations import STEPS, migrate
+from protobench.domain.formats.project import Projection
+from protobench.domain.formats.validate import validate
+from protobench.domain.model.protocol import Protocol
+from protobench.domain.validation import Issue, issue
+from protobench.infrastructure.connection_tree import MAX_BYTES, secret_key
+from protobench.infrastructure.formats.ini import Ini, check_assignments, sections
+from protobench.infrastructure.formats.readers import (
+    Budget,
+    Json,
+    Located,
+    Yaml,
+    check_text,
+    location,
+    scalar,
+)
+from protobench.infrastructure.receive_regex import compile_pattern
+
+
+def _json(tree: Any) -> bytes:
+    return json.dumps(tree, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+
+
+def _bounded(data: bytes) -> bytes:
+    if len(data) > MAX_BYTES:
+        fail("", "formats.limit")
+    return data
+
+
+@dataclass(frozen=True, slots=True)
+class Document:
+    root: Node
+    issues: tuple[Finding, ...]
+    _projection: Protocol | None
+    disk_digest: str | None = None
+
+    @property
+    def protocol(self) -> Protocol:
+        if self._projection is None:
+            fail("commands", "formats.unsupported")
+        return self._projection
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(_json(self.root.tree())).hexdigest()
+
+
+def schema_text() -> str:
+    return json.dumps(schema(), ensure_ascii=False, indent=2) + "\n"
+
+
+def _count(value: object, depth: int, budget: Budget) -> None:
+    budget.count(depth, "")
+    if isinstance(value, dict):
+        for key, child in cast(Tree, value).items():
+            check_text(key, "")
+            _count(child, depth + 1, budget)
+    elif isinstance(value, list):
+        for member in cast(list[object], value):
+            _count(member, depth + 1, budget)
+    else:
+        scalar(value, "")
+
+
+def _ini(tree: Tree) -> bytes:
+    result = bytearray()
+    for section, leaves in sections(tree):
+        result.extend(f"[{section}]\n".encode())
+        for key, value in leaves.items():
+            raw = _json(value)
+            for ch in ("\x85", "\u2028", "\u2029"):
+                raw = raw.replace(ch.encode(), f"\\u{ord(ch):04x}".encode())
+            result.extend(key.encode() + b" = " + raw + b"\n")
+            if len(result) > MAX_BYTES:
+                fail("", "formats.limit")
+        result.extend(b"\n")
+    return bytes(result)
+
+
+def _check_hint(value: object, path: str) -> None:
+    if isinstance(value, dict):
+        for key, child in cast(Tree, value).items():
+            if secret_key(key):
+                fail(path + "." + key)
+            _check_hint(child, path)
+    elif isinstance(value, list):
+        for item in cast(list[object], value):
+            _check_hint(item, path)
+
+
+class Codec:
+    def __init__(self, load: Callable[[str], ModuleType]):
+        self.load = load
+
+    def embedded(self, profile: ConnectionProfile, *, source: str = "") -> Document | None:
+        """Only for an explicit bind request, after the outer W11 envelope check."""
+        return None if profile.protocol is None else self.decode(profile.protocol, source=source)
+
+    def encode(self, document: Document, fmt: str = "json") -> bytes:
+        tree = document.root.tree()
+        if fmt == "json":
+            return _bounded(_json(tree))
+        if fmt == "ini":
+            return _bounded(_ini(tree))
+        if fmt == "yaml":
+            y = self.load("yaml")
+            return _bounded(
+                y.dump(
+                    tree,
+                    Dumper=getattr(y, "CSafeDumper", y.SafeDumper),
+                    sort_keys=False,
+                    encoding="utf-8",
+                    allow_unicode=False,
+                )
+            )
+        fail("", "formats.syntax")
+
+    def _parse(self, text: str, fmt: str, budget: Budget) -> Tree:
+        result: Any
+        if fmt == "json":
+            result = Json(text, budget).read()
+        elif fmt == "yaml":
+            result = Yaml(text, budget, self.load("yaml")).read()
+        elif fmt == "ini":
+            result = Ini(text, budget).read()
+            _count(result, 1, Budget(budget.deadline))
+        else:
+            fail("", "formats.syntax")
+        if not isinstance(result, dict):
+            fail("", "formats.value", 1)
+        return cast(Tree, result)
+
+    def validate(self, tree: Tree, *, source: str = "") -> Document:
+        """Recheck an edited tree before taking a snapshot."""
+        try:
+            _count(tree, 1, Budget.start())
+            # Editor actions may share subtrees. Stop before multiplying a
+            # single large literal by every reference in the draft.
+            encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            data = bytearray()
+            for token in encoder.iterencode(tree):
+                data.extend(token.encode())
+                if len(data) > MAX_BYTES:
+                    fail("", "formats.limit")
+            return self.decode(bytes(data), source=source)
+        except FormatError as exc:
+            raise FormatError(exc.problem, exc.problem.line, source) from exc
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise FormatError(issue("formats.value"), source=source) from exc
+
+    def decode(self, data: bytes, fmt: str = "json", *, source: str = "") -> Document:
+        try:
+            text = _bounded(data).decode()
+            return self._decode(text, fmt, source)
+        except FormatError as exc:
+            raise FormatError(exc.problem, exc.problem.line, source) from exc
+        except (MemoryError, RecursionError, OverflowError) as exc:
+            raise FormatError(issue("formats.limit"), source=source) from exc
+        except (ValueError, ConfigError) as exc:
+            raise FormatError(issue("formats.syntax"), source=source) from exc
+
+    def _decode(self, text: str, fmt: str, source: str) -> Document:
+        budget = Budget.start()
+        tree = self._parse(text, fmt, budget)
+        decoder = Decoder(budget.check_time)
+        try:
+            migrated, report = migrate(tree, VERSION, STEPS)
+            if report:
+                _count(migrated, 1, Budget(budget.deadline))
+                decoder.warnings.extend(report)
+            budget.check_time()
+            root = decoder.record(migrated)
+            if fmt == "ini" and not report:
+                check_assignments(cast(Located, tree), root)
+            for hint in migrated.get("channels", ()):
+                _check_hint(hint, f"channels[{hint['id']}]")
+            budget.check_time()
+            known = root.tree(known_only=True)
+            projector = Projection()
+            snapshot = projector.project(known)
+            validate(
+                known,
+                snapshot,
+                partial(compile_pattern, load=self.load),
+                budget.check_time,
+            )
+        except FormatError as exc:
+            if fmt == "json" and exc.problem.code != "formats.limit":
+                tree = Json(text, Budget(budget.deadline), marks=True).read()
+            raise FormatError(
+                exc.problem, exc.problem.line or location(tree, exc.problem.path)
+            ) from exc
+        del migrated, known
+        budget.check_time()
+        if fmt == "json" and decoder.warnings:
+            tree = Json(text, Budget(budget.deadline), marks=True).read()
+
+        def locate(item: Issue) -> Finding:
+            budget.check_time()
+            return Finding(
+                item.code, item.args, item.level, item.path, source, location(tree, item.path)
+            )
+
+        return Document(
+            root, tuple(map(locate, decoder.warnings)), None if projector.advanced else snapshot
+        )

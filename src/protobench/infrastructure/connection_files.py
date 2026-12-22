@@ -35,7 +35,7 @@ def _no_link(path: Path) -> None:
 
 
 @contextmanager
-def _writer(folder: Path) -> Generator[None]:
+def directory_writer(folder: Path) -> Generator[None]:
     """Serialize the entire directory because names must be unique across files."""
     backups = folder / "backups"
     _no_link(backups)
@@ -182,7 +182,7 @@ class ConnectionFiles:
         if path.parent != self.root or not _MANAGED.fullmatch(path.name):
             raise ValueError("profile path")
         _no_link(self.root)
-        with _writer(self.root):
+        with directory_writer(self.root):
             self._change_locked(path, before, after)
 
     def _change_locked(
@@ -210,7 +210,7 @@ class ConnectionFiles:
         _no_link(path)
         if path.resolve().is_relative_to(self.root.resolve()):
             raise ValueError("managed destination")
-        with _writer(path.parent):
+        with directory_writer(path.parent):
             _no_link(path)
             self._write(path, _regular(path) if path.exists() else None, data)
 

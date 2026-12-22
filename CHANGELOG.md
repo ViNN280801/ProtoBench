@@ -25,6 +25,8 @@ programs and plots are planned.
 - Receive framing for streams and messages, with bounded regular expressions,
   length and checksum checks, and typed response blocks.
 
+- Versioned JSON, YAML and INI protocol files, with schema generation,
+  validation, preservation of extensions and per-file backups.
 - HEX and text terminal with history, saved buttons, repeated sends and statistics.
 - Shared exchange log with filtering, per-session recording and export to text,
   CSV, JSON Lines, binary and pcapng.

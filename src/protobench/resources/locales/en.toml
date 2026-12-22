@@ -1133,6 +1133,23 @@ other = "{name}() takes exactly {count} bytes, got {actual}."
 one = "The value {value} does not fit in {count} byte."
 other = "The value {value} does not fit in {count} bytes."
 
+[formats]
+alias = "Replaced checksum name {alias} with {name}."
+unknown = "Unknown field preserved. It has no effect."
+transport = "This transport mode is unavailable. Its settings were preserved."
+value = "Check the field type, value and associated settings."
+missing = "A required field is missing."
+key = "Invalid field name or section path."
+duplicate = "Duplicate name or conflicting assignments."
+syntax = "Check the file syntax and UTF-8 encoding."
+limit = "The document exceeds a size, depth or processing limit."
+future = "File format version {version} requires a newer reader. Written by ProtoBench {writer}."
+migration = "No conversion is available for this format version."
+migrated = "Converted file format from version {previous} to {current}."
+unsupported = "The current decoder cannot process all response fields in this protocol."
+io = "Cannot read or write this protocol file. Check the path and permissions."
+conflict = "The file has changed or another writer is active. Reopen the file before saving."
+
 [frame.error]
 identity = "Use distinct IDs of 1 to 64 letters (A-Z, a-z), digits, underscores or hyphens."
 patch = "Check the target block, its properties and the insertion point."

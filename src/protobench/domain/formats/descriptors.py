@@ -1,0 +1,346 @@
+"""The ordered protocol vocabulary. Object and list boundaries also drive INI.
+
+A name with '?' is optional, a list of records uses '[Record]', and a scalar
+map uses '{type}'. Named references keep recursive response layouts finite.
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+from protobench.domain.checksums import names
+from protobench.domain.devices import ChannelKind
+from protobench.domain.expr.functions import ENCODINGS
+from protobench.domain.formats.aliases import ALIASES
+from protobench.domain.model.layout import MAX_FRAME
+
+type Tree = dict[str, Any]
+KIND = "protobench.protocol"
+VERSION = 1
+KEY = r"^[A-Za-z_][A-Za-z0-9_-]*(?![\s\S])"
+ID = r"^[A-Za-z0-9_-]{1,64}(?![\s\S])"
+HEX = r"^(?:[0-9A-F]{2}(?: [0-9A-F]{2})*)?(?![\s\S])"
+INT_MIN, INT_MAX = -(2**63), 2**64 - 1
+DAY_LIMIT = 31622400000
+
+
+@dataclass(frozen=True, slots=True)
+class Member:
+    name: str
+    shape: str
+    required: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Record:
+    name: str
+    fields: tuple[Member, ...]
+
+
+def _int(low: int, high: int) -> Tree:
+    return {"type": "integer", "minimum": low, "maximum": high}
+
+
+def _text(pattern: str, minimum: int = 0) -> Tree:
+    return {"type": "string", "pattern": pattern, "minLength": minimum}
+
+
+SCALARS: dict[str, Tree] = {
+    "kind": {"const": KIND},
+    "version": {"const": VERSION},
+    "writer": _text(r"^[0-9]+(?:\.[0-9]+){3}(?![\s\S])"),
+    "str": {"type": "string"},
+    "bool": {"type": "boolean"},
+    "id": _text(ID),
+    "hex": _text(HEX),
+    "data": _text(HEX, 2),
+    "byte": _text(r"^[0-9A-F]{2}(?![\s\S])"),
+    "int": _int(INT_MIN, INT_MAX),
+    "uint": _int(0, INT_MAX),
+    "number": {"type": "number"},
+    "scalar": {"type": ["string", "number"]},
+    "entry": {"type": ["integer", "string"]},
+    "expr": {"type": "string", "minLength": 1, "maxLength": 1000},
+    "ms": _int(1, DAY_LIMIT),
+    "delay": _int(0, DAY_LIMIT),
+    "retries": _int(0, 100),
+    "positive": _int(1, MAX_FRAME),
+    "count": _int(0, MAX_FRAME),
+    "bits": _int(1, 64),
+    "offset": _int(0, MAX_FRAME * 8 - 1),
+    "length": {"enum": [1, 2, 4]},
+    "encoding": {"enum": list(ENCODINGS)},
+    "algorithm": {"enum": [*names(), *ALIASES]},
+    "types": {
+        "enum": [
+            *(f"{s}{n}" for s in "ui" for n in range(8, 65, 8)),
+            "f32",
+            "f64",
+            "bcd",
+            "ascii",
+            "text",
+            "bytes",
+            "hex_text",
+        ]
+    },
+    "channel": {"enum": [k.value for k in ChannelKind]},
+    "channels": {
+        "type": "array",
+        "items": {"$ref": "#/$defs/channel"},
+        "uniqueItems": True,
+        "minItems": 1,
+    },
+    "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": True},
+    "strings": {"type": "array", "items": {"type": "string"}},
+}
+for key, choices in {
+    "order": "big little",
+    "direction": "request unsolicited",
+    "await": "response none",
+    "style": "decimal fixed hex_upper hex_lower",
+    "sign": "binary hex_upper",
+    "form": "binary hex_upper hex_lower",
+    "wire": "binary decimal hex_upper hex_lower",
+    "preset": "slip hdlc dle custom",
+    "stage": "logical framed wire",
+    "mode": "none terminator start_end fixed length idle regex",
+    "parse": "int float",
+    "source": "session",
+    "rest": "rest",
+}.items():
+    SCALARS[key] = {"enum": choices.split()}
+
+RECORDS: dict[str, Record] = {}
+CHOICES: dict[str, tuple[str, dict[str, str]]] = {}
+UNIONS = {
+    "size": ("positive", "Size", "rest"),
+    "bitSize": ("positive", "Size"),
+    "method": ("algorithm", "CRC"),
+    "codec": ("encoding", "wire"),
+}
+
+
+def _record(label: str, fields: str) -> None:
+    specs: list[Member] = []
+    for token in fields.split():
+        name, _, shape = token.partition(":")
+        key = name.rstrip("?")
+        specs.append(Member(key, shape or key, not name.endswith("?")))
+    RECORDS[label] = Record(label, tuple(specs))
+
+
+def _choice(label: str, tag: str, base: str, cases: dict[str, str]) -> None:
+    alternatives: dict[str, str] = {}
+    for value, extra in cases.items():
+        name = f"{label}_{value}"
+        alternatives[value] = name
+        SCALARS["is_" + value] = {"const": value}
+        _record(name, base.replace("@", f"{tag}:is_{value}") + " " + extra)
+    CHOICES[label] = (tag, alternatives)
+
+
+_record(
+    "Document",
+    "format:kind format_version:version app:App protocol:Protocol defaults:Defaults "
+    "groups?:[Group] commands:[Command] channels?:[Hint] variants?:[Variant] tables?:[Table] "
+    "link?:Link keepalive?:Keepalive",
+)
+_record("App", "version:writer")
+_record(
+    "Protocol",
+    "id name:str version?:str description?:str device?:str author?:str byte_order?:order encoding?",
+)
+_record(
+    "Defaults", "layout:Layout escaping?:Escaping receive?:Receive timing?:Timing rules?:[Rule]"
+)
+_record("Group", "id name:str description?:str overrides?:Overrides")
+_record(
+    "Command",
+    "id name:str group?:id description?:str code?:hex params?:[Parameter] "
+    "payload?:[Block] example?:{scalar} response?:Response direction? await? overrides?:Overrides",
+)
+_record(
+    "Parameter",
+    "id type:types name?:str unit?:str default?:scalar min?:number max?:number table?:id",
+)
+_record("Table", "id name:str entries:[Entry]")
+_record("Entry", "id name:str value:entry description?:str")
+_record("Variant", "id kinds:channels overrides:Overrides")
+_record(
+    "Overrides",
+    "settings?:Settings detached_layout?:Layout layout?:[Operation] "
+    "response_layout?:[Operation] rules?:[Rule] disable_rules?:ids",
+)
+_record(
+    "Settings", "timing?:Timing escaping?:Escaping receive?:Receive byte_order?:order encoding?"
+)
+_record(
+    "Timing",
+    "response_timeout_ms?:ms retries? min_interval_ms?:delay inter_byte_ms?:delay after_ms?:delay",
+)
+_record(
+    "Receive",
+    "mode? max_frame?:positive sync?:data terminator?:data start?:data size?:positive "
+    "offset?:count byte_order?:order encoding?:wire width?:positive adjust?:int gap_ms?:ms "
+    "pattern?:str timeout_ms?:ms",
+)
+_record("Escaping", "enabled?:bool preset? escape?:byte set?:hex xor?:byte range?:Range")
+_record("Link", "timeout_ms:ms message?:id")
+_record("Keepalive", "period_ms:ms command:id params?:{scalar} params_expr?:{expr}")
+_record("Range", "from:id to:id")
+_record("Size", "expr")
+_record("Text", "style width?:positive precision?:count")
+_record("CRC", "width:bits poly:uint init:uint refin:bool refout:bool xorout:uint")
+_record("Layout", "blocks:[Block]")
+_record("Response", "match:Match layout?:Layout variants?:[Reply] separator?:str error_codes?:id")
+_record("Reply", "id when:expr layout:Layout")
+_choice(
+    "Match",
+    "mode",
+    "@",
+    {
+        "echo": "",
+        "next": "",
+        "fixed": "offset:count bytes:data",
+        "param": "offset:count param:id",
+        "regex": "pattern:str timeout_ms:ms",
+    },
+)
+_choice(
+    "Operation",
+    "op",
+    "id @",
+    {
+        "set": "block:id props:Props",
+        "insert": "block:Block after?:id",
+        "remove": "block:id",
+        "move": "block:id after?:id",
+    },
+)
+_choice(
+    "Rule",
+    "op",
+    "id stage? @ index:int",
+    {"set": "value:byte mask?:byte", "insert": "bytes:data", "remove": "count:positive"},
+)
+_SOURCE = "value?:scalar param?:id expr?"
+_record("Bit", "id offset width:bits table?:id " + _SOURCE)
+_REP = "representation?:sign "
+_FIELD = (
+    _REP + "type:types byte_order?:order size?:size encoding? table?:id text_format?:Text "
+    "sign_magnitude?:bool reverse_bits?:bool "
+    + _SOURCE
+    + " offset?:count after_marker?:data token?:count text_parse?:parse scale?:number "
+    "offset_value?:number unit?:str"
+)
+_choice(
+    "Block",
+    "kind",
+    "id @ enabled?:bool optional?:bool",
+    {
+        "const": _REP + "bytes:hex",
+        "raw": _REP + "bytes:hex",
+        "field": _FIELD,
+        "address": _FIELD + " source?",
+        "code": _REP,
+        "payload": _REP,
+        "length": "range:Range size:length adjust?:int byte_order?:order "
+        "encoding?:wire width?:positive",
+        "checksum": "range:Range algorithm:method byte_order?:order form? "
+        "input_word_reverse?:positive "
+        "check?:data check_input?:hex",
+        "bits": _REP + "size:bitSize byte_order?:order fields:[Bit]",
+        "repeat": "count_expr:expr blocks:[Block]",
+    },
+)
+_props = {
+    f.name: f.shape
+    for key in CHOICES["Block"][1].values()
+    for f in RECORDS[key].fields
+    if f.name not in ("id", "kind")
+}
+_props.update(size="size", encoding="codec")
+_record("Props", " ".join(f"{k}?:{v}" for k, v in _props.items()))
+
+
+# Hints are sparse. Only fields on the corresponding channel settings can
+# affect a future profile, including when a transport has no settings yet.
+def _hints() -> None:
+    from dataclasses import fields
+
+    from protobench.domain.network import TcpSettings, TlsSettings, UdpSettings
+    from protobench.domain.serial import SerialSettings
+
+    shapes: dict[type[object], str] = {
+        str: "str",
+        bool: "bool",
+        tuple: "strings",
+        TlsSettings: "TlsSettings",
+    }
+    for cls in (SerialSettings, TcpSettings, TlsSettings, UdpSettings):
+        defaults = cls()
+        members: list[str] = []
+        for f in fields(defaults):
+            value: object = getattr(defaults, f.name)
+            shape = shapes.get(type(value), "int")
+            members.append(f"{f.name}?:{shape}")
+        _record(cls.__name__, " ".join(members))
+    _record("Pending", "")
+    supported = {
+        "tcp_client": "TcpSettings",
+        "tcp_server": "TcpSettings",
+        "udp": "UdpSettings",
+        "serial": "SerialSettings",
+    }
+    _choice(
+        "Hint",
+        "kind",
+        "id @",
+        {k.value: "settings:" + supported.get(k.value, "Pending") for k in ChannelKind},
+    )
+
+
+_hints()
+
+
+def _ref(name: str) -> Tree:
+    if name.startswith("["):
+        result: Tree = {"type": "array", "items": _ref(name[1:-1])}
+        if name in ("[Variant]", "[Reply]"):
+            result["minItems"] = 1
+        return result
+    if name.startswith("{"):
+        return {
+            "type": "object",
+            "propertyNames": {"pattern": ID},
+            "additionalProperties": _ref(name[1:-1]),
+        }
+    return {"$ref": f"#/$defs/{name}"}
+
+
+def schema() -> Tree:
+    definitions: Tree = dict(SCALARS)
+    extra = _ref("extra")
+    definitions["extra"] = {
+        "anyOf": [
+            {"type": ["string", "boolean", "number"]},
+            {"type": "array", "items": extra},
+            {"type": "object", "propertyNames": {"pattern": KEY}, "additionalProperties": extra},
+        ]
+    }
+    for name, record in RECORDS.items():
+        definitions[name] = {
+            "type": "object",
+            "propertyNames": {"pattern": KEY},
+            "required": [f.name for f in record.fields if f.required],
+            "properties": {f.name: _ref(f.shape) for f in record.fields},
+            "additionalProperties": extra,
+        }
+    for name, (_, cases) in CHOICES.items():
+        definitions[name] = {"oneOf": [_ref(k) for k in cases.values()]}
+    for name, options in UNIONS.items():
+        definitions[name] = {"anyOf": [_ref(k) for k in options]}
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        **_ref("Document"),
+        "$defs": definitions,
+    }

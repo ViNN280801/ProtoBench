@@ -132,7 +132,26 @@ class Checksum(_Block):
 
 
 type Block = Const | Code | Payload | Field | Bits | Length | Checksum
-type Property = Value | None | TextFormat | Size | SpanRange | CrcParams | tuple[BitField, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PatchLiteral:
+    """A string whose byte or text semantics depend on the selected layout."""
+
+    text: str
+
+    def resolve(self, kind: str) -> str | bytes:
+        if kind not in ("bytes", "hex_text"):
+            return self.text
+        data = bytes.fromhex(self.text)
+        if data.hex(" ").upper() != self.text:
+            raise ValueError
+        return data
+
+
+type Property = (
+    PatchLiteral | Value | None | TextFormat | Size | SpanRange | CrcParams | tuple[BitField, ...]
+)
 
 
 @dataclass(frozen=True, slots=True)
