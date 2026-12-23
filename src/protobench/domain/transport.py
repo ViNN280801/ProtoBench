@@ -64,6 +64,8 @@ class Chunk:
     data: bytes
     frame_complete: bool = True
     peer: str = ""
+    wire: bytes | None = None
+    local: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.data, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -131,6 +133,7 @@ class StateChanged(ControlEvent):
 class ChannelError(ControlEvent):
     code: str
     args: tuple[tuple[str, str], ...] = ()
+    t_ns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -22,6 +22,8 @@ Programs and plots are planned.
   JSON, YAML and INI import and export.
 - Added USB bulk, interrupt and control transfers, HID reports and portable
   connection profiles. Linux uses hidraw for HID and bundled libusb for generic USB.
+- Raw Ethernet device sessions with MAC and EtherType selection, VLAN, receive filters,
+  driver diagnostics and full Ethernet frames in pcapng captures.
 
 - Channel benchmarks for serial throughput, exchange display time, worker and
   Qt signal latency, and UDP recording. CI checks throughput and display time.

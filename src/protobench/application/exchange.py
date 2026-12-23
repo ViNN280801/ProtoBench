@@ -196,7 +196,11 @@ class Exchange:
 
     def _record(self, event: SessionEvent) -> Record | None:
         now = time.monotonic_ns()
-        ns = event.t_ns if isinstance(event, (Rx, Tx)) else now
+        ns = (
+            event.t_ns
+            if isinstance(event, (Rx, Tx, ChannelError)) and event.t_ns is not None
+            else now
+        )
         base = (self.session, self._seq + 1, ns, time.time_ns() - (now - ns), self.channel)
         s = self.stats
         if isinstance(event, Rx):

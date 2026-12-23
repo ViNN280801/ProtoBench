@@ -10,7 +10,7 @@ from threading import Event, Lock, Thread
 
 from protobench.application.transport.channel_state import UsbLocation
 from protobench.application.transport.ports import UncertainWrite, WriteNotStarted
-from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult
+from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, normalise_mac
 
 
 class TargetLease:
@@ -52,6 +52,30 @@ def same_usb_serial(expected: str, observed: str, platform: str) -> bool:
     )
 
 
+def _interface_index(info: DeviceInfo) -> str:
+    index = info.prop("if_index")
+    return index.lstrip("0") if index.isdecimal() else ""
+
+
+def _adapter_conflict(held: DeviceInfo, candidate: DeviceInfo, scan: ScanResult) -> bool:
+    # The live index and local MAC can survive a rename. Neither is a
+    # persistent profile key. Never rely on a shared address alone to reopen.
+    index = _interface_index(held)
+    if index and index == _interface_index(candidate):
+        return True
+    mac = normalise_mac(held.prop("mac"))
+    if not mac or mac != normalise_mac(candidate.prop("mac")):
+        return False
+    return not any(
+        row.kind == held.kind
+        and row.open_target
+        and row.open_target != candidate.open_target
+        and normalise_mac(row.prop("mac")) == mac
+        and (_interface_index(row) == index if index else row.open_target == held.open_target)
+        for row in scan.devices
+    )
+
+
 def _conflict(held: DeviceInfo, candidate: DeviceInfo, scan: ScanResult, platform: str) -> bool:
     # Compare the resolved hardware, independently of the alias used to open it.
     if candidate.kind != held.kind:
@@ -67,6 +91,8 @@ def _conflict(held: DeviceInfo, candidate: DeviceInfo, scan: ScanResult, platfor
             and same_usb_serial(usb.prop("serial_number"), hid.prop("serial_number"), platform)
         )
     if _same_endpoint(held, candidate):
+        return True
+    if held.kind == ChannelKind.ETHERNET and _adapter_conflict(held, candidate, scan):
         return True
     common = set(held.keys).intersection(candidate.keys)
     if not common:

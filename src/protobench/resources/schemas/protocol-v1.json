@@ -2646,6 +2646,51 @@
         "$ref": "#/$defs/extra"
       }
     },
+    "EthernetSettings": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/str"
+        },
+        "source": {
+          "$ref": "#/$defs/str"
+        },
+        "ether_type": {
+          "$ref": "#/$defs/int"
+        },
+        "vlan": {
+          "$ref": "#/$defs/bool"
+        },
+        "vlan_id": {
+          "$ref": "#/$defs/int"
+        },
+        "priority": {
+          "$ref": "#/$defs/int"
+        },
+        "filter_type": {
+          "$ref": "#/$defs/bool"
+        },
+        "receive_source": {
+          "$ref": "#/$defs/str"
+        },
+        "promiscuous": {
+          "$ref": "#/$defs/bool"
+        },
+        "padding": {
+          "$ref": "#/$defs/bool"
+        },
+        "bpf": {
+          "$ref": "#/$defs/str"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
     "Pending": {
       "type": "object",
       "propertyNames": {
@@ -2775,7 +2820,7 @@
           "$ref": "#/$defs/is_ethernet"
         },
         "settings": {
-          "$ref": "#/$defs/Pending"
+          "$ref": "#/$defs/EthernetSettings"
         }
       },
       "additionalProperties": {

@@ -22,6 +22,7 @@ from protobench.domain.network import (
     udp_settings_error,
 )
 from protobench.domain.usb import UsbSettings, HidSettings
+from protobench.domain.ethernet import EthernetSettings
 from protobench.domain.serial import SerialSettings
 
 _BLOCKS: dict[str, type[layout.Block]] = {
@@ -112,6 +113,8 @@ def _hint(hint: Tree) -> None:
         UsbSettings(**data)
     elif kind == "hid":
         HidSettings(**data)
+    elif kind == "ethernet":
+        EthernetSettings(**data)
     elif kind == "serial":
         SerialSettings(**data)
     elif kind == "udp":

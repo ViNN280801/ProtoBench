@@ -191,6 +191,7 @@ def merge_interface_identities(scan: ScanResult, ethernet: ScanResult | None) ->
                 warning
                 for info in (*addresses, *((identity,) if identity is not None else ()))
                 for warning in info.warnings
+                if warning not in ("devices.warning.no_npcap", "devices.warning.no_raw_privilege")
             )
         )
         out.append(

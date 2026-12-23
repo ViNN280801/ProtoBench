@@ -72,6 +72,8 @@ from protobench.application.connection_profiles import (
 from protobench.application.transport.channel_state import UsbLocation
 from protobench.domain.usb import UsbSettings, HidSettings, match_usb_device
 from protobench.presentation.connection.usb_settings_panel import UsbEditor
+from protobench.domain.ethernet import EthernetSettings, interface_error
+from protobench.presentation.connection.ethernet_editor import EthernetEditor
 from protobench.presentation.connection.profile_tools import RetryEditor
 from protobench.application.transport.network_settings import (
     TcpSettingsFacade,
@@ -116,7 +118,8 @@ BAUD_RATES = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 46080
 _PARITY = ("none", "even", "odd", "mark", "space")
 _STOP_BITS = ("1", "1.5", "2")
 _FLOW = FLOW_CONTROLS
-_DEVICES = (ChannelKind.USB, ChannelKind.HID)
+_USB = (ChannelKind.USB, ChannelKind.HID)
+_DEVICES = (*_USB, ChannelKind.ETHERNET)
 _NETWORK = (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER, ChannelKind.UDP)
 _LOCAL_NETWORK = (ChannelKind.TCP_SERVER, ChannelKind.UDP)
 _HISTORY_KINDS = (ChannelKind.SERIAL, ChannelKind.TCP_CLIENT, ChannelKind.UDP)
@@ -396,6 +399,8 @@ class ConnectionPanel(QWidget):
         self.usb_request.clicked.connect(self._request_usb)
         self.usb.changed.connect(self._sync)
         self.hid.changed.connect(self._sync)
+        self.ethernet = EthernetEditor(self._ctx, self)
+        self.ethernet.changed.connect(self._sync)
         self.more_button = QToolButton(self)
         self.more_button.setObjectName("connection_more")
         self.more_button.setCheckable(True)
@@ -439,6 +444,7 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.usb)
         layout.addWidget(self.hid)
         layout.addWidget(self.usb_request)
+        layout.addWidget(self.ethernet)
         layout.addWidget(self.more_button)
         layout.addWidget(self.more_hint)
         layout.addWidget(self.advanced)
@@ -633,7 +639,7 @@ class ConnectionPanel(QWidget):
         self.type_combo.activated.connect(self._on_type)
         self.type_combo.popup_visible.connect(self._bridge.want_all)
         self.device_combo.activated.connect(self._on_device)
-        self.refresh_button.clicked.connect(self._bridge.refresh)
+        self.refresh_button.clicked.connect(self._refresh)
         self.canonical.toggled.connect(self._on_canonical)
         self.endpoint.returnPressed.connect(self._on_endpoint)
         self.rename_button.clicked.connect(self.start_rename)
@@ -746,6 +752,8 @@ class ConnectionPanel(QWidget):
     def _same_device(self, previous: DeviceInfo | None, current: DeviceInfo | None) -> bool:
         if previous is None or current is None:
             return True
+        if self.kind is ChannelKind.ETHERNET:
+            return previous.prop("mac") == current.prop("mac")
         key = self._profile_device
         return match_usb_device(previous, current, key) is not None
 
@@ -791,32 +799,44 @@ class ConnectionPanel(QWidget):
             if entry is None and key is None and not self._selected:
                 port = ""
             settings = replace(self._serial_settings, port=port)
-        elif self.kind in _DEVICES:
+        elif self.kind in _USB:
             settings = self._device_editor().value()
             if key and key.tier == "path":
                 key = None
+        elif self.kind == ChannelKind.ETHERNET:
+            try:
+                settings = self.ethernet.value()
+            except ValueError:
+                return None
         elif self.kind in _NETWORK:
             if self._network_edit_error:
                 return None
             settings = self._udp_settings if self.kind == ChannelKind.UDP else self._tcp_settings
-            if (
-                isinstance(settings, UdpSettings)
-                and settings.reply_to_last_sender
-                and key
-                and key.tier == "endpoint"
-            ):
-                key = None
-            if isinstance(settings, TcpSettings) and settings.role == "client" and settings.host:
-                key = endpoint_key(settings.host, settings.port)
-            elif (
-                isinstance(settings, UdpSettings)
-                and settings.remote_host
-                and not settings.reply_to_last_sender
-            ):
-                key = endpoint_key(settings.remote_host, settings.remote_port)
+            key = self._network_key(settings, key)
         else:
             return None
         return ChannelDraft(settings, self.retry.value(), key)
+
+    @staticmethod
+    def _network_key(
+        settings: TcpSettings | UdpSettings, key: DeviceKey | None
+    ) -> DeviceKey | None:
+        if (
+            isinstance(settings, UdpSettings)
+            and settings.reply_to_last_sender
+            and key
+            and key.tier == "endpoint"
+        ):
+            key = None
+        if isinstance(settings, TcpSettings) and settings.role == "client" and settings.host:
+            key = endpoint_key(settings.host, settings.port)
+        elif (
+            isinstance(settings, UdpSettings)
+            and settings.remote_host
+            and not settings.reply_to_last_sender
+        ):
+            key = endpoint_key(settings.remote_host, settings.remote_port)
+        return key
 
     def modified(self) -> bool:
         if self.saved is None:
@@ -882,6 +902,7 @@ class ConnectionPanel(QWidget):
             self.saved = saved
             self.network_advanced.clear_password()
             self._channel_error = ""
+            self._channel_issue = None
             self._network_edit_error = self._serial_edit_error = False
             self.retry.load(draft.retry)
             self._load_settings(draft)
@@ -910,6 +931,8 @@ class ConnectionPanel(QWidget):
             self.usb.restore(value)
         elif isinstance(value, HidSettings):
             self.hid.restore(value)
+        elif isinstance(value, EthernetSettings):
+            self.ethernet.restore(value)
         elif isinstance(value, TcpSettings):
             self._tcp_settings = value
             self._restore_network_basics()
@@ -945,7 +968,7 @@ class ConnectionPanel(QWidget):
         return self.hid if self.kind == ChannelKind.HID else self.usb
 
     def _request_usb(self) -> None:
-        if self.channel is None or not self._device_editor().request_key():
+        if self.kind not in _USB or self.channel is None or not self._device_editor().request_key():
             return
         try:
             self.channel.send_manual(b"")
@@ -954,6 +977,8 @@ class ConnectionPanel(QWidget):
         self._sync_connection_state()
 
     def _device_reason(self) -> str:
+        if self.kind is ChannelKind.ETHERNET:
+            return self._ethernet_reason()
         if self._platform not in ("linux", "win32", "darwin"):
             return "usb.error.platform"
         entry = self.current_entry()
@@ -970,6 +995,37 @@ class ConnectionPanel(QWidget):
         ):
             return "usb.error.unstable"
         return ""
+
+    def _refresh(self) -> None:
+        if self.kind is ChannelKind.ETHERNET:
+            self._channel_issue = None
+            self._channel_error = ""
+            self._sync()
+        self._bridge.refresh()
+
+    def _ethernet_reason(self) -> str:
+        if self._channel_issue and self._channel_issue.code in (
+            "ethernet.error.linux",
+            "ethernet.error.win32",
+            "ethernet.error.driver",
+            "ethernet.error.darwin",
+        ):
+            return self._channel_issue.code
+        entry = self.current_entry()
+        if (
+            not entry
+            or not entry.present
+            or not entry.info
+            or not entry.key
+            or not self._profile_device
+        ):
+            return "ethernet.error.missing" if self._profile_device else "ethernet.choose"
+        if reason := interface_error(entry.info, self._platform):
+            return reason
+        try:
+            return self.ethernet.value().error(entry.info.prop("mac"))
+        except ValueError as exc:
+            return str(exc)
 
     def _on_connect(self) -> None:
         if self._kind is None or self._kind not in (ChannelKind.SERIAL, *_NETWORK, *_DEVICES):
@@ -1021,7 +1077,11 @@ class ConnectionPanel(QWidget):
                 draft, entry = self.draft(), self.current_entry()
                 if draft and entry and entry.info:
                     self._ctx.channel_kinds.set_device(
-                        session_id, draft, self._selection or entry.info
+                        session_id,
+                        draft,
+                        entry.info
+                        if kind is ChannelKind.ETHERNET
+                        else self._selection or entry.info,
                     )
         password = ""
         if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
@@ -1219,7 +1279,10 @@ class ConnectionPanel(QWidget):
             self._channel_error = ""
         elif isinstance(event, StateChanged):
             self.network_advanced.set_negotiated(None)
-        self._sync_connection_state()
+        if self.kind is ChannelKind.ETHERNET and isinstance(event, (ChannelError, StateChanged)):
+            self._sync()
+        else:
+            self._sync_connection_state()
 
     def shutdown(self) -> None:
         pump, self._pump = self._pump, None
@@ -1338,7 +1401,11 @@ class ConnectionPanel(QWidget):
             or not self._same_device(info, row.info)
             or (location and location.observe(row.info) is None)
         ):
-            self.channel.device_lost("usb.error.missing")
+            self.channel.device_lost(
+                "ethernet.error.missing"
+                if draft.kind is ChannelKind.ETHERNET
+                else "usb.error.missing"
+            )
 
     def _match_selection(self, row: DeviceEntry | None) -> DeviceInfo | UsbLocation | None:
         selected = self._selection
@@ -1349,6 +1416,25 @@ class ConnectionPanel(QWidget):
         if selected is None:
             return UsbLocation.for_device(row.info, self._profile_device) or row.info
         return match_usb_device(selected, row.info, self._profile_device)
+
+    def _apply_usb_scan(self, model: DeviceListModel) -> None:
+        # Keep a stable tier across absence. A transient row must remain continuously present.
+        key = self._profile_device
+        transient = not key or key.tier == "path"
+        row = model.resolve(key) if key else model.find(self._selected)
+        confirmed = self._match_selection(row)
+        if (
+            row
+            and (not transient or (row.present and self._selected_info is not None))
+            and (row.info is None or confirmed is not None)
+        ):
+            self._selected = row.identity
+            self._selection = confirmed
+        else:
+            self._selected = ""
+            if transient:
+                self._profile_device = None
+                self._selection = None
 
     def _apply_scan(self, scan: ScanResult) -> None:
         previous = self.current_entry()
@@ -1375,24 +1461,17 @@ class ConnectionPanel(QWidget):
             model.report_errors(scan.errors)
             return
         model.update(scan, registry, int(self._clock()))
-        if scan.kind == self.kind and scan.kind in _DEVICES:
-            # Keep a stable tier across absence. A transient row must remain continuously present.
-            key = self._profile_device
-            transient = not key or key.tier == "path"
-            row = model.resolve(key) if key else model.find(self._selected)
-            confirmed = self._match_selection(row)
-            if (
-                row
-                and (not transient or (row.present and self._selected_info is not None))
-                and (row.info is None or confirmed is not None)
-            ):
+        if scan.kind == self.kind and scan.kind in _USB:
+            self._apply_usb_scan(model)
+        elif scan.kind == self.kind == ChannelKind.ETHERNET and self._profile_device:
+            # The draft retains the requested key, independently of row identity.
+            row = model.resolve(self._profile_device)
+            if row and self._same_device(self._selected_info, row.info):
                 self._selected = row.identity
-                self._selection = confirmed
+                if self._selected_info is None:
+                    self._selection = row.info
             else:
                 self._selected = ""
-                if transient:
-                    self._profile_device = None
-                    self._selection = None
         if target and scan.kind not in _DEVICES and model.find(self._selected) is None:
             for entry in model.entries:
                 if entry.info is not None and entry.info.open_target == target:
@@ -1571,6 +1650,7 @@ class ConnectionPanel(QWidget):
         self.network_advanced.retranslate()
         self.usb.retranslate()
         self.hid.retranslate()
+        self.ethernet.retranslate()
         self._sync_serial_capabilities()
         self.canonical.blockSignals(True)
         self.canonical.setChecked(self._ctx.settings.get(CANONICAL_VIEW))
@@ -1617,13 +1697,14 @@ class ConnectionPanel(QWidget):
         self.type_combo.setEnabled(not connected)
         self.usb.setEnabled(not connected)
         self.hid.setEnabled(not connected)
-        request = self._device_editor().request_key() if self.kind in _DEVICES else ""
+        request = self._device_editor().request_key() if self.kind in _USB else ""
         self.usb_request.setVisible(bool(request))
         if request:
             self.usb_request.setText(self._ctx.t(request))
             self.usb_request.setEnabled(
                 state is ChannelState.OPEN and bool(self.channel and self.channel.manual_allowed)
             )
+        self.ethernet.setEnabled(not connected)
         self.basic.setEnabled(not connected and self._kind is not None)
         self.endpoint.setEnabled(not connected)
         if connected:
@@ -1758,6 +1839,7 @@ class ConnectionPanel(QWidget):
         self.basic.setVisible(kind not in _DEVICES)
         self.usb.setVisible(kind is ChannelKind.USB)
         self.hid.setVisible(kind is ChannelKind.HID)
+        self.ethernet.setVisible(kind is ChannelKind.ETHERNET)
         self.more_button.setVisible(kind not in _DEVICES)
         self.more_hint.setVisible(self.more_button.isChecked() and kind not in _DEVICES)
         self._tcp_page.setVisible(kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER))
@@ -1871,6 +1953,10 @@ class ConnectionPanel(QWidget):
             capability_reason = t(reason_key) if reason_key else ""
             if self._channel_issue is None:
                 self._channel_error = ""
+            if kind is ChannelKind.ETHERNET:
+                self.ethernet.diagnostic(
+                    reason_key or (self._channel_issue.code if self._channel_issue else "")
+                )
             can_open = self.channel is not None and not capability_reason
         return can_open, capability_reason, network_reason
 
@@ -1931,7 +2017,9 @@ class ConnectionPanel(QWidget):
         entry = self.current_entry()
         if entry is None:
             reason = "connection.choose_type" if self._kind is None else "connection.no_devices"
-            if self.kind in _DEVICES and self.entries():
+            if self._kind is ChannelKind.ETHERNET and self.entries():
+                reason = "ethernet.error.missing" if self._profile_device else "ethernet.choose"
+            elif self.kind in _USB and self.entries():
                 reason = "usb.error.missing" if self._profile_device else "usb.choose"
             self._about_text(self.about_name, t(reason))
             for label in (self.about_second, self.about_key, self.about_fields, self.about_warning):

@@ -90,6 +90,7 @@ class ConnectionWorker:
     def close(self) -> None:
         assert self.delivery is not None
         self.alive = False
+        self.delivery.finish_io()
         self.delivery.put(StateChanged(ChannelState.CLOSED))
 
     def is_alive(self) -> bool:
@@ -1325,3 +1326,362 @@ def test_usb_location_learned_after_open(
         channel.close()
         qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
         panel.shutdown()
+
+
+def test_ethernet_explicit_connect(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext
+) -> None:
+    from protobench.application.connection_profiles import ChannelDraft
+    from protobench.domain.ethernet import EthernetSettings
+
+    mac = "00:10:20:30:40:50"
+    kind = ChannelKind.ETHERNET
+    device = DeviceInfo(
+        kind,
+        network_keys(mac, "test0"),
+        "test0",
+        "test0",
+        properties=(Prop("identity", "mac", mac, "fake"),),
+    )
+    service.devices[kind] = (device,)
+    panel.set_kind(kind)
+    service.refresh()
+    assert not panel.connect_button.isEnabled()
+    draft = ChannelDraft(EthernetSettings(destination="02:00:00:00:00:01"), device=device.keys[0])
+    panel.apply_draft(draft, None)
+    service.refresh()
+    assert panel.draft() == draft
+    assert panel.channel and panel.channel.state is ChannelState.CLOSED
+    assert panel.connect_button.isEnabled()
+    panel.connect_button.click()
+    assert ctx.channel_kinds and ctx.channel_kinds.device(panel.channel.session_id) == (
+        draft,
+        device,
+    )
+    assert not panel.ethernet.isEnabled()
+
+
+def test_ethernet_fields_and_access(
+    panel: ConnectionPanel, ctx: UiContext, service: FakeService
+) -> None:
+    from PySide6.QtWidgets import QCheckBox, QSpinBox, QLineEdit
+    from protobench.domain.transport import ChannelError
+    from protobench.application.transport.ethernet_settings import EthernetSettingsFacade
+    from protobench.domain.ethernet import EthernetSettings
+
+    kind = ChannelKind.ETHERNET
+    mac = "00:10:20:30:40:50"
+    peer = "02:00:00:00:00:01"
+    value = EthernetSettings(
+        peer, mac, 0x8033, True, 10, 7, False, peer, True, False, "ether proto 0x8100"
+    )
+    device = DeviceInfo(
+        kind,
+        network_keys(mac, "test0"),
+        "test0",
+        "test0",
+        properties=(Prop("identity", "mac", mac, "fake"),),
+    )
+    service.devices[kind] = (device,)
+    panel.set_kind(kind)
+    service.refresh()
+    assert not panel.current_entry()
+    panel.select(panel.entries()[0].identity)
+    editor = panel.ethernet
+    assert not editor.fields["priority"].isEnabled()
+    for name, field in editor.fields.items():
+        target = getattr(value, name)
+        if isinstance(field, QLineEdit):
+            field.setText(target)
+        elif isinstance(field, QSpinBox):
+            assert field.isEnabled()
+            field.setValue(target)
+        else:
+            assert isinstance(field, QCheckBox)
+            field.setChecked(target)
+    assert panel.connect_button.isEnabled() and editor.value() == value
+    assert EthernetSettingsFacade(ctx.settings).load() == value
+    bpf = editor.fields["bpf"]
+    assert isinstance(bpf, QLineEdit)
+    bpf.setText("host remote")
+    assert not panel.connect_button.isEnabled() and panel.draft() is None
+    bpf.setText("")
+    panel._on_channel_event(ChannelError("ethernet.error.win32"))
+    assert editor.banner.isVisible() and not panel.connect_button.isEnabled()
+    for locale in ("en", "ru"):
+        ctx.translator.set_language(locale)
+        panel.retranslate()
+        assert editor.banner.text() == ctx.t("ethernet.error.win32")
+        assert editor.labels["source"].text() == ctx.t("ethernet.field.source")
+        editor.copy.click()
+        assert QApplication.clipboard().text() == editor.banner.text()
+    panel.refresh_button.click()
+    assert panel.connect_button.isEnabled() and editor.banner.isHidden()
+    service.devices[kind] = (
+        DeviceInfo(kind, network_keys("00:10:20:30:40:52", "test0"), "test0", "test0"),
+    )
+    service.refresh()
+    assert not panel.current_entry() and not panel.connect_button.isEnabled()
+
+
+def test_ethernet_composition_stuck_close(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event, current_thread, main_thread
+    from unittest.mock import Mock
+    import time
+    from protobench import app as root
+    from protobench.application.connection_profiles import ChannelDraft
+    from protobench.domain.ethernet import EthernetSettings
+    from protobench.infrastructure.transports.ethernet import EthernetBackend
+
+    mac = "00:10:20:30:40:50"
+    kind = ChannelKind.ETHERNET
+    info = DeviceInfo(
+        kind,
+        network_keys(mac, "test0"),
+        "test0",
+        "test0",
+        properties=(Prop("identity", "mac", mac, "fake"),),
+    )
+    scan = Mock()
+    scan.scan.return_value = ScanResult(kind, (info,))
+    monkeypatch.setattr(root, "build_discoveries", Mock(return_value={kind: scan}))
+    started, release, closed = Event(), Event(), Event()
+    driver = Mock()
+
+    def read(timeout: float) -> None:
+        assert current_thread() != main_thread()
+        started.set()
+        release.wait(4)
+
+    driver.receive.side_effect = read
+    driver.close.side_effect = closed.set
+
+    def fake(
+        value: EthernetSettings, device: DeviceInfo, key: object, lookup: object, platform: str
+    ) -> EthernetBackend:
+        assert current_thread() != main_thread()
+        assert lookup == scan.scan and device == info and key == info.keys[0]
+        return EthernetBackend(
+            value, device, device.keys[0], scan.scan, platform, Mock(return_value=driver)
+        )
+
+    monkeypatch.setattr(root, "EthernetBackend", fake)
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    ctx = build(app, tmp_path / "channel.ini")
+    assert ctx.channel_sessions and ctx.channel_kinds
+    session = ctx.channel_sessions("device")
+    ctx.channel_kinds.set("device", kind)
+    value = EthernetSettings(destination="02:00:00:00:00:01")
+    ctx.channel_kinds.set_device("device", ChannelDraft(value, device=info.keys[0]), info)
+    try:
+        session.open()
+        assert started.wait(2)
+        session.drain_control()
+        assert session.state == ChannelState.OPEN
+        before = time.monotonic()
+        session.close()
+        assert time.monotonic() - before < 0.5
+    finally:
+        release.set()
+        assert closed.wait(2)
+        qtbot.waitUntil(
+            lambda: bool(session.drain_control()) or session.state == ChannelState.CLOSED
+        )
+        assert ctx.discovery and ctx.discovery.stop()
+
+
+def _ethernet_info(name: str = "test0", mac: str = "00:10:20:30:40:50") -> DeviceInfo:
+    return DeviceInfo(
+        ChannelKind.ETHERNET,
+        network_keys(mac, name),
+        name,
+        name,
+        properties=(Prop("identity", "mac", mac, "fake"),),
+    )
+
+
+def test_ethernet_identity_refresh(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext
+) -> None:
+    from protobench.application.connection_profiles import (
+        ChannelDraft,
+        ConnectionProfile,
+        ProfileEntry,
+    )
+    from protobench.domain.ethernet import EthernetSettings
+
+    a, b = _ethernet_info(), _ethernet_info("test1")
+    kind = a.kind
+    service.devices[kind] = (a, b)
+    panel.set_kind(kind)
+    service.refresh()
+    key = a.keys[-1]
+    assert key.tier == "os_id"
+    draft = ChannelDraft(EthernetSettings(destination="02:00:00:00:00:01"), device=key)
+    saved = ProfileEntry(Path("device.json"), ConnectionProfile("Device", draft), False, 0)
+    panel.apply_draft(draft, saved)
+    assert panel.connect_button.isEnabled()
+    for options in ((a,), (a, a), (), (b,), (a,), (_ethernet_info(mac="00:10:20:30:40:52"),), (a,)):
+        service.devices[kind] = options
+        service.refresh()
+        assert panel.connect_button.isEnabled() == (options == (a,))
+        assert panel.draft() == draft and not panel.modified()
+    panel.apply_draft(draft, saved)
+    service.refresh()
+    assert panel.connect_button.isEnabled() and panel.device_combo.currentIndex() >= 0
+    assert panel.channel and panel.channel.state == ChannelState.CLOSED
+    panel.connect_button.click()
+    assert ctx.channel_kinds and ctx.channel_kinds.device(panel.channel.session_id) == (draft, a)
+
+
+def test_ethernet_help_and_selection(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext
+) -> None:
+    from PySide6.QtWidgets import QCheckBox, QLineEdit
+    from protobench.domain.transport import ChannelError
+
+    a, b = _ethernet_info(), _ethernet_info("test1", "00:10:20:30:40:52")
+    service.devices[a.kind] = (a, b)
+    panel.set_kind(a.kind)
+    service.refresh()
+    editor = panel.ethernet
+    vlan = editor.fields["vlan"]
+    assert isinstance(vlan, QCheckBox)
+    for lang in ("en", "ru"):
+        ctx.translator.set_language(lang)
+        panel.retranslate()
+        assert panel.about_name.text() == ctx.t("ethernet.choose") == panel.connect_reason.text()
+        for name, control in editor.fields.items():
+            assert control.accessibleName() == ctx.t("ethernet.field." + name)
+            assert control.toolTip() and ctx.t("ethernet.help." + name) in control.toolTip()
+            if isinstance(control, QLineEdit):
+                assert control.toolTip() != control.placeholderText()
+        assert editor.vlan_help.isVisible()
+        assert editor.vlan_help.text() == ctx.t("ethernet.enable_vlan")
+        assert editor.vlan_help.text() in editor.fields["vlan_id"].toolTip()
+        vlan.click()
+        assert editor.vlan_help.isHidden()
+        assert editor.fields["priority"].toolTip() == ctx.t("ethernet.help.priority")
+        vlan.click()
+    destination = editor.fields["destination"]
+    assert isinstance(destination, QLineEdit)
+    panel._on_device(0)
+    destination.setText(a.prop("mac"))
+    assert panel.connect_reason.text() == ctx.t("ethernet.error.self")
+    destination.setText("02:00:00:00:00:01")
+    panel._on_channel_event(ChannelError("ethernet.error.win32"))
+    service.refresh()
+    assert editor.banner.isVisible() and not panel.connect_button.isEnabled()
+    panel._on_device(1)
+    assert editor.banner.isHidden() and panel.connect_button.isEnabled()
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_ethernet_idle_loss(
+    qtbot: QtBot, ctx: UiContext, service: FakeService, book: AliasBook, retry: bool
+) -> None:
+    from unittest.mock import Mock
+    from threading import Event
+    from protobench.application.connection_profiles import ChannelDraft, Retry
+    from protobench.application.transport.ports import WorkerBinding
+    from protobench.application.exchange import Exchange
+    from protobench.domain.ethernet import EthernetSettings
+    from protobench.infrastructure.transports.ethernet import EthernetBackend
+    from protobench.infrastructure.transports.worker import ChannelWorker, ReconnectPolicy
+
+    a, b = _ethernet_info(), _ethernet_info("test1", "00:10:20:30:40:52")
+    kind = a.kind
+    clock = PerfCounterClock()
+    driver = Mock()
+    driver.receive.side_effect = lambda timeout: Event().wait(timeout) or None
+    factory = Mock(return_value=driver)
+    value = EthernetSettings(destination="02:00:00:00:00:01")
+    snapshot = ScanResult(kind, (a,))
+
+    def bind(delivery: SessionDelivery) -> WorkerBinding:
+        def make() -> EthernetBackend:
+            return EthernetBackend(value, a, a.keys[0], lambda: snapshot, "linux", factory)
+
+        return WorkerBinding(
+            ChannelWorker(make, delivery, clock, reconnect=ReconnectPolicy(20_000_000, 50_000_000)),
+            auto_reconnect=retry,
+        )
+
+    session = ChannelSession("adapter", bind, clock)
+    exchange = Exchange("adapter")
+    exchange.configure(kind, False)
+    session.delivery.observer = exchange.post
+    panel = ConnectionPanel(ctx, DiscoveryBridge(service, book), channel_session=session)
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.set_kind(kind)
+    service.devices[kind] = (a,)
+    service.refresh()
+    panel.apply_draft(ChannelDraft(value, Retry(retry), a.keys[0]), None)
+    try:
+        panel.connect_button.click()
+        qtbot.waitUntil(lambda: session.state == ChannelState.OPEN)
+        service.devices[kind] = (b,)
+        service.errors[kind] = ("devices.warning.no_access",)
+        service.refresh()
+        assert session.state.value == "open"
+        current = panel.current_entry()
+        assert current and current.present
+        service.errors.clear()
+        snapshot = ScanResult(kind, (b,))
+        service.refresh()
+        assert session.state == (ChannelState.RECONNECTING if retry else ChannelState.CLOSING)
+        qtbot.waitUntil(lambda: driver.close.call_count == 1)
+        assert any(r.event == "ethernet.error.missing" for r in exchange.since(0).records)
+        for _ in range(3):
+            service.refresh()
+        assert factory.call_count == 1
+        snapshot = ScanResult(kind, (a, b))
+        service.devices[kind] = (a, b)
+        service.refresh()
+        qtbot.waitUntil(
+            lambda: session.state == (ChannelState.OPEN if retry else ChannelState.CLOSED)
+        )
+        assert factory.call_count == 1 + int(retry)
+        assert all(call.args[1] == a for call in factory.call_args_list)
+        driver.send.assert_not_called()
+    finally:
+        session.close()
+        qtbot.waitUntil(lambda: session.state == ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize("kind", [ChannelKind.USB, ChannelKind.HID])
+def test_device_hints_switch_without_reusing_a_selection(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext, kind: ChannelKind
+) -> None:
+    from dataclasses import replace
+    from protobench.application.protocol_editor import Draft, Row
+
+    adapter = _ethernet_info()
+    device = replace(ftdi(), kind=kind, warnings=())
+    service.devices.update({adapter.kind: (adapter,), kind: (device,)})
+    settings = {"report": "feature"} if kind == ChannelKind.HID else {"transfer": "control"}
+    hints = [
+        {"id": "device", "kind": kind.value, "settings": settings},
+        {"id": "adapter", "kind": "ethernet", "settings": {"destination": "02:00:00:00:00:01"}},
+    ]
+    draft = Draft.new("Demo", "0.1.0.0").change(Row(), "channels", hints)
+    files = ctx.protocol_files()
+    for key, info in (("device", device), ("adapter", adapter), ("device", device)):
+        hint = files.hint(draft, key)
+        panel.apply_draft(hint, None)
+        service.refresh()
+        assert panel.draft() == hint and panel.current_entry() is None
+        assert not panel.connect_button.isEnabled()
+        assert panel.usb_request.isVisible() == (info.kind == kind)
+        assert panel.ethernet.isVisible() == (info.kind == adapter.kind)
+        panel.select(panel.entries()[0].identity)
+        assert service.listener
+        other = device if info == adapter else adapter
+        service.listener(ScanResult(other.kind, ()))
+        assert panel.draft() == replace(hint, device=info.keys[0])
+        assert panel.connect_button.isEnabled()
+        assert panel.channel and panel.channel.state == ChannelState.CLOSED

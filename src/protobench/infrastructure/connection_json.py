@@ -26,7 +26,7 @@ from protobench.application.devices.aliases import (
 )
 from protobench.application.settings.keys import check_stored_text
 from protobench.application.connection_profiles import ImportIssue
-from protobench.domain import network as net, usb
+from protobench.domain import network as net, usb, ethernet
 from protobench.domain import serial as ser
 from protobench.domain.devices import TIER_ORDER, ChannelKind, DeviceKey, clean_text
 from protobench.infrastructure.connection_tree import (
@@ -46,6 +46,7 @@ _KINDS: dict[ChannelKind, type[Record]] = {
     ChannelKind.UDP: net.UdpSettings,
     ChannelKind.USB: usb.UsbSettings,
     ChannelKind.HID: usb.HidSettings,
+    ChannelKind.ETHERNET: ethernet.EthernetSettings,
 }
 _VERSION = r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"
 
@@ -120,20 +121,27 @@ _FIELDS: Tree = {
 }
 
 
+def _usb_field(name: str) -> Tree:
+    if name == "transfer":
+        return {"enum": usb.TRANSFER_TYPES}
+    if name == "report":
+        return {"enum": usb.REPORT_TYPES}
+    if name == "detach":
+        return {"type": "boolean"}
+    return _int(*(usb.USB_LIMITS | usb.HID_LIMITS)[name])
+
+
 def _descriptor(default: Record) -> Tree:
     props: Tree = {}
     for field in fields(default):
         name = field.name
         value = getattr(default, name)
         if isinstance(default, (usb.UsbSettings, usb.HidSettings)):
-            if name == "transfer":
-                props[name] = {"enum": usb.TRANSFER_TYPES}
-            elif name == "report":
-                props[name] = {"enum": usb.REPORT_TYPES}
-            elif name == "detach":
-                props[name] = {"type": "boolean"}
-            else:
-                props[name] = _int(*(usb.USB_LIMITS | usb.HID_LIMITS)[name])
+            props[name] = _usb_field(name)
+        elif isinstance(default, ethernet.EthernetSettings) and name in ethernet.LIMITS:
+            props[name] = _int(*ethernet.LIMITS[name])
+        elif isinstance(default, ethernet.EthernetSettings) and name in ethernet.TEXT:
+            props[name] = _text(ethernet.TEXT[name])
         elif name == "port" and isinstance(default, ser.SerialSettings):
             props[name] = _text(512)
         elif name == "tls":
@@ -437,6 +445,8 @@ def decode_draft(obj: Tree, *, profile: bool = False) -> ChannelDraft:
         settings = usb.UsbSettings(**raw)
     elif kind == ChannelKind.HID:
         settings = usb.HidSettings(**raw)
+    elif kind == ChannelKind.ETHERNET:
+        settings = ethernet.EthernetSettings(**raw)
     elif kind == ChannelKind.UDP:
         raw["multicast_groups"] = tuple(raw["multicast_groups"])
         settings = net.UdpSettings(**raw)

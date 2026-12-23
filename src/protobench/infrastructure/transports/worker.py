@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from protobench.application.transport.delivery import SessionDelivery
@@ -61,6 +61,9 @@ READ_MAX_BYTES = 65536
 # Group UDP has no connection limit. At most 8 MiB of pending frame bytes
 # across senders (64 times 64 KiB each for wire and logical data).
 MAX_GROUP_INPUTS = 64
+# One Ethernet peer, at most 18 bytes per trailing header. Do not let a
+# sender hold unbounded metadata while a previous reply awaits an idle gap.
+MAX_IDLE_HEADERS = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +87,9 @@ class _Input:
     reader: Deframer
     peer: str
     local: str
+    physical: bool = False
+    pending_rx: Rx | None = None
+    headers: list[Rx] = field(default_factory=list[Rx])
 
 
 @dataclass(slots=True)
@@ -285,6 +291,13 @@ class ChannelWorker:
             except Exception:
                 pass
 
+    def _register_backend(self, backend: Backend) -> bool:
+        with self._lock:
+            if self._closing:
+                return False
+            self._backend = backend
+            return True
+
     def _run(self) -> None:
         backend: Backend | None = None
         try:
@@ -292,13 +305,9 @@ class ChannelWorker:
             while not self._is_closing():
                 try:
                     backend = self._backend_factory()
-                    with self._lock:
-                        self._backend = backend
-                    if self._is_closing():
+                    if not self._register_backend(backend):
                         break
                     backend.open()
-                    if self._is_closing():
-                        break
                 except Exception as exc:
                     self._error("channel.error.open_failed", exc)
                     retry_safe = True
@@ -324,6 +333,8 @@ class ChannelWorker:
                 self._last_tls = None
                 self._server_failures.clear()
                 with self._lock:
+                    if self._closing:
+                        break
                     self._accepting = True
                 self._delivery.put(StateChanged(ChannelState.OPEN))
                 result = self._io_loop(backend)
@@ -369,31 +380,17 @@ class ChannelWorker:
                     break
                 timeout_s = self._read_timeout_s()
                 chunk = backend.read(READ_MAX_BYTES, timeout_s)
-                # Expiry below can start another attempt after this read already returned.
-                owner = self._active
                 self._poll_lines(backend)
                 self._poll_peers(backend)
                 self._poll_tls(backend)
-                now_ns = self._clock.monotonic_ns()
-                if self._active is not None and now_ns >= self._active.deadline_ns:
-                    self._expire_active(backend)
-                if chunk is not None:
-                    self._receive(
-                        chunk,
-                        now_ns,
-                        owner,
-                        *(
-                            backend.endpoints()
-                            if isinstance(backend, EndpointBackend)
-                            else ("", "")
-                        ),
-                    )
+                self._expire_active(backend, chunk)
             except _WriteFailure as exc:
                 self._error("channel.error.write_failed", exc.original)
                 if isinstance(exc.original, RequestError):
                     continue
                 return _RunResult(error=exc.original)
             except Exception as exc:
+                self._finish_pending()
                 self._error("channel.error.read_failed", exc)
                 return _RunResult(error=exc)
         return _RunResult(manual_reconnect=self._manual_reconnect)
@@ -612,6 +609,7 @@ class ChannelWorker:
     def _receive(
         self, chunk: Chunk, now_ns: int, owner: _Active | None, local: str = "", peer: str = ""
     ) -> None:
+        local = chunk.local or local
         active = self._active
         if active is not owner or (
             active is not None and active.request.target not in (None, chunk.peer)
@@ -644,7 +642,15 @@ class ChannelWorker:
             if part.token is not token:
                 active = None
         matched = active.request.tx_id if active is not None else None
-        self._delivery.put(Rx(now_ns, data, chunk.peer or peer, local, matched))
+        self._delivery.put(
+            Rx(
+                now_ns,
+                chunk.wire if chunk.wire is not None else data,
+                chunk.peer or peer,
+                local,
+                matched,
+            )
+        )
         self._delivery.put(Frame(now_ns, data, matched, chunk.peer))
         if active is None:
             return
@@ -673,7 +679,8 @@ class ChannelWorker:
             assert plan is not None
             source = _Input(Deframer(plan, datagram=active.datagram), sender, local)
             active.inputs[sender] = source
-        for frame in source.reader.feed(chunk.data, now_ns, complete=chunk.frame_complete):
+        frames = self._feed(active, source, chunk, now_ns, local)
+        for frame in frames:
             self._publish(active, source, frame)
         if active is not self._active:
             self._finish_inputs(active, now_ns)
@@ -689,18 +696,74 @@ class ChannelWorker:
                 # of keeping an unbounded list of dropped senders.
                 active.recipients = set(active.inputs)
 
+    def _feed(
+        self, active: _Active, source: _Input, chunk: Chunk, now_ns: int, local: str
+    ) -> list[Received]:
+        # Lower-layer datagrams belong to the exchange exactly once, even if
+        # the application protocol yields multiple frames or no matches.
+        if chunk.wire is not None:
+            source.physical = True
+            # An idle gap before this packet belongs to the preceding packet.
+            for previous in source.reader.poll(now_ns):
+                self._publish(active, source, previous)
+            if source.pending_rx is not None and chunk.data:
+                self._flush_rx(source)
+        frames = source.reader.feed(chunk.data, now_ns, complete=chunk.frame_complete)
+        if chunk.wire is not None:
+            match = active is self._active and any(
+                frame.matches and frame.t_ns < active.deadline_ns for frame in frames
+            )
+            packet = Rx(
+                now_ns, chunk.wire, source.peer, local, active.request.tx_id if match else None
+            )
+            if not chunk.data and source.pending_rx is not None:
+                self._hold_header(source, packet)
+            elif chunk.data and source.reader.due_ns is not None and not match:
+                # Only the most recent datagram can complete an idle-delimited
+                # response. Keep its arrival stamp until the idle decision.
+                source.pending_rx = packet
+            else:
+                self._delivery.put(packet)
+        return frames
+
+    def _hold_header(self, source: _Input, packet: Rx) -> None:
+        # An empty datagram neither contributes a byte nor resets the gap.
+        # On overflow fail closed instead of inventing an early idle boundary.
+        if len(source.headers) >= MAX_IDLE_HEADERS:
+            self._flush_rx(source)
+            self._delivery.put(packet)
+            raise NetworkError("ethernet.error.idle_overflow", permanent=True)
+        source.headers.append(packet)
+
+    def _flush_rx(self, source: _Input, tx: int | None = None) -> None:
+        packet, source.pending_rx = source.pending_rx, None
+        if packet is not None:
+            self._delivery.put(replace(packet, matched_tx_id=tx))
+            for header in source.headers:
+                self._delivery.put(header)
+            source.headers.clear()
+
     def _publish(self, active: _Active, source: _Input, frame: Received) -> None:
         # A read can contain more frames after the one that completed the request.
         matches = frame.matches and active is self._active and frame.t_ns < active.deadline_ns
         tx = active.request.tx_id if matches else None
-        self._delivery.put(Rx(frame.t_ns, frame.wire, source.peer, source.local, tx))
-        self._delivery.put(Frame(frame.t_ns, frame.wire, tx, source.peer, frame))
+        # A deferred diagnostic belongs at the idle boundary or deadline.
+        # Wall-clock publication can follow the arrival of the next packet.
+        decision_ns = frame.t_ns
+        received_at = frame.t_ns
+        if source.pending_rx is not None:
+            received_at = source.pending_rx.t_ns
+            frame = replace(frame, t_ns=received_at)
+            self._flush_rx(source, tx)
+        if not source.physical:
+            self._delivery.put(Rx(frame.t_ns, frame.wire, source.peer, source.local, tx))
+        self._delivery.put(Frame(received_at, frame.wire, tx, source.peer, frame))
         if frame.problem:
-            self._delivery.put(ChannelError(frame.problem.code, frame.problem.args))
+            self._delivery.put(ChannelError(frame.problem.code, frame.problem.args, decision_ns))
         if tx is None:
             return
         if active.cancelled:
-            self._delivery.put(LateResponse(tx, frame.t_ns, frame.wire))
+            self._delivery.put(LateResponse(tx, received_at, frame.wire))
             return
         self._active = None
         self._delivery.put(
@@ -708,7 +771,7 @@ class ChannelWorker:
                 tx,
                 TxStatus.ANSWERED,
                 sent_at_ns=active.sent_at_ns,
-                received_at_ns=frame.t_ns,
+                received_at_ns=received_at,
                 response=frame.wire,
             )
         )
@@ -716,6 +779,7 @@ class ChannelWorker:
     def _finish_reader(self, active: _Active, source: _Input, t_ns: int) -> None:
         for frame in source.reader.finish(t_ns):
             self._publish(active, source, frame)
+        self._flush_rx(source)
 
     def _finish_inputs(self, active: _Active, t_ns: int) -> None:
         for source in active.inputs.values():
@@ -736,36 +800,49 @@ class ChannelWorker:
             return peer in active.recipients
         return True
 
-    def _expire_active(self, backend: Backend) -> None:
-        active = self._active
-        if active is None:
-            return
-        now = self._clock.monotonic_ns()
+    def _settle_attempt(self, active: _Active, now: int) -> _Active | None:
+        """Flush earlier evidence and return only an expired, unanswered attempt."""
         until = min(now, active.deadline_ns - 1)
         for source in sorted(active.inputs.values(), key=lambda s: s.reader.due_ns or 0):
             for frame in source.reader.poll(until):
                 self._publish(active, source, frame)
             if active.recipients is None and source.reader.at_boundary:
+                self._flush_rx(source)
                 del active.inputs[source.peer]
         if active is not self._active:
             self._finish_inputs(active, until)
-            return
+            return None
         if now < active.deadline_ns:
-            return
+            return None
         self._finish_inputs(active, active.deadline_ns)
         self._active = None
-        if active.cancelled:
+        return active
+
+    def _expire_active(self, backend: Backend, chunk: Chunk | None = None) -> None:
+        owner = self._active
+        if owner is None and chunk is None:
             return
-        if active.attempts_left and self._same_recipients(backend, active):
+        now = self._clock.monotonic_ns()
+        expired = None
+        if owner is not None and (chunk is None or now >= owner.deadline_ns):
+            expired = self._settle_attempt(owner, now)
+        # A completed read belongs before any retry, even if the next write fails.
+        # An expired attempt has already released its matcher.
+        if chunk is not None:
+            endpoints = backend.endpoints() if isinstance(backend, EndpointBackend) else ("", "")
+            self._receive(chunk, now, self._active, *endpoints)
+        if expired is None or expired.cancelled:
+            return
+        if expired.attempts_left and self._same_recipients(backend, expired):
             self._send_attempt(
-                backend, active.request, active.attempts_left - 1, active.attempt + 1
+                backend, expired.request, expired.attempts_left - 1, expired.attempt + 1
             )
             return
         self._delivery.put(
             TransactionDone(
-                active.request.tx_id,
+                expired.request.tx_id,
                 TxStatus.TIMEOUT,
-                sent_at_ns=active.sent_at_ns,
+                sent_at_ns=expired.sent_at_ns,
                 error=ErrorKey.TIMEOUT,
             )
         )
@@ -914,9 +991,14 @@ class ChannelWorker:
         with self._lock:
             return self._closing
 
-    def _close_backend(self, backend: Backend) -> bool:
+    def _finish_pending(self) -> None:
+        """Close readers without retrying a failed or cancelled backend."""
         if self._active and self._active.inputs:
             self._finish_inputs(self._active, self._clock.monotonic_ns())
+
+    def _close_backend(self, backend: Backend) -> bool:
+        self._finish_pending()
+        self._delivery.finish_io()
         self._rx_parts.clear()
         try:
             backend.close()

@@ -68,15 +68,31 @@ class NetSnapshot:
     addrs: Mapping[str, Sequence[AddrInfo]]
     stats: Mapping[str, StatsInfo]
     link_family: int | None = None
+    guids: Mapping[str, str] | None = None
+    npcap: bool | None = None
 
 
-def psutil_snapshot(load: Callable[[], ModuleType]) -> Callable[[], NetSnapshot]:
+def psutil_snapshot(
+    load: Callable[[], ModuleType], *, windows: bool = False
+) -> Callable[[], NetSnapshot]:
     """The snapshot function over psutil, imported by ``load`` on the first scan."""
 
     def snapshot() -> NetSnapshot:
         psutil = load()
         addrs: Mapping[str, Sequence[AddrInfo]] = psutil.net_if_addrs()
         stats: Mapping[str, StatsInfo] = psutil.net_if_stats()
+        if windows:
+            from protobench.infrastructure.discovery.windows_network import adapter_guid, npcap_path
+
+            guids: dict[str, str] = {}
+            installed = False
+            try:
+                installed = npcap_path().is_file()
+                for name in set(addrs) | set(stats):
+                    guids[name] = adapter_guid(name)
+            except (OSError, AttributeError):
+                pass
+            return NetSnapshot(addrs, stats, psutil.AF_LINK, guids, installed)
         return NetSnapshot(addrs, stats, psutil.AF_LINK)
 
     return snapshot
@@ -174,17 +190,27 @@ class NetworkDiscovery(_Base):
             mac = normalise_mac(
                 self._sysfs.text(self._sysfs.path(f"/sys/class/net/{name}/address"))
             )
+            props.add("identity", "mac", mac, source="sysfs")
         if hw_type == "loopback":
             mac = ""
         props.add("privilege", "raw_frames", raw_ok)
+        identity = target = name
+        warnings = (WARNING_NO_RAW,) if raw_ok is False else ()
+        if snap.guids is not None:
+            identity = snap.guids.get(name, "")
+            target = "\\Device\\NPF_" + identity if identity else ""
+            props.add("identity", "adapter_guid", identity, source="IP Helper")
+            props.add("identity", "npcap_device", target, source="Npcap")
+            if snap.npcap is False:
+                warnings = ("devices.warning.no_npcap",)
         return DeviceInfo(
             kind=ChannelKind.ETHERNET,
-            keys=network_keys(mac, name),
+            keys=network_keys(mac, identity),
             system_name=name,
-            open_target=name,
+            open_target=target,
             description=", ".join(addresses[:2]),
             properties=props.items(),
-            warnings=(WARNING_NO_RAW,) if raw_ok is False else (),
+            warnings=warnings,
         )
 
     def _linux_props(self, props: PropList, name: str) -> str:

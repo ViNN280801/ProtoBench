@@ -256,7 +256,7 @@ class ChannelSession:
         """A successful scan no longer identifies the open physical device."""
         if self._state is not ChannelState.OPEN:
             return
-        self.delivery.put(ChannelError(reason))
+        self.delivery.device_lost(reason)
         if self._auto_reconnect or self._experiment_running:
             self.reconnect()
         else:

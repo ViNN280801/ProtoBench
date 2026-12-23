@@ -268,6 +268,7 @@ def _hints() -> None:
     from dataclasses import fields
 
     from protobench.domain.network import TcpSettings, TlsSettings, UdpSettings
+    from protobench.domain.ethernet import EthernetSettings
     from protobench.domain.serial import SerialSettings
     from protobench.domain.usb import UsbSettings, HidSettings
 
@@ -277,7 +278,15 @@ def _hints() -> None:
         tuple: "strings",
         TlsSettings: "TlsSettings",
     }
-    for cls in (SerialSettings, TcpSettings, TlsSettings, UdpSettings, UsbSettings, HidSettings):
+    for cls in (
+        SerialSettings,
+        TcpSettings,
+        TlsSettings,
+        UdpSettings,
+        UsbSettings,
+        HidSettings,
+        EthernetSettings,
+    ):
         defaults = cls()
         members: list[str] = []
         for f in fields(defaults):
@@ -293,6 +302,7 @@ def _hints() -> None:
         "serial": "SerialSettings",
         "usb": "UsbSettings",
         "hid": "HidSettings",
+        "ethernet": "EthernetSettings",
     }
     _choice(
         "Hint",

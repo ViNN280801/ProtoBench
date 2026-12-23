@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Protocol
 
 from protobench.application.devices.aliases import AliasRecord, AliasRegistry
-from protobench.domain.devices import ChannelKind, DeviceKey, clean_text, endpoint_key
+from protobench.domain.devices import (
+    ChannelKind,
+    DeviceKey,
+    clean_text,
+    endpoint_key,
+    is_global_mac,
+    normalise_mac,
+)
+from protobench.domain.ethernet import EthernetSettings
 from protobench.domain.network import (
     TcpSettings,
     UdpSettings,
@@ -31,7 +39,18 @@ class Retry:
             raise ValueError("reconnect")
 
 
-type ChannelSettings = SerialSettings | TcpSettings | UdpSettings | UsbSettings | HidSettings
+def _check_ethernet_key(key: DeviceKey) -> None:
+    if key.tier == "mac" and (
+        not is_global_mac(key.value) or normalise_mac(key.value) != key.value
+    ):
+        raise ValueError("$.device.value")
+    if key.tier not in ("mac", "os_id"):
+        raise ValueError("$.device.tier")
+
+
+type ChannelSettings = (
+    SerialSettings | TcpSettings | UdpSettings | UsbSettings | HidSettings | EthernetSettings
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +67,8 @@ class ChannelDraft:
             return ChannelKind.USB
         if isinstance(self.settings, HidSettings):
             return ChannelKind.HID
+        if isinstance(self.settings, EthernetSettings):
+            return ChannelKind.ETHERNET
         if isinstance(self.settings, UdpSettings):
             return ChannelKind.UDP
         return ChannelKind.TCP_CLIENT if self.settings.role == "client" else ChannelKind.TCP_SERVER
@@ -73,6 +94,8 @@ class ChannelDraft:
         if self.kind in (ChannelKind.USB, ChannelKind.HID):
             if key.tier not in ("serial", "location") or not key.value.startswith("usb:"):
                 raise ValueError("$.device")
+        elif self.kind == ChannelKind.ETHERNET:
+            _check_ethernet_key(key)
         elif self.kind == ChannelKind.SERIAL:
             if key.tier not in ("serial", "location", "path"):
                 raise ValueError("$.device.tier")
@@ -91,6 +114,8 @@ class ChannelDraft:
             return udp_settings_error(self.settings)
         if isinstance(self.settings, (UsbSettings, HidSettings)):
             return "" if self.device else "connection_profiles.choose_device"
+        if isinstance(self.settings, EthernetSettings):
+            return self.settings.error() if self.device else "connection_profiles.choose_device"
         if not self.settings.port.strip() and self.device is None:
             return "connection_profiles.choose_device"
         return ""

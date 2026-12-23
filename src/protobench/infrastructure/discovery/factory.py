@@ -53,7 +53,9 @@ def build_discoveries(
         ChannelKind.TCP_CLIENT: EndpointDiscovery(ChannelKind.TCP_CLIENT, registry),
         ChannelKind.TCP_SERVER: LocalAddressDiscovery(ChannelKind.TCP_SERVER, net, fs, platform),
         ChannelKind.UDP: LocalAddressDiscovery(ChannelKind.UDP, net, fs, platform),
-        ChannelKind.ETHERNET: NetworkDiscovery(net, fs, platform),
+        ChannelKind.ETHERNET: NetworkDiscovery(
+            psutil_snapshot(load_psutil, windows=platform == "win32"), fs, platform
+        ),
         ChannelKind.USB: usb,
         ChannelKind.HID: hid,
     }

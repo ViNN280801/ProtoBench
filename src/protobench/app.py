@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 from pathlib import Path
@@ -28,9 +28,13 @@ from protobench.application.transport.network_settings import (
     TcpSettingsFacade,
     UdpSettingsFacade,
 )
-from protobench.application.transport.ports import WorkerBinding
+from protobench.application.devices.ports import DeviceDiscovery
+from protobench.application.transport.ports import Backend, WorkerBinding
 from protobench.application.transport.policy import SwitchIntervalPolicy
 from protobench.application.transport.usb_settings import USB_KEYS
+from protobench.application.transport.ethernet_settings import ETHERNET_KEYS
+from protobench.domain.ethernet import EthernetSettings
+from protobench.infrastructure.transports.ethernet import EthernetBackend, EthernetError
 from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
 from protobench.application.transport.session import ChannelSession
 from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, Settings
@@ -183,6 +187,53 @@ def make_splash(path: Path) -> Splash:
     )
 
 
+def _device_factory(
+    session_id: str,
+    kind: ChannelKind,
+    channel_kinds: ChannelKindBook,
+    discoveries: dict[ChannelKind, DeviceDiscovery],
+    platform: str,
+) -> Callable[[], Backend]:
+    """Capture one selection per session. The worker resolves it on every open."""
+    if kind is ChannelKind.ETHERNET:
+        ethernet_selection = channel_kinds.device(session_id)
+
+        def ethernet_backend() -> EthernetBackend:
+            if ethernet_selection is None:
+                raise EthernetError("ethernet.error.missing", permanent=True)
+            draft, info = ethernet_selection
+            assert isinstance(draft.settings, EthernetSettings)
+            return EthernetBackend(
+                draft.settings, info, draft.device, discoveries[kind].scan, platform
+            )
+
+        return ethernet_backend
+
+    selected = channel_kinds.device_for_open(session_id)
+    location = channel_kinds.usb_location(session_id)
+
+    def usb_backend() -> UsbBackend | HidBackend:
+        if selected is None:
+            raise UsbError("usb.error.missing")
+        draft, info = selected
+        scan = discoveries[kind].scan
+        if isinstance(draft.settings, UsbSettings):
+            return UsbBackend(
+                draft.settings,
+                info,
+                scan,
+                platform,
+                lazy.usb,
+                _libusb_backend,
+                key=draft.device,
+                location=location,
+            )
+        assert isinstance(draft.settings, HidSettings)
+        return HidBackend(draft.settings, info, scan, platform, lazy.hid, key=draft.device)
+
+    return usb_backend
+
+
 def build(app: QApplication, path: Path) -> UiContext:
     """Load resources and settings and build the presentation context."""
     del app
@@ -190,7 +241,7 @@ def build(app: QApplication, path: Path) -> UiContext:
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
     registry = build_registry(default_language, (s.id for s in specs))
-    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS, *NETWORK_KEYS, *USB_KEYS):
+    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS, *NETWORK_KEYS, *USB_KEYS, *ETHERNET_KEYS):
         registry.register(device_key)
     check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
     settings = Settings(open_store(path, check), registry)
@@ -288,34 +339,11 @@ def build(app: QApplication, path: Path) -> UiContext:
                     ),
                     auto_reconnect=enabled,
                 )
-            if kind in (ChannelKind.USB, ChannelKind.HID):
-                selected = channel_kinds.device_for_open(session_id)
-                location = channel_kinds.usb_location(session_id)
+            if kind in (ChannelKind.USB, ChannelKind.HID, ChannelKind.ETHERNET):
+                factory = _device_factory(session_id, kind, channel_kinds, discoveries, platform)
                 delivery.configure(kind, False)
-
-                def device_backend() -> UsbBackend | HidBackend:
-                    if selected is None:
-                        raise UsbError("usb.error.missing")
-                    draft, info = selected
-                    scan = discoveries[kind].scan
-                    if isinstance(draft.settings, UsbSettings):
-                        return UsbBackend(
-                            draft.settings,
-                            info,
-                            scan,
-                            platform,
-                            lazy.usb,
-                            _libusb_backend,
-                            key=draft.device,
-                            location=location,
-                        )
-                    assert isinstance(draft.settings, HidSettings)
-                    return HidBackend(
-                        draft.settings, info, scan, platform, lazy.hid, key=draft.device
-                    )
-
                 return WorkerBinding(
-                    ChannelWorker(device_backend, delivery, clock, reconnect=policy),
+                    ChannelWorker(factory, delivery, clock, reconnect=policy),
                     auto_reconnect=enabled,
                 )
             serial_current = serial_settings.load()

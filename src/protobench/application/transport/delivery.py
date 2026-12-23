@@ -9,7 +9,14 @@ from enum import StrEnum
 from typing import TypeAlias
 
 from protobench.domain.devices import ChannelKind
-from protobench.domain.transport import BulkEvent, ControlEvent, SessionEvent
+from protobench.domain.transport import (
+    BulkEvent,
+    ChannelError,
+    ChannelState,
+    ControlEvent,
+    SessionEvent,
+    StateChanged,
+)
 
 BULK_PERIOD_NS = 33_333_333
 
@@ -39,21 +46,60 @@ class SessionDelivery:
         self._control: deque[ControlEvent] = deque()
         self._bulk: deque[BulkEvent] = deque()
         self._last_bulk_ns: int | None = None
+        self._worker_state = ChannelState.CLOSED
+        self._pending_loss: ChannelError | None = None
+        self._last_error: str | None = None
 
     def set_notifier(self, notify: Callable[[DeliveryLane], None]) -> None:
         """Install the GUI wake callback before the worker starts."""
         with self._lock:
             self._notify = notify
 
+    def device_lost(self, reason: str) -> None:
+        """Defer GUI discovery errors until earlier worker traffic has been published."""
+        with self._lock:
+            if self._last_error == reason:
+                return
+            if self._worker_state == ChannelState.OPEN:
+                self._pending_loss = ChannelError(reason)
+                return
+            if self._worker_state != ChannelState.CLOSING:
+                return
+            # The worker drained its readers but native close may still be blocked.
+            self._append_control(ChannelError(reason))
+        self._notify(DeliveryLane.CONTROL)
+
+    def finish_io(self) -> None:
+        """Worker barrier after the last packet, before potentially blocking cleanup."""
+        with self._lock:
+            self._worker_state = ChannelState.CLOSING
+            loss, self._pending_loss = self._pending_loss, None
+            if loss is None:
+                return
+            self._append_control(loss)
+        self._notify(DeliveryLane.CONTROL)
+
+    def _append_control(self, event: ControlEvent) -> None:
+        if isinstance(event, StateChanged):
+            self._worker_state = event.state
+            self._last_error = None
+        elif isinstance(event, ChannelError):
+            self._last_error = event.code
+            if self._pending_loss is not None and self._pending_loss.code == event.code:
+                self._pending_loss = None
+        if self.observer is not None:
+            self.observer(event)
+        self._control.append(event)
+
     def put(self, event: Event) -> None:
         with self._lock:
-            if self.observer is not None:
-                self.observer(event)
             if isinstance(event, ControlEvent):
                 lane = DeliveryLane.CONTROL
-                self._control.append(event)
+                self._append_control(event)
                 wake = True
             else:
+                if self.observer is not None:
+                    self.observer(event)
                 lane = DeliveryLane.BULK
                 wake = not self._bulk
                 self._bulk.append(event)
