@@ -188,11 +188,12 @@ def test_lazy_problems_pass_a_complete_build() -> None:
     assert problems == []
 
 
-@pytest.mark.parametrize(("platform", "usb"), [("linux", False), ("win32", True), ("darwin", True)])
-def test_hidden_imports_per_platform(platform: str, usb: bool) -> None:
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+def test_hidden_imports_per_platform(platform: str) -> None:
     found = package.hidden_imports(platform)
     assert set(package.HIDDEN_IMPORTS) <= set(found)
-    assert ("usb" in found) is usb
+    assert {"usb", "usb.backend.libusb1", "libusb_package"} <= set(found)
+    assert ("hid" in found) is (not platform.startswith("linux"))
 
 
 def test_check_lazy_modules_fails_a_build_without_a_hidden_import(
@@ -206,7 +207,7 @@ def test_check_lazy_modules_fails_a_build_without_a_hidden_import(
     monkeypatch.setattr(
         package,
         "pyz_module_names",
-        lambda exe: {"regex", "yaml", "psutil", "serial.tools.list_ports", *SERIAL_URL_HANDLERS},
+        lambda exe: set(package.HIDDEN_IMPORTS),
     )
     assert "psutil: in the program" in package.check_lazy_modules(folder)
 
