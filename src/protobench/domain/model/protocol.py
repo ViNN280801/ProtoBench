@@ -94,6 +94,16 @@ class Table:
 
 
 @dataclass(frozen=True, slots=True)
+class Match:
+    mode: str = "echo"
+    offset: int = 0
+    expected: bytes | None = None
+    param: str | None = None
+    pattern: str | None = None
+    timeout_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Command:
     id: str
     code: bytes | None = None
@@ -103,6 +113,25 @@ class Command:
     overrides: Overrides = Overrides()
     response: tuple[Block, ...] | None = None
     alternatives: tuple[tuple[Block, ...], ...] = ()
+    match: Match = Match()
+    direction: str = "request"
+    await_mode: str | None = None
+    separator: str = ","
+    error_codes: str | None = None
+    variant_when: tuple[str, ...] = ()
+    variant_ids: tuple[str, ...] = ()
+
+    @property
+    def has_response(self) -> bool:
+        return self.response is not None or bool(self.alternatives)
+
+    @property
+    def await_kind(self) -> str:
+        return self.await_mode or ("response" if self.has_response else "none")
+
+    @property
+    def opens_request(self) -> bool:
+        return self.direction != "unsolicited"
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,13 +11,7 @@ from typing import Any
 from protobench.domain import expr
 from protobench.domain.formats.descriptors import Tree
 from protobench.domain.formats.document import FormatError, fail
-from protobench.domain.formats.project import (
-    PositionedAddress,
-    PositionedField,
-    Repeat,
-    literal,
-    literal_count,
-)
+from protobench.domain.formats.project import literal, literal_count
 from protobench.domain.expr.functions import ENCODINGS
 from protobench.domain.frame.builder import checksum_bytes
 from protobench.domain.frame.values import names
@@ -33,12 +27,13 @@ from protobench.domain.model.layout import (
     Field,
     Length,
     Payload,
+    Repeat,
     Size,
 )
 from protobench.domain.model.protocol import Command, Parameter, Protocol, Settings
 from protobench.domain.model.rules import InsertBytes, RemoveBytes
 from protobench.domain.model.types import Invalid, encode
-from protobench.domain.receive import ReceivePlan, validate_receive
+from protobench.domain.receive import ResponsePlan, validate_receive
 from protobench.domain.receive.settings import Compiler, width
 from protobench.domain.resolve.resolver import ResolvedCommand, resolve
 
@@ -297,6 +292,7 @@ def _response(
     if not response:
         return
     match = response["match"]
+    separator = response.get("separator", ",")
     if (
         "error_codes" in response
         and response["error_codes"] not in tables
@@ -304,6 +300,10 @@ def _response(
         and not cmd.code
         or match["mode"] == "param"
         and match["param"] not in params
+        or obj.get("direction") == "unsolicited"
+        and match["mode"] == "next"
+        or type(separator) is not str
+        or not 1 <= len(separator) <= 64
     ):
         fail(path + ".response", "frame.error.reference")
     if match["mode"] == "regex":
@@ -331,8 +331,9 @@ def _reply(
             fail(here, "frame.error.size")
         if isinstance(b, Repeat):
             nested = tuple(x for x in b.blocks if x.enabled)
+            count = literal_count(b.count_expr, here + ".count_expr")
             total += _reply(nested, res, params, tables, here + ".blocks") * (
-                1 if b.count is None else b.count
+                1 if count is None else count
             )
             if total > 1_000_000:
                 fail(here, "formats.limit")
@@ -357,8 +358,7 @@ def _effective(
     if obj.get("direction") != "unsolicited":
         _request(res, params, tables, path)
     replies = ((res.response,) if res.response is not None else ()) + res.alternatives
-    if not replies:
-        _receive(res.settings, compile_pattern, path)
+    _receive(res.settings, compile_pattern, path)
     for blocks in replies:
         if (
             obj["response"]["match"]["mode"] == "echo"
@@ -366,24 +366,51 @@ def _effective(
         ):
             fail(path + ".response.match", "frame.error.reference")
         _reply(blocks, res, params, tables, path + ".response.layout.blocks")
-        if any(
-            isinstance(b, (Repeat, PositionedField, PositionedAddress))
-            or isinstance(b, (Field, Bits))
-            and isinstance(b.size, Size)
-            for b in blocks
-        ):
-            _receive(res.settings, compile_pattern, path)
-            continue
-        # Validate each sequential layout, even alongside conditional replies
-        # and matchers that will only be bound by a later decoder.
+    if res.response is not None or res.alternatives or obj.get("await") == "none":
         try:
-            ReceivePlan.for_command(
-                replace(res, response=blocks, alternatives=()),
-                match="echo" if obj["response"]["match"]["mode"] == "echo" else "next",
+            ResponsePlan.for_command(
+                res,
+                params=_sample_params(cmd, obj),
                 compiler=compile_pattern,
             )
         except Invalid as exc:
-            raise FormatError(replace(exc.problem, path=f"{path}.{exc.problem.path}")) from exc
+            raise FormatError(
+                replace(exc.problem, path=_response_path(exc.problem.path, path))
+            ) from exc
+
+
+def _response_path(problem_path: str, path: str) -> str:
+    if problem_path == "response.layout":
+        return path + ".response.layout"
+    if problem_path in ("direction", "await", "response"):
+        return f"{path}.response"
+    if problem_path.startswith("response."):
+        return f"{path}.{problem_path}"
+    return f"{path}.response.{problem_path}"
+
+
+def _sample_params(cmd: Command, obj: Tree) -> dict[str, expr.Value]:
+    example = obj.get("example", {})
+    supplied: dict[str, expr.Value] = {}
+    for p in cmd.params:
+        if p.id in example:
+            value = literal(example[p.id], p.type, "example." + p.id)
+        elif p.default is not None:
+            value = p.default
+        else:
+            value = _sample_value(p.type)
+        supplied[p.id] = value
+    return supplied
+
+
+def _sample_value(kind: str) -> expr.Value:
+    if kind in ("f32", "f64"):
+        return 0.0
+    if kind in ("bytes", "hex_text"):
+        return b"\x00"
+    if kind in ("ascii", "text"):
+        return "0"
+    return 0
 
 
 def _charge(protocol: Protocol, cmd: Command) -> int:
@@ -444,7 +471,13 @@ def validate(
         for variant in variants or [None]:
             check_time()
             resolved = resolve(local, cmd.id, variant=variant)
-            _effective(resolved, obj, tables, path, compile_pattern)
+            _effective(
+                replace(resolved, protocol=protocol),
+                obj,
+                tables,
+                path,
+                compile_pattern,
+            )
             if cmd.id == poll.get("command"):
                 _arguments(cmd, poll, resolved.settings, tables, "keepalive.params", complete=True)
 

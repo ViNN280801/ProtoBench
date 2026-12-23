@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, fields
+from dataclasses import fields
 from typing import Any
 
 from protobench.domain import checksums, expr
@@ -40,7 +40,16 @@ _BLOCKS: dict[str, type[layout.Block]] = {
     )
 }
 _REPLY_FIELDS = {"offset", "after_marker", "token", "text_parse", "scale", "offset_value", "unit"}
-_BYTE_FIELDS = {"bytes", "check", "check_input", "sync", "terminator", "start", "set"}
+_BYTE_FIELDS = {
+    "bytes",
+    "check",
+    "check_input",
+    "sync",
+    "terminator",
+    "start",
+    "set",
+    "after_marker",
+}
 
 
 def literal(value: Any, kind: str, path: str) -> Any:
@@ -52,7 +61,7 @@ def literal(value: Any, kind: str, path: str) -> Any:
 
 
 def _properties(obj: Tree, path: str) -> Tree:
-    props = {k: v for k, v in obj.items() if k not in _REPLY_FIELDS and k != "kind"}
+    props = {k: v for k, v in obj.items() if k != "kind"}
     for name in _BYTE_FIELDS & props.keys():
         props["data" if name == "bytes" else name] = bytes.fromhex(props.pop(name))
     if "range" in props:
@@ -99,6 +108,20 @@ def _rule(obj: Tree) -> r.ByteRule:
     return r.RemoveBytes(**common, count=obj["count"])
 
 
+def _match(spec: Tree) -> p.Match:
+    if not spec:
+        return p.Match()
+    kwargs: Tree = {"mode": spec["mode"]}
+    if "offset" in spec:
+        kwargs["offset"] = spec["offset"]
+    if "bytes" in spec:
+        kwargs["expected"] = bytes.fromhex(spec["bytes"])
+    for key in ("param", "pattern", "timeout_ms"):
+        if key in spec:
+            kwargs[key] = spec[key]
+    return p.Match(**kwargs)
+
+
 def _parameter(obj: Tree, path: str) -> p.Parameter:
     data = {f.name: obj[f.name] for f in fields(p.Parameter) if f.name in obj}
     if "default" in data:
@@ -131,14 +154,6 @@ def _hint(hint: Tree) -> None:
             raise ValueError
 
 
-@dataclass(frozen=True, slots=True)
-class Repeat(layout.Raw):
-    """Static span only. Actual expansion requires a response decoding context."""
-
-    blocks: tuple[layout.Block, ...]
-    count: int | None
-
-
 def literal_count(source: str, path: str) -> int | None:
     node = expr.parse(source).root
     if isinstance(node, Unary) and node.op in ("+", "-") and isinstance(node.operand, Literal):
@@ -157,45 +172,26 @@ def literal_count(source: str, path: str) -> int | None:
     return count
 
 
-@dataclass(frozen=True, slots=True)
-class PositionedField(layout.Field):
-    """A reply cursor instruction survives patching but needs the later decoder."""
-
-
-@dataclass(frozen=True, slots=True)
-class PositionedAddress(layout.Address):
-    """Address with the same cursor semantics as a positioned reply field."""
-
-
 class Projection:
-    """A partial reply implementation must never silently discard decoding instructions."""
-
-    def __init__(self) -> None:
-        self.advanced = False
+    """Project request and response layouts without dropping reply instructions."""
 
     def _block(self, obj: Tree, path: str, reply: bool) -> layout.Block:
         here = f"{path}[{obj['id']}]"
         kind = obj["kind"]
-        if kind == "repeat" or obj.keys() & _REPLY_FIELDS:
-            if not reply or "offset" in obj and "after_marker" in obj:
-                fail(here)
-            self.advanced = True
+        if (kind == "repeat" or obj.keys() & _REPLY_FIELDS) and not reply:
+            fail(here)
+        if "offset" in obj and "after_marker" in obj:
+            fail(here)
         if kind == "repeat":
-            # Preserve span identity for static checks only. No engine snapshot
-            # escapes when any response needs a later decoding capability.
-            return Repeat(
+            literal_count(obj["count_expr"], here + ".count_expr")
+            return layout.Repeat(
                 obj["id"],
-                b"",
+                obj["count_expr"],
                 self._blocks(obj["blocks"], here + ".blocks", True),
-                literal_count(obj["count_expr"], here + ".count_expr"),
                 enabled=obj.get("enabled", True),
                 optional=obj.get("optional", False),
             )
-        if reply and isinstance(obj.get("size"), dict):
-            self.advanced = True
         cls = _BLOCKS[kind]
-        if obj.keys() & {"offset", "after_marker", "token"}:
-            cls = PositionedAddress if kind == "address" else PositionedField
         return cls(**_properties(obj, here))
 
     def _blocks(
@@ -218,8 +214,6 @@ class Projection:
         if props.keys() & (_REPLY_FIELDS | {"blocks", "count_expr"}):
             fail(path, "frame.error.patch")
         properties = _properties(props, path)
-        if reply and isinstance(properties.get("size"), layout.Size):
-            self.advanced = True
         if "type" not in properties and isinstance(properties.get("value"), str):
             properties["value"] = layout.PatchLiteral(properties["value"])
         return layout.Set(key, target, tuple(properties.items()))
@@ -241,14 +235,9 @@ class Projection:
         response = obj.get("response", {})
         if response and ("layout" in response) == ("variants" in response):
             fail(path + ".response")
-        if (
-            response.get("match", {}).get("mode") in ("param", "fixed", "regex")
-            or "variants" in response
-            or "error_codes" in response
-        ):
-            self.advanced = True
         if not response and obj.get("overrides", {}).get("response_layout"):
             fail(path + ".overrides.response_layout", "frame.error.patch")
+        variants = response.get("variants", ())
         return p.Command(
             obj["id"],
             bytes.fromhex(obj["code"]) if "code" in obj else None,
@@ -261,8 +250,15 @@ class Projection:
             else None,
             tuple(
                 self._blocks(v["layout"]["blocks"], path + ".response.variants", True)
-                for v in response.get("variants", ())
+                for v in variants
             ),
+            _match(response.get("match", {})),
+            obj.get("direction", "request"),
+            obj.get("await"),
+            response.get("separator", ","),
+            response.get("error_codes"),
+            tuple(v["when"] for v in variants),
+            tuple(v["id"] for v in variants),
         )
 
     def project(self, doc: Tree) -> p.Protocol:

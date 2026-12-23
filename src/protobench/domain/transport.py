@@ -11,7 +11,7 @@ from protobench.domain.network import TlsNegotiated, check_peer_text
 
 
 if TYPE_CHECKING:
-    from protobench.domain.receive import ReceivePlan, Received
+    from protobench.domain.receive import ReceivePlan, Received, ResponsePlan
 
 
 class ChannelState(StrEnum):
@@ -234,7 +234,7 @@ class SendRequest:
     retries: int = 0
     command_id: str | None = None
     target: str | None = None
-    receive: ReceivePlan | None = None
+    receive: ReceivePlan | ResponsePlan | None = None
 
     def __post_init__(self) -> None:
         if self.tx_id < 1 or not isinstance(self.data, bytes):  # pyright: ignore[reportUnnecessaryIsInstance]

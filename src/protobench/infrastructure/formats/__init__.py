@@ -232,4 +232,4 @@ class Codec(TreeCodec):
         projector = Projection()
         snapshot = projector.project(known)
         validate(known, snapshot, partial(compile_pattern, load=self.load), budget.check_time)
-        return None if projector.advanced else snapshot
+        return snapshot

@@ -2,8 +2,9 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Literal
+from typing import Literal, cast
 
+from protobench.domain import expr
 from protobench.domain.devices import ChannelKind
 from protobench.domain.expr import Value
 from protobench.domain.formats.descriptors import Tree
@@ -11,11 +12,23 @@ from protobench.domain.formats.document import FormatError, fail
 from protobench.domain.formats.project import literal
 from protobench.domain.frame.builder import Context, build
 from protobench.domain.frame.values import Values
-from protobench.domain.model.layout import Address, BitField, Bits, Block, Checksum, Const, Field
+from protobench.domain.model.layout import (
+    Address,
+    BitField,
+    Bits,
+    Block,
+    Checksum,
+    Const,
+    Field,
+    Length,
+    Repeat,
+    SpanRange,
+)
 from protobench.domain.model.protocol import Protocol
 from protobench.domain.model.rules import SetByte
 from protobench.domain.model.types import Invalid
-from protobench.domain.receive import Deframer, Received, ReceivePlan
+from protobench.domain.receive import Deframer, Received, ReceivePlan, ResponsePlan
+from protobench.domain.receive.fields import MAX_REPEAT_COUNT, cached_expression
 from protobench.domain.receive.settings import Compiler
 from protobench.domain.resolve.resolver import ResolvedCommand, resolve
 from protobench.domain.simulator.device import MAX_IO, Faults
@@ -56,32 +69,48 @@ def _assignment(path: str, rule: Tree, key: str) -> str:
     return path
 
 
-def _response_blocks(blocks: tuple[Block, ...], rule: Tree, path: str) -> tuple[Block, ...]:
-    values = rule.get("values", {})
-    expressions = rule.get("values_expr", {})
-    remaining = set(values) | set(expressions)
+class _Assigner:
+    def __init__(self, rule: Tree, path: str) -> None:
+        self.rule = rule
+        self.path = path
+        self.values = rule.get("values", {})
+        self.expressions = rule.get("values_expr", {})
+        self.remaining = set(self.values) | set(self.expressions)
 
-    def assign[T: (Field, BitField)](field: T) -> T:
+    def assign[T: (Field, BitField)](self, field: T) -> T:
         key = field.id
-        if key not in values and key not in expressions:
+        if key not in self.values and key not in self.expressions:
             return field
-        if key not in remaining or not _unbound(field):
-            fail(_assignment(path, rule, key), "formats.duplicate")
-        remaining.remove(key)
-        if key in expressions:
-            return replace(field, expr=expressions[key])
+        if key not in self.remaining or not _unbound(field):
+            fail(_assignment(self.path, self.rule, key), "formats.duplicate")
+        self.remaining.remove(key)
+        if key in self.expressions:
+            return replace(field, expr=self.expressions[key])
         kind = field.type if isinstance(field, Field) else "int"
-        return replace(field, value=literal(values[key], kind, path + ".values." + key))
+        return replace(field, value=literal(self.values[key], kind, self.path + ".values." + key))
 
-    result: list[Block] = []
-    for b in blocks:
-        if isinstance(b, Field):
-            b = assign(b)
-        elif isinstance(b, Bits):
-            b = replace(b, fields=tuple(assign(f) for f in b.fields))
-        result.append(b)
-    if remaining:
-        fail(_assignment(path, rule, min(remaining)), "frame.error.reference")
+    def walk(self, items: tuple[Block, ...]) -> list[Block]:
+        out: list[Block] = []
+        for item in items:
+            if isinstance(item, Field):
+                out.append(self.assign(item))
+            elif isinstance(item, Bits):
+                out.append(replace(item, fields=tuple(self.assign(f) for f in item.fields)))
+            elif isinstance(item, Repeat):
+                out.append(replace(item, blocks=tuple(self.walk(item.blocks))))
+            else:
+                out.append(item)
+        return out
+
+
+def _response_blocks(blocks: tuple[Block, ...], rule: Tree, path: str) -> tuple[Block, ...]:
+    assigner = _Assigner(rule, path)
+    result = assigner.walk(blocks)
+    if assigner.remaining:
+        fail(
+            _assignment(path, rule, min(assigner.remaining)),
+            "frame.error.reference",
+        )
     # Preserve range endpoints and escape boundaries as zero-width spans in
     # the builder. Only a contiguous unassigned suffix may disappear. The
     # original receive plan still checks required references and wire sizes.
@@ -107,6 +136,146 @@ def _check(plan: ReceivePlan, wire: bytes, path: str) -> Received:
     if len(frames) != 1 or not frames[0].matches or frames[0].wire != wire:
         fail(path, "frame.error.value")
     return frames[0]
+
+
+def _check_response(plan: ResponsePlan, wire: bytes, path: str) -> Received:
+    parser = plan.create_framer(datagram=True)
+    frames: list[Received] = []
+    for i in range(0, len(wire), 128):
+        end = i + 128
+        frames.extend(parser.feed(wire[i:end], 0, complete=end >= len(wire)))
+        if frames and end < len(wire):
+            fail(path, "frame.error.value")
+    if parser.due_ns is not None:
+        frames.extend(parser.poll(parser.due_ns))
+    if len(frames) != 1 or not frames[0].matches or frames[0].wire != wire or frames[0].problem:
+        fail(path, "frame.error.value")
+    return frames[0]
+
+
+def _has_repeat_deep(blocks: tuple[Block, ...]) -> bool:
+    return any(isinstance(b, Repeat) for b in blocks)
+
+
+def _uses_w23_response(resolved: ResolvedCommand, match: str) -> bool:
+    layouts = (resolved.response or (), *resolved.alternatives)
+    return (
+        match not in ("echo", "next")
+        or (resolved.response is None and bool(resolved.alternatives))
+        or any(_has_repeat_deep(lay) for lay in layouts)
+    )
+
+
+def _repeat_count(source: str, scope: dict[str, Value], path: str) -> int:
+    try:
+        value = expr.evaluate(
+            cached_expression(source),
+            scope,
+            expr.Environment(mode=expr.Mode.PREVIEW),
+            expr.Budget(expr.DEFAULT_LIMITS.max_steps),
+        )
+    except expr.ExprError:
+        fail(path, "frame.error.value")
+    if type(value) is not int or not 0 <= value <= MAX_REPEAT_COUNT:
+        fail(path, "frame.error.value")
+    return value
+
+
+def _sample_field_value(b: Field) -> Value:
+    if b.type in ("f32", "f64"):
+        return 0.0
+    if b.type in ("bytes", "hex_text"):
+        size = b.size if type(b.size) is int else 0
+        return b"\x00" * size
+    if b.type in ("text", "ascii"):
+        if type(b.size) is int:
+            factor = 2 if b.encoding and b.encoding.startswith("utf-16") else 1
+            return "\x00" * max(0, b.size // factor)
+        return ""
+    return 0
+
+
+class _RepeatExpander:
+    def __init__(self, params: dict[str, Value], path: str) -> None:
+        self.path = path
+        self.flat: list[Block] = []
+        self.spans: dict[str, tuple[int, int]] = {}
+        self.used: set[str] = set()
+        self.scope: dict[str, Value] = dict(params)
+        self.counter = 0
+
+    def unique_key(self, base: str) -> str:
+        candidate = base
+        while candidate in self.used:
+            self.counter += 1
+            candidate = f"{base}_{self.counter}"
+        self.used.add(candidate)
+        return candidate
+
+    def level(self, items: tuple[Block, ...], top: bool) -> dict[str, str]:
+        id_map: dict[str, str] = {}
+        deferred: list[tuple[int, Length | Checksum]] = []
+        for b in items:
+            if isinstance(b, Repeat):
+                self.repeat_item(b, id_map)
+                continue
+            self.plain_item(b, top, id_map, deferred)
+        for pos, old in deferred:
+            cur = self.flat[pos]
+            if old.range.start not in id_map or old.range.end not in id_map:
+                fail(self.path, "frame.error.range")
+            if isinstance(cur, (Length, Checksum)):
+                rng = SpanRange(id_map[old.range.start], id_map[old.range.end])
+                self.flat[pos] = replace(cur, range=rng)
+        return id_map
+
+    def repeat_item(self, b: Repeat, id_map: dict[str, str]) -> None:
+        span_key = self.unique_key(f"__repeat_{b.id}")
+        id_map[b.id] = span_key
+        start_idx = len(self.flat)
+        count = _repeat_count(b.count_expr, self.scope, self.path)
+        for _ in range(count):
+            self.level(b.blocks, False)
+        self.spans[span_key] = (start_idx, len(self.flat))
+
+    def plain_item(
+        self,
+        b: Block,
+        top: bool,
+        id_map: dict[str, str],
+        deferred: list[tuple[int, Length | Checksum]],
+    ) -> None:
+        key = b.id if top else self.unique_key(b.id)
+        self.used.add(key)
+        if len(self.flat) >= MAX_REPEAT_COUNT:
+            fail(self.path, "frame.error.size")
+        new_b = self._with_sample(b, key)
+        pos = len(self.flat)
+        self.flat.append(new_b)
+        self.spans[key] = (pos, pos + 1)
+        id_map[b.id] = key
+        if isinstance(b, (Length, Checksum)):
+            deferred.append((pos, b))
+        if isinstance(new_b, Field):
+            val: Value | None = new_b.value
+            if val is None and new_b.param is not None:
+                val = self.scope.get(new_b.param)
+            if val is not None:
+                self.scope[b.id] = val
+
+    @staticmethod
+    def _with_sample(b: Block, key: str) -> Block:
+        if isinstance(b, Field) and _unbound(b):
+            return replace(b, id=key, value=_sample_field_value(b))
+        return b if key == b.id else replace(b, id=key)
+
+
+def _expand_repeats(
+    blocks: tuple[Block, ...], params: dict[str, Value], path: str
+) -> tuple[tuple[Block, ...], dict[str, tuple[int, int]]]:
+    expander = _RepeatExpander(params, path)
+    expander.level(blocks, True)
+    return tuple(expander.flat), expander.spans
 
 
 def _corruption(frame: Received, blocks: tuple[Block, ...], path: str) -> SetByte:
@@ -183,15 +352,67 @@ class _Sample:
     def request(self) -> bytes:
         return self._wire(self.resolved, self.context, reply=False)
 
-    def response(self, match: Literal["echo", "next"], compiler: Compiler) -> bytes:
+    def _response_w23(self, match: str, compiler: Compiler) -> bytes:
+        candidates: tuple[tuple[Block, ...], ...] = (
+            self.resolved.alternatives
+            if self.resolved.response is None and self.resolved.alternatives
+            else (self.resolved.response or (),)
+        )
+        ctx = replace(self.context, now_ms=self.rule.get("after_ms", 0))
+        first_error: FormatError | None = None
+        for candidate in candidates:
+            try:
+                blocks = _response_blocks(candidate, self.rule, self.path)
+                eff_params: dict[str, Value] = {
+                    p.id: p.default for p in self.resolved.command.params if p.default is not None
+                }
+                eff_params.update(self.params)
+                expanded, exp_spans = _expand_repeats(blocks, eff_params, self.path)
+                plan = ResponsePlan.for_command(
+                    self.resolved
+                    if len(candidates) > 1
+                    else replace(self.resolved, response=blocks, alternatives=()),
+                    params=self.params,
+                    match=match if len(candidates) == 1 else None,
+                    message=True,
+                    compiler=compiler,
+                )
+                response = replace(
+                    self.resolved,
+                    blocks=expanded,
+                    spans=exp_spans,
+                    rules=(),
+                    provenance={},
+                )
+                wire = self._wire(response, ctx, reply=True)
+                checked = _check_response(plan, wire, self.path)
+            except (FormatError, Invalid) as exc:
+                first_error = exc if isinstance(exc, FormatError) else FormatError(exc.problem)
+                continue
+            fault = self.rule.get("fault")
+            if fault == "wrong_checksum":
+                edit = _corruption(checked, blocks, self.path)
+                response = replace(response, rules=(edit,))
+                wire = self._wire(response, ctx, reply=True)
+            return wire
+        if first_error is not None:
+            raise first_error
+        fail(self.path, "frame.error.value")
+
+    def response(self, match: str, compiler: Compiler) -> bytes:
         fault = self.rule.get("fault")
         if fault == "silence":
             return b""
         if fault == "garbage":
             return bytes.fromhex(self.rule["garbage"])
+        if _uses_w23_response(self.resolved, match):
+            return self._response_w23(match, compiler)
         try:
             plan = ReceivePlan.for_command(
-                self.resolved, match=match, message=True, compiler=compiler
+                self.resolved,
+                match=cast(Literal["echo", "next"], match),
+                message=True,
+                compiler=compiler,
             )
         except Invalid as exc:
             raise FormatError(exc.problem) from exc

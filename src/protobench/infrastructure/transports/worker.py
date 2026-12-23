@@ -55,7 +55,8 @@ from protobench.domain.transport import (
 )
 
 if TYPE_CHECKING:
-    from protobench.domain.receive import Deframer, Received
+    from protobench.domain.receive import Received, ResponsePlan
+    from protobench.domain.receive.stream import Framer
 
 READ_MAX_BYTES = 65536
 # Group UDP has no connection limit. At most 8 MiB of pending frame bytes
@@ -84,7 +85,7 @@ class ReconnectPolicy:
 
 @dataclass(slots=True)
 class _Input:
-    reader: Deframer
+    reader: Framer
     peer: str
     local: str
     physical: bool = False
@@ -143,7 +144,12 @@ class _ReconnectEnabled:
     enabled: bool
 
 
-type _Command = _Submit | _Cancel | _Control | _Close | _Reconnect | _ReconnectEnabled
+@dataclass(frozen=True, slots=True)
+class _Inbound:
+    plan: ResponsePlan | None
+
+
+type _Command = _Submit | _Cancel | _Control | _Close | _Reconnect | _ReconnectEnabled | _Inbound
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +223,8 @@ class ChannelWorker:
         self._pending: deque[SendRequest] = deque()
         self._active: _Active | None = None
         self._rx_parts: dict[str, _Partial] = {}
+        self._ambient_plan: ResponsePlan | None = None
+        self._ambient_inputs: dict[str, _Input] = {}
         self._server_failures: dict[str, int] = {}
         self._next_server_warning_ns: dict[str, int] = {}
         self._reconnect_attempt = 0
@@ -272,6 +280,12 @@ class ChannelWorker:
         with self._lock:
             self._reconnect_enabled = enabled
         self._commands.put(_ReconnectEnabled(enabled))
+
+    def set_inbound(self, plan: ResponsePlan | None) -> None:
+        with self._lock:
+            if self._closing:
+                return
+            self._commands.put(_Inbound(plan))
 
     def close(self) -> None:
         with self._lock:
@@ -376,6 +390,7 @@ class ChannelWorker:
                     if self._active is None and self._pending:
                         continue
                 self._expire_active(backend)
+                self._poll_ambient(self._clock.monotonic_ns())
                 if self._active is None and not self._pending and self._is_closing():
                     break
                 timeout_s = self._read_timeout_s()
@@ -402,6 +417,7 @@ class ChannelWorker:
         if not self._pending or self._pending[0] is not request:
             return
         self._pending.popleft()
+        self._ambient_inputs.clear()
         self._send_attempt(backend, request, request.retries, 1)
 
     def _send_attempt(
@@ -630,6 +646,20 @@ class ChannelWorker:
                 return
             active = None
             token = None
+        if self._ambient_handle(chunk, now_ns, local, part):
+            return
+        self._raw_receive(chunk, now_ns, active, part, token, local, peer)
+
+    def _raw_receive(
+        self,
+        chunk: Chunk,
+        now_ns: int,
+        active: _Active | None,
+        part: _Partial | None,
+        token: object | None,
+        local: str,
+        peer: str,
+    ) -> None:
         if not chunk.frame_complete:
             if part is None:
                 part = self._rx_parts[chunk.peer] = _Partial(token)
@@ -671,19 +701,25 @@ class ChannelWorker:
     def _protocol(
         self, active: _Active, chunk: Chunk, now_ns: int, sender: str, local: str
     ) -> None:
-        from protobench.domain.receive import Deframer
+        from protobench.domain.receive import Deframer, ResponsePlan
 
         source = active.inputs.get(sender)
         if source is None:
             plan = active.request.receive
             assert plan is not None
-            source = _Input(Deframer(plan, datagram=active.datagram), sender, local)
+            reader = (
+                plan.create_framer(active.datagram)
+                if isinstance(plan, ResponsePlan)
+                else Deframer(plan, datagram=active.datagram)
+            )
+            source = _Input(reader, sender, local)
             active.inputs[sender] = source
         frames = self._feed(active, source, chunk, now_ns, local)
         for frame in frames:
             self._publish(active, source, frame)
         if active is not self._active:
             self._finish_inputs(active, now_ns)
+            self._ambient_inputs.clear()
         elif active.recipients is None:
             if not active.datagram:
                 active.recipients = {sender}
@@ -697,7 +733,7 @@ class ChannelWorker:
                 active.recipients = set(active.inputs)
 
     def _feed(
-        self, active: _Active, source: _Input, chunk: Chunk, now_ns: int, local: str
+        self, active: _Active | None, source: _Input, chunk: Chunk, now_ns: int, local: str
     ) -> list[Received]:
         # Lower-layer datagrams belong to the exchange exactly once, even if
         # the application protocol yields multiple frames or no matches.
@@ -705,16 +741,22 @@ class ChannelWorker:
             source.physical = True
             # An idle gap before this packet belongs to the preceding packet.
             for previous in source.reader.poll(now_ns):
-                self._publish(active, source, previous)
+                self._dispatch_frame(active, source, previous)
             if source.pending_rx is not None and chunk.data:
                 self._flush_rx(source)
         frames = source.reader.feed(chunk.data, now_ns, complete=chunk.frame_complete)
         if chunk.wire is not None:
-            match = active is self._active and any(
-                frame.matches and frame.t_ns < active.deadline_ns for frame in frames
+            match = (
+                active is not None
+                and active is self._active
+                and any(frame.matches and frame.t_ns < active.deadline_ns for frame in frames)
             )
             packet = Rx(
-                now_ns, chunk.wire, source.peer, local, active.request.tx_id if match else None
+                now_ns,
+                chunk.wire,
+                source.peer,
+                local,
+                active.request.tx_id if (match and active is not None) else None,
             )
             if not chunk.data and source.pending_rx is not None:
                 self._hold_header(source, packet)
@@ -742,6 +784,63 @@ class ChannelWorker:
             for header in source.headers:
                 self._delivery.put(header)
             source.headers.clear()
+
+    def _ambient_handle(self, chunk: Chunk, now_ns: int, local: str, part: _Partial | None) -> bool:
+        if self._active is None and self._ambient_plan is not None and part is None:
+            self._ambient_receive(chunk, now_ns, local)
+            return True
+        return False
+
+    def _ambient_receive(self, chunk: Chunk, now_ns: int, local: str) -> None:
+        plan = self._ambient_plan
+        if plan is None:
+            return
+        backend = self._backend
+        datagram = bool(backend is not None and getattr(backend, "datagram", False))
+        source = self._ambient_inputs.get(chunk.peer)
+        if source is None:
+            if len(self._ambient_inputs) >= MAX_GROUP_INPUTS:
+                self._ambient_inputs.pop(next(iter(self._ambient_inputs)))
+            source = _Input(plan.create_framer(datagram), chunk.peer, local)
+            self._ambient_inputs[chunk.peer] = source
+        for frame in self._feed(None, source, chunk, now_ns, local):
+            self._dispatch_frame(None, source, frame)
+
+    def _dispatch_frame(self, active: _Active | None, source: _Input, frame: Received) -> None:
+        if active is None:
+            self._publish_ambient(source, frame)
+        else:
+            self._publish(active, source, frame)
+
+    def _publish_ambient(self, source: _Input, frame: Received) -> None:
+        received_at = frame.t_ns
+        if source.pending_rx is not None:
+            received_at = source.pending_rx.t_ns
+            self._flush_rx(source, None)
+        if not source.physical:
+            self._delivery.put(Rx(frame.t_ns, frame.wire, source.peer, source.local, None))
+        self._delivery.put(Frame(received_at, frame.wire, None, source.peer, frame))
+        if frame.problem:
+            self._delivery.put(ChannelError(frame.problem.code, frame.problem.args, received_at))
+
+    def _poll_ambient(self, now: int) -> None:
+        if self._active is not None or self._ambient_plan is None:
+            return
+        for peer, source in list(self._ambient_inputs.items()):
+            for frame in source.reader.poll(now):
+                self._publish_ambient(source, frame)
+            if (
+                source.reader.at_boundary
+                and source.reader.due_ns is None
+                and not source.headers
+                and source.pending_rx is None
+            ):
+                self._ambient_inputs.pop(peer, None)
+
+    def _apply_inbound(self, plan: ResponsePlan | None) -> None:
+        self._ambient_plan = plan
+        self._ambient_inputs.clear()
+        self._rx_parts.clear()
 
     def _publish(self, active: _Active, source: _Input, frame: Received) -> None:
         # A read can contain more frames after the one that completed the request.
@@ -816,6 +915,7 @@ class ChannelWorker:
             return None
         self._finish_inputs(active, active.deadline_ns)
         self._active = None
+        self._ambient_inputs.clear()
         return active
 
     def _expire_active(self, backend: Backend, chunk: Chunk | None = None) -> None:
@@ -849,7 +949,15 @@ class ChannelWorker:
 
     def _read_timeout_s(self) -> float:
         if self._active is None:
-            return self._read_quantum_s
+            due = [
+                s.reader.due_ns
+                for s in self._ambient_inputs.values()
+                if s.reader.due_ns is not None
+            ]
+            if not due:
+                return self._read_quantum_s
+            remaining = min(due) - self._clock.monotonic_ns()
+            return max(0.0, min(self._read_quantum_s, remaining / 1_000_000_000))
         until = self._active.deadline_ns
         for source in self._active.inputs.values():
             if source.reader.due_ns is not None:
@@ -929,6 +1037,8 @@ class ChannelWorker:
         elif isinstance(command, _ReconnectEnabled):
             with self._lock:
                 self._reconnect_enabled = command.enabled
+        elif isinstance(command, _Inbound):
+            self._apply_inbound(command.plan)
         else:
             pass
 
@@ -971,6 +1081,7 @@ class ChannelWorker:
                 )
             )
 
+        self._ambient_inputs.clear()
         # Submissions accepted during blocking I/O have not reached _pending yet.
         # Reject them before reconnect or shutdown can strand or replay them.
         self._drain_commands(None)
@@ -1000,6 +1111,7 @@ class ChannelWorker:
         self._finish_pending()
         self._delivery.finish_io()
         self._rx_parts.clear()
+        self._ambient_inputs.clear()
         try:
             backend.close()
         except Exception as exc:

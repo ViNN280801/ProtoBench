@@ -536,9 +536,7 @@ def test_rich_command_and_all_hints() -> None:
         assert decode(encode(doc, fmt), fmt).digest == doc.digest
 
 
-def test_future_reply_features_preserved_but_never_ignored() -> None:
-    from protobench.infrastructure.formats import FormatError
-
+def test_w23_reply_features_preserved_and_projected() -> None:
     tree = sample()
     tree["commands"][0].update(
         direction="unsolicited",
@@ -576,9 +574,16 @@ def test_future_reply_features_preserved_but_never_ignored() -> None:
     for fmt in ("ini", "yaml", "json"):
         imported = decode(encode(doc, fmt), fmt)
         assert imported.root.tree() == tree
-        with pytest.raises(FormatError) as error:
-            _ = imported.protocol
-        assert error.value.problem.code == "formats.unsupported"
+        assert imported.protocol == doc.protocol
+        assert imported.digest == doc.digest
+        from protobench.domain.model.layout import Field, Repeat
+
+        variant_blocks = doc.protocol.commands[0].alternatives[0]
+        rep_block = variant_blocks[0]
+        assert isinstance(rep_block, Repeat)
+        nested = rep_block.blocks[0]
+        assert isinstance(nested, Field)
+        assert nested.scale == 0.1 and nested.unit == "K" and nested.offset == 0
 
 
 def checksum_tree(algorithm: object, **options: object) -> dict[str, Any]:
@@ -1089,9 +1094,10 @@ def test_ambiguous_reply_rejected_per_command(mixed: bool) -> None:
         )
     doc = codec.validate(tree)
     if mixed:
-        with pytest.raises(FormatError) as unsupported:
-            _ = doc.protocol
-        assert unsupported.value.problem.code == "formats.unsupported"
+        response_blocks = doc.protocol.commands[1].response or ()
+        assert [b.id for b in response_blocks] == ["0", "1"]
+        assert [getattr(b, "token", None) for b in response_blocks] == [0, 1]
+        assert doc.protocol.commands[1].separator == ","
     blocks.append(field | {"id": "b"})
     with pytest.raises(FormatError) as bad:
         codec.validate(tree)
@@ -1202,8 +1208,12 @@ def test_request_minimum_size_with_unbound_parameters_and_rules() -> None:
     assert bad.value.problem.code == "frame.error.size"
 
 
-def test_computed_reply_width_survives_as_unbound_metadata() -> None:
-    from protobench.infrastructure.formats import FormatError
+def test_computed_reply_width_projects_and_decodes() -> None:
+    from functools import partial
+    from protobench import lazy
+    from protobench.domain.receive import ResponsePlan
+    from protobench.domain.resolve.resolver import resolve
+    from protobench.infrastructure.receive_regex import compile_pattern
 
     tree = sample()
     tree["commands"][0]["response"] = {
@@ -1217,9 +1227,13 @@ def test_computed_reply_width_survives_as_unbound_metadata() -> None:
     }
     doc = codec.validate(tree)
     assert doc.root.tree() == tree
-    with pytest.raises(FormatError) as unsupported:
-        _ = doc.protocol
-    assert unsupported.value.problem.code == "formats.unsupported"
+    resolved = resolve(doc.protocol, "A")
+    plan = ResponsePlan.for_command(
+        resolved,
+        compiler=partial(compile_pattern, load=lazy.load),
+    )
+    values = {v.id: v.value for v in plan.decode(b"\x03abc").values if v.field}
+    assert values["data"] == b"abc"
 
 
 def test_literal_size_expression_contributes_to_request_limit() -> None:

@@ -81,6 +81,13 @@ class Field(_Represented):
     text_format: TextFormat | None = None
     sign_magnitude: bool = False
     reverse_bits: bool = False
+    offset: int | None = None
+    after_marker: bytes | None = None
+    token: int | None = None
+    text_parse: Literal["int", "float"] | None = None
+    scale: int | float | None = None
+    offset_value: int | float | None = None
+    unit: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +138,14 @@ class Checksum(_Block):
     check_input: bytes | None = None
 
 
-type Block = Const | Code | Payload | Field | Bits | Length | Checksum
+@dataclass(frozen=True, slots=True)
+class Repeat(_Block):
+    kind = "repeat"
+    count_expr: str
+    blocks: tuple[Block, ...] = ()
+
+
+type Block = Const | Code | Payload | Field | Bits | Length | Checksum | Repeat
 
 
 @dataclass(frozen=True, slots=True)

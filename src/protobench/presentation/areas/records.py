@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QPersistentMode
 from PySide6.QtGui import QColor
 
 from protobench.application.exchange import Record, Exchange, display_bytes
+from protobench.domain.expr import Value
 from protobench.presentation.context import UiContext
 from protobench.application.settings import monitor
 
@@ -45,6 +46,21 @@ def _order(record: Record) -> tuple[int, str, int]:
 
 
 _ROOT = QModelIndex()
+_BLOCK_CACHE_SIZE = 256
+_HEX_PREVIEW = 32
+
+
+def _value_text(value: Value, short: bool = False) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        text = format(value, ".12g")
+    elif isinstance(value, bytes):
+        shown = value[:16] if short else value[:_HEX_PREVIEW]
+        text = shown.hex(" ").upper() + (" ..." if len(shown) < len(value) else "")
+    else:
+        text = str(value)
+    return text.replace("\r", "\\r").replace("\n", "\\n")
 
 
 class Records(QAbstractTableModel):
@@ -58,6 +74,11 @@ class Records(QAbstractTableModel):
         self.filter = Filter()
         self.lost = 0
         self.decode = True
+        self._block_cache: dict[
+            tuple[object, ...], tuple[tuple[str, str, str, str, int, int], ...]
+        ] = {}
+        self._revisions: dict[str, int] = {}
+        self._log_ids: dict[str, int] = {}
         self.options()
 
     def options(self) -> None:
@@ -78,10 +99,54 @@ class Records(QAbstractTableModel):
             return self.ctx.t(f"exchange.column.{EXCHANGE_COLUMNS[section]}")
         return None
 
+    def _is_decoded(self, r: Record) -> bool:
+        return r.direction == "rx" and bool(r.decoded or r.command_id or r.problem)
+
+    def block_rows(self, r: Record) -> tuple[tuple[str, str, str, str, int, int], ...]:
+        """Lazily format visible block rows and keep a small bounded cache (A63)."""
+        key = (r.session, r.seq, r.command_id, r.unsolicited, r.problem, r.decoded)
+        cached = self._block_cache.get(key)
+        if cached is not None:
+            return cached
+        rows: list[tuple[str, str, str, str, int, int]] = []
+        for item in r.decoded:
+            hex_text = _value_text(item.raw)
+            rows.append(
+                (
+                    item.path,
+                    hex_text,
+                    _value_text(item.value, short=True),
+                    item.unit or "",
+                    item.start,
+                    item.end,
+                )
+            )
+        if len(self._block_cache) >= _BLOCK_CACHE_SIZE:
+            self._block_cache.pop(next(iter(self._block_cache)))
+        result = tuple(rows)
+        self._block_cache[key] = result
+        return result
+
     def describe(self, r: Record) -> str:
         t = self.ctx.t
         if r.event:
             return t(r.event, **dict(r.args))
+        if self._is_decoded(r):
+            if r.problem:
+                return t("exchange.decoded.summary_problem", reason=t(r.problem))
+            fields = [v for v in r.decoded if v.field][:4]
+            summary = ", ".join(
+                f"{v.id}={_value_text(v.value, short=True)}" + (f" {v.unit}" if v.unit else "")
+                for v in fields
+            )
+            if r.unsolicited or r.tx_ref is None:
+                if r.command_id:
+                    return t(
+                        "exchange.decoded.summary_unsolicited", command=r.command_id, fields=summary
+                    )
+                return t("exchange.decoded.unsolicited_raw")
+            if r.command_id:
+                return t("exchange.decoded.summary_matched", command=r.command_id, fields=summary)
         ref = t("monitor.ref", n=r.tx_ref) if r.tx_ref is not None else ""
         return t("monitor.summary", kind=t(f"monitor.kind.{r.kind}"), n=len(r.raw)) + ref
 
@@ -106,7 +171,27 @@ class Records(QAbstractTableModel):
 
     def detail(self, r: Record) -> str:
         line = "  ".join(self.cell(r, c) for c in (2, 6, 3, 5))
-        return line if r.event else line + "\n" + self.ctx.t("monitor.no_protocol")
+        if r.event:
+            return line
+        if not (self._is_decoded(r) or (r.direction == "rx" and r.unsolicited)):
+            return line + "\n" + self.ctx.t("monitor.no_protocol")
+        t = self.ctx.t
+        lines = [line]
+        if r.problem:
+            lines.append(t("exchange.decoded.summary_problem", reason=t(r.problem)))
+        if r.command_id:
+            key = (
+                "exchange.decoded.unsolicited_header"
+                if r.unsolicited or r.tx_ref is None
+                else "exchange.decoded.matched_header"
+            )
+            lines.append(t(key, command=r.command_id))
+        elif r.unsolicited or r.tx_ref is None:
+            lines.append(t("exchange.decoded.unsolicited_raw"))
+        for name, hex_text, value_text, unit, start, end in self.block_rows(r):
+            unit_text = f" {unit}" if unit else ""
+            lines.append(f"{name}  [{start}:{end}]  {hex_text}  ->  {value_text}{unit_text}")
+        return "\n".join(lines)
 
     def data(self, index: Index, role: int = Qt.ItemDataRole.DisplayRole) -> object:
         if not index.isValid() or index.row() >= len(self.rows):
@@ -124,26 +209,37 @@ class Records(QAbstractTableModel):
                 return QColor(colors["accent"])
         return None
 
-    def collect(self, logs: Iterable[Exchange], reset: bool = False) -> int:
-        if reset:
-            self._last.clear()
-        additions: list[Record] = []
-        first: dict[str, int] = {}
-        self.lost = 0
+    def _refresh_enriched(self, logs: list[Exchange]) -> None:
+        updates: list[int] = []
+        new_rows = list(self.rows)
         for log in logs:
-            batch = log.since(self._last.get(log.session, 0))
-            self._last[log.session] = batch.last
-            first[log.session] = batch.first
-            self.lost += batch.lost
-            additions.extend(r for r in batch.records if self.filter.accepts(r))
-        additions.sort(key=_order)
-        changed = first != self._first
-        self._first = first
-        if reset:
-            self.beginResetModel()
-            self.rows = additions
-            self.endResetModel()
-            return 0
+            rev = log.revision
+            if self._revisions.get(log.session) == rev:
+                continue
+            self._revisions[log.session] = rev
+            for i in range(max(0, len(new_rows) - 512), len(new_rows)):
+                old = new_rows[i]
+                if old.session != log.session:
+                    continue
+                enriched = log.enrich(old)
+                if enriched != old:
+                    new_rows[i] = enriched
+                    updates.append(i)
+        if not updates:
+            return
+        self.rows = new_rows
+        updates.sort()
+        runs: list[list[int]] = []
+        for i in updates:
+            if runs and i == runs[-1][1] + 1:
+                runs[-1][1] = i
+            else:
+                runs.append([i, i])
+        last_col = len(EXCHANGE_COLUMNS) - 1
+        for lo, hi in runs:
+            self.dataChanged.emit(self.index(lo, 0), self.index(hi, last_col))
+
+    def _trim_rows(self, first: dict[str, int], changed: bool) -> None:
         expired = 0
         if self.rows:
             if len(first) == 1:
@@ -160,6 +256,37 @@ class Records(QAbstractTableModel):
             self.beginRemoveRows(QModelIndex(), 0, expired - 1)
             del self.rows[:expired]
             self.endRemoveRows()
+
+    def collect(self, logs: Iterable[Exchange], reset: bool = False) -> int:
+        log_list = list(logs)
+        if reset:
+            self._last.clear()
+            self._block_cache.clear()
+            self._revisions.clear()
+        for log in log_list:
+            if self._log_ids.get(log.session) not in (None, id(log)):
+                self._block_cache.clear()
+            self._log_ids[log.session] = id(log)
+        additions: list[Record] = []
+        first: dict[str, int] = {}
+        self.lost = 0
+        for log in log_list:
+            batch = log.since(self._last.get(log.session, 0))
+            self._last[log.session] = batch.last
+            first[log.session] = batch.first
+            self.lost += batch.lost
+            additions.extend(r for r in batch.records if self.filter.accepts(r))
+        additions.sort(key=_order)
+        changed = first != self._first
+        self._first = first
+        if reset:
+            self.beginResetModel()
+            self.rows = additions
+            self.endResetModel()
+            for log in log_list:
+                self._revisions[log.session] = log.revision
+            return 0
+        self._trim_rows(first, changed)
         if additions:
             if self.rows and _order(additions[0]) < _order(self.rows[-1]):
                 self.beginResetModel()
@@ -171,4 +298,5 @@ class Records(QAbstractTableModel):
                 )
                 self.rows.extend(additions)
                 self.endInsertRows()
+        self._refresh_enriched(log_list)
         return len(additions)

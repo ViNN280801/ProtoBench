@@ -13,6 +13,7 @@ from protobench.domain.model.layout import (
     Const,
     Field,
     Length,
+    Repeat,
     SpanRange,
 )
 from protobench.domain.model.types import Invalid, bounded, decode, reject, represent
@@ -93,6 +94,8 @@ def _read(plan: ReceivePlan, b: Block, data: bytes) -> Reading:
         )
         _member(plan, b, value)
         return Reading(b.id, data, value)
+    if isinstance(b, Repeat):
+        reject(b.id)
     if isinstance(b, (Checksum, Length)):
         return Reading(b.id, data, data)
     raw = data

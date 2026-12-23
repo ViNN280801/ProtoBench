@@ -9,10 +9,11 @@ from datetime import datetime, UTC
 from threading import Lock
 import time
 from sys import getsizeof
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from protobench.domain.devices import ChannelKind
 from protobench.domain.transport import (
+    Frame,
     Rx,
     Tx,
     SessionEvent,
@@ -21,6 +22,9 @@ from protobench.domain.transport import (
     TransactionDone,
     TxStatus,
 )
+
+if TYPE_CHECKING:
+    from protobench.domain.receive import BlockValue
 
 MIB = 1024 * 1024
 FORMATS = ("txt", "csv", "jsonl", "bin", "pcapng")
@@ -55,6 +59,10 @@ class Record:
     tls: bool = False
     elapsed: int = 0
     delta: int = 0
+    command_id: str | None = None
+    unsolicited: bool = False
+    decoded: tuple[BlockValue, ...] = ()
+    problem: str = ""
 
     @property
     def memory_cost(self) -> int:
@@ -63,7 +71,7 @@ class Record:
         Count record-specific variable data even when shared with another record.
         Session, enum, direction and bool references point to per-log or static objects.
         """
-        size = getsizeof(self) + 64 + getsizeof(self.raw)
+        size = getsizeof(self) + 32 + getsizeof(self.raw)
         size += sum(
             getsizeof(v)
             for v in (self.seq, self.mono_ns, self.wall_ns, self.elapsed, self.delta, self.tx_ref)
@@ -75,6 +83,17 @@ class Record:
             size += getsizeof(self.args)
             for pair in self.args:
                 size += getsizeof(pair) + getsizeof(pair[0]) + getsizeof(pair[1]) + 48
+        if self.command_id:
+            size += getsizeof(self.command_id) + 16
+        if self.problem:
+            size += getsizeof(self.problem) + 16
+        if self.decoded:
+            size += getsizeof(self.decoded)
+            for item in self.decoded:
+                size += getsizeof(item) + getsizeof(item.raw) + 64
+                size += getsizeof(item.id) + getsizeof(item.path) + 32
+                if item.unit:
+                    size += getsizeof(item.unit) + 16
         return size
 
     @property
@@ -156,6 +175,9 @@ class Exchange:
         self.channel = ChannelKind.SERIAL
         self.tls = False
         self._ring: deque[Record] = deque()
+        self._rx_pending: deque[int] = deque(maxlen=256)
+        self._decoded: dict[int, tuple[str | None, bool, tuple[BlockValue, ...], str]] = {}
+        self._revision = 0
         self._lock = Lock()
         self._limit = limit
         self._budget = budget
@@ -178,21 +200,122 @@ class Exchange:
     def post(self, event: SessionEvent) -> None:
         """Invoked in the worker before the split into control and display queues."""
         with self._lock:
+            if isinstance(event, Frame) and event.received is not None:
+                self._post_frame(event)
+                return
             record = self._record(event)
             if record is None:
                 return
-            self._seq += 1
-            if self._start is None:
-                self._start = self._previous = record.mono_ns
-            record = replace(
-                record, elapsed=record.mono_ns - self._start, delta=record.mono_ns - self._previous
+            stored = self._append(record)
+            if isinstance(event, Rx):
+                self._rx_pending.append(stored.seq)
+
+    def _append(self, record: Record) -> Record:
+        self._seq += 1
+        if self._start is None:
+            self._start = self._previous = record.mono_ns
+        record = replace(
+            record, elapsed=record.mono_ns - self._start, delta=record.mono_ns - self._previous
+        )
+        self._previous = record.mono_ns
+        for sink in self._sinks.values():
+            sink.offer(record)
+        self._ring.append(record)
+        self._bytes += record.memory_cost
+        self._trim()
+        return record
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return self._revision
+
+    def _enrich_locked(self, record: Record) -> Record:
+        meta = self._decoded.get(record.seq)
+        if meta is None:
+            return record
+        command_id, unsolicited, decoded, problem = meta
+        return replace(
+            record,
+            command_id=command_id or record.command_id,
+            unsolicited=unsolicited,
+            decoded=decoded,
+            problem=problem,
+        )
+
+    def enrich(self, record: Record) -> Record:
+        """Return an immutable copy with decoded metadata attached (never mutates ring)."""
+        with self._lock:
+            return self._enrich_locked(record)
+
+    def _pending_rx(self, event: Frame) -> tuple[Record | None, bool]:
+        """Return (matching unpaired/physical Rx record, is_exact_match)."""
+        first = self._ring[0].seq if self._ring else self._seq + 1
+        last = self._seq
+        self._rx_pending = deque(
+            (seq for seq in self._rx_pending if first <= seq <= last), maxlen=256
+        )
+        for seq in self._rx_pending:
+            rec = self._ring[seq - first]
+            if (
+                rec.raw == event.data
+                and rec.tx_ref == event.matched_tx_id
+                and (not event.peer or rec.peer == event.peer)
+            ):
+                self._rx_pending.remove(seq)
+                return rec, True
+        for seq in self._rx_pending:
+            rec = self._ring[seq - first]
+            if rec.peer == event.peer and event.data and event.data in rec.raw:
+                return rec, False
+        return None, False
+
+    def _post_frame(self, event: Frame) -> None:
+        received = event.received
+        assert received is not None
+        if not (
+            received.decoded_response
+            or received.values
+            or received.command_id
+            or received.unsolicited
+        ):
+            return
+        target, exact = self._pending_rx(event)
+        if target is not None:
+            values = (
+                (received.command_id or target.command_id),
+                (event.matched_tx_id is None or received.unsolicited),
+                received.values,
+                received.problem.code if received.problem is not None else "",
             )
-            self._previous = record.mono_ns
-            for sink in self._sinks.values():
-                sink.offer(record)
-            self._ring.append(record)
-            self._bytes += record.memory_cost
+            if target.seq not in self._decoded or received.matches or exact:
+                self._decoded[target.seq] = values
+                self._revision += 1
             self._trim()
+            return
+        now = time.monotonic_ns()
+        base = (
+            self.session,
+            self._seq + 1,
+            event.t_ns,
+            time.time_ns() - (now - event.t_ns),
+            self.channel,
+        )
+        self._append(
+            Record(
+                *base,
+                "rx",
+                event.data,
+                event.peer,
+                "",
+                event.matched_tx_id,
+                command_id=received.command_id,
+                unsolicited=event.matched_tx_id is None or received.unsolicited,
+                decoded=received.values,
+                problem=received.problem.code if received.problem is not None else "",
+                error=received.problem is not None,
+            )
+        )
 
     def _record(self, event: SessionEvent) -> Record | None:
         now = time.monotonic_ns()
@@ -231,6 +354,10 @@ class Exchange:
         while len(self._ring) > self._limit or self._bytes > self._budget:
             self._bytes -= self._ring.popleft().memory_cost
             self._lost += 1
+        first = self._ring[0].seq if self._ring else self._seq + 1
+        if self._decoded and any(k < first for k in self._decoded):
+            for key in [k for k in self._decoded if k < first]:
+                del self._decoded[key]
 
     def resize(self, limit: int) -> None:
         with self._lock:
@@ -245,11 +372,16 @@ class Exchange:
                     break
                 rows.append(r)
             first = self._seq - len(self._ring) + 1
-            return Batch(tuple(reversed(rows)), first, self._seq, self._lost)
+            return Batch(
+                tuple(self._enrich_locked(r) for r in reversed(rows)), first, self._seq, self._lost
+            )
 
     def clear(self) -> None:
         with self._lock:
             self._ring.clear()
+            self._rx_pending.clear()
+            self._decoded.clear()
+            self._revision += 1
             self._lost = self._bytes = 0
 
     def reset_stats(self) -> None:

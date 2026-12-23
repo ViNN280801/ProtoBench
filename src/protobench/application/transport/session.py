@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.lease import Lease
@@ -40,7 +40,13 @@ from protobench.domain.transport import (
 )
 
 if TYPE_CHECKING:
-    from protobench.domain.receive import ReceivePlan
+    from protobench.domain.devices import ChannelKind
+    from protobench.domain.expr import Value
+    from protobench.domain.frame.values import Context
+    from protobench.domain.model.protocol import Protocol as ProtocolSpec
+    from protobench.domain.receive import BlockValue, ReceivePlan, Received, ResponsePlan
+    from protobench.domain.receive.settings import Compiler
+
 
 CLOSE_TIMEOUT_NS = 2_000_000_000
 
@@ -110,6 +116,7 @@ class Transaction:
         self._received_at_ns: int | None = None
         self._response: bytes | None = None
         self._error: ErrorKey | None = None
+        self._decoded: tuple[BlockValue, ...] = ()
         self._cancel = cancel
         self._callbacks: list[DoneCallback] = []
         self._done = False
@@ -133,6 +140,15 @@ class Transaction:
     @property
     def error(self) -> ErrorKey | None:
         return self._error
+
+    @property
+    def decoded(self) -> tuple[BlockValue, ...]:
+        return self._decoded
+
+    def apply_decoded(self, received: Received) -> None:
+        if received.command_id is not None:
+            self.command_id = received.command_id
+        self._decoded = received.values
 
     def on_done(self, callback: DoneCallback) -> None:
         if self._done:
@@ -213,6 +229,9 @@ class ChannelSession:
         self._auto_reconnect = False
         self._target_required = False
         self._active_lease: Lease | None = None
+        self._inbound_ambient: ResponsePlan | None = None
+        self._inbound_rules: tuple[ResponsePlan, ...] = ()
+        self._matched_received: dict[int, Received] = {}
 
     @property
     def state(self) -> ChannelState:
@@ -232,9 +251,11 @@ class ChannelSession:
         if self._state not in (ChannelState.CLOSED, ChannelState.FAILED):
             raise SessionStateError("channel.error.invalid_state")
         self._transactions.clear()
+        self._matched_received.clear()
         created = self._worker_factory(self.delivery)
         binding = created if isinstance(created, WorkerBinding) else WorkerBinding(created)
         self._worker = binding.worker
+        self._forward_inbound(self._inbound_ambient)
         self._auto_reconnect = binding.auto_reconnect
         self._target_required = binding.target_required
         self._close_deadline_ns = None
@@ -304,6 +325,57 @@ class ChannelSession:
         transaction.on_done(lambda _: lease.release())
         return transaction
 
+    def set_inbound(self, plan: ResponsePlan | None) -> None:
+        self._inbound_ambient = plan
+        self._inbound_rules = plan.inbound if plan is not None else ()
+        self._forward_inbound(plan)
+
+    def _forward_inbound(self, plan: ResponsePlan | None) -> None:
+        callback = cast(
+            "Callable[[ResponsePlan | None], None] | None",
+            getattr(self._worker, "set_inbound", None),
+        )
+        if callback is not None:
+            callback(plan)
+
+    def send_command(
+        self,
+        lease: Lease,
+        protocol: ProtocolSpec,
+        command_id: str,
+        params: Mapping[str, Value] | None = None,
+        *,
+        channel: ChannelKind | None = None,
+        variant: str | None = None,
+        compiler: Compiler | None = None,
+        at_ns: int | None = None,
+        target: str | None = None,
+        context: Context | None = None,
+    ) -> Transaction:
+        from protobench.domain.frame.builder import build
+        from protobench.domain.frame.values import Context
+        from protobench.domain.model.types import Invalid
+        from protobench.domain.receive import ResponsePlan
+        from protobench.domain.resolve.resolver import resolve
+        from protobench.domain.validation import issue
+
+        command = next((c for c in protocol.commands if c.id == command_id), None)
+        if command is None or not command.opens_request:
+            raise Invalid(issue("frame.error.reference", command_id))
+        resolved = resolve(protocol, command_id, channel=channel, variant=variant)
+        if resolved.issues:
+            raise Invalid(resolved.issues[0])
+        built = build(resolved, params or {}, context or Context())
+        if built.issues:
+            raise Invalid(built.issues[0])
+        plan = ResponsePlan.for_command(
+            resolved,
+            params=params,
+            compiler=compiler,
+            inbound=self._inbound_rules,
+        )
+        return self.send_raw(lease, built.wire, at_ns=at_ns, target=target, receive=plan)
+
     def send_raw(
         self,
         lease: Lease,
@@ -311,8 +383,10 @@ class ChannelSession:
         *,
         at_ns: int | None = None,
         target: str | None = None,
-        receive: ReceivePlan | None = None,
+        receive: ReceivePlan | ResponsePlan | None = None,
     ) -> Transaction:
+        from protobench.domain.receive import ResponsePlan
+
         if self._state is not ChannelState.OPEN or self._worker is None:
             raise SessionStateError("channel.error.not_open")
         if lease is not self._active_lease or lease.released:
@@ -323,15 +397,20 @@ class ChannelSession:
             raise SessionStateError("network.error.peer_required")
         tx_id = next(self._tx_ids)
         timing = receive.settings.timing if receive else None
+        effective_receive = receive
+        expect = receive is not None
+        if isinstance(receive, ResponsePlan) and not receive.await_response:
+            effective_receive = None
+            expect = False
         request = SendRequest(
             tx_id,
             data,
             at_ns=at_ns,
             target=target,
-            receive=receive,
-            expect_response=receive is not None,
-            timeout_ms=(timing.response_timeout_ms or 500) if timing else None,
-            retries=(timing.retries or 0) if timing else 0,
+            receive=effective_receive,
+            expect_response=expect,
+            timeout_ms=(timing.response_timeout_ms or 500) if timing and expect else None,
+            retries=(timing.retries or 0) if timing and expect else 0,
         )
         transaction = Transaction(tx_id, self.session_id, lease, self._worker.cancel)
         self._transactions[tx_id] = transaction
@@ -403,13 +482,32 @@ class ChannelSession:
             if transaction is not None:
                 transaction.apply_sent(event)
         elif isinstance(event, TransactionDone):
-            transaction = self._transactions.pop(event.tx_id, None)
-            if transaction is not None:
-                transaction.apply_done(event)
+            self._on_done(event)
+        elif isinstance(event, Frame):
+            self._on_frame(event)
         elif isinstance(event, SessionClosed):
+            self._matched_received.clear()
             self._set_state(ChannelState.CLOSED)
             self._close_deadline_ns = None
         self._notify(event)
+
+    def _on_done(self, event: TransactionDone) -> None:
+        transaction = self._transactions.pop(event.tx_id, None)
+        received = self._matched_received.pop(event.tx_id, None)
+        if transaction is not None:
+            if received is not None:
+                transaction.apply_decoded(received)
+            transaction.apply_done(event)
+
+    def _on_frame(self, event: Frame) -> None:
+        if (
+            event.matched_tx_id is not None
+            and event.received is not None
+            and event.matched_tx_id in self._transactions
+        ):
+            if len(self._matched_received) >= 1024:
+                self._matched_received.pop(next(iter(self._matched_received)))
+            self._matched_received[event.matched_tx_id] = event.received
 
     def _set_state(self, state: ChannelState) -> None:
         if state is self._state:

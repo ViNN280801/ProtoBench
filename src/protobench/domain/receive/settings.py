@@ -19,6 +19,7 @@ from protobench.domain.model.layout import (
     Length,
     Order,
     Payload,
+    Repeat,
     Size,
     default_escape_bounds,
 )
@@ -254,6 +255,8 @@ def _bits(b: Bits) -> None:
 
 
 def _valid_width(b: Block, code: bytes | None) -> int | None:
+    if isinstance(b, Repeat):
+        reject(b.id)
     if isinstance(b, (Length, Checksum)):
         if b.byte_order not in (None, "big", "little"):
             reject(b.id)
@@ -378,6 +381,7 @@ class ReceivePlan:
     message: bool = False
     padded: bool = False
     compiler: Compiler | None = None
+    framing_only: bool = False
     window: Window = field(init=False)
     prefix: Marker = field(init=False, repr=False)
     delimiter: Marker = field(init=False, repr=False)
@@ -390,11 +394,19 @@ class ReceivePlan:
     members: Mapping[str, frozenset[int | str]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        widths = _layout(self.blocks or (), self.code)
-        if self.padded and (
-            not self.message
-            or None in widths
-            or not any(isinstance(b, Length) for b in self.blocks or ())
+        widths = (
+            tuple(width(b, self.code) for b in self.blocks or ())
+            if self.framing_only
+            else _layout(self.blocks or (), self.code)
+        )
+        if (
+            self.padded
+            and not self.framing_only
+            and (
+                not self.message
+                or None in widths
+                or not any(isinstance(b, Length) for b in self.blocks or ())
+            )
         ):
             reject("response.layout")
         object.__setattr__(self, "widths", widths)
@@ -413,7 +425,7 @@ class ReceivePlan:
         scheme = self.window.scheme
         guard = None
         trailer = None
-        if scheme and end and any(y == end[0] for _, y in scheme.table):
+        if not self.framing_only and scheme and end and any(y == end[0] for _, y in scheme.table):
             guard = scheme.escape
             trailer = _trailer(self.window, end, self.blocks or (), widths)
         object.__setattr__(self, "guard_escape", guard)
@@ -422,6 +434,8 @@ class ReceivePlan:
             if self.compiler is None:
                 reject("receive.pattern")
             object.__setattr__(self, "search", self.compiler(r.pattern or "", r.timeout_ms or 0))
+        if self.framing_only:
+            return
         if self.match == "echo" and (
             not self.code or sum(isinstance(b, Code) for b in self.blocks or ()) != 1
         ):

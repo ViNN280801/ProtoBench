@@ -107,7 +107,7 @@ class Writer:
             raise ValueError("bad file name")
         self._options = options
         self._translator = translator
-        self._queue: deque[Record] = deque()
+        self._queue: deque[tuple[Record, int]] = deque()
         self._bytes = 0
         self._stop = False
         self._failure = ""
@@ -134,7 +134,7 @@ class Writer:
                 self._stop = True
                 self._failure = "overflow"
             else:
-                self._queue.append(record)
+                self._queue.append((record, cost))
                 self._bytes += cost
             self._condition.notify()
 
@@ -152,8 +152,8 @@ class Writer:
             self._condition.wait_for(lambda: self._queue or self._stop)
             if not self._queue:
                 return None
-            record = self._queue.popleft()
-            self._bytes -= record.memory_cost
+            record, cost = self._queue.popleft()
+            self._bytes -= cost
             return record
 
     def _open(self, kind: ChannelKind) -> None:

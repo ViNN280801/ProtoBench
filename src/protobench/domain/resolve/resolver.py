@@ -16,6 +16,7 @@ from protobench.domain.model.layout import (
     Field,
     Length,
     Payload,
+    Repeat,
     SpanRange,
 )
 from protobench.domain.model.protocol import (
@@ -149,6 +150,9 @@ def _payload(
         origins[child.id] = "command"
         if isinstance(child, Payload):
             errors.append(issue("frame.error.payload", child.id))
+        if isinstance(child, Repeat):
+            errors.append(issue("frame.error.payload", child.id))
+            continue
         if slot.representation != "binary":
             if isinstance(child, (Checksum, Length)):
                 if (child.form if isinstance(child, Checksum) else child.encoding) != "binary":

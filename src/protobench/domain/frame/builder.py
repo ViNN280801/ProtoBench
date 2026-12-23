@@ -20,6 +20,7 @@ from protobench.domain.model.layout import (
     Length,
     Order,
     Payload,
+    Repeat,
 )
 from protobench.domain.model.types import Invalid, bounded, reject, represent
 from protobench.domain.resolve.resolver import ResolvedCommand
@@ -114,6 +115,8 @@ def _initial(block: Block, values: Values) -> bytes:
         if f"layout.{block.id}.representation" in values.resolved.provenance:
             width *= 2
         return bytes(width)
+    if isinstance(block, Repeat):
+        reject(block.id)
     if block.representation in ("binary", "hex_upper"):
         data = block.data if isinstance(block, Const) else values.resolved.command.code
         if data is not None:

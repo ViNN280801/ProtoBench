@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 from time import thread_time_ns
+from typing import Protocol
 
 from protobench.domain.checksums import Rejected
 from protobench.domain.model.layout import MAX_FRAME
 from protobench.domain.model.types import Invalid
+from protobench.domain.receive.fields import BlockValue
 from protobench.domain.receive.decoder import Reading, response
 from protobench.domain.receive.settings import (
     DEFAULT_GAP_MS,
@@ -25,6 +27,20 @@ class Received:
     problem: Issue | None = None
     blocks: tuple[Reading, ...] = ()
     matches: bool = False
+    values: tuple[BlockValue, ...] = ()
+    command_id: str | None = None
+    unsolicited: bool = False
+    decoded_response: bool = False
+
+
+class Framer(Protocol):
+    @property
+    def at_boundary(self) -> bool: ...
+    @property
+    def due_ns(self) -> int | None: ...
+    def feed(self, data: bytes, t_ns: int, *, complete: bool = True) -> list[Received]: ...
+    def poll(self, t_ns: int) -> list[Received]: ...
+    def finish(self, t_ns: int) -> list[Received]: ...
 
 
 class _Marker:
@@ -181,7 +197,8 @@ class Deframer:
         if problem is None:
             try:
                 data = self._decode()
-                readings, matches = response(self.plan, data)
+                if not self.plan.framing_only:
+                    readings, matches = response(self.plan, data)
             except Invalid as exc:
                 problem = exc.problem
         result = Received(bytes(self._wire), data, t, problem, readings, matches)
