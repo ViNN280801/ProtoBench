@@ -1147,7 +1147,7 @@ future = "File format version {version} requires a newer reader. Written by Prot
 migration = "No conversion is available for this format version."
 migrated = "Converted file format from version {previous} to {current}."
 unsupported = "The current decoder cannot process all response fields in this protocol."
-io = "Cannot read or write this protocol file. Check the path and permissions."
+io = "Cannot read or write this file. Check the path and permissions."
 conflict = "The file has changed or another writer is active. Reopen the file before saving."
 
 [frame.error]

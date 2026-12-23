@@ -5,7 +5,7 @@ map uses '{type}'. Named references keep recursive response layouts finite.
 """
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from protobench.domain.checksums import names
 from protobench.domain.devices import ChannelKind
@@ -317,7 +317,46 @@ def _ref(name: str) -> Tree:
     return {"$ref": f"#/$defs/{name}"}
 
 
-def schema() -> Tree:
+DEVICE_KIND = "protobench.device"
+_DEVICE_SCALARS = {
+    "device_kind": {"const": DEVICE_KIND},
+    "digest": _text(r"^[0-9a-f]{64}(?![\s\S])"),
+    "fault": {"enum": ["silence", "garbage", "wrong_checksum", "flood"]},
+    "copies": _int(2, 256),
+}
+SCALARS.update(_DEVICE_SCALARS)
+_record(
+    "Device",
+    "format:device_kind format_version:version app:App protocol:id digest? "
+    "initial_state?:id link?:DeviceLink rules:[DeviceRule]",
+)
+_record(
+    "DeviceLink",
+    "stall_until_ms?:delay late_ms?:delay chunk_size?:positive gap_ms?:delay up_ms?:ms down_ms?:ms",
+)
+_record(
+    "DeviceRule",
+    "id command:id params?:{scalar} address?:scalar state?:id after_ms?:delay "
+    "next_state?:id values?:{scalar} values_expr?:{expr} delay_ms?:delay fault? "
+    "garbage?:data count?:copies",
+)
+
+
+def _references(tree: Tree) -> set[str]:
+    if "$ref" in tree:
+        return {str(tree["$ref"]).split("/")[-1]}
+    result: set[str] = set()
+    for value in tree.values():
+        if isinstance(value, dict):
+            result.update(_references(cast(Tree, value)))
+        elif isinstance(value, list):
+            for item in cast(list[object], value):
+                if isinstance(item, dict):
+                    result.update(_references(cast(Tree, item)))
+    return result
+
+
+def schema(root: str = "Document") -> Tree:
     definitions: Tree = dict(SCALARS)
     extra = _ref("extra")
     definitions["extra"] = {
@@ -339,8 +378,19 @@ def schema() -> Tree:
         definitions[name] = {"oneOf": [_ref(k) for k in cases.values()]}
     for name, options in UNIONS.items():
         definitions[name] = {"anyOf": [_ref(k) for k in options]}
+    if root == "Device":
+        used: set[str] = set()
+        pending = {root}
+        while pending:
+            name = pending.pop()
+            used.add(name)
+            pending.update(_references(definitions[name]) - used)
+        definitions = {k: v for k, v in definitions.items() if k in used}
+    else:
+        for key in (*_DEVICE_SCALARS, "Device", "DeviceLink", "DeviceRule"):
+            del definitions[key]
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        **_ref("Document"),
+        **_ref(root),
         "$defs": definitions,
     }

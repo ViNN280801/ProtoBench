@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Device",
+  "$defs": {
+    "version": {
+      "const": 1
+    },
+    "writer": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]+){3}(?![\\s\\S])",
+      "minLength": 0
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])",
+      "minLength": 0
+    },
+    "data": {
+      "type": "string",
+      "pattern": "^(?:[0-9A-F]{2}(?: [0-9A-F]{2})*)?(?![\\s\\S])",
+      "minLength": 2
+    },
+    "scalar": {
+      "type": [
+        "string",
+        "number"
+      ]
+    },
+    "expr": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 31622400000
+    },
+    "delay": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 31622400000
+    },
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536
+    },
+    "device_kind": {
+      "const": "protobench.device"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+      "minLength": 0
+    },
+    "fault": {
+      "enum": [
+        "silence",
+        "garbage",
+        "wrong_checksum",
+        "flood"
+      ]
+    },
+    "copies": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 256
+    },
+    "extra": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "boolean",
+            "number"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/extra"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/extra"
+          }
+        }
+      ]
+    },
+    "App": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/writer"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Device": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "format",
+        "format_version",
+        "app",
+        "protocol",
+        "rules"
+      ],
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/device_kind"
+        },
+        "format_version": {
+          "$ref": "#/$defs/version"
+        },
+        "app": {
+          "$ref": "#/$defs/App"
+        },
+        "protocol": {
+          "$ref": "#/$defs/id"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "initial_state": {
+          "$ref": "#/$defs/id"
+        },
+        "link": {
+          "$ref": "#/$defs/DeviceLink"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeviceRule"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "DeviceLink": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "stall_until_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "late_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "chunk_size": {
+          "$ref": "#/$defs/positive"
+        },
+        "gap_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "up_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "down_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "DeviceRule": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "command"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "command": {
+          "$ref": "#/$defs/id"
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/scalar"
+          }
+        },
+        "address": {
+          "$ref": "#/$defs/scalar"
+        },
+        "state": {
+          "$ref": "#/$defs/id"
+        },
+        "after_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "next_state": {
+          "$ref": "#/$defs/id"
+        },
+        "values": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/scalar"
+          }
+        },
+        "values_expr": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/expr"
+          }
+        },
+        "delay_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "fault": {
+          "$ref": "#/$defs/fault"
+        },
+        "garbage": {
+          "$ref": "#/$defs/data"
+        },
+        "count": {
+          "$ref": "#/$defs/copies"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    }
+  }
+}

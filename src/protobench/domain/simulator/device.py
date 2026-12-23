@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 from protobench.domain.simulator.scheduler import natural
@@ -33,9 +33,11 @@ class Device:
 
     def __init__(self) -> None:
         self.consumed_count = 0
+        self.reset_count = 0
         self.wake_ns: int | None = None
 
     def reset(self) -> None:
+        self.reset_count += 1
         self.consumed_count = 0
         self.wake_ns = None
 
@@ -44,6 +46,12 @@ class Device:
 
     def consume(self, data: bytes, now_ns: int, ready_ns: int = 0) -> None:
         self.consumed_count += 1
+
+    def attach_clock(self, monotonic_ns: Callable[[], int], origin_ns: int) -> None:
+        """Supply the first connection's time base for resets between I/O calls."""
+
+    def validate_datagram(self) -> None:
+        """Reject configured messages that exceed the UDP endpoint's capacity."""
 
     def validate_stream(self) -> None:
         """Reject configurations that need datagram boundaries before accepting input."""
@@ -72,12 +80,14 @@ class Perfect(Device):
         for data in responses:
             self.add_response(data)
 
-    def add_response(self, data: bytes, ready_ns: int = 0) -> None:
+    def add_response(self, data: bytes, ready_ns: int = 0, *, copies: int = 1) -> None:
         payload(data)
-        if len(self._frames) >= MAX_FRAMES or self._queued + len(data) > MAX_IO:
+        natural(copies, 1)
+        if len(self._frames) + copies > MAX_FRAMES or self._queued + len(data) * copies > MAX_IO:
             raise BufferError("simulator response queue full")
-        self._frames.append((natural(ready_ns), data))
-        self._queued += len(data)
+        entry = (natural(ready_ns), data)
+        self._frames.extend([entry] * copies)
+        self._queued += len(data) * copies
 
     def disconnect(self) -> None:
         super().disconnect()

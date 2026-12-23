@@ -125,7 +125,7 @@ class Ini:
             fail(key, exc.problem.code, self.line)
         obj.lines[leaf] = self.line
 
-    def read(self) -> Tree:
+    def read(self, root: str = "Document") -> Tree:
         section: tuple[Located, str] | None = None
         # Strictly validate physical lines before ConfigParser can fold a continuation.
         headers: set[str] = set()
@@ -144,7 +144,7 @@ class Ini:
             if header:
                 if name == "DEFAULT" or name in headers:
                     fail(name, "formats.duplicate", self.line)
-                section = (self.tree, "Document")
+                section = (self.tree, root)
                 if name != "file":
                     section = self._walk(*section, name, section=True)
                 headers.add(name)

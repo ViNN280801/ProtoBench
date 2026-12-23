@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import hashlib
 import json
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from types import ModuleType
 from typing import Any, cast
 
 from protobench.application.connection_profiles import ConnectionProfile
-from protobench.domain.formats.descriptors import VERSION, Tree, schema
+from protobench.domain.formats.descriptors import KIND, RECORDS, VERSION, Tree, schema
 from protobench.domain.formats.document import Decoder, Finding, Node, fail
 from protobench.domain.formats.document import FormatError as FormatError
 from protobench.domain.formats.migrations import STEPS, migrate
@@ -62,8 +63,8 @@ class Document:
         return hashlib.sha256(_json(self.root.tree())).hexdigest()
 
 
-def schema_text() -> str:
-    return json.dumps(schema(), ensure_ascii=False, indent=2) + "\n"
+def schema_text(root: str = "Document") -> str:
+    return json.dumps(schema(root), ensure_ascii=False, indent=2) + "\n"
 
 
 def _count(value: object, depth: int, budget: Budget) -> None:
@@ -79,9 +80,9 @@ def _count(value: object, depth: int, budget: Budget) -> None:
         scalar(value, "")
 
 
-def _ini(tree: Tree) -> bytes:
+def _ini(tree: Tree, root: str) -> bytes:
     result = bytearray()
-    for section, leaves in sections(tree):
+    for section, leaves in sections(tree, root):
         result.extend(f"[{section}]\n".encode())
         for key, value in leaves.items():
             raw = _json(value)
@@ -105,20 +106,21 @@ def _check_hint(value: object, path: str) -> None:
             _check_hint(item, path)
 
 
-class Codec:
+class TreeCodec(ABC):
+    shape: str
+    kind: str
+
     def __init__(self, load: Callable[[str], ModuleType]):
         self.load = load
 
-    def embedded(self, profile: ConnectionProfile, *, source: str = "") -> Document | None:
-        """Only for an explicit bind request, after the outer W11 envelope check."""
-        return None if profile.protocol is None else self.decode(profile.protocol, source=source)
-
     def encode(self, document: Document, fmt: str = "json") -> bytes:
+        if document.root.descriptor != RECORDS[self.shape]:
+            fail("format")
         tree = document.root.tree()
         if fmt == "json":
             return _bounded(_json(tree))
         if fmt == "ini":
-            return _bounded(_ini(tree))
+            return _bounded(_ini(tree, self.shape))
         if fmt == "yaml":
             y = self.load("yaml")
             return _bounded(
@@ -139,7 +141,7 @@ class Codec:
         elif fmt == "yaml":
             result = Yaml(text, budget, self.load("yaml")).read()
         elif fmt == "ini":
-            result = Ini(text, budget).read()
+            result = Ini(text, budget).read(self.shape)
             _count(result, 1, Budget(budget.deadline))
         else:
             fail("", "formats.syntax")
@@ -181,33 +183,23 @@ class Codec:
         tree = self._parse(text, fmt, budget)
         decoder = Decoder(budget.check_time)
         try:
-            migrated, report = migrate(tree, VERSION, STEPS)
+            migrated, report = migrate(tree, VERSION, STEPS, kind=self.kind)
             if report:
                 _count(migrated, 1, Budget(budget.deadline))
                 decoder.warnings.extend(report)
             budget.check_time()
-            root = decoder.record(migrated)
+            root = decoder.record(migrated, self.shape)
             if fmt == "ini" and not report:
                 check_assignments(cast(Located, tree), root)
-            for hint in migrated.get("channels", ()):
-                _check_hint(hint, f"channels[{hint['id']}]")
             budget.check_time()
-            known = root.tree(known_only=True)
-            projector = Projection()
-            snapshot = projector.project(known)
-            validate(
-                known,
-                snapshot,
-                partial(compile_pattern, load=self.load),
-                budget.check_time,
-            )
+            snapshot = self._project(root, migrated, budget)
         except FormatError as exc:
             if fmt == "json" and exc.problem.code != "formats.limit":
                 tree = Json(text, Budget(budget.deadline), marks=True).read()
             raise FormatError(
                 exc.problem, exc.problem.line or location(tree, exc.problem.path)
             ) from exc
-        del migrated, known
+        del migrated
         budget.check_time()
         if fmt == "json" and decoder.warnings:
             tree = Json(text, Budget(budget.deadline), marks=True).read()
@@ -218,6 +210,26 @@ class Codec:
                 item.code, item.args, item.level, item.path, source, location(tree, item.path)
             )
 
-        return Document(
-            root, tuple(map(locate, decoder.warnings)), None if projector.advanced else snapshot
-        )
+        return Document(root, tuple(map(locate, decoder.warnings)), snapshot)
+
+    @abstractmethod
+    def _project(self, root: Node, tree: Tree, budget: Budget) -> Protocol | None: ...
+
+
+class Codec(TreeCodec):
+    kind = KIND
+    shape = "Document"
+
+    def embedded(self, profile: ConnectionProfile, *, source: str = "") -> Document | None:
+        """Only for an explicit bind request, after the outer W11 envelope check."""
+        return None if profile.protocol is None else self.decode(profile.protocol, source=source)
+
+    def _project(self, root: Node, tree: Tree, budget: Budget) -> Protocol | None:
+        for hint in tree.get("channels", ()):
+            _check_hint(hint, f"channels[{hint['id']}]")
+        budget.check_time()
+        known = root.tree(known_only=True)
+        projector = Projection()
+        snapshot = projector.project(known)
+        validate(known, snapshot, partial(compile_pattern, load=self.load), budget.check_time)
+        return None if projector.advanced else snapshot

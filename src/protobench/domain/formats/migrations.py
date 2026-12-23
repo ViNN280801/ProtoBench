@@ -28,10 +28,10 @@ def rename(obj: Tree, old: str, new: str) -> None:
 
 
 def migrate(
-    obj: Tree, current: int, steps: Mapping[int, Migration]
+    obj: Tree, current: int, steps: Mapping[int, Migration], *, kind: str = KIND
 ) -> tuple[Tree, tuple[Issue, ...]]:
     version = obj.get("format_version")
-    if obj.get("format") != KIND:
+    if obj.get("format") != kind:
         fail("format")
     if type(version) is not int or version <= 0:
         fail("format_version")

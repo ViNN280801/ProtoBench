@@ -353,7 +353,7 @@ def run(args: argparse.Namespace, started: float) -> int:
                 elapsed = (time.perf_counter() - started) * 1000
                 _check_simulator()
                 _write_check_start_output(
-                    f"{CHECK_START_OK} first_paint_ms={elapsed:.1f} simulator=ok\n"
+                    f"{CHECK_START_OK} first_paint_ms={elapsed:.1f} simulator=ok protocol=ok\n"
                 )
                 app.exit(0)
 
@@ -382,7 +382,8 @@ def run(args: argparse.Namespace, started: float) -> int:
 
 
 def _check_simulator() -> None:
-    """Exercise the packaged byte simulator without opening any physical channel."""
+    """Exercise raw and protocol loopback without opening a physical channel."""
+    from protobench.infrastructure.simulator_check import check_protocol
     from protobench.domain.simulator import Echo, Scheduler
     from protobench.infrastructure.transports.loopback import LoopbackBackend
 
@@ -396,6 +397,8 @@ def _check_simulator() -> None:
             raise RuntimeError("simulator exchange failed")
     finally:
         backend.close()
+    if not check_protocol(lazy.load, version()):
+        raise RuntimeError("simulator exchange failed")
 
 
 def _write_check_start_output(text: str) -> None:

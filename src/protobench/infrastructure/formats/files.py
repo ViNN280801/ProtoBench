@@ -14,7 +14,7 @@ from protobench.domain.formats.document import FormatError, fail
 from protobench.domain.validation import issue
 from protobench.infrastructure.connection_files import MAX_COPIES, directory_writer
 from protobench.infrastructure.connection_tree import MAX_BYTES
-from protobench.infrastructure.formats import Codec, Document
+from protobench.infrastructure.formats import Document, TreeCodec
 from protobench.infrastructure.profile_ini import atomic_write, read_limited
 
 
@@ -54,7 +54,7 @@ def _backup(path: Path, data: bytes) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Files:
-    codec: Codec
+    codec: TreeCodec
     writer: str
 
     def _document(self, path: Path, data: bytes) -> Document:

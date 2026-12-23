@@ -251,20 +251,20 @@ class Values:
         for source in _sources(b):
             if source.expr is None:
                 continue
-            for ref in names(self._parse(source.expr, b.id)):
+            for ref in names(self._parse(source.expr, source.id)):
                 if not ref.name.startswith("blk."):
                     continue
                 bounds = self.resolved.spans.get(ref.name[4:])
                 if bounds is None:
-                    raise Invalid(issue("frame.error.reference", b.id))
+                    raise Invalid(issue("frame.error.reference", source.id))
                 if bounds in spans:
                     continue
-                self._charge(b.id, bounds[1] - bounds[0])
+                self._charge(source.id, bounds[1] - bounds[0])
                 spans.add(bounds)
                 for index in range(*bounds):
                     dependency = self.resolved.blocks[index]
-                    if isinstance(dependency, (Checksum, Length)):
-                        raise Invalid(issue("frame.error.dependency", b.id))
+                    if dependency.id == b.id or isinstance(dependency, (Checksum, Length)):
+                        raise Invalid(issue("frame.error.dependency", source.id))
                     if dependency.id in self.pending:
                         result.add(dependency.id)
         return result
@@ -285,4 +285,6 @@ class Values:
                 buffer.fill(block, self._data(block, buffer), "computed")
                 graph.done(key)
         except CycleError as exc:
-            raise Invalid(issue("frame.error.dependency", "layout")) from exc
+            # A cycle spans multiple fields. Keep this aggregate path distinct
+            # from any valid field ID, including a field named "layout".
+            raise Invalid(issue("frame.error.dependency", "layout.blocks")) from exc

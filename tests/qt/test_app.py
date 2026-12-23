@@ -237,7 +237,7 @@ def test_run_check_start_prints_ok_and_exits_zero(
     out = capsys.readouterr().out
     assert out.startswith(app_module.CHECK_START_OK)
     assert "first_paint_ms=" in out
-    assert "simulator=ok" in out
+    assert "simulator=ok protocol=ok" in out
     assert RecordingTimer.shots == [60_000]
     assert len(windows) == 1
     assert not windows[0].isVisible()
@@ -285,7 +285,8 @@ def test_run_check_start_without_python_stdout_uses_the_output_descriptor(
 
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(os, "write", write)
-    monkeypatch.setattr(app_module, "QTimer", ShortWatchdog)
+    # Keep the normal startup watchdog. First paint can take longer than
+    # 100 ms under load and this test checks output delivery.
     args = argparse.Namespace(settings_file=tmp_path / "check.ini", check_start=True, version=False)
 
     code = app_module.run(args, time.perf_counter())
@@ -614,3 +615,24 @@ def test_check_start_rejects_bad_simulator_reply(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(LoopbackBackend, "read", lambda *_: None)
     with pytest.raises(RuntimeError, match="simulator exchange failed"):
         app_module._check_simulator()
+
+
+def test_check_start_rejects_a_raw_echo_in_place_of_protocol_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from protobench.domain.transport import Chunk
+    from protobench.infrastructure.transports.loopback import LoopbackBackend
+
+    original = LoopbackBackend.read
+    received: list[bytes] = []
+
+    def read(backend: LoopbackBackend, size: int, timeout: float) -> Chunk | None:
+        reply = original(backend, size, timeout)
+        if reply is not None:
+            received.append(reply.data)
+        return reply if len(received) == 1 else Chunk(b"Q")
+
+    monkeypatch.setattr(LoopbackBackend, "read", read)
+    with pytest.raises(RuntimeError, match="simulator exchange failed"):
+        app_module._check_simulator()
+    assert received == [b"\x00\x16[\xff", b"Q*{\r"]

@@ -27,6 +27,8 @@ programs and plots are planned.
 
 - Versioned JSON, YAML and INI protocol files, with schema generation,
   validation, preservation of extensions and per-file backups.
+- Protocol-aware simulated devices with typed replies, state changes, virtual
+  delays and communication faults. Startup checks now verify a decoded reply.
 - HEX and text terminal with history, saved buttons, repeated sends and statistics.
 - Shared exchange log with filtering, per-session recording and export to text,
   CSV, JSON Lines, binary and pcapng.

@@ -17,6 +17,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import cast
 
+from protobench.domain.network import MAX_DATAGRAM
 from protobench.domain.simulator import Device, Faults, Link
 from protobench.domain.simulator.device import Outage
 from protobench.infrastructure.transports.clock import PerfCounterClock
@@ -24,7 +25,7 @@ from protobench.infrastructure.transports.clock import PerfCounterClock
 _DEFAULT = Faults()
 
 _LOCAL = "127.0.0.1"
-_PACKET = 65_507
+_PACKET = MAX_DATAGRAM
 _SECOND = 1_000_000_000
 
 
@@ -38,7 +39,9 @@ class Server:
         datagram: bool = False,
         path: str = "",
     ) -> None:
-        if not datagram:
+        if datagram:
+            device.validate_datagram()
+        else:
             device.validate_stream()
         self.device = device
         self.path = path
@@ -57,6 +60,7 @@ class Server:
         self._wire: socket.socket | int | None = None
         self._datagram = datagram
         self._pending: bytes | None = None
+        self._pending_reset_count = device.reset_count
         self._peer: tuple[str, int] | None = None
         self._start: int | None = None
         self._closed = False
@@ -101,6 +105,7 @@ class Server:
                 client.setblocking(False)
         if self._start is None:
             self._start = self._clock.monotonic_ns()
+            self.device.attach_clock(self._clock.monotonic_ns, self._start)
         self._link.open(self._elapsed())
         if initial is not None:
             self._link.write(initial, self._elapsed())
@@ -138,9 +143,17 @@ class Server:
         self._link.write(data, self._elapsed(), stream=not self._datagram)
 
     def _produce(self) -> None:
+        self._pending_reset_count = self.device.reset_count
         item = self._link.read(_PACKET, self._elapsed())
         if item is not None:
             self._pending = item.data
+
+    def _pending_output(self) -> bytes | None:
+        # A blocked write or the tail of a short write has already left
+        # the device queue. Reset invalidates those bytes too.
+        if self._pending_reset_count != self.device.reset_count:
+            self._pending = None
+        return self._pending
 
     def _wait_deadline(self, deadline: int) -> int:
         wake = self._link.wake_ns
@@ -150,15 +163,15 @@ class Server:
         return min(deadline, self._start + wake)
 
     def _send(self, wire: socket.socket | int, deadline: int) -> bool:
-        data = self._pending
-        if data is None:
+        if self._pending is None:
             return False
         # After a successful read the remaining wake-up is the scheduled
         # link drop. It takes precedence even if the wire stays congested.
         self._link.check_link(self._elapsed())
         writable = self._ready(wire, self._wait_deadline(deadline), write=True)
         self._link.check_link(self._elapsed())
-        if not writable:
+        data = self._pending_output()
+        if not writable or data is None:
             return False
         if isinstance(wire, int):
             count = os.write(wire, data)
@@ -210,7 +223,7 @@ class Server:
             self._reopening = False
         # A terminal device may reject all further commands as soon as the
         # last response is generated. Commit its remaining bytes first.
-        if self._pending is not None:
+        if self._pending_output() is not None:
             return self._send(wire, deadline)
         # Check input before generating each new reply, even during a flood.
         if not received and self._ready(wire, self._clock.monotonic_ns()):

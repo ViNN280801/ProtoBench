@@ -29,6 +29,7 @@ class LoopbackBackend:
         now = self._scheduler.monotonic_ns()
         if self._origin is None:
             self._origin = now
+            self._link.device.attach_clock(self._scheduler.monotonic_ns, now)
         self._link.open(now - self._origin)
         self._cancelled.clear()
 

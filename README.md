@@ -286,3 +286,7 @@ Commit message rules and the check before a push: [CONTRIBUTE.md](CONTRIBUTE.md)
 
 MIT, see [LICENSE](LICENSE). The licences of the bundled components are listed in the
 program (Help, Licences) and in `src/protobench/resources/licences.toml`.
+
+## Protocol simulator
+
+[Model a device and run an exchange on a virtual clock](SIMULATOR.md).
