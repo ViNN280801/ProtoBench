@@ -29,7 +29,7 @@ from protobench.presentation import messages
 from protobench.application.connection_profiles import ImportIssue, ProfileConflict
 from protobench.presentation.connection.profile_tools import import_error, extension_paths
 from protobench.presentation.connection.connection_panel import ConnectionPanel
-from protobench.presentation.connection.device_text import seen_text
+from protobench.presentation.connection.device_text import escape_tooltip, seen_text
 from protobench.presentation.connection.profile_tools import choose_json, file_task, import_names
 from protobench.presentation.context import UiContext
 
@@ -229,7 +229,7 @@ class ProfilesWindow(QDialog):
         if paths:
             text += " " + self._ctx.t("connection_profiles.extra", paths=", ".join(paths)[:220])
         self.notice.setText(text)
-        self.notice.setToolTip("\n".join(self._extras))
+        self.notice.setToolTip(escape_tooltip("\n".join(self._extras)))
 
     def _dispatch(self, key: str) -> None:
         if not self.buttons[key].isEnabled():
@@ -323,7 +323,8 @@ class ProfilesWindow(QDialog):
         )
         for key, value in zip(DETAILS, values, strict=True):
             self.details[key].setText(value)
-            self.details[key].setToolTip(str(entry.path) if key == "file" else value)
+            tip_text = str(entry.path) if key == "file" else value
+            self.details[key].setToolTip(escape_tooltip(tip_text))
         if entry.migrated:
             self._tell("connection_profiles.migrated")
 

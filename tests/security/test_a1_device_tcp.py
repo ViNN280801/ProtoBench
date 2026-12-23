@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 from security.make_a1_device_tcp import (
     CHUNK_COUNT,
     PartialChunkBackend,
@@ -58,7 +56,6 @@ def _cleanly_refused(events: list[object]) -> bool:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-a1-devicetcp-1")
 def test_partial_frame_buffer_is_bounded_and_refused_past_cap() -> None:
     backend = PartialChunkBackend()
     worker, delivery = make_partial_worker(backend)

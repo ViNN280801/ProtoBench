@@ -7,8 +7,9 @@ import queue
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from protobench.application.transport.delivery import SessionDelivery
@@ -31,6 +32,7 @@ from protobench.application.transport.ports import (
     UncertainWrite,
     WriteNotStarted,
 )
+from protobench.domain.model.layout import MAX_FRAME
 from protobench.domain.network import NetworkError, RequestError, TlsNegotiated
 from protobench.domain.transport import (
     ChannelError,
@@ -65,6 +67,10 @@ MAX_GROUP_INPUTS = 64
 # One Ethernet peer, at most 18 bytes per trailing header. Do not let a
 # sender hold unbounded metadata while a previous reply awaits an idle gap.
 MAX_IDLE_HEADERS = 4096
+# At most 64 peers hold partial frame bytes and at most 16 max_frame buffers
+# of payload are retained in total across multi-peer backends (AD 10).
+MAX_PARTIAL_PEERS = 64
+MAX_PARTIAL_BUDGET_FRAMES = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +119,86 @@ class _Active:
 class _Partial:
     token: object | None
     data: bytearray = field(default_factory=bytearray)
+
+
+class PartialAction(StrEnum):
+    BUFFERED = "buffered"
+    IGNORED = "ignored"
+    REFUSED = "refused"
+
+
+class PartialFramePool:
+    """Bounded partial-frame reassembly with O(1) discard-until-boundary state."""
+
+    def __init__(
+        self,
+        max_frame: int = MAX_FRAME,
+        max_peers: int = MAX_PARTIAL_PEERS,
+        max_total: int | None = None,
+    ) -> None:
+        if max_frame < 1 or max_peers < 1:
+            raise ValueError("invalid partial frame limits")
+        budget = max_frame * MAX_PARTIAL_BUDGET_FRAMES if max_total is None else max_total
+        if budget < 1:
+            raise ValueError("invalid partial total budget")
+        self.max_frame = max_frame
+        self.max_peers = max_peers
+        self.max_total = budget
+        self.max_discard = max_peers * 4
+        self.parts: dict[str, _Partial] = {}
+        self.discarding: dict[str, None] = {}
+        self.refusals = 0
+
+    def is_discarding(self, peer: str) -> bool:
+        return peer in self.discarding
+
+    def clear_peer(self, peer: str) -> None:
+        self.parts.pop(peer, None)
+        self.discarding.pop(peer, None)
+
+    def clear(self) -> None:
+        self.parts.clear()
+        self.discarding.clear()
+
+    def retain_peers(self, peers: Iterable[str]) -> None:
+        alive = set(peers)
+        for peer in self.parts.keys() - alive:
+            del self.parts[peer]
+        for peer in self.discarding.keys() - alive:
+            del self.discarding[peer]
+
+    def _refuse(self, peer: str) -> PartialAction:
+        self.parts.pop(peer, None)
+        self.discarding[peer] = None
+        while len(self.discarding) > self.max_discard:
+            self.discarding.pop(next(iter(self.discarding)))
+        self.refusals += 1
+        return PartialAction.REFUSED
+
+    def append_partial(self, peer: str, token: object | None, data: bytes) -> PartialAction:
+        if peer in self.discarding:
+            return PartialAction.IGNORED
+        part = self.parts.get(peer)
+        size = len(part.data) if part is not None else 0
+        over_peers = part is None and len(self.parts) >= self.max_peers
+        over_peer_cap = size + len(data) > self.max_frame
+        over_total = (
+            sum(len(item.data) for item in self.parts.values()) + len(data) > self.max_total
+        )
+        if over_peers or over_peer_cap or over_total:
+            return self._refuse(peer)
+        if part is None:
+            part = self.parts[peer] = _Partial(token)
+        part.data.extend(data)
+        return PartialAction.BUFFERED
+
+    def complete(self, peer: str, data: bytes) -> bytes | None:
+        part = self.parts.pop(peer, None)
+        base = len(part.data) if part is not None else 0
+        if base + len(data) > self.max_frame:
+            self.refusals += 1
+            return None
+        return (bytes(part.data) if part is not None else b"") + data
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +288,12 @@ class ChannelWorker:
         schedule_margin_ns: int = 1_000_000,
         reconnect: ReconnectPolicy = ReconnectPolicy(),
         sleep: Callable[[float], None] = time.sleep,
+        max_frame: int = MAX_FRAME,
     ) -> None:
         if not 0 < read_quantum_s <= 1.0 or schedule_margin_ns < 0:
             raise ValueError("invalid worker timing")
+        if not 1 <= max_frame <= MAX_FRAME:
+            raise ValueError("invalid max_frame")
         self._backend_factory = backend_factory
         self._delivery = delivery
         self._clock = clock
@@ -223,7 +312,9 @@ class ChannelWorker:
         self._manual_reconnect = False
         self._pending: deque[SendRequest] = deque()
         self._active: _Active | None = None
-        self._rx_parts: dict[str, _Partial] = {}
+        self._partials = PartialFramePool(max_frame)
+        self._rx_parts: dict[str, _Partial] = self._partials.parts
+        self._partial_refusals = 0
         self._ambient_plan: ResponsePlan | None = None
         self._ambient_inputs: dict[str, _Input] = {}
         self._server_failures: dict[str, int] = {}
@@ -256,6 +347,10 @@ class ChannelWorker:
 
     def is_alive(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def partial_refusals(self) -> int:
+        return self._partial_refusals
 
     def submit(self, request: SendRequest) -> None:
         with self._lock:
@@ -595,8 +690,7 @@ class ChannelWorker:
         peers = backend.peers()
         if peers != self._last_peers:
             self._last_peers = peers
-            for peer in self._rx_parts.keys() - set(peers):
-                del self._rx_parts[peer]
+            self._partials.retain_peers(peers)
             active = self._active
             if active and active.recipients is not None:
                 active.recipients.intersection_update(peers)
@@ -632,6 +726,10 @@ class ChannelWorker:
         self, chunk: Chunk, now_ns: int, owner: _Active | None, local: str = "", peer: str = ""
     ) -> None:
         local = chunk.local or local
+        if self._partials.is_discarding(chunk.peer):
+            if chunk.frame_complete:
+                self._partials.clear_peer(chunk.peer)
+            return
         active = self._active
         if active is not owner or (
             active is not None and active.request.target not in (None, chunk.peer)
@@ -645,6 +743,11 @@ class ChannelWorker:
                 # Explicitly fragmented backend messages retain the attempt token until
                 # their last fragment, even when the request expired in the meantime.
                 if not chunk.frame_complete:
+                    if (
+                        chunk.peer not in self._rx_parts
+                        and len(self._rx_parts) >= MAX_PARTIAL_PEERS
+                    ):
+                        self._rx_parts.pop(next(iter(self._rx_parts)))
                     self._rx_parts[chunk.peer] = _Partial(token)
                 elif part is not None:
                     del self._rx_parts[chunk.peer]
@@ -667,16 +770,21 @@ class ChannelWorker:
         peer: str,
     ) -> None:
         if not chunk.frame_complete:
-            if part is None:
-                part = self._rx_parts[chunk.peer] = _Partial(token)
-            part.data.extend(chunk.data)
+            if (
+                self._partials.append_partial(chunk.peer, token, chunk.data)
+                is PartialAction.REFUSED
+            ):
+                self._partial_refusals += 1
+                self._delivery.put(ChannelError("receive.error.limit", t_ns=now_ns))
             return
-        data = chunk.data
-        if part is not None:
-            del self._rx_parts[chunk.peer]
-            data = bytes(part.data) + data
-            if part.token is not token:
-                active = None
+        previous_token = part.token if part is not None else None
+        data = self._partials.complete(chunk.peer, chunk.data)
+        if data is None:
+            self._partial_refusals += 1
+            self._delivery.put(ChannelError("receive.error.limit", t_ns=now_ns))
+            return
+        if part is not None and previous_token is not token:
+            active = None
         matched = active.request.tx_id if active is not None else None
         cid = self._next_chunk_id()
         self._delivery.put(
@@ -857,7 +965,7 @@ class ChannelWorker:
     def _apply_inbound(self, plan: ResponsePlan | None) -> None:
         self._ambient_plan = plan
         self._ambient_inputs.clear()
-        self._rx_parts.clear()
+        self._partials.clear()
 
     def _publish(self, active: _Active, source: _Input, frame: Received) -> None:
         # A read can contain more frames after the one that completed the request.
@@ -1103,6 +1211,7 @@ class ChannelWorker:
             )
 
         self._ambient_inputs.clear()
+        self._partials.clear()
         # Submissions accepted during blocking I/O have not reached _pending yet.
         # Reject them before reconnect or shutdown can strand or replay them.
         self._drain_commands(None)
@@ -1131,7 +1240,7 @@ class ChannelWorker:
     def _close_backend(self, backend: Backend) -> bool:
         self._finish_pending()
         self._delivery.finish_io()
-        self._rx_parts.clear()
+        self._partials.clear()
         self._ambient_inputs.clear()
         try:
             backend.close()

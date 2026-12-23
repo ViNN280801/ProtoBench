@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import time
 
 from protobench.application.devices.device_list import DeviceEntry
@@ -58,6 +59,11 @@ def group_text(ctx: UiContext, prop: Prop) -> str:
     if prop.group_arg:
         return ctx.t(f"device.group_arg.{prop.group_id}", arg=prop.group_arg)
     return ctx.t(f"device.group.{prop.group_id}")
+
+
+def escape_tooltip(text: str) -> str:
+    """Escape device or file text so an AutoText tooltip renders it literally once."""
+    return html.escape(text, quote=True)
 
 
 def value_text(ctx: UiContext, prop: Prop) -> str:

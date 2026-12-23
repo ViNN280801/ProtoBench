@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QLabel, QToolTip, QTreeWidget, QWidget
@@ -47,7 +46,6 @@ def _tooltip_red_pixels(text: str, token: str, parent: QWidget) -> int:
         QApplication.processEvents()
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-a1-widgets-1")
 def test_device_property_tooltip_does_not_render_html_markup(ui_ctx: UiContext) -> None:
     frame = DeviceDetailsFrame(ui_ctx, lambda: None)
     frame.show_entry(device_entry())
@@ -66,7 +64,6 @@ def test_device_property_tooltip_does_not_render_html_markup(ui_ctx: UiContext) 
         QApplication.processEvents()
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-a1-widgets-2")
 def test_profile_name_tooltip_does_not_render_html_markup(ui_ctx: UiContext) -> None:
 
     files = ui_ctx.connection_files

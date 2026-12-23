@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.devices.device_list import DeviceEntry
 from protobench.presentation.connection.device_text import (
+    escape_tooltip,
     group_text,
     key_text,
     seen_text,
@@ -164,7 +165,7 @@ class DeviceDetailsFrame(QFrame):
             item = QTreeWidgetItem(
                 parent, [t(f"device.prop.{prop.key}"), value_text(self._ctx, prop), prop.source]
             )
-            item.setToolTip(1, prop.value)
+            item.setToolTip(1, escape_tooltip(prop.value))
         self.tree.expandAll()
         for column in range(3):
             self.tree.resizeColumnToContents(column)
