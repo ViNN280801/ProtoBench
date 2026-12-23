@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from protobench.application.frame_blocks import (
     LayoutContext,
     can_reset_block,
+    can_to_raw,
     effective_slots,
     visual_items,
 )
@@ -271,6 +272,10 @@ class Preview(QFrame):
                 detached = over.get("detached_layout") is not None
                 can_detach = not detached and not reply
 
+        to_raw_reason = ""
+        if selected is not None and not reply:
+            to_raw_reason = can_to_raw(tree, lctx, selected.id, self.result)
+
         return BlockFormState(
             cell=None if reply else selected,
             block=block,
@@ -285,6 +290,7 @@ class Preview(QFrame):
             can_detach=can_detach,
             read_only=reply or lctx.scope not in ("protocol", "group", "command"),
             reset_reason=reset_reason,
+            to_raw_reason=to_raw_reason,
         )
 
     def refresh(self) -> None:

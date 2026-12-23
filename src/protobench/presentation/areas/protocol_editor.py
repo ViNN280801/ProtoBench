@@ -586,13 +586,11 @@ class ProtocolArea(QWidget):
         return max(0, cur + (1 if bigger else -1))
 
     def _block_to_raw(self, key: str, ctx: LayoutContext) -> None:
-        tree = self.draft.record(Row())
-        try:
-            data = logical_block_bytes(tree, ctx, key)
-        except Invalid:
-            cell = self.blocks.canvas.selected_cell()
-            data = cell.logical if cell is not None else b""
-        self._run_block_edit(lambda d, c: to_raw_block(d, c, key, data), "block_edit", key)
+        def convert(d: Draft, c: LayoutContext) -> Draft:
+            data = logical_block_bytes(d.record(Row()), c, key, self.checked)
+            return to_raw_block(d, c, key, data)
+
+        self._run_block_edit(convert, "block_edit", key)
 
     def _block_action(self, action: str) -> None:
         key = self.blocks.canvas.selected_id

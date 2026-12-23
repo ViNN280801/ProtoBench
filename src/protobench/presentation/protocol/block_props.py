@@ -47,6 +47,7 @@ class BlockFormState:
     can_detach: bool
     read_only: bool
     reset_reason: str = ""
+    to_raw_reason: str = ""
 
 
 def _row(parent: QWidget) -> tuple[QWidget, QHBoxLayout]:
@@ -91,6 +92,7 @@ class BlockProperties(QWidget):
         self._merge_reason = ""
         self._resize_reason = ""
         self._reset_reason = ""
+        self._to_raw_reason = ""
         self._notice_key = ""
         self._hex_initial = ""
         self._range_from = ""
@@ -461,13 +463,14 @@ class BlockProperties(QWidget):
             self._merge_reason = merge_reason
             self._resize_reason = resize_reason
             self._reset_reason = state.reset_reason
+            self._to_raw_reason = state.to_raw_reason
 
             self.add_btn.setEnabled(not read_only)
             self.kind_actions["code"].setEnabled(not read_only and "code" not in state.kinds)
             self.kind_actions["payload"].setEnabled(not read_only and "payload" not in state.kinds)
             self.split_btn.setEnabled(editable and not split_reason)
             self.merge_btn.setEnabled(editable and not merge_reason)
-            self.to_raw_btn.setEnabled(editable and cell.kind in ("field", "address"))
+            self.to_raw_btn.setEnabled(editable and not self._to_raw_reason)
             self.reset_btn.setEnabled(editable and state.can_reset)
             self.detach_btn.setEnabled(editable and state.can_detach)
             self._read_only = read_only
@@ -565,7 +568,7 @@ class BlockProperties(QWidget):
         pairs = (
             (self.split_btn, "blocks.action.split", self._split_reason),
             (self.merge_btn, "blocks.action.merge", self._merge_reason),
-            (self.to_raw_btn, "blocks.action.to_raw", ""),
+            (self.to_raw_btn, "blocks.action.to_raw", self._to_raw_reason),
             (self.reset_btn, "blocks.action.reset", self._reset_reason),
             (self.detach_btn, "blocks.action.detach", ""),
             (self.remove_btn, "blocks.action.remove", ""),

@@ -14,7 +14,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-from protobench.application.protocol_editor import Draft, Row
+from protobench.application.protocol_editor import Checked, Draft, Row
 from protobench.domain.expr import Value
 from protobench.domain.formats.descriptors import CHOICES, RECORDS, Tree
 from protobench.domain.formats.document import FormatError
@@ -823,14 +823,34 @@ def set_block_props(
     return _save_ops(draft, ctx, _coalesced_replace(ops, key, proposed, after))
 
 
-def logical_block_bytes(tree: Tree, ctx: LayoutContext, key: str) -> bytes:
+def _trace_logical_slice(checked: Checked | None, key: str, expr_field: bool) -> bytes | None:
+    if checked is None or checked.frame.issues:
+        return None
+    stage_name = "computed" if expr_field else "encode"
+    snap = next((s for s in checked.frame.stages if s.stage == stage_name), None)
+    if snap is None or len(snap.origins) != len(snap.data):
+        return None
+    data = bytes(
+        snap.data[i]
+        for i, o in enumerate(snap.origins)
+        if o.block == key and o.rule is None and not o.added
+    )
+    return data or None
+
+
+def logical_block_bytes(
+    tree: Tree, ctx: LayoutContext, key: str, checked: Checked | None = None
+) -> bytes:
     block, _, _, _ = _locate(tree, ctx, key)
     kind = block.get("kind")
     if kind in ("const", "raw"):
         return parse_hex(block.get("bytes", ""))
     if kind in ("field", "address"):
+        sliced = _trace_logical_slice(checked, key, block.get("expr") is not None)
+        if sliced is not None:
+            return sliced
         value = block.get("value")
-        if value is None:
+        if value is None or block.get("expr") is not None:
             raise Invalid(issue("frame.error.value", key))
         field = _field_for_edit(tree, ctx, block)
         if field.type in ("bytes", "hex_text") and isinstance(value, str):
@@ -838,6 +858,17 @@ def logical_block_bytes(tree: Tree, ctx: LayoutContext, key: str) -> bytes:
         order, encoding = _order_encoding(tree, ctx)
         return encode(field, value, cast(Order, order), encoding)
     raise Invalid(issue("frame.error.patch", key))
+
+
+def can_to_raw(tree: Tree, ctx: LayoutContext, key: str, checked: Checked | None = None) -> str:
+    try:
+        block, _, _, _ = _locate(tree, ctx, key)
+        if block.get("kind") not in ("field", "address"):
+            return "blocks.reason.to_raw"
+        logical_block_bytes(tree, ctx, key, checked)
+    except Invalid:
+        return "blocks.reason.to_raw"
+    return ""
 
 
 def hex_edit(draft: Draft, ctx: LayoutContext, key: str, text: str) -> Draft | None:

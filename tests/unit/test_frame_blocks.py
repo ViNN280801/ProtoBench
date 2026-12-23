@@ -1248,3 +1248,170 @@ def test_rev1_logical_block_bytes_for_hex_and_to_raw(files: EditorFiles) -> None
     same = hex_edit(draft, ctx, "pre", pre_logical.hex(" ").upper())
     assert same is None
     assert files.check(same or draft, "b", None).frame.wire == before.frame.wire
+
+
+def _new1_tree() -> dict[str, Any]:
+    return {
+        "format": "protobench.protocol",
+        "format_version": 1,
+        "app": {"version": "0.1.0.0"},
+        "protocol": {"id": "p", "name": "P", "byte_order": "big"},
+        "defaults": {
+            "layout": {
+                "blocks": [
+                    {"id": "pre", "kind": "const", "bytes": "02"},
+                    {"id": "code", "kind": "code"},
+                    {"id": "word", "kind": "field", "type": "u16", "expr": "18"},
+                    {"id": "tail", "kind": "const", "bytes": "03 04"},
+                ]
+            }
+        },
+        "commands": [{"id": "b", "name": "B", "code": "11", "payload": []}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("proto_le", "extra", "expr", "expected_hex", "escaping", "rules"),
+    [
+        (False, {}, "18", "00 12", False, []),
+        (False, {"type": "u32"}, "65538", "00 01 00 02", False, []),
+        (False, {"byte_order": "little"}, "4660", "34 12", False, []),
+        (True, {}, "4660", "34 12", False, []),
+        (
+            False,
+            {},
+            "32274",
+            "7e 12",
+            True,
+            [
+                {"id": "wi", "op": "insert", "stage": "wire", "index": 0, "bytes": "99"},
+                {"id": "ws", "op": "set", "stage": "wire", "index": 2, "value": "EE"},
+            ],
+        ),
+        (
+            False,
+            {},
+            "32274",
+            "7e 12",
+            True,
+            [{"id": "li", "op": "insert", "stage": "logical", "index": 0, "bytes": "55"}],
+        ),
+    ],
+)
+def test_new1_expr_logical_bytes_and_to_raw_preserve_wire(
+    files: EditorFiles,
+    proto_le: bool,
+    extra: dict[str, Any],
+    expr: str,
+    expected_hex: str,
+    escaping: bool,
+    rules: list[dict[str, Any]],
+) -> None:
+    from protobench.infrastructure.formats import Codec
+
+    tree = _new1_tree()
+    word = next(b for b in tree["defaults"]["layout"]["blocks"] if b["id"] == "word")
+    word.update(extra)
+    word["expr"] = expr
+    if proto_le:
+        tree["protocol"]["byte_order"] = "little"
+    if escaping:
+        tree["defaults"]["escaping"] = {"enabled": True, "preset": "hdlc"}
+    if rules:
+        tree["defaults"]["rules"] = rules
+
+    draft = Draft(tree)
+    ctx = context_for(draft, Row("commands", "b"), "command")
+    checked = files.check(draft, "b", None)
+    assert checked.frame.issues == () and checked.frame.wire
+    expected = bytes.fromhex(expected_hex)
+
+    from protobench.presentation.viewmodels.frame_blocks import build_canvas_view
+
+    view = build_canvas_view(draft.tree(), ctx, checked, 3)
+    cell = next(c for c in view.cells if c.id == "word")
+    assert cell.logical == expected, (cell.logical.hex(" "), expected_hex)
+    assert cell.logical != b"\x00\x00"
+
+    with pytest.raises(Invalid):
+        frame_blocks.logical_block_bytes(draft.tree(), ctx, "word")
+
+    assert frame_blocks.can_to_raw(draft.tree(), ctx, "word", checked) == ""
+    data = frame_blocks.logical_block_bytes(draft.tree(), ctx, "word", checked)
+    assert data == expected
+    raw_d = to_raw_block(draft, ctx, "word", data)
+    after = files.check(raw_d, "b", None)
+    assert after.frame.wire == checked.frame.wire
+    assert after.frame.issues == ()
+    assert not [i for i in after.issues if i.level.name == "ERROR"]
+
+    codec = Codec(lazy.load)
+    doc = codec.validate(raw_d.tree())
+    for fmt in ("json", "yaml", "ini"):
+        assert codec.decode(codec.encode(doc, fmt), fmt).digest == doc.digest
+
+
+def test_new1_to_raw_field_kind_domain_audit(files: EditorFiles) -> None:
+    tree = _new1_tree()
+    tree["commands"][0]["params"] = [{"id": "p", "type": "u16", "default": 4660}]
+    tree["defaults"]["layout"]["blocks"].extend(
+        [
+            {"id": "pw", "kind": "field", "type": "u16", "param": "p"},
+            {"id": "addrv", "kind": "address", "type": "u8", "value": 42},
+        ]
+    )
+    draft = Draft(tree)
+    ctx = context_for(draft, Row("commands", "b"), "command")
+    checked = files.check(draft, "b", None)
+    assert checked.frame.issues == () and checked.frame.wire
+    from protobench.presentation.viewmodels.frame_blocks import build_canvas_view
+
+    view = build_canvas_view(draft.tree(), ctx, checked, 3)
+    cells = {c.id: c for c in view.cells}
+    assert cells["pw"].logical == b"\x12\x34"
+    for key in ("pw", "addrv"):
+        assert frame_blocks.can_to_raw(draft.tree(), ctx, key, checked) == ""
+        raw_d = to_raw_block(
+            draft, ctx, key, frame_blocks.logical_block_bytes(draft.tree(), ctx, key, checked)
+        )
+        assert files.check(raw_d, "b", None).frame.wire == checked.frame.wire
+
+    tree_sess = _new1_tree()
+    tree_sess["defaults"]["layout"]["blocks"].append(
+        {"id": "sa", "kind": "address", "type": "u8", "source": "session"}
+    )
+    tree_sess["defaults"]["layout"]["blocks"].append(
+        {
+            "id": "bts",
+            "kind": "bits",
+            "size": 1,
+            "fields": [{"id": "bf", "offset": 0, "width": 4, "value": 5}],
+        }
+    )
+    tree_sess["defaults"]["layout"]["blocks"].insert(
+        1, {"id": "len", "kind": "length", "size": 1, "range": {"from": "pre", "to": "pre"}}
+    )
+    ds = Draft(tree_sess)
+    ctxs = context_for(ds, Row("commands", "b"), "command")
+    cs = files.check(ds, "b", None)
+    for key in ("sa", "bts", "len", "pre", "code"):
+        reason = frame_blocks.can_to_raw(ds.record(Row()), ctxs, key, cs)
+        assert reason, key
+    with pytest.raises(Invalid):
+        frame_blocks.logical_block_bytes(ds.record(Row()), ctxs, "sa", cs)
+    for key in ("bts", "len", "pre", "code"):
+        with pytest.raises(Invalid):
+            to_raw_block(ds, ctxs, key, b"\x01")
+
+    tree_both = _new1_tree()
+    both_word = next(b for b in tree_both["defaults"]["layout"]["blocks"] if b["id"] == "word")
+    both_word["value"] = 18
+    from protobench.domain.formats.document import FormatError
+
+    db = Draft(tree_both)
+    ctxb = context_for(db, Row("commands", "b"), "command")
+    with pytest.raises(FormatError):
+        files.check(db, "b", None)
+    with pytest.raises(Invalid):
+        frame_blocks.logical_block_bytes(db.record(Row()), ctxb, "word", None)
+    assert frame_blocks.can_to_raw(db.record(Row()), ctxb, "word", None) != ""

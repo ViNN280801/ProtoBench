@@ -682,6 +682,7 @@ reason.none = "Select a block on the strip to edit its properties."
 reason.hex_length = "Length and checksum bytes are computed automatically. Choose coverage and size in the block properties."
 reason.escape_rule = "Escaping changes byte positions. Switch to the \"On the wire\" stage to set byte rules."
 reason.reset_insert = "A newly added block has no inherited version. Use \"Remove block\" to delete it."
+reason.to_raw = "Convert to raw is available only for field or address blocks with computed bytes."
 
 [programs]
 run = "Run"

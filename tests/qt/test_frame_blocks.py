@@ -1081,3 +1081,136 @@ def test_rev1_coalesced_patch_undo_redo_exact(area: ProtocolArea, qtbot: QtBot) 
         area.history.stack.redo()
     _settle(area, qtbot)
     assert area.draft.tree() == final_tree
+
+
+def test_new1_expr_to_raw_hex_and_undo_ui(area: ProtocolArea, qtbot: QtBot) -> None:
+    blocks = [
+        {"id": "pre", "kind": "const", "bytes": "02"},
+        {"id": "code", "kind": "code"},
+        {"id": "word", "kind": "field", "type": "u16", "expr": "32274"},
+        {"id": "tail", "kind": "const", "bytes": "03 04"},
+    ]
+    area.change(Row(), "defaults.layout.blocks", blocks)
+    area.change(Row(), "defaults.escaping", {"enabled": True, "preset": "hdlc"})
+    area.change(Row(), "commands", [{"id": "b", "name": "B", "code": "11", "payload": []}])
+    area.select(Row("commands", "b"))
+    area.blocks.stage.setCurrentIndex(3)
+    area.blocks.refresh()
+    _settle(area, qtbot)
+    qtbot.waitUntil(lambda: area.save.isEnabled(), timeout=5000)
+
+    assert area.checked is not None
+    wire0 = area.checked.frame.wire
+    tree0 = area.draft.tree()
+    idx0 = area.history.stack.index()
+    canvas = area.blocks.canvas
+    panel = area.blocks.props_panel
+    cell = next(c for c in canvas.list_model.cells if c.id == "word")
+    assert cell.logical == b"\x7e\x12"
+    assert cell.logical.hex(" ") != "00 00"
+
+    assert canvas.select_block("word")
+    area.blocks.refresh()
+    _settle(area, qtbot)
+    assert panel.hex_line.text() == "7E 12"
+
+    ed = _open_block_editor(area, qtbot, "word")
+    assert ed.text() == "7E 12"
+    QTest.keyClick(ed, Qt.Key.Key_Return)
+    _settle(area, qtbot)
+    assert area.history.stack.index() == idx0
+    assert area.draft.tree() == tree0
+    assert area.checked is not None and area.checked.frame.wire == wire0
+
+    assert canvas.select_block("word")
+    area.blocks.refresh()
+    assert panel.to_raw_btn.isEnabled()
+    panel.to_raw_btn.click()
+    qtbot.waitUntil(lambda: area.history.stack.index() == idx0 + 1, timeout=3000)
+    _settle(area, qtbot)
+    assert area.checked is not None and area.checked.frame.wire == wire0
+    assert area.checked.frame.issues == () and area.save.isEnabled()
+    assert area.draft.record(Row()).get("defaults", {}).get("layout", {}) is not None
+
+    area.history.stack.undo()
+    _settle(area, qtbot)
+    assert area.draft.tree() == tree0
+    assert area.checked is not None and area.checked.frame.wire == wire0
+
+
+def test_new1_to_raw_button_kind_states_and_visible_refusal(
+    area: ProtocolArea, qtbot: QtBot
+) -> None:
+    blocks = [
+        {"id": "pre", "kind": "const", "bytes": "02"},
+        {"id": "len", "kind": "length", "size": 1, "range": {"from": "pre", "to": "pre"}},
+        {"id": "code", "kind": "code"},
+        {
+            "id": "bts",
+            "kind": "bits",
+            "size": 1,
+            "fields": [{"id": "bf", "offset": 0, "width": 4, "value": 5}],
+        },
+        {"id": "pw", "kind": "field", "type": "u16", "param": "p"},
+        {"id": "tail", "kind": "const", "bytes": "03 04"},
+    ]
+    area.change(Row(), "defaults.layout.blocks", blocks)
+    area.change(Row(), "commands", [{"id": "b", "name": "B", "code": "11", "payload": []}])
+    area.change(Row("commands", "b"), "params", [{"id": "p", "type": "u16", "default": 4660}])
+    area.select(Row("commands", "b"))
+    area.blocks.stage.setCurrentIndex(3)
+    area.blocks.refresh()
+    _settle(area, qtbot)
+    qtbot.waitUntil(lambda: area.save.isEnabled(), timeout=5000)
+
+    canvas = area.blocks.canvas
+    panel = area.blocks.props_panel
+    for key in ("len", "bts", "pre"):
+        assert canvas.select_block(key)
+        area.blocks.refresh()
+        assert not panel.to_raw_btn.isEnabled(), key
+        assert area.ctx.t("blocks.reason.to_raw") in panel.to_raw_btn.toolTip()
+
+    area.blocks.stage.setCurrentIndex(2)
+    area.blocks.refresh()
+    assert canvas.select_block("pre")
+    canvas.update_byte_cursor(0)
+    _settle(area, qtbot)
+    QTest.keyClick(canvas, Qt.Key.Key_5)
+    _settle(area, qtbot)
+    assert area.blocks.hint.isVisible()
+    assert area.blocks.hint.text() == area.ctx.t("blocks.reason.escape_rule")
+
+    assert canvas.select_block("pw")
+    area.blocks.refresh()
+    _settle(area, qtbot)
+    assert panel.to_raw_btn.isEnabled()
+    assert panel.hex_line.text() == "12 34"
+    assert area.checked is not None
+    wire_param = area.checked.frame.wire
+    panel.to_raw_btn.click()
+    _settle(area, qtbot)
+    assert area.checked is not None and area.checked.frame.wire == wire_param
+    assert area.save.isEnabled()
+
+    area.change(
+        Row(),
+        "defaults.layout.blocks",
+        [
+            *area.draft.record(Row())["defaults"]["layout"]["blocks"],
+            {"id": "sa", "kind": "address", "type": "u8", "source": "session"},
+        ],
+    )
+    _settle(area, qtbot)
+    assert canvas.select_block("sa")
+    area.blocks.refresh()
+    _settle(area, qtbot)
+    assert not panel.to_raw_btn.isEnabled()
+    assert area.ctx.t("blocks.reason.to_raw") in panel.to_raw_btn.toolTip()
+    tree_before = area.draft.tree()
+    idx_before = area.history.stack.index()
+    area._block_to_raw("sa", area._block_ctx())
+    _settle(area, qtbot)
+    assert area.draft.tree() == tree_before
+    assert area.history.stack.index() == idx_before
+    assert area.blocks.hint.isVisible() and area.blocks.hint.text()

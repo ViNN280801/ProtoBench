@@ -240,14 +240,31 @@ def _provenance_state(it: VisualItem, base: dict[str, Tree]) -> tuple[bool, tupl
 
 
 def _logical_slices(
-    checked: Checked | None, owner_map: dict[str, str], keys: list[str]
+    checked: Checked | None,
+    owner_map: dict[str, str],
+    keys: list[str],
+    expr_keys: set[str] | None = None,
 ) -> dict[str, bytes]:
     if checked is None:
         return {}
+    out: dict[str, bytes] = {}
     snap = next((s for s in checked.frame.stages if s.stage == "encode"), None)
-    if snap is None or len(snap.origins) != len(snap.data):
-        return {}
-    return _slices(snap.data, snap.origins, owner_map, keys)[0]
+    if snap is not None and len(snap.origins) == len(snap.data):
+        out.update(_slices(snap.data, snap.origins, owner_map, keys)[0])
+    if expr_keys:
+        csnap = next((s for s in checked.frame.stages if s.stage == "computed"), None)
+        if csnap is not None and len(csnap.origins) == len(csnap.data):
+            for key in expr_keys:
+                if key not in keys:
+                    continue
+                vals = bytes(
+                    csnap.data[i]
+                    for i, o in enumerate(csnap.origins)
+                    if owner_map.get(o.block) == key and o.rule is None and not o.added
+                )
+                if vals:
+                    out[key] = vals
+    return out
 
 
 def build_canvas_view(
@@ -280,7 +297,8 @@ def build_canvas_view(
             example = cast(Tree, cmd["example"])
     covered = _covered_slots(tree, ctx, coverage_id)
     base = _base_blocks(tree)
-    logical_sliced = _logical_slices(checked, owner_map, keys)
+    expr_keys = {it.key for it in items if it.block.get("expr") is not None}
+    logical_sliced = _logical_slices(checked, owner_map, keys, expr_keys)
     cells: list[BlockCell] = []
     for it in items:
         enabled = bool(it.block.get("enabled", True))
@@ -293,7 +311,7 @@ def build_canvas_view(
         logical = logical_sliced.get(it.key, b"") if enabled else b""
         if not logical and kind in ("const", "raw", "field", "address"):
             try:
-                logical = logical_block_bytes(tree, ctx, it.key)
+                logical = logical_block_bytes(tree, ctx, it.key, checked)
             except Invalid:
                 logical = b""
         cells.append(
