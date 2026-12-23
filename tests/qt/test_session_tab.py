@@ -312,12 +312,13 @@ def test_wide_transition_from_open_overlay_restores_full_panel(tab: SessionTab) 
 
 def test_wide_resize_preserves_a_user_adjusted_panel_width(tab: SessionTab) -> None:
     settle_tab_size(tab, 1400)
-    tab.splitter.setSizes([250, 0, 1150])
+    user_width: int = tab.panel.minimumWidth() + 20
+    tab.splitter.setSizes([user_width, 0, 1400 - user_width])
     QApplication.processEvents()
-    assert tab.splitter.sizes()[0] == 250
+    assert tab.splitter.sizes()[0] == user_width
 
     settle_tab_size(tab, 1500)
-    assert tab.splitter.sizes()[0] == 250
+    assert tab.splitter.sizes()[0] == user_width
 
 
 def test_global_hide_closes_an_open_connection_overlay(tab: SessionTab) -> None:
