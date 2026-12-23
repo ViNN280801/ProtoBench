@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any, cast
 
 import pytest
 from pathlib import Path
@@ -259,10 +260,14 @@ def test_rule_rows_insert_remove_scopes_and_crc_measured_budget() -> None:
     assert len(rows) == 4 and {r.scope for r in rows} == {"protocol", "group", "command"}
     assert any(r.op == "insert" and r.data == "99" for r in rows)
     assert any(r.op == "remove" and r.count == 1 for r in rows)
-    # Command context removal of a group-owned rule removes it from group scope.
+    # W13 4.5 / A16: command context removal of an inherited group rule disables it locally.
     d2 = remove_byte_rule(d, lctx, "gr")
     assert d2 is not None
-    assert d2.tree()["groups"][0]["overrides"].get("rules", []) == []
+    assert d2.tree()["groups"][0]["overrides"]["rules"] == [
+        {"id": "gr", "stage": "wire", "op": "insert", "index": 1, "bytes": "99"}
+    ]
+    assert d2.tree()["commands"][0]["overrides"]["disable_rules"] == ["gr"]
+    assert "gr" not in {r.id for r in byte_rule_rows(d2.tree(), lctx)}
     assert d2.tree()["defaults"]["rules"][0]["id"] == "pr"
     # Protocol row can remove protocol rule.
     d3 = remove_byte_rule(d2, context_for(d2, Row(), "protocol"), "pr")
@@ -394,3 +399,198 @@ def test_byte_rule_rows_survive_unprojectable_intermediate_draft() -> None:
     d = Draft(tree)
     rows = byte_rule_rows(d.tree(), context_for(d, Row("commands", "c")), None)
     assert len(rows) == 1 and rows[0].id == "x" and rows[0].index == 0
+
+
+def _f2_tree() -> dict[str, Any]:
+    return {
+        "format": "protobench.protocol",
+        "format_version": 1,
+        "app": {"version": "0.1.0.0"},
+        "protocol": {"id": "tweaks", "name": "Tweaks"},
+        "defaults": {
+            "layout": {
+                "blocks": [
+                    {"id": "pre", "kind": "const", "bytes": "02"},
+                    {"id": "addr", "kind": "const", "bytes": "01"},
+                    {"id": "code", "kind": "code"},
+                    {"id": "tail", "kind": "const", "bytes": "03"},
+                ]
+            },
+            "rules": [{"id": "proto_r", "stage": "wire", "op": "set", "index": 1, "value": "AA"}],
+        },
+        "groups": [
+            {
+                "id": "g",
+                "name": "G",
+                "overrides": {
+                    "rules": [{"id": "gr", "stage": "wire", "op": "set", "index": 2, "value": "BB"}]
+                },
+            }
+        ],
+        "commands": [
+            {
+                "id": "a",
+                "name": "A",
+                "code": "10",
+                "group": "g",
+                "overrides": {
+                    "rules": [
+                        {"id": "own_a", "stage": "wire", "op": "set", "index": 0, "value": "C1"}
+                    ]
+                },
+            },
+            {"id": "b", "name": "B", "code": "20", "group": "g"},
+            {"id": "c", "name": "C", "code": "30"},
+        ],
+    }
+
+
+def test_f2_remove_inherited_disables_in_selected_scope_only(tmp_path: Path) -> None:
+    from protobench.domain.formats.project import Projection
+
+    draft = Draft(_f2_tree())
+    files = EditorFiles(lazy.load, "0.1.0.0", tmp_path / "lib")
+    cmd_ctx = context_for(draft, Row("commands", "a"), "command")
+
+    d1 = remove_byte_rule(draft, cmd_ctx, "proto_r")
+    assert d1 is not None
+    assert [r["id"] for r in d1.tree()["defaults"]["rules"]] == ["proto_r"]
+    assert d1.tree()["commands"][0]["overrides"]["disable_rules"] == ["proto_r"]
+    assert "proto_r" not in {r.id for r in byte_rule_rows(d1.tree(), cmd_ctx)}
+    assert remove_byte_rule(d1, cmd_ctx, "proto_r") is None
+    assert remove_byte_rule(d1, cmd_ctx, "missing_rule") is None
+
+    d2 = remove_byte_rule(d1, cmd_ctx, "gr")
+    assert d2 is not None
+    assert d2.tree()["commands"][0]["overrides"]["disable_rules"] == ["proto_r", "gr"]
+    assert [r["id"] for r in d2.tree()["groups"][0]["overrides"]["rules"]] == ["gr"]
+
+    own = remove_byte_rule(d2, cmd_ctx, "own_a")
+    assert own is not None
+    assert own.tree()["commands"][0]["overrides"]["rules"] == []
+    assert own.tree()["commands"][0]["overrides"]["disable_rules"] == ["proto_r", "gr"]
+
+    group_ctx = context_for(draft, Row("groups", "g"), "group")
+    dg = remove_byte_rule(draft, group_ctx, "proto_r")
+    assert dg is not None
+    assert [r["id"] for r in dg.tree()["defaults"]["rules"]] == ["proto_r"]
+    assert dg.tree()["groups"][0]["overrides"]["disable_rules"] == ["proto_r"]
+    assert [r["id"] for r in dg.tree()["groups"][0]["overrides"]["rules"]] == ["gr"]
+    dg_own = remove_byte_rule(dg, group_ctx, "gr")
+    assert dg_own is not None
+    assert dg_own.tree()["groups"][0]["overrides"]["rules"] == []
+
+    def eff_ids(tree: dict[str, Any], cid: str) -> list[str]:
+        return [r.id for r in resolve(Projection().project(tree), cid).rules]
+
+    final_tree = d2.tree()
+    assert "proto_r" in eff_ids(final_tree, "b") and "gr" in eff_ids(final_tree, "b")
+    assert "proto_r" in eff_ids(final_tree, "c")
+    assert "proto_r" not in eff_ids(final_tree, "a") and "gr" not in eff_ids(final_tree, "a")
+
+    g_tree = dg.tree()
+    assert "proto_r" not in eff_ids(g_tree, "a") and "proto_r" not in eff_ids(g_tree, "b")
+    assert "proto_r" in eff_ids(g_tree, "c")
+
+    pjson = tmp_path / "d.json"
+    pyaml = tmp_path / "d.yaml"
+    pini = tmp_path / "d.ini"
+    files.save(d2, pjson, None)
+    files.save(files.read(pjson).draft, pyaml, None)
+    files.save(files.read(pyaml).draft, pini, None)
+    loaded = files.read(pini).draft.tree()
+    assert loaded["commands"][0]["overrides"]["disable_rules"] == ["proto_r", "gr"]
+    assert loaded["defaults"]["rules"][0]["id"] == "proto_r"
+    assert eff_ids(loaded, "a") == eff_ids(final_tree, "a")
+
+
+def test_f3_group_command_retargeted_and_f4_raw_rows_hide_disabled() -> None:
+    tree = _f2_tree()
+    tree["defaults"]["rules"] = [
+        {"id": "byte", "stage": "logical", "op": "set", "index": 0, "value": "EE"}
+    ]
+    tree["groups"] = [{"id": "g", "name": "G"}]
+    tree["commands"][0]["overrides"] = {
+        "rules": [{"id": "r_own", "stage": "wire", "op": "set", "index": -1, "value": "55"}]
+    }
+    draft = Draft(tree)
+    files = EditorFiles(lazy.load, "0.1.0.0", Path("build") / "tweak-test-lib")
+
+    for row_id, label in (("a", "group"), ("c", "plain")):
+        ctx = context_for(draft, Row("commands", row_id), "command")
+        before = {
+            r.id: r for r in byte_rule_rows(draft.tree(), ctx, files.check(draft, row_id, None))
+        }
+        assert before["byte"].retargeted is False and before["byte"].owner_block == "pre"
+        moved = move_block(draft, ctx, "pre", "code")
+        assert moved is not None
+        after = {
+            r.id: r for r in byte_rule_rows(moved.tree(), ctx, files.check(moved, row_id, None))
+        }
+        assert after["byte"].retargeted is True and after["byte"].owner_block == "addr", label
+        if row_id == "a":
+            assert before["r_own"].retargeted is False
+            assert after["r_own"].retargeted is False
+
+    bad = Draft(tree)
+    bad = bad.change(Row("commands", "a"), "code", "xx")
+    bad = bad.change(Row("commands", "a"), "overrides.disable_rules", ["byte"])
+    ctx_bad = context_for(bad, Row("commands", "a"), "command")
+    ids = [r.id for r in byte_rule_rows(bad.tree(), ctx_bad, None)]
+    assert "byte" not in ids and "r_own" in ids
+
+
+def test_f5_send_command_wrong_python_types_raise_invalid() -> None:
+    import time
+
+    from protobench.application.transport.delivery import SessionDelivery
+    from protobench.application.transport.session import ChannelSession
+    from protobench.domain.model.layout import Const
+    from protobench.domain.model.protocol import Receive, Settings
+    from protobench.domain.model.types import Invalid
+    from protobench.infrastructure.transports.worker import ChannelWorker
+    from unit.test_channel_session import FakeClock
+    from unit.test_channel_worker import FakeBackend
+
+    proto = Protocol(
+        (Const("pre", b"\xaa"), Field("tick", "u8", expr="counter()")),
+        (Command("c", b"\x10", await_mode="none"),),
+        Settings(receive=Receive("none")),
+    )
+    backend = FakeBackend()
+    workers: list[ChannelWorker] = []
+
+    def factory(delivery: SessionDelivery) -> ChannelWorker:
+        w = ChannelWorker(lambda: backend, delivery, FakeClock(), read_quantum_s=0.005)
+        workers.append(w)
+        return w
+
+    session = ChannelSession("f5", factory, FakeClock())
+    session.open()
+    deadline = time.monotonic() + 3.0
+    while session.state.value != "open" and time.monotonic() < deadline:
+        session.drain_control()
+        time.sleep(0.002)
+    session.drain_control()
+    assert session.state.value == "open"
+    lease = session.acquire("t")
+    try:
+        counter_before = session._send_counter.peek()
+        bad_sends: list[Any] = [
+            {"index": 0},
+            "bad",
+            Overrides(rules=cast(Any, ({"id": "x"},))),
+            Overrides(disable_rules=cast(Any, ("proto_r", 1))),
+        ]
+        for bad in bad_sends:
+            writes_before = len(backend.writes)
+            with pytest.raises(Invalid):
+                session.send_command(lease, proto, "c", send=bad)
+            time.sleep(0.02)
+            assert len(backend.writes) == writes_before
+            assert session._send_counter.peek() == counter_before
+    finally:
+        lease.release()
+        session.close()
+        for w in workers:
+            w.join(2.0)

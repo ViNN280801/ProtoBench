@@ -335,7 +335,7 @@ def _crc(site: CallSite, args: tuple[Value, ...]) -> Value:
     try:
         if isinstance(hook, CostedChecksumHook):
             units = hook.cost(name, data)
-            if type(units) is not int or units < 0:
+            if type(units) is not int or units < 0 or (units == 0 and data):
                 raise ValueError("checksum hook returned an invalid work cost")
             site.charge(units)
         else:

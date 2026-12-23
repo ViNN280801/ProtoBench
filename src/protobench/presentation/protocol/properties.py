@@ -513,12 +513,8 @@ class Properties(QScrollArea):
     def update_rules(self) -> None:
         if self._draft is None:
             return
-        lctx = context_for(
-            self._draft,
-            self.row,
-            "command" if self.row.section == "commands" else "protocol",
-            self._variant,
-        )
+        scope = {"commands": "command", "groups": "group"}.get(self.row.section, "protocol")
+        lctx = context_for(self._draft, self.row, scope, self._variant)
         try:
             self._rule_rows = byte_rule_rows(self._draft.tree(), lctx, self._checked)
         except Exception:
@@ -580,11 +576,17 @@ class Properties(QScrollArea):
 
     def _update_rule_button(self) -> None:
         t = self.ctx.t
-        ok = self._selected_rule_id() is not None
-        self.remove_rule_btn.setEnabled(ok)
-        self.remove_rule_btn.setToolTip(
-            t("blocks.rule.remove_hint") if ok else t("blocks.rule.select_first")
-        )
+        rule_id = self._selected_rule_id()
+        rule = next((r for r in self._rule_rows if r.id == rule_id), None)
+        scope = {"commands": "command", "groups": "group"}.get(self.row.section, "protocol")
+        self.remove_rule_btn.setEnabled(rule_id is not None)
+        if rule_id is None:
+            tip = t("blocks.rule.select_first")
+        elif rule is not None and rule.scope != scope:
+            tip = t("blocks.rule.disable_hint")
+        else:
+            tip = t("blocks.rule.remove_hint")
+        self.remove_rule_btn.setToolTip(tip)
 
     def _remove_selected_rule(self) -> None:
         rule_id = self._selected_rule_id()

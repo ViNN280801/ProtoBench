@@ -305,3 +305,166 @@ def test_protocol_area_invalid_code_keeps_rules_panel_safe(ui_ctx: UiContext) ->
         area.close()
         area.deleteLater()
         QApplication.processEvents()
+
+
+def _pump_for_checked(area: ProtocolArea) -> None:
+    import time
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if area.checked is not None and area._checking is None:
+            return
+        time.sleep(0.01)
+
+
+def test_f1_one_send_scoped_to_command_switch_and_clear(ui_ctx: UiContext, tmp_path: Path) -> None:
+    from protobench.application.frame_blocks import context_for
+
+    t = ui_ctx.t
+    tree = _draft().tree()
+    tree["defaults"]["layout"]["blocks"].insert(1, {"id": "addr", "kind": "const", "bytes": "01"})
+    tree["groups"] = [{"id": "g", "name": "G"}]
+    area = ProtocolArea(ui_ctx)
+    files = EditorFiles(lazy.load, "0.1.0.0", tmp_path / "lib")
+    try:
+        draft = Draft(tree)
+        before = draft.tree()
+        area._push(draft, Row("commands", "a"), "edit")
+        area.select(Row("commands", "a"))
+        pv = area.blocks
+        b_wire_before = files.check(area.draft, "b", None).frame.wire
+        assert b_wire_before[0] == 0x02
+
+        pv.one_send_index.setText("0")
+        pv.one_send_value.setText("5B")
+        pv.one_send_stage.setCurrentIndex(2)
+        pv.one_send_add.click()
+        assert pv.send_overrides() is not None
+
+        area.select(Row("commands", "b"))
+        assert pv.send_overrides() is None
+        _pump_for_checked(area)
+        assert area.checked is not None and area.checked.frame is not None
+        assert area.checked.frame.wire == b_wire_before
+
+        area.select(Row("commands", "a"))
+        assert pv.send_overrides() is None  # clear-on-switch model: no stale rules on return
+        pv.one_send_index.setText("0")
+        pv.one_send_value.setText("5B")
+        pv.one_send_add.click()
+        assert pv.send_overrides() is not None
+
+        area.select(Row("groups", "g"))
+        assert pv.send_overrides() is None  # non-command row never inherits command A rules
+
+        area.select(Row("commands", "a"))
+        pv.one_send_index.setText("1")
+        pv.one_send_value.setText("7E")
+        pv.one_send_add.click()
+        ui_ctx.translator.set_language("ru")
+        pv.retranslate()
+        assert pv.one_send_stage.itemData(2) == "wire"
+        assert pv.one_send_state.text() == t("blocks.one_send.active", count=1)
+        ui_ctx.translator.set_language("en")
+        pv.retranslate()
+        pv.one_send_index.setText("99")
+        pv.one_send_clear.click()
+        assert pv.send_overrides() is None
+        assert pv.one_send_index.text() == "" and pv.one_send_value.text() == ""
+        assert pv.one_send_state.text() == t("blocks.one_send.hint")
+        assert not pv.one_send_clear.isEnabled()
+
+        pv.one_send_index.setText("0")
+        pv.one_send_value.setText("5B")
+        pv.one_send_stage.setCurrentIndex(2)
+        pv.one_send_add.click()
+        for ext in ("json", "yaml", "ini"):
+            target = tmp_path / f"one.{ext}"
+            files.save(area.draft, target, None)
+            assert "one_send_" not in target.read_text(encoding="utf-8")
+        assert area.draft.tree() == before
+        assert context_for(area.draft, Row("commands", "a")).command_id == "a"
+    finally:
+        ui_ctx.translator.set_language("en")
+        area.close()
+        area.deleteLater()
+        QApplication.processEvents()
+
+
+def test_f2_qt_remove_inherited_rule_uses_disable_rules_and_undo(
+    ui_ctx: UiContext, tmp_path: Path
+) -> None:
+    t = ui_ctx.t
+    tree = _draft().tree()
+    tree["defaults"]["rules"] = [
+        {"id": "proto_r", "stage": "logical", "op": "set", "index": 1, "value": "AA"}
+    ]
+    tree["groups"] = [{"id": "g", "name": "G"}]
+    tree["commands"][0]["group"] = "g"
+    tree["commands"].append({"id": "c", "name": "C", "code": "30"})
+    area = ProtocolArea(ui_ctx)
+    files = EditorFiles(lazy.load, "0.1.0.0", tmp_path / "lib")
+    try:
+        area._push(Draft(tree), Row("commands", "a"), "edit")
+        area.select(Row("commands", "a"))
+        area.details.show_row(area.draft, area.row, None, files.check(area.draft, "a", None))
+        item = next(
+            area.details.rules_list.item(i)
+            for i in range(area.details.rules_list.count())
+            if area.details.rules_list.item(i).data(Qt.ItemDataRole.UserRole) == "proto_r"
+        )
+        area.details.rules_list.setCurrentItem(item)
+        assert area.details.remove_rule_btn.toolTip() == t("blocks.rule.disable_hint")
+
+        count_before = area.history.stack.count()
+        area.details.remove_rule_btn.click()
+        now = area.draft.tree()
+        assert [r["id"] for r in now["defaults"]["rules"]] == ["proto_r"]
+        assert now["commands"][0]["overrides"]["disable_rules"] == ["proto_r"]
+        assert area.history.stack.count() == count_before + 1
+        area.history.stack.undo()
+        assert not area.draft.tree()["commands"][0].get("overrides", {}).get("disable_rules")
+        area.history.stack.redo()
+        assert area.draft.tree()["commands"][0]["overrides"]["disable_rules"] == ["proto_r"]
+        area.history.stack.undo()
+        assert not area.draft.tree()["commands"][0].get("overrides", {}).get("disable_rules")
+
+        area.select(Row("groups", "g"))
+        area.details.show_row(
+            area.draft, Row("groups", "g"), None, files.check(area.draft, "a", None)
+        )
+        gitem = next(
+            area.details.rules_list.item(i)
+            for i in range(area.details.rules_list.count())
+            if area.details.rules_list.item(i).data(Qt.ItemDataRole.UserRole) == "proto_r"
+        )
+        area.details.rules_list.setCurrentItem(gitem)
+        assert area.details.remove_rule_btn.toolTip() == t("blocks.rule.disable_hint")
+        area.details.remove_rule_btn.click()
+        gtree = area.draft.tree()
+        assert [r["id"] for r in gtree["defaults"]["rules"]] == ["proto_r"]
+        assert gtree["groups"][0]["overrides"]["disable_rules"] == ["proto_r"]
+
+        # Own command rule removal still deletes only from the owning scope.
+        own_ctx = context_for(area.draft, Row("commands", "b"), "command")
+        with_own = set_byte_rule(area.draft, own_ctx, 0, 0x5B, stage="wire")
+        assert with_own is not None
+        area._push(with_own, Row("commands", "b"), "edit")
+        area.select(Row("commands", "b"))
+        area.details.show_row(area.draft, area.row, None, files.check(area.draft, "b", None))
+        own_id = with_own.tree()["commands"][1]["overrides"]["rules"][0]["id"]
+        bitem = next(
+            area.details.rules_list.item(i)
+            for i in range(area.details.rules_list.count())
+            if area.details.rules_list.item(i).data(Qt.ItemDataRole.UserRole) == own_id
+        )
+        area.details.rules_list.setCurrentItem(bitem)
+        assert area.details.remove_rule_btn.toolTip() == t("blocks.rule.remove_hint")
+        area.details.remove_rule_btn.click()
+        b_over = area.draft.tree()["commands"][1]["overrides"]
+        assert all(r["id"] != own_id for r in b_over.get("rules", []))
+    finally:
+        area.close()
+        area.deleteLater()
+        QApplication.processEvents()

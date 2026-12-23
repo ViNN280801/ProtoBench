@@ -258,12 +258,17 @@ class Preview(QFrame):
         self._update_one_send_state()
         self.oneSendChanged.emit()
 
+    def clear_one_send(self) -> None:
+        self._clear_one_send()
+
     def _clear_one_send(self) -> None:
-        if not self._one_send_rules:
-            return
+        had_rules = bool(self._one_send_rules)
         self._one_send_rules.clear()
+        self.one_send_index.clear()
+        self.one_send_value.clear()
         self._update_one_send_state()
-        self.oneSendChanged.emit()
+        if had_rules:
+            self.oneSendChanged.emit()
 
     def _byte_pending(self, digit: str) -> None:
         if digit:
@@ -325,6 +330,10 @@ class Preview(QFrame):
     def update_context(
         self, tree: Tree, layout_ctx: LayoutContext | None, allowed_scopes: tuple[str, ...]
     ) -> None:
+        prev_command = self._layout_ctx.command_id if self._layout_ctx is not None else None
+        next_command = layout_ctx.command_id if layout_ctx is not None else None
+        if layout_ctx is None or prev_command != next_command:
+            self._clear_one_send()
         self._tree = tree
         self._layout_ctx = layout_ctx
         self._allowed_scopes = allowed_scopes

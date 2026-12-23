@@ -52,6 +52,28 @@ if TYPE_CHECKING:
 CLOSE_TIMEOUT_NS = 2_000_000_000
 
 
+def _is_valid_send_overrides(value: object) -> bool:
+    from protobench.domain.model.protocol import Overrides, Settings
+    from protobench.domain.model.rules import InsertBytes, RemoveBytes, SetByte
+
+    if not isinstance(value, Overrides):
+        return False
+    settings: object = object.__getattribute__(value, "settings")
+    rules: object = object.__getattribute__(value, "rules")
+    disabled: object = object.__getattribute__(value, "disable_rules")
+    if (
+        not isinstance(settings, Settings)
+        or not isinstance(rules, tuple)
+        or not isinstance(disabled, tuple)
+    ):
+        return False
+    rule_items = cast("tuple[object, ...]", rules)
+    dis_items = cast("tuple[object, ...]", disabled)
+    return all(isinstance(r, (SetByte, InsertBytes, RemoveBytes)) for r in rule_items) and all(
+        isinstance(rid, str) for rid in dis_items
+    )
+
+
 class EventKind(StrEnum):
     RX = "rx"
     TX = "tx"
@@ -381,6 +403,8 @@ class ChannelSession:
         command = next((c for c in protocol.commands if c.id == command_id), None)
         if command is None or not command.opens_request:
             raise Invalid(issue("frame.error.reference", command_id))
+        if send is not None and not _is_valid_send_overrides(send):
+            raise Invalid(issue("frame.error.rule", "send"))
         resolved = resolve(
             protocol, command_id, send or NO_OVERRIDES, channel=channel, variant=variant
         )

@@ -401,7 +401,10 @@ class ProtocolArea(QWidget):
         i = self.table.currentIndex().row()
         if not 0 <= i < len(self.model.rows):
             return
-        self.row = self.model.rows[i]
+        new_row = self.model.rows[i]
+        if new_row != self.row:
+            self.blocks.clear_one_send()
+        self.row = new_row
         self.details.show_row(self.draft, self.row, self.model.variant, self.checked)
         self.remove.setEnabled(bool(self.row.section))
         self.buttons["copy"].setEnabled(self.row.section == "commands")
@@ -537,7 +540,9 @@ class ProtocolArea(QWidget):
         self._run_block_edit(lambda d, c: set_byte_rule(d, c, index, value, stage), "block_rule")
 
     def _remove_byte_rule(self, rule_id: str) -> None:
-        self._run_block_edit(lambda d, c: remove_byte_rule(d, c, rule_id), "block_rule")
+        scope = {"commands": "command", "groups": "group"}.get(self.row.section, "protocol")
+        ctx = context_for(self.draft, self.row, scope, self.model.variant)
+        self._run_block_edit(lambda d, _c: remove_byte_rule(d, ctx, rule_id), "block_rule")
 
     def _one_send_changed(self) -> None:
         self._preview_key = None

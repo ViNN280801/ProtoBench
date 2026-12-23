@@ -1369,21 +1369,33 @@ def set_byte_rule(
 
 def remove_byte_rule(draft: Draft, ctx: LayoutContext, rule_id: str) -> Draft | None:
     tree = draft.record(Row())
-    scopes = tuple(dict.fromkeys((ctx.scope, "command", "group", "variant", "protocol")))
-    for scope in scopes:
-        here = LayoutContext(ctx.command_id, ctx.group_id, scope, ctx.variant)
-        if scope == "protocol":
-            raw = tree.get("defaults", {}).get("rules")
-            path = "defaults.rules"
-        else:
-            raw = _overrides_for_scope(tree, here).get("rules")
-            path = "overrides.rules"
-        rules = [deepcopy(r) for r in _block_list(raw)]
-        if not any(r.get("id") == rule_id for r in rules):
-            continue
+    here = LayoutContext(ctx.command_id, ctx.group_id, ctx.scope, ctx.variant)
+    if here.scope == "protocol":
+        defaults = _as_tree(tree.get("defaults")) or {}
+        rules = [deepcopy(r) for r in _block_list(defaults.get("rules"))]
         kept = [r for r in rules if r.get("id") != rule_id]
-        return draft.change(Row() if scope == "protocol" else scope_row(here), path, kept)
-    return None
+        if len(kept) == len(rules):
+            return None
+        return draft.change(Row(), "defaults.rules", kept)
+    if here.scope not in ("group", "command"):
+        return None
+    row = scope_row(here)
+    over = _overrides_for_scope(tree, here)
+    rules = [deepcopy(r) for r in _block_list(over.get("rules"))]
+    if any(r.get("id") == rule_id for r in rules):
+        kept = [r for r in rules if r.get("id") != rule_id]
+        return draft.change(row, "overrides.rules", kept)
+    raw_disabled = over.get("disable_rules")
+    disabled = (
+        [x for x in cast("list[object]", raw_disabled) if isinstance(x, str)]
+        if isinstance(raw_disabled, list)
+        else []
+    )
+    if rule_id in disabled:
+        return None
+    if not any(r.id == rule_id for r in byte_rule_rows(tree, here)):
+        return None
+    return draft.change(row, "overrides.disable_rules", [*disabled, rule_id])
 
 
 def detach_layout(draft: Draft, ctx: LayoutContext) -> Draft | None:
@@ -1467,7 +1479,11 @@ def byte_rule_rows(
         variants=None,
         rules=(),
         commands=tuple(
-            replace(c, overrides=Overrides(layout=(), detached_layout=None, rules=()))
+            replace(
+                c,
+                group=None,
+                overrides=Overrides(layout=(), detached_layout=None, rules=()),
+            )
             for c in protocol.commands
         ),
     )
@@ -1586,13 +1602,17 @@ def _raw_rule_rows(
             rec = next((r for r in _records(tree, sec) if r.get("id") == ident), None)
             layers.append((scope, _overrides(rec)))
     disabled: set[str] = set()
-    records: list[tuple[str, Tree]] = []
-    for scope, rec in layers:
+    for _scope, rec in layers:
         raw_dis = rec.get("disable_rules")
         if isinstance(raw_dis, list):
-            disabled.update(str(x) for x in cast("list[object]", raw_dis))
+            disabled.update(x for x in cast("list[object]", raw_dis) if isinstance(x, str))
+    records: list[tuple[str, Tree]] = []
+    seen: set[str] = set()
+    for scope, rec in layers:
         for item in _block_list(rec.get("rules")):
-            if str(item.get("id")) not in disabled:
+            rid = str(item.get("id"))
+            if rid not in disabled and rid not in seen:
+                seen.add(rid)
                 records.append((scope, item))
     issues = (tuple(checked.frame.issues) if checked and checked.frame else ()) + (
         tuple(checked.issues) if checked else ()

@@ -160,3 +160,38 @@ def test_crc_unit_scale_matches_xor8_calibration() -> None:
         budget,
     )
     assert value == 1 and 1024 <= budget.used <= 1100
+
+
+def test_f6_zero_or_false_cost_on_nonempty_data_refused_before_compute() -> None:
+    from protobench.domain.expr import Budget, Code, Environment, ExprError, evaluate, parse
+
+    class ZeroCost:
+        def __init__(self) -> None:
+            self.computed = 0
+
+        def checksum(self, name: str, data: bytes) -> int | None:
+            self.computed += 1
+            return 7
+
+        def cost(self, name: str, data: bytes) -> int:
+            return 0
+
+    for bad_cost in (0, False):
+
+        class Hook(ZeroCost):
+            def cost(self, name: str, data: bytes, _v: object = bad_cost) -> int:
+                return _v  # type: ignore[return-value]
+
+        hook = Hook()
+        budget = Budget(10000)
+        with pytest.raises(ExprError) as info:
+            evaluate(parse("crc('S', d)"), {"d": b"abc"}, Environment(checksums=hook), budget)
+        assert info.value.code is Code.PROVIDER_UNAVAILABLE and hook.computed == 0
+
+    class OneCost(ZeroCost):
+        def cost(self, name: str, data: bytes) -> int:
+            return 1
+
+    ok_hook = OneCost()
+    assert evaluate(parse("crc('S', d)"), {"d": b"abc"}, Environment(checksums=ok_hook)) == 7
+    assert ok_hook.computed == 1
