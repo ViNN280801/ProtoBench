@@ -13,14 +13,23 @@ from types import ModuleType
 from typing import Any, cast
 
 from protobench.application.connection_profiles import ConnectionProfile
-from protobench.domain.formats.descriptors import KIND, RECORDS, VERSION, Tree, schema
+from protobench.domain.formats.descriptors import (
+    EXPERIMENT_KIND,
+    KIND,
+    RECORDS,
+    VERSION,
+    Tree,
+    schema,
+)
 from protobench.domain.formats.document import Decoder, Finding, Node, fail
 from protobench.domain.formats.document import FormatError as FormatError
 from protobench.domain.formats.migrations import STEPS, migrate
 from protobench.domain.formats.project import Projection
 from protobench.domain.formats.validate import validate
+from protobench.domain.model.experiment import ExperimentDocument
+from protobench.domain.model.experiment_preflight import validate_static
 from protobench.domain.model.protocol import Protocol
-from protobench.domain.validation import Issue, issue
+from protobench.domain.validation import Issue, Level, issue
 from protobench.infrastructure.connection_tree import MAX_BYTES, secret_key
 from protobench.infrastructure.formats.ini import Ini, check_assignments, sections
 from protobench.infrastructure.formats.readers import (
@@ -49,13 +58,19 @@ def _bounded(data: bytes) -> bytes:
 class Document:
     root: Node
     issues: tuple[Finding, ...]
-    _projection: Protocol | None
+    _projection: Protocol | ExperimentDocument | None
     disk_digest: str | None = None
 
     @property
     def protocol(self) -> Protocol:
-        if self._projection is None:
+        if not isinstance(self._projection, Protocol):
             fail("commands", "formats.unsupported")
+        return self._projection
+
+    @property
+    def experiment(self) -> ExperimentDocument:
+        if not isinstance(self._projection, ExperimentDocument):
+            fail("format", "formats.unsupported")
         return self._projection
 
     @property
@@ -213,7 +228,9 @@ class TreeCodec(ABC):
         return Document(root, tuple(map(locate, decoder.warnings)), snapshot)
 
     @abstractmethod
-    def _project(self, root: Node, tree: Tree, budget: Budget) -> Protocol | None: ...
+    def _project(
+        self, root: Node, tree: Tree, budget: Budget
+    ) -> Protocol | ExperimentDocument | None: ...
 
 
 class Codec(TreeCodec):
@@ -233,3 +250,37 @@ class Codec(TreeCodec):
         snapshot = projector.project(known)
         validate(known, snapshot, partial(compile_pattern, load=self.load), budget.check_time)
         return snapshot
+
+
+class ExperimentCodec(TreeCodec):
+    """Experiment file kind codec (ES 10, E30, D8); never touches channels."""
+
+    kind = EXPERIMENT_KIND
+    shape = "Experiment"
+
+    def _parse(self, text: str, fmt: str, budget: Budget) -> Tree:
+        result = super()._parse(text, fmt, budget)
+        if result.get("format") != self.kind:
+            raise FormatError(
+                issue(
+                    "experiment.wrong_kind",
+                    "format",
+                    expected=self.kind,
+                    found=str(result.get("format", "")),
+                )
+            )
+        return result
+
+    def _project(self, root: Node, tree: Tree, budget: Budget) -> ExperimentDocument:
+        budget.check_time()
+        doc = ExperimentDocument.from_tree(root.tree(known_only=True))
+        errors = [
+            item
+            for item in validate_static(doc, check_time=budget.check_time)
+            if item.level is Level.ERROR
+        ]
+        if errors:
+            first = errors[0]
+            raise FormatError(first)
+        budget.check_time()
+        return doc

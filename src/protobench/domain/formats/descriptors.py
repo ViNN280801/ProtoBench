@@ -355,6 +355,103 @@ _record(
 )
 
 
+EXPERIMENT_KIND = "protobench.experiment"
+_EXP_KIND = EXPERIMENT_KIND
+_exp_scalars_before = set(SCALARS)
+_exp_records_before = set(RECORDS)
+
+SCALARS.update(
+    {
+        "exp_kind": {"const": EXPERIMENT_KIND},
+        "ident": _text(r"^[a-z][a-z0-9_]{0,31}$"),
+        "param_value": {"type": ["string", "number", "boolean"]},
+        "vtype": {"enum": ["int", "float", "bool", "string"]},
+        "sample_time": {"enum": ["tx", "rx", "mid"]},
+        "guard_action": {"enum": ["pause", "stop", "emergency_stop"]},
+        "on_error_step": {"enum": ["inherit", "retry", "skip", "hold", "stop"]},
+        "settle_mode": {"enum": ["within", "stable"]},
+        "join_mode": {"enum": ["all", "any"]},
+        "overrun_policy": {"enum": ["skip", "shift", "stop"]},
+        "prompt_mode": {"enum": ["info", "confirm", "input"]},
+        "on_timeout_step": {"enum": ["continue", "hold", "stop"]},
+        "fault_action": {"enum": ["hold", "stop"]},
+        "on_hold_timeout": {"enum": ["stop"]},
+        "alignment_method": {"enum": ["rows", "linear", "hold", "nearest"]},
+        "plot_time": {"enum": ["run", "absolute"]},
+        "plot_axis": {"enum": ["left", "right"]},
+    }
+)
+_record(
+    "Experiment",
+    "format:exp_kind format_version:version app:App id:ident name:str description?:str "
+    "roles:[ExpRole] variables?:[ExpVariable] series?:[ExpSeries] monitors?:[ExpMonitor] "
+    "guards?:[ExpGuard] program:[ExpStep] fault_policy?:ExpFaultPolicy "
+    "alignment?:ExpAlignment plots?:[ExpPlot]",
+)
+_record(
+    "ExpRole",
+    "id:ident title?:str protocol:ExpProtocolRef profile?:str response_timeout_ms?:ms "
+    "sample_time?:sample_time cleanup?:ExpCleanup",
+)
+_record("ExpProtocolRef", "id:id version?:str digest?:str file?:str")
+_record("ExpCleanup", "deadline_ms:ms stage?:positive steps:[ExpStep]")
+_record("ExpVariable", "id:ident type:vtype unit?:str initial?:param_value")
+_record(
+    "ExpSeries",
+    "id:ident title?:str unit?:str source?:ExpSeriesSource expression?:expr base?:ident",
+)
+_record("ExpSeriesSource", "role:ident command:id field:id")
+_record(
+    "ExpSend",
+    "role:ident command:id params?:{param_value} params_expr?:{expr} override?:Overrides "
+    "await?:await timeout_ms?:ms retries?:retries",
+)
+_record(
+    "ExpMonitor",
+    "id:ident send:ExpSend period_ms:ms during_pause?:bool max_misses?:positive",
+)
+_record("ExpGuard", "id:ident when:expr action:guard_action message?:str")
+_record("ExpBranch", "id:ident steps:[ExpStep]")
+_choice(
+    "ExpStep",
+    "kind",
+    "id:ident @ title?:str enabled?:bool on_error?:on_error_step",
+    {
+        "send": "send:ExpSend",
+        "wait": "duration_ms?:ms until?:expr timeout_ms?:ms",
+        "wait_frame": "send?:ExpSend role?:ident command?:id timeout_ms?:ms",
+        "settle": "value:ident mode:settle_mode target?:expr tolerance:number hold_ms:ms "
+        "timeout_ms:ms sample?:ExpSend period_ms?:ms min_samples?:positive max_gap_ms?:ms",
+        "parallel": "branches:[ExpBranch] timeout_ms:ms join?:join_mode max_skew_ms?:ms",
+        "loop": "count?:uint duration_ms?:ms until?:expr period_ms?:ms "
+        "on_overrun?:overrun_policy index?:ident steps:[ExpStep]",
+        "if": "when:expr then:[ExpStep] else?:[ExpStep]",
+        "set": "variable:ident value:expr",
+        "record": "series:strings",
+        "prompt": "message:str mode:prompt_mode variable?:ident timeout_ms?:ms "
+        "on_timeout?:on_timeout_step",
+        "log": "message:str",
+    },
+)
+_record(
+    "ExpFaultPolicy",
+    "on_step_error?:fault_action on_disconnect?:fault_action reconnect_wait_ms?:ms "
+    "hold_timeout_ms?:ms on_hold_timeout?:on_hold_timeout",
+)
+_record("ExpAlignment", "method?:alignment_method max_gap_ms?:ms max_row_skew_ms?:ms")
+_record(
+    "ExpPlot",
+    "id:ident title?:str x:ExpPlotX y:[ExpPlotY] alignment?:ExpAlignment "
+    "template?:str style?:{scalar}",
+)
+_record("ExpPlotX", "time?:plot_time series?:ident")
+_record("ExpPlotY", "id:ident series:ident axis?:plot_axis")
+
+_EXPERIMENT_DEFS = frozenset(
+    (set(SCALARS) - _exp_scalars_before) | (set(RECORDS) - _exp_records_before) | {"ExpStep"}
+)
+
+
 def _references(tree: Tree) -> set[str]:
     if "$ref" in tree:
         return {str(tree["$ref"]).split("/")[-1]}
@@ -391,7 +488,7 @@ def schema(root: str = "Document") -> Tree:
         definitions[name] = {"oneOf": [_ref(k) for k in cases.values()]}
     for name, options in UNIONS.items():
         definitions[name] = {"anyOf": [_ref(k) for k in options]}
-    if root == "Device":
+    if root in ("Device", "Experiment"):
         used: set[str] = set()
         pending = {root}
         while pending:
@@ -400,8 +497,14 @@ def schema(root: str = "Document") -> Tree:
             pending.update(_references(definitions[name]) - used)
         definitions = {k: v for k, v in definitions.items() if k in used}
     else:
-        for key in (*_DEVICE_SCALARS, "Device", "DeviceLink", "DeviceRule"):
-            del definitions[key]
+        for key in (
+            *_DEVICE_SCALARS,
+            "Device",
+            "DeviceLink",
+            "DeviceRule",
+            *_EXPERIMENT_DEFS,
+        ):
+            definitions.pop(key, None)
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         **_ref(root),

@@ -73,6 +73,10 @@ def _opaque(value: object, path: str) -> Frozen:
     return cast(Frozen, value)
 
 
+def _bool_type(kind: object) -> bool:
+    return kind == "boolean" or (isinstance(kind, list) and "boolean" in kind)
+
+
 def _matches(value: Any, spec: Tree) -> bool:
     if "const" in spec:
         return type(value) is type(spec["const"]) and value == spec["const"]
@@ -88,7 +92,7 @@ def _matches(value: Any, spec: Tree) -> bool:
             and ("pattern" not in spec or re.fullmatch(spec["pattern"], value) is not None)
         )
     if isinstance(value, bool):
-        return bool(kind == "boolean")
+        return _bool_type(kind)
     if isinstance(value, int):
         return ("integer" in kind or "number" in kind) and spec.get(
             "minimum", value

@@ -1,0 +1,2957 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Experiment",
+  "$defs": {
+    "version": {
+      "const": 1
+    },
+    "writer": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]+){3}(?![\\s\\S])",
+      "minLength": 0
+    },
+    "str": {
+      "type": "string"
+    },
+    "bool": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])",
+      "minLength": 0
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^(?:[0-9A-F]{2}(?: [0-9A-F]{2})*)?(?![\\s\\S])",
+      "minLength": 0
+    },
+    "data": {
+      "type": "string",
+      "pattern": "^(?:[0-9A-F]{2}(?: [0-9A-F]{2})*)?(?![\\s\\S])",
+      "minLength": 2
+    },
+    "byte": {
+      "type": "string",
+      "pattern": "^[0-9A-F]{2}(?![\\s\\S])",
+      "minLength": 0
+    },
+    "int": {
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 18446744073709551615
+    },
+    "uint": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "number": {
+      "type": "number"
+    },
+    "scalar": {
+      "type": [
+        "string",
+        "number"
+      ]
+    },
+    "expr": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 31622400000
+    },
+    "delay": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 31622400000
+    },
+    "retries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65536
+    },
+    "bits": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 524287
+    },
+    "length": {
+      "enum": [
+        1,
+        2,
+        4
+      ]
+    },
+    "encoding": {
+      "enum": [
+        "ascii",
+        "utf-8",
+        "latin-1",
+        "cp1251",
+        "utf-16le",
+        "utf-16be"
+      ]
+    },
+    "algorithm": {
+      "enum": [
+        "SUM8",
+        "SUM16",
+        "XOR",
+        "LRC",
+        "RFC1071",
+        "FLETCHER-16",
+        "ADLER-32",
+        "CRC-3/GSM",
+        "CRC-3/ROHC",
+        "CRC-4/G-704",
+        "CRC-4/INTERLAKEN",
+        "CRC-5/EPC-C1G2",
+        "CRC-5/G-704",
+        "CRC-5/USB",
+        "CRC-6/CDMA2000-A",
+        "CRC-6/CDMA2000-B",
+        "CRC-6/DARC",
+        "CRC-6/G-704",
+        "CRC-6/GSM",
+        "CRC-7/MMC",
+        "CRC-7/ROHC",
+        "CRC-7/UMTS",
+        "CRC-8/AUTOSAR",
+        "CRC-8/BLUETOOTH",
+        "CRC-8/CDMA2000",
+        "CRC-8/DARC",
+        "CRC-8/DVB-S2",
+        "CRC-8/GSM-A",
+        "CRC-8/GSM-B",
+        "CRC-8/HITAG",
+        "CRC-8/I-432-1",
+        "CRC-8/I-CODE",
+        "CRC-8/LTE",
+        "CRC-8/MAXIM-DOW",
+        "CRC-8/MIFARE-MAD",
+        "CRC-8/NRSC-5",
+        "CRC-8/OPENSAFETY",
+        "CRC-8/ROHC",
+        "CRC-8/SAE-J1850",
+        "CRC-8/SMBUS",
+        "CRC-8/TECH-3250",
+        "CRC-8/WCDMA",
+        "CRC-10/ATM",
+        "CRC-10/CDMA2000",
+        "CRC-10/GSM",
+        "CRC-11/FLEXRAY",
+        "CRC-11/UMTS",
+        "CRC-12/CDMA2000",
+        "CRC-12/DECT",
+        "CRC-12/GSM",
+        "CRC-12/UMTS",
+        "CRC-13/BBC",
+        "CRC-14/DARC",
+        "CRC-14/GSM",
+        "CRC-15/CAN",
+        "CRC-15/MPT1327",
+        "CRC-16/ARC",
+        "CRC-16/CDMA2000",
+        "CRC-16/CMS",
+        "CRC-16/DDS-110",
+        "CRC-16/DECT-R",
+        "CRC-16/DECT-X",
+        "CRC-16/DNP",
+        "CRC-16/EN-13757",
+        "CRC-16/GENIBUS",
+        "CRC-16/GSM",
+        "CRC-16/IBM-3740",
+        "CRC-16/IBM-SDLC",
+        "CRC-16/ISO-IEC-14443-3-A",
+        "CRC-16/KERMIT",
+        "CRC-16/LJ1200",
+        "CRC-16/M17",
+        "CRC-16/MAXIM-DOW",
+        "CRC-16/MCRF4XX",
+        "CRC-16/MODBUS",
+        "CRC-16/NRSC-5",
+        "CRC-16/OPENSAFETY-A",
+        "CRC-16/OPENSAFETY-B",
+        "CRC-16/PROFIBUS",
+        "CRC-16/RIELLO",
+        "CRC-16/SPI-FUJITSU",
+        "CRC-16/T10-DIF",
+        "CRC-16/TELEDISK",
+        "CRC-16/TMS37157",
+        "CRC-16/UMTS",
+        "CRC-16/USB",
+        "CRC-16/XMODEM",
+        "CRC-17/CAN-FD",
+        "CRC-21/CAN-FD",
+        "CRC-24/BLE",
+        "CRC-24/FLEXRAY-A",
+        "CRC-24/FLEXRAY-B",
+        "CRC-24/INTERLAKEN",
+        "CRC-24/LTE-A",
+        "CRC-24/LTE-B",
+        "CRC-24/OPENPGP",
+        "CRC-24/OS-9",
+        "CRC-30/CDMA",
+        "CRC-31/PHILIPS",
+        "CRC-32/AIXM",
+        "CRC-32/AUTOSAR",
+        "CRC-32/BASE91-D",
+        "CRC-32/BZIP2",
+        "CRC-32/CD-ROM-EDC",
+        "CRC-32/CKSUM",
+        "CRC-32/ISCSI",
+        "CRC-32/ISO-HDLC",
+        "CRC-32/JAMCRC",
+        "CRC-32/MEF",
+        "CRC-32/MPEG-2",
+        "CRC-32/XFER",
+        "CRC-40/GSM",
+        "CRC-64/ECMA-182",
+        "CRC-64/GO-ISO",
+        "CRC-64/MS",
+        "CRC-64/NVME",
+        "CRC-64/REDIS",
+        "CRC-64/WE",
+        "CRC-64/XZ",
+        "CRC-82/DARC",
+        "CRC-4/ITU",
+        "CRC-5/EPC",
+        "CRC-5/ITU",
+        "CRC-6/ITU",
+        "CRC-7",
+        "CRC-8/ITU",
+        "CRC-8/MAXIM",
+        "DOW-CRC",
+        "CRC-8",
+        "CRC-8/AES",
+        "CRC-8/EBU",
+        "CRC-10",
+        "CRC-10/I-610",
+        "CRC-11",
+        "X-CRC-12",
+        "CRC-12/3GPP",
+        "CRC-15",
+        "ARC",
+        "CRC-16",
+        "CRC-16/LHA",
+        "CRC-IBM",
+        "R-CRC-16",
+        "X-CRC-16",
+        "CRC-16/DARC",
+        "CRC-16/EPC",
+        "CRC-16/EPC-C1G2",
+        "CRC-16/I-CODE",
+        "CRC-16/AUTOSAR",
+        "CRC-16/CCITT-FALSE",
+        "CRC-16/ISO-HDLC",
+        "CRC-16/ISO-IEC-14443-3-B",
+        "CRC-16/X-25",
+        "CRC-B",
+        "X-25",
+        "CRC-A",
+        "CRC-16/BLUETOOTH",
+        "CRC-16/CCITT",
+        "CRC-16/CCITT-TRUE",
+        "CRC-16/V-41-LSB",
+        "CRC-CCITT",
+        "KERMIT",
+        "CRC-16/MAXIM",
+        "MODBUS",
+        "CRC-16/IEC-61158-2",
+        "CRC-16/AUG-CCITT",
+        "CRC-16/BUYPASS",
+        "CRC-16/VERIFONE",
+        "CRC-16/ACORN",
+        "CRC-16/LTE",
+        "CRC-16/V-41-MSB",
+        "XMODEM",
+        "ZMODEM",
+        "CRC-24",
+        "CRC-32Q",
+        "CRC-32D",
+        "CRC-32/AAL5",
+        "CRC-32/DECT-B",
+        "B-CRC-32",
+        "CKSUM",
+        "CRC-32/POSIX",
+        "CRC-32/BASE91-C",
+        "CRC-32/CASTAGNOLI",
+        "CRC-32/INTERLAKEN",
+        "CRC-32C",
+        "CRC-32/NVME",
+        "CRC-32",
+        "CRC-32/ADCCP",
+        "CRC-32/V-42",
+        "CRC-32/XZ",
+        "PKZIP",
+        "JAMCRC",
+        "XFER",
+        "CRC-64",
+        "CRC-64/GO-ECMA"
+      ]
+    },
+    "types": {
+      "enum": [
+        "u8",
+        "u16",
+        "u24",
+        "u32",
+        "u40",
+        "u48",
+        "u56",
+        "u64",
+        "i8",
+        "i16",
+        "i24",
+        "i32",
+        "i40",
+        "i48",
+        "i56",
+        "i64",
+        "f32",
+        "f64",
+        "bcd",
+        "ascii",
+        "text",
+        "bytes",
+        "hex_text"
+      ]
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    },
+    "strings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "order": {
+      "enum": [
+        "big",
+        "little"
+      ]
+    },
+    "await": {
+      "enum": [
+        "response",
+        "none"
+      ]
+    },
+    "style": {
+      "enum": [
+        "decimal",
+        "fixed",
+        "hex_upper",
+        "hex_lower"
+      ]
+    },
+    "sign": {
+      "enum": [
+        "binary",
+        "hex_upper"
+      ]
+    },
+    "form": {
+      "enum": [
+        "binary",
+        "hex_upper",
+        "hex_lower"
+      ]
+    },
+    "wire": {
+      "enum": [
+        "binary",
+        "decimal",
+        "hex_upper",
+        "hex_lower"
+      ]
+    },
+    "preset": {
+      "enum": [
+        "slip",
+        "hdlc",
+        "dle",
+        "custom"
+      ]
+    },
+    "stage": {
+      "enum": [
+        "logical",
+        "framed",
+        "wire"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "none",
+        "terminator",
+        "start_end",
+        "fixed",
+        "length",
+        "idle",
+        "regex"
+      ]
+    },
+    "parse": {
+      "enum": [
+        "int",
+        "float"
+      ]
+    },
+    "source": {
+      "enum": [
+        "session"
+      ]
+    },
+    "rest": {
+      "enum": [
+        "rest"
+      ]
+    },
+    "is_set": {
+      "const": "set"
+    },
+    "is_insert": {
+      "const": "insert"
+    },
+    "is_remove": {
+      "const": "remove"
+    },
+    "is_move": {
+      "const": "move"
+    },
+    "is_const": {
+      "const": "const"
+    },
+    "is_raw": {
+      "const": "raw"
+    },
+    "is_field": {
+      "const": "field"
+    },
+    "is_address": {
+      "const": "address"
+    },
+    "is_code": {
+      "const": "code"
+    },
+    "is_payload": {
+      "const": "payload"
+    },
+    "is_length": {
+      "const": "length"
+    },
+    "is_checksum": {
+      "const": "checksum"
+    },
+    "is_bits": {
+      "const": "bits"
+    },
+    "is_repeat": {
+      "const": "repeat"
+    },
+    "exp_kind": {
+      "const": "protobench.experiment"
+    },
+    "ident": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+      "minLength": 0
+    },
+    "param_value": {
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "vtype": {
+      "enum": [
+        "int",
+        "float",
+        "bool",
+        "string"
+      ]
+    },
+    "sample_time": {
+      "enum": [
+        "tx",
+        "rx",
+        "mid"
+      ]
+    },
+    "guard_action": {
+      "enum": [
+        "pause",
+        "stop",
+        "emergency_stop"
+      ]
+    },
+    "on_error_step": {
+      "enum": [
+        "inherit",
+        "retry",
+        "skip",
+        "hold",
+        "stop"
+      ]
+    },
+    "settle_mode": {
+      "enum": [
+        "within",
+        "stable"
+      ]
+    },
+    "join_mode": {
+      "enum": [
+        "all",
+        "any"
+      ]
+    },
+    "overrun_policy": {
+      "enum": [
+        "skip",
+        "shift",
+        "stop"
+      ]
+    },
+    "prompt_mode": {
+      "enum": [
+        "info",
+        "confirm",
+        "input"
+      ]
+    },
+    "on_timeout_step": {
+      "enum": [
+        "continue",
+        "hold",
+        "stop"
+      ]
+    },
+    "fault_action": {
+      "enum": [
+        "hold",
+        "stop"
+      ]
+    },
+    "on_hold_timeout": {
+      "enum": [
+        "stop"
+      ]
+    },
+    "alignment_method": {
+      "enum": [
+        "rows",
+        "linear",
+        "hold",
+        "nearest"
+      ]
+    },
+    "plot_time": {
+      "enum": [
+        "run",
+        "absolute"
+      ]
+    },
+    "plot_axis": {
+      "enum": [
+        "left",
+        "right"
+      ]
+    },
+    "is_send": {
+      "const": "send"
+    },
+    "is_wait": {
+      "const": "wait"
+    },
+    "is_wait_frame": {
+      "const": "wait_frame"
+    },
+    "is_settle": {
+      "const": "settle"
+    },
+    "is_parallel": {
+      "const": "parallel"
+    },
+    "is_loop": {
+      "const": "loop"
+    },
+    "is_if": {
+      "const": "if"
+    },
+    "is_record": {
+      "const": "record"
+    },
+    "is_prompt": {
+      "const": "prompt"
+    },
+    "is_log": {
+      "const": "log"
+    },
+    "extra": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "boolean",
+            "number"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/extra"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/extra"
+          }
+        }
+      ]
+    },
+    "App": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/writer"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Overrides": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "settings": {
+          "$ref": "#/$defs/Settings"
+        },
+        "detached_layout": {
+          "$ref": "#/$defs/Layout"
+        },
+        "layout": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          }
+        },
+        "response_layout": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Operation"
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          }
+        },
+        "disable_rules": {
+          "$ref": "#/$defs/ids"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Settings": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "timing": {
+          "$ref": "#/$defs/Timing"
+        },
+        "escaping": {
+          "$ref": "#/$defs/Escaping"
+        },
+        "receive": {
+          "$ref": "#/$defs/Receive"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "encoding": {
+          "$ref": "#/$defs/encoding"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Timing": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "response_timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "retries": {
+          "$ref": "#/$defs/retries"
+        },
+        "min_interval_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "inter_byte_ms": {
+          "$ref": "#/$defs/delay"
+        },
+        "after_ms": {
+          "$ref": "#/$defs/delay"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Receive": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "max_frame": {
+          "$ref": "#/$defs/positive"
+        },
+        "sync": {
+          "$ref": "#/$defs/data"
+        },
+        "terminator": {
+          "$ref": "#/$defs/data"
+        },
+        "start": {
+          "$ref": "#/$defs/data"
+        },
+        "size": {
+          "$ref": "#/$defs/positive"
+        },
+        "offset": {
+          "$ref": "#/$defs/count"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "encoding": {
+          "$ref": "#/$defs/wire"
+        },
+        "width": {
+          "$ref": "#/$defs/positive"
+        },
+        "adjust": {
+          "$ref": "#/$defs/int"
+        },
+        "gap_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "pattern": {
+          "$ref": "#/$defs/str"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Escaping": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "preset": {
+          "$ref": "#/$defs/preset"
+        },
+        "escape": {
+          "$ref": "#/$defs/byte"
+        },
+        "set": {
+          "$ref": "#/$defs/hex"
+        },
+        "xor": {
+          "$ref": "#/$defs/byte"
+        },
+        "range": {
+          "$ref": "#/$defs/Range"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Range": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/id"
+        },
+        "to": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Size": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "expr"
+      ],
+      "properties": {
+        "expr": {
+          "$ref": "#/$defs/expr"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Text": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "style"
+      ],
+      "properties": {
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "width": {
+          "$ref": "#/$defs/positive"
+        },
+        "precision": {
+          "$ref": "#/$defs/count"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "CRC": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "width",
+        "poly",
+        "init",
+        "refin",
+        "refout",
+        "xorout"
+      ],
+      "properties": {
+        "width": {
+          "$ref": "#/$defs/bits"
+        },
+        "poly": {
+          "$ref": "#/$defs/uint"
+        },
+        "init": {
+          "$ref": "#/$defs/uint"
+        },
+        "refin": {
+          "$ref": "#/$defs/bool"
+        },
+        "refout": {
+          "$ref": "#/$defs/bool"
+        },
+        "xorout": {
+          "$ref": "#/$defs/uint"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Layout": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "blocks"
+      ],
+      "properties": {
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Operation_set": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "block",
+        "props"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "op": {
+          "$ref": "#/$defs/is_set"
+        },
+        "block": {
+          "$ref": "#/$defs/id"
+        },
+        "props": {
+          "$ref": "#/$defs/Props"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Operation_insert": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "block"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "op": {
+          "$ref": "#/$defs/is_insert"
+        },
+        "block": {
+          "$ref": "#/$defs/Block"
+        },
+        "after": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Operation_remove": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "block"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "op": {
+          "$ref": "#/$defs/is_remove"
+        },
+        "block": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Operation_move": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "block"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "op": {
+          "$ref": "#/$defs/is_move"
+        },
+        "block": {
+          "$ref": "#/$defs/id"
+        },
+        "after": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Rule_set": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "index",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "stage": {
+          "$ref": "#/$defs/stage"
+        },
+        "op": {
+          "$ref": "#/$defs/is_set"
+        },
+        "index": {
+          "$ref": "#/$defs/int"
+        },
+        "value": {
+          "$ref": "#/$defs/byte"
+        },
+        "mask": {
+          "$ref": "#/$defs/byte"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Rule_insert": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "index",
+        "bytes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "stage": {
+          "$ref": "#/$defs/stage"
+        },
+        "op": {
+          "$ref": "#/$defs/is_insert"
+        },
+        "index": {
+          "$ref": "#/$defs/int"
+        },
+        "bytes": {
+          "$ref": "#/$defs/data"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Rule_remove": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "op",
+        "index",
+        "count"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "stage": {
+          "$ref": "#/$defs/stage"
+        },
+        "op": {
+          "$ref": "#/$defs/is_remove"
+        },
+        "index": {
+          "$ref": "#/$defs/int"
+        },
+        "count": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Bit": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "offset",
+        "width"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "offset": {
+          "$ref": "#/$defs/offset"
+        },
+        "width": {
+          "$ref": "#/$defs/bits"
+        },
+        "table": {
+          "$ref": "#/$defs/id"
+        },
+        "value": {
+          "$ref": "#/$defs/scalar"
+        },
+        "param": {
+          "$ref": "#/$defs/id"
+        },
+        "expr": {
+          "$ref": "#/$defs/expr"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_const": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "bytes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_const"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        },
+        "bytes": {
+          "$ref": "#/$defs/hex"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_raw": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "bytes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_raw"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        },
+        "bytes": {
+          "$ref": "#/$defs/hex"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_field": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_field"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        },
+        "type": {
+          "$ref": "#/$defs/types"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "size": {
+          "$ref": "#/$defs/size"
+        },
+        "encoding": {
+          "$ref": "#/$defs/encoding"
+        },
+        "table": {
+          "$ref": "#/$defs/id"
+        },
+        "text_format": {
+          "$ref": "#/$defs/Text"
+        },
+        "sign_magnitude": {
+          "$ref": "#/$defs/bool"
+        },
+        "reverse_bits": {
+          "$ref": "#/$defs/bool"
+        },
+        "value": {
+          "$ref": "#/$defs/scalar"
+        },
+        "param": {
+          "$ref": "#/$defs/id"
+        },
+        "expr": {
+          "$ref": "#/$defs/expr"
+        },
+        "offset": {
+          "$ref": "#/$defs/count"
+        },
+        "after_marker": {
+          "$ref": "#/$defs/data"
+        },
+        "token": {
+          "$ref": "#/$defs/count"
+        },
+        "text_parse": {
+          "$ref": "#/$defs/parse"
+        },
+        "scale": {
+          "$ref": "#/$defs/number"
+        },
+        "offset_value": {
+          "$ref": "#/$defs/number"
+        },
+        "unit": {
+          "$ref": "#/$defs/str"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_address": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_address"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        },
+        "type": {
+          "$ref": "#/$defs/types"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "size": {
+          "$ref": "#/$defs/size"
+        },
+        "encoding": {
+          "$ref": "#/$defs/encoding"
+        },
+        "table": {
+          "$ref": "#/$defs/id"
+        },
+        "text_format": {
+          "$ref": "#/$defs/Text"
+        },
+        "sign_magnitude": {
+          "$ref": "#/$defs/bool"
+        },
+        "reverse_bits": {
+          "$ref": "#/$defs/bool"
+        },
+        "value": {
+          "$ref": "#/$defs/scalar"
+        },
+        "param": {
+          "$ref": "#/$defs/id"
+        },
+        "expr": {
+          "$ref": "#/$defs/expr"
+        },
+        "offset": {
+          "$ref": "#/$defs/count"
+        },
+        "after_marker": {
+          "$ref": "#/$defs/data"
+        },
+        "token": {
+          "$ref": "#/$defs/count"
+        },
+        "text_parse": {
+          "$ref": "#/$defs/parse"
+        },
+        "scale": {
+          "$ref": "#/$defs/number"
+        },
+        "offset_value": {
+          "$ref": "#/$defs/number"
+        },
+        "unit": {
+          "$ref": "#/$defs/str"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_code": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_code"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_payload": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_payload"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_length": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "range",
+        "size"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_length"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "range": {
+          "$ref": "#/$defs/Range"
+        },
+        "size": {
+          "$ref": "#/$defs/length"
+        },
+        "adjust": {
+          "$ref": "#/$defs/int"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "encoding": {
+          "$ref": "#/$defs/wire"
+        },
+        "width": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_checksum": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "range",
+        "algorithm"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_checksum"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "range": {
+          "$ref": "#/$defs/Range"
+        },
+        "algorithm": {
+          "$ref": "#/$defs/method"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "form": {
+          "$ref": "#/$defs/form"
+        },
+        "input_word_reverse": {
+          "$ref": "#/$defs/positive"
+        },
+        "check": {
+          "$ref": "#/$defs/data"
+        },
+        "check_input": {
+          "$ref": "#/$defs/hex"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_bits": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "size",
+        "fields"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_bits"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        },
+        "size": {
+          "$ref": "#/$defs/bitSize"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Bit"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Block_repeat": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "count_expr",
+        "blocks"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_repeat"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "count_expr": {
+          "$ref": "#/$defs/expr"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Props": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "optional": {
+          "$ref": "#/$defs/bool"
+        },
+        "representation": {
+          "$ref": "#/$defs/sign"
+        },
+        "bytes": {
+          "$ref": "#/$defs/hex"
+        },
+        "type": {
+          "$ref": "#/$defs/types"
+        },
+        "byte_order": {
+          "$ref": "#/$defs/order"
+        },
+        "size": {
+          "$ref": "#/$defs/size"
+        },
+        "encoding": {
+          "$ref": "#/$defs/codec"
+        },
+        "table": {
+          "$ref": "#/$defs/id"
+        },
+        "text_format": {
+          "$ref": "#/$defs/Text"
+        },
+        "sign_magnitude": {
+          "$ref": "#/$defs/bool"
+        },
+        "reverse_bits": {
+          "$ref": "#/$defs/bool"
+        },
+        "value": {
+          "$ref": "#/$defs/scalar"
+        },
+        "param": {
+          "$ref": "#/$defs/id"
+        },
+        "expr": {
+          "$ref": "#/$defs/expr"
+        },
+        "offset": {
+          "$ref": "#/$defs/count"
+        },
+        "after_marker": {
+          "$ref": "#/$defs/data"
+        },
+        "token": {
+          "$ref": "#/$defs/count"
+        },
+        "text_parse": {
+          "$ref": "#/$defs/parse"
+        },
+        "scale": {
+          "$ref": "#/$defs/number"
+        },
+        "offset_value": {
+          "$ref": "#/$defs/number"
+        },
+        "unit": {
+          "$ref": "#/$defs/str"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "range": {
+          "$ref": "#/$defs/Range"
+        },
+        "adjust": {
+          "$ref": "#/$defs/int"
+        },
+        "width": {
+          "$ref": "#/$defs/positive"
+        },
+        "algorithm": {
+          "$ref": "#/$defs/method"
+        },
+        "form": {
+          "$ref": "#/$defs/form"
+        },
+        "input_word_reverse": {
+          "$ref": "#/$defs/positive"
+        },
+        "check": {
+          "$ref": "#/$defs/data"
+        },
+        "check_input": {
+          "$ref": "#/$defs/hex"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Bit"
+          }
+        },
+        "count_expr": {
+          "$ref": "#/$defs/expr"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Experiment": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "format",
+        "format_version",
+        "app",
+        "id",
+        "name",
+        "roles",
+        "program"
+      ],
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/exp_kind"
+        },
+        "format_version": {
+          "$ref": "#/$defs/version"
+        },
+        "app": {
+          "$ref": "#/$defs/App"
+        },
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "name": {
+          "$ref": "#/$defs/str"
+        },
+        "description": {
+          "$ref": "#/$defs/str"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpRole"
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpVariable"
+          }
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpSeries"
+          }
+        },
+        "monitors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpMonitor"
+          }
+        },
+        "guards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpGuard"
+          }
+        },
+        "program": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpStep"
+          }
+        },
+        "fault_policy": {
+          "$ref": "#/$defs/ExpFaultPolicy"
+        },
+        "alignment": {
+          "$ref": "#/$defs/ExpAlignment"
+        },
+        "plots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpPlot"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpRole": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "protocol"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "protocol": {
+          "$ref": "#/$defs/ExpProtocolRef"
+        },
+        "profile": {
+          "$ref": "#/$defs/str"
+        },
+        "response_timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "sample_time": {
+          "$ref": "#/$defs/sample_time"
+        },
+        "cleanup": {
+          "$ref": "#/$defs/ExpCleanup"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpProtocolRef": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "version": {
+          "$ref": "#/$defs/str"
+        },
+        "digest": {
+          "$ref": "#/$defs/str"
+        },
+        "file": {
+          "$ref": "#/$defs/str"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpCleanup": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "deadline_ms",
+        "steps"
+      ],
+      "properties": {
+        "deadline_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "stage": {
+          "$ref": "#/$defs/positive"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpStep"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpVariable": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "type": {
+          "$ref": "#/$defs/vtype"
+        },
+        "unit": {
+          "$ref": "#/$defs/str"
+        },
+        "initial": {
+          "$ref": "#/$defs/param_value"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpSeries": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "unit": {
+          "$ref": "#/$defs/str"
+        },
+        "source": {
+          "$ref": "#/$defs/ExpSeriesSource"
+        },
+        "expression": {
+          "$ref": "#/$defs/expr"
+        },
+        "base": {
+          "$ref": "#/$defs/ident"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpSeriesSource": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "role",
+        "command",
+        "field"
+      ],
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/ident"
+        },
+        "command": {
+          "$ref": "#/$defs/id"
+        },
+        "field": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpSend": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "role",
+        "command"
+      ],
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/ident"
+        },
+        "command": {
+          "$ref": "#/$defs/id"
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/param_value"
+          }
+        },
+        "params_expr": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/expr"
+          }
+        },
+        "override": {
+          "$ref": "#/$defs/Overrides"
+        },
+        "await": {
+          "$ref": "#/$defs/await"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "retries": {
+          "$ref": "#/$defs/retries"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpMonitor": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "send",
+        "period_ms"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "send": {
+          "$ref": "#/$defs/ExpSend"
+        },
+        "period_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "during_pause": {
+          "$ref": "#/$defs/bool"
+        },
+        "max_misses": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpGuard": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "when",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "when": {
+          "$ref": "#/$defs/expr"
+        },
+        "action": {
+          "$ref": "#/$defs/guard_action"
+        },
+        "message": {
+          "$ref": "#/$defs/str"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpBranch": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "steps"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpStep"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_send": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "send"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_send"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "send": {
+          "$ref": "#/$defs/ExpSend"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_wait": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_wait"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "duration_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "until": {
+          "$ref": "#/$defs/expr"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_wait_frame": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_wait_frame"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "send": {
+          "$ref": "#/$defs/ExpSend"
+        },
+        "role": {
+          "$ref": "#/$defs/ident"
+        },
+        "command": {
+          "$ref": "#/$defs/id"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_settle": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "value",
+        "mode",
+        "tolerance",
+        "hold_ms",
+        "timeout_ms"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_settle"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "value": {
+          "$ref": "#/$defs/ident"
+        },
+        "mode": {
+          "$ref": "#/$defs/settle_mode"
+        },
+        "target": {
+          "$ref": "#/$defs/expr"
+        },
+        "tolerance": {
+          "$ref": "#/$defs/number"
+        },
+        "hold_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "sample": {
+          "$ref": "#/$defs/ExpSend"
+        },
+        "period_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "min_samples": {
+          "$ref": "#/$defs/positive"
+        },
+        "max_gap_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_parallel": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "branches",
+        "timeout_ms"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_parallel"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpBranch"
+          }
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "join": {
+          "$ref": "#/$defs/join_mode"
+        },
+        "max_skew_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_loop": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "steps"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_loop"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "count": {
+          "$ref": "#/$defs/uint"
+        },
+        "duration_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "until": {
+          "$ref": "#/$defs/expr"
+        },
+        "period_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "on_overrun": {
+          "$ref": "#/$defs/overrun_policy"
+        },
+        "index": {
+          "$ref": "#/$defs/ident"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpStep"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_if": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "when",
+        "then"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_if"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "when": {
+          "$ref": "#/$defs/expr"
+        },
+        "then": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpStep"
+          }
+        },
+        "else": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpStep"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_set": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "variable",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_set"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "variable": {
+          "$ref": "#/$defs/ident"
+        },
+        "value": {
+          "$ref": "#/$defs/expr"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_record": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "series"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_record"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "series": {
+          "$ref": "#/$defs/strings"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_prompt": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "message",
+        "mode"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_prompt"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "message": {
+          "$ref": "#/$defs/str"
+        },
+        "mode": {
+          "$ref": "#/$defs/prompt_mode"
+        },
+        "variable": {
+          "$ref": "#/$defs/ident"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "on_timeout": {
+          "$ref": "#/$defs/on_timeout_step"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpStep_log": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "kind",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/is_log"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "enabled": {
+          "$ref": "#/$defs/bool"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error_step"
+        },
+        "message": {
+          "$ref": "#/$defs/str"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpFaultPolicy": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "on_step_error": {
+          "$ref": "#/$defs/fault_action"
+        },
+        "on_disconnect": {
+          "$ref": "#/$defs/fault_action"
+        },
+        "reconnect_wait_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "hold_timeout_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "on_hold_timeout": {
+          "$ref": "#/$defs/on_hold_timeout"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpAlignment": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/alignment_method"
+        },
+        "max_gap_ms": {
+          "$ref": "#/$defs/ms"
+        },
+        "max_row_skew_ms": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpPlot": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "x",
+        "y"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "title": {
+          "$ref": "#/$defs/str"
+        },
+        "x": {
+          "$ref": "#/$defs/ExpPlotX"
+        },
+        "y": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpPlotY"
+          }
+        },
+        "alignment": {
+          "$ref": "#/$defs/ExpAlignment"
+        },
+        "template": {
+          "$ref": "#/$defs/str"
+        },
+        "style": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/scalar"
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpPlotX": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "time": {
+          "$ref": "#/$defs/plot_time"
+        },
+        "series": {
+          "$ref": "#/$defs/ident"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "ExpPlotY": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "id",
+        "series"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ident"
+        },
+        "series": {
+          "$ref": "#/$defs/ident"
+        },
+        "axis": {
+          "$ref": "#/$defs/plot_axis"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "Operation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Operation_set"
+        },
+        {
+          "$ref": "#/$defs/Operation_insert"
+        },
+        {
+          "$ref": "#/$defs/Operation_remove"
+        },
+        {
+          "$ref": "#/$defs/Operation_move"
+        }
+      ]
+    },
+    "Rule": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Rule_set"
+        },
+        {
+          "$ref": "#/$defs/Rule_insert"
+        },
+        {
+          "$ref": "#/$defs/Rule_remove"
+        }
+      ]
+    },
+    "Block": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Block_const"
+        },
+        {
+          "$ref": "#/$defs/Block_raw"
+        },
+        {
+          "$ref": "#/$defs/Block_field"
+        },
+        {
+          "$ref": "#/$defs/Block_address"
+        },
+        {
+          "$ref": "#/$defs/Block_code"
+        },
+        {
+          "$ref": "#/$defs/Block_payload"
+        },
+        {
+          "$ref": "#/$defs/Block_length"
+        },
+        {
+          "$ref": "#/$defs/Block_checksum"
+        },
+        {
+          "$ref": "#/$defs/Block_bits"
+        },
+        {
+          "$ref": "#/$defs/Block_repeat"
+        }
+      ]
+    },
+    "ExpStep": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ExpStep_send"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_wait"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_wait_frame"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_settle"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_parallel"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_loop"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_if"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_set"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_record"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_prompt"
+        },
+        {
+          "$ref": "#/$defs/ExpStep_log"
+        }
+      ]
+    },
+    "size": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/positive"
+        },
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "$ref": "#/$defs/rest"
+        }
+      ]
+    },
+    "bitSize": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/positive"
+        },
+        {
+          "$ref": "#/$defs/Size"
+        }
+      ]
+    },
+    "method": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/algorithm"
+        },
+        {
+          "$ref": "#/$defs/CRC"
+        }
+      ]
+    },
+    "codec": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/encoding"
+        },
+        {
+          "$ref": "#/$defs/wire"
+        }
+      ]
+    }
+  }
+}
