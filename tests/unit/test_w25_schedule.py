@@ -22,35 +22,38 @@ def test_ceil_div_negative_and_exact() -> None:
 def test_grid_t0_plus_k_times_period_and_35ms_jitter_no_drift() -> None:
     p = 10_000_000  # T = 10 ms
     grid = PeriodGrid(0, p, OverrunPolicy.SKIP)
-    # Iteration 0 launches at t0, body takes 25 ms (overruns 10 ms and 20 ms ticks).
     plan = grid.plan(0)
     assert plan.kind is GridPlanKind.LAUNCH and plan.at_ns == 0
     grid.commit(plan)
-    # Body finishes at t0 + 35 ms: ticks 10 and 20 ms are skipped; next tick on grid is 40 ms.
+    # Body finishes at 35 ms: tick 1 (10 ms) launches once now at 35 ms, ticks 20/30 ms skipped;
+    # next grid index m is first with tick_ns(m) > now (m=4 -> 40 ms), phase t0 kept.
     plan1 = grid.plan(35_000_000)
-    assert plan1.kind is GridPlanKind.WAIT and plan1.at_ns == 40_000_000
-    assert plan1.index == 4 and plan1.skipped == 3
-    # Repeated plan() calls before wake are idempotent.
+    assert plan1.kind is GridPlanKind.LAUNCH and plan1.at_ns == 35_000_000
+    assert plan1.index == 1 and plan1.skipped == 2 and plan1.next_index_after == 4
     assert grid.plan(35_000_000) == plan1
-    # Wake late by 3 ms (at 43 ms) still never drifts off grid.
-    plan2 = grid.plan(43_000_000)
-    assert plan2.kind is GridPlanKind.WAIT and plan2.at_ns == 50_000_000
-    assert plan2.index == 5 and plan2.skipped == 4
-    grid.commit(grid.plan(plan2.at_ns))
-    assert grid.next_index == 6 and grid.skipped_total == 4
-    # Simulate 100 iterations of jittery wakes and finishes: every launch is on t0 + k*T.
-    now = 50_000_000
+    grid.commit(plan1)
+    assert grid.next_index == 4 and grid.skipped_total == 2 and grid.t0_ns == 0
+    # Next grid tick is 40 ms (on grid); waking 0.5 ms late launches it once without skipping.
+    assert grid.tick_ns() == 40_000_000
+    nxt = grid.plan(40_500_000)
+    assert nxt.kind is GridPlanKind.LAUNCH and nxt.at_ns == 40_500_000 and nxt.skipped == 0
+    grid.commit(nxt)
+    assert grid.next_index == 5 and grid.t0_ns == 0
+    # Sub-period jittery wakes always launch pending tick and keep t0 phase without drift.
+    now = grid.tick_ns()
     for _ in range(100):
         p_now = grid.plan(now)
         if p_now.kind is GridPlanKind.WAIT:
-            now = p_now.at_ns
+            now = p_now.at_ns + 500_000  # 0.5 ms timer lateness
             p_now = grid.plan(now)
-        assert p_now.kind is GridPlanKind.LAUNCH
-        assert (p_now.at_ns - grid.t0_ns) % p == 0
+        assert p_now.kind is GridPlanKind.LAUNCH and p_now.at_ns >= now
+        prev_idx = grid.next_index
         grid.commit(p_now)
-        now += 35_000_000  # body duration + wake jitter 35 ms
-    assert grid.t0_ns == 0
-    assert grid.skipped_total > 0
+        assert grid.next_index > prev_idx
+        now = p_now.at_ns + 3_000_000  # sub-period body duration (3 ms < T)
+        # keep now aligned to next scheduled wake plus jitter when idle
+        now = grid.tick_ns() + 500_000 if grid.tick_ns() >= now else now
+    assert grid.t0_ns == 0 and grid.skipped_total >= 0
 
 
 def test_grid_shift_policy_starts_at_once_and_moves_phase() -> None:

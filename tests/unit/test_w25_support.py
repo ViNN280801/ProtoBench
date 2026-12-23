@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 from protobench.application.ports import TimerHandle, TransactionHandle
 from protobench.domain.model.experiment import CleanupBlock
 from protobench.domain.expr import Value
 from protobench.domain.model.experiment import (
     ExperimentDocument,
+    IfStep,
+    LoopStep,
     FaultPolicy,
     Role,
     Step,
@@ -135,6 +138,7 @@ class FakeHandle:
     current_snap: object | None = None
     sent: list[SentCall] = field(default_factory=list)
     txs: list[FakeTx] = field(default_factory=list)
+    release_calls: int = 0
 
     def __post_init__(self) -> None:
         if self.current_snap is None:
@@ -173,6 +177,9 @@ class FakeHandle:
             tx.finish(self.auto_status, self.auto_values or {"ok": 1})
         return tx
 
+    def release(self) -> None:
+        self.release_calls += 1
+
     def pending_txs(self) -> list[FakeTx]:
         return [t for t in self.txs if t.status in (TxStatus.QUEUED, TxStatus.SENT)]
 
@@ -190,14 +197,35 @@ def make_doc(
     for rid in role_ids:
         block = cleanups.get(rid) if cleanups else None
         roles.append(Role(id=rid, response_timeout_ms=500, cleanup=block))
+    program = _unique_step_ids(steps, set())
     return ExperimentDocument(
         id="exp-1",
         name="Test experiment",
+        app_version="0.1.0.0",
         roles=tuple(roles),
         variables=variables,
-        program=steps,
+        program=program,
         fault_policy=fault_policy or FaultPolicy(),
     )
+
+
+def _unique_step_ids(steps: tuple[Step, ...], used: set[str]) -> tuple[Step, ...]:
+    out: list[Step] = []
+    for st in steps:
+        sid = st.id or f"auto{len(used)}"
+        while sid in used:
+            sid = f"{sid}_{len(used)}"
+        used.add(sid)
+        changes: dict[str, Any] = {}
+        if st.id != sid:
+            changes["id"] = sid
+        if isinstance(st, LoopStep):
+            changes["steps"] = _unique_step_ids(st.steps, used)
+        elif isinstance(st, IfStep):
+            changes["then_steps"] = _unique_step_ids(st.then_steps, used)
+            changes["else_steps"] = _unique_step_ids(st.else_steps, used)
+        out.append(replace(st, **changes) if changes else st)
+    return tuple(out)
 
 
 def bindings_for(*role_ids: str) -> dict[str, str]:

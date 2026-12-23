@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from protobench.domain.expr import Value
 from protobench.domain.model.protocol import Overrides
@@ -111,6 +111,7 @@ class TransactionHandle(Protocol):
         ...
 
 
+@runtime_checkable
 class SessionHandle(Protocol):
     """Experiment-layer session port (AD 7.4) with pinned snapshot send support.
 
@@ -138,4 +139,8 @@ class SessionHandle(Protocol):
         snapshot: object | None = None,
     ) -> TransactionHandle:
         """Submit a command to the session worker and return its transaction."""
+        ...
+
+    def release(self) -> None:
+        """Release the run lease (idempotent; called after cleanup and on close)."""
         ...

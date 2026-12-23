@@ -37,9 +37,10 @@ W25 step scope and wave boundary (wave table rows W25 vs W27/W28):
 
 Action protocol (``next_actions()`` returns and clears newly queued actions):
 - ``SendAt``: ``request_id`` correlates ``TxDoneEvent.request_id``; ``session_id``,
-  ``role``, ``command_id``, evaluated ``params``, ``at_ns`` (grid tick instant for the
-  first send of a period tick, else current run clock; ``None`` on retries), per-attempt
-  ``timeout_ms`` (E13 resolved), ``expect_response``, raw ``override`` dict tree,
+  ``role``, ``command_id``, evaluated ``params``, ``at_ns`` (grid tick instant when on
+  grid or non-past ``now_ns`` after a late SKIP wake for the first send of a period
+  tick, else current run clock; ``None`` on retries), per-attempt worker
+  ``timeout_ms`` (derived from E13 total budget and remaining attempts), ``expect_response``,
   ``step_id``, pinned ``snapshot_digest``/``snapshot_version``, ``is_cleanup``.
 - ``WaitUntil(at_ns)``: hint to wake the runner at monotonic ``at_ns``; runner is
   recomputed from event timestamps, so stale/extra ``TimerEvent`` wakes are harmless.
@@ -100,21 +101,42 @@ Pause/single-step/Hold/error/cleanup semantics:
   are preflight-restricted to Send / fixed-duration Wait / Log. Step outcome on program
   failure is ``failed`` (fault) or ``stopped`` (operator); normal completion is
   ``completed`` with per-role cleanup verdicts.
+
+Additional scope/timeout rules (ES 4.1, ES 4.3, ES 5.2, ES 8.3, D3):
+- ``LoopStep.index`` is the sequential 0-based iteration ordinal (0..n-1) on both
+  period and non-period loops (independent of skipped grid ticks) and is lexically
+  scoped: removed on loop exit or restored to any prior value from an outer loop.
+  Preflight refuses an ``index`` name colliding with a declared ``Variable`` id.
+- Step timeout resolved via E13 is the total step budget from step start (ES 4.3),
+  never reset on retry; worker ``SendAt.timeout_ms`` is a per-attempt budget (D3)
+  derived as ``max(1, remaining_budget_ms // remaining_attempts)``. Deadline
+  comparison uses the monotonic run clock ``now`` and ``now >= deadline_ns`` (deadline
+  wins ties on both timer and ``TxDoneEvent`` paths): a late ``TxDoneEvent`` (even
+  ``ANSWERED``) or timer deadline at/past budget routes timeout policy without
+  emitting an expired retry ``SendAt``. Coordinator owns retries (worker retries=0
+  via ``ChannelSessionHandle``) so physical attempts never exceed ``1 + retries``.
+- Cleanup ``params_expr`` static rule is literal ES 8.3 definedness: expressions
+  parse via W21 and reference only constants and variables declared with an initial
+  value (so never undefined at a fault). At runtime cleanup evaluates against live
+  variable values; ``SendSpec.role`` must be empty or equal to the block role id and
+  emitted cleanup ``SendAt.role`` is always bound to the block role.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
-from enum import StrEnum
+import hashlib
+import json
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass, field, is_dataclass
+from enum import Enum, StrEnum
 from types import MappingProxyType
-from collections.abc import Callable
-from typing import TypeAlias, cast
+from typing import Any, TypeAlias, cast
 
 from protobench.domain.expr import (
+    CONSTANTS,
     DEFAULT_LIMITS,
-    Code,
     Budget,
+    Code,
     Environment,
     ExprError,
     Expression,
@@ -124,11 +146,14 @@ from protobench.domain.expr import (
     evaluate,
     parse,
 )
+from protobench.domain.expr.nodes import Name, children
 from protobench.domain.model.experiment import (
     AwaitMode,
     CleanupBlock,
     ExperimentDocument,
     FaultAction,
+    IfStep,
+    LogStep,
     LoopStep,
     OnError,
     OnTimeout,
@@ -138,9 +163,9 @@ from protobench.domain.model.experiment import (
     RecordStep,
     Role,
     RoleBinding,
-    Series,
     SendSpec,
     SendStep,
+    Series,
     SetStep,
     SettleStep,
     Step,
@@ -148,10 +173,9 @@ from protobench.domain.model.experiment import (
     VariableType,
     WaitFrameStep,
     WaitStep,
-    LogStep,
-    IfStep,
     resolve_timeout_ms,
 )
+from protobench.domain.model.protocol import Protocol as ProtocolSpec
 from protobench.domain.program.schedule import (
     MAX_DEPTH,
     MAX_ROLES,
@@ -208,20 +232,62 @@ class ProtocolPin:
 
     version: int = 0
     digest: str = ""
-    default_timeout_ms: int | None = 500
+    default_timeout_ms: int | None = None
+
+
+def _protocol_digest(protocol: ProtocolSpec) -> str:
+    def _default(obj: object) -> object:
+        if isinstance(obj, Enum):
+            return obj.value
+        if isinstance(obj, (bytes, bytearray)):
+            return bytes(obj).hex()
+        if is_dataclass(obj) and not isinstance(obj, type):
+            return asdict(cast("Any", obj))
+        raise TypeError(f"unsupported protocol field type: {type(obj).__name__}")
+
+    raw = json.dumps(
+        protocol, default=_default, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def pin_from_snapshot(
     snapshot: object,
-    default_timeout_ms: int | None = 500,
+    default_timeout_ms: int | None = None,
 ) -> ProtocolPin:
-    """Build a ``ProtocolPin`` from a snapshot object exposing version/digest."""
+    """Build a ``ProtocolPin`` from a pin, real ``Protocol`` or metadata object.
+
+    Real ``Protocol`` objects yield format version, SHA-256 of canonical JSON tree
+    and ``settings.timing.response_timeout_ms`` (``None`` when no default is set,
+    preserving E13 ``missing_timeout`` refusal). ``ProtocolPin`` passes through.
+    """
+    if isinstance(snapshot, ProtocolPin):
+        return snapshot
+    nested = getattr(snapshot, "protocol", None)
+    proto = nested if isinstance(nested, ProtocolSpec) else snapshot
+    if isinstance(proto, ProtocolSpec):
+        raw_dt = proto.settings.timing.response_timeout_ms
+        dt = (
+            raw_dt
+            if isinstance(raw_dt, int) and not isinstance(raw_dt, bool) and raw_dt > 0
+            else default_timeout_ms
+        )
+        raw_v = getattr(snapshot, "format_version", None)
+        if not (isinstance(raw_v, int) and not isinstance(raw_v, bool)):
+            from protobench.domain.formats.descriptors import VERSION as fmt_version
+
+            raw_v = fmt_version
+        raw_d = getattr(snapshot, "digest", None)
+        digest = raw_d if isinstance(raw_d, str) and raw_d else _protocol_digest(proto)
+        return ProtocolPin(version=int(raw_v), digest=digest, default_timeout_ms=dt)
     raw_v = getattr(snapshot, "version", 0)
     version = raw_v if isinstance(raw_v, int) and not isinstance(raw_v, bool) else 0
     raw_d = getattr(snapshot, "digest", "")
     digest = raw_d if isinstance(raw_d, str) else ""
-    raw_t = getattr(snapshot, "default_timeout_ms", default_timeout_ms)
-    dt = raw_t if isinstance(raw_t, int) and raw_t > 0 else None
+    raw_t = getattr(snapshot, "default_timeout_ms", None)
+    dt = raw_t if raw_t is not None else default_timeout_ms
+    if dt is not None and (not isinstance(dt, int) or isinstance(dt, bool) or dt <= 0):
+        dt = None
     return ProtocolPin(version=version, digest=digest, default_timeout_ms=dt)
 
 
@@ -518,13 +584,43 @@ def _check_expressions(step: Step) -> list[Issue]:
     return out
 
 
-def _check_cleanup_block(role: Role) -> list[Issue]:
+def _cleanup_expr_names(source: str) -> set[str]:
+    expr = parse(source)
+    out: set[str] = set()
+    stack: list[object] = [cast("Any", expr).root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Name):
+            out.add(node.name)
+        stack.extend(children(cast("Any", node)))
+    return out
+
+
+def _check_cleanup_send(role_id: str, st: SendStep, allowed_names: set[str]) -> list[Issue]:
+    out: list[Issue] = []
+    if st.send.role and st.send.role != role_id:
+        out.append(issue("program.error.cleanup_step", role=role_id, kind="send.role"))
+    label = _step_label(st)
+    for _name, src in st.send.params_expr:
+        try:
+            names = _cleanup_expr_names(src)
+        except ExprError as exc:
+            out.append(issue("program.error.expression", step=label, reason=exc.code.value))
+            continue
+        for var_name in sorted(names):
+            if var_name not in allowed_names:
+                out.append(issue("program.error.unknown_variable", variable=var_name))
+    return out
+
+
+def _check_cleanup_block(role: Role, initial_var_ids: set[str]) -> list[Issue]:
     block = role.cleanup
     if block is None:
         return []
     out: list[Issue] = []
     if block.deadline_ms <= 0:
         out.append(issue("program.error.cleanup_step", role=role.id, kind="deadline"))
+    allowed_names = initial_var_ids | {str(k) for k in CONSTANTS}
     for st in block.steps:
         if not st.enabled:
             continue
@@ -532,6 +628,8 @@ def _check_cleanup_block(role: Role) -> list[Issue]:
             out.append(issue("program.error.cleanup_step", role=role.id, kind=st.kind.value))
         elif isinstance(st, WaitStep) and (st.duration_ms is None or st.until is not None):
             out.append(issue("program.error.cleanup_step", role=role.id, kind=st.kind.value))
+        elif isinstance(st, SendStep):
+            out.extend(_check_cleanup_send(role.id, st, allowed_names))
     return out
 
 
@@ -579,6 +677,8 @@ def _check_one_step(
     out.extend(_check_expressions(st))
     if isinstance(st, SendStep) and st.send.role not in bmap:
         out.append(issue("program.error.missing_binding", role=st.send.role, step=label))
+    if isinstance(st, LoopStep) and st.index and st.index in var_ids:
+        out.append(issue("program.error.invalid_loop", step=label))
     if isinstance(st, SetStep) and st.variable not in var_ids:
         out.append(issue("program.error.unknown_variable", variable=st.variable))
     if isinstance(st, PromptStep) and st.variable and st.variable not in var_ids:
@@ -603,6 +703,17 @@ def _preflight_var_issues(document: ExperimentDocument) -> list[Issue]:
     return out
 
 
+def _unsupported_feature_issues(document: ExperimentDocument) -> list[Issue]:
+    out: list[Issue] = []
+    if document.monitors:
+        m_id = getattr(document.monitors[0], "id", "") or "monitor"
+        out.append(issue("program.error.unsupported_step", kind="monitor", step=m_id))
+    if document.guards:
+        g_id = getattr(document.guards[0], "id", "") or "guard"
+        out.append(issue("program.error.unsupported_step", kind="guard", step=g_id))
+    return out
+
+
 def preflight(
     document: ExperimentDocument,
     bindings: Mapping[str, str] | Iterable[RoleBinding] | None,
@@ -621,7 +732,9 @@ def preflight(
         out.append(issue("program.error.limits", path="roles", limit=MAX_ROLES))
 
     var_ids = {v.id for v in document.variables}
+    initial_var_ids = {v.id for v in document.variables if v.initial is not None}
     out.extend(_preflight_var_issues(document))
+    out.extend(_unsupported_feature_issues(document))
 
     stack: list[tuple[tuple[Step, ...], int]] = [(document.program, 1)]
     total_steps = 0
@@ -641,8 +754,13 @@ def preflight(
                 stack.append((st.then_steps, depth + 1))
                 stack.append((st.else_steps, depth + 1))
 
+    cleanup_total = sum(len(r.cleanup.steps) for r in document.roles if r.cleanup is not None)
+    if total_steps + cleanup_total > MAX_STEPS and not any(
+        i.code == "program.error.limits" and i.path == "steps" for i in out
+    ):
+        out.append(issue("program.error.limits", path="steps", limit=MAX_STEPS))
     for role in document.roles:
-        out.extend(_check_cleanup_block(role))
+        out.extend(_check_cleanup_block(role, initial_var_ids))
     seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
     unique: list[Issue] = []
     for item in out:
@@ -668,6 +786,9 @@ class _Frame:
     in_body: bool = False
     wake_ns: int | None = None
     notified_wake: int | None = None
+    had_prev_index: bool = False
+    prev_index_value: Value = ""
+    index_restored: bool = False
 
 
 @dataclass(slots=True)
@@ -682,6 +803,7 @@ class _Active:
     attempt: int = 0
     retries: int = 0
     timeout_ms: int | None = None
+    budget_ms: int | None = None
     params: Mapping[str, Value] = field(default_factory=dict[str, Value])
 
 
@@ -1038,7 +1160,11 @@ class ProgramRunner:
         grid = None
         if spec.period_ms is not None:
             grid = PeriodGrid(now, spec.period_ms * NS_PER_MS, spec.on_overrun)
-        self._stack.append(_Frame(steps=spec.steps, loop=spec, start_ns=now, grid=grid))
+        frame = _Frame(steps=spec.steps, loop=spec, start_ns=now, grid=grid)
+        if spec.index:
+            frame.had_prev_index = spec.index in self._ext
+            frame.prev_index_value = self._ext.get(spec.index, "")
+        self._stack.append(frame)
 
     def _loop_terminated(self, frame: _Frame, now: int) -> bool:
         spec = frame.loop
@@ -1071,6 +1197,11 @@ class ProgramRunner:
 
         plan = grid.plan(now)
         if plan.kind is GridPlanKind.WAIT:
+            if self._state is RunState.PAUSED and self._single_budget > 0:
+                frame.wake_ns = None
+                frame.notified_wake = None
+                self._launch_loop_body(frame, now, index=frame.launched, grid_at_ns=now)
+                return True
             frame.wake_ns = plan.at_ns
             if frame.notified_wake != plan.at_ns:
                 frame.notified_wake = plan.at_ns
@@ -1085,13 +1216,13 @@ class ProgramRunner:
                 exchange_error=False,
             )
             return False
-        # LAUNCH on absolute grid (or SHIFT immediate); commit once here.
+        # LAUNCH on absolute grid (or immediate non-past now_ns after lateness/SKIP); commit once.
         frame.wake_ns = None
         frame.notified_wake = None
         if plan.skipped:
             self._journal_entry("loop_skip", step_id=spec.id, detail=str(plan.skipped))
         grid.commit(plan)
-        self._launch_loop_body(frame, now, index=plan.index, grid_at_ns=plan.at_ns)
+        self._launch_loop_body(frame, now, index=frame.launched, grid_at_ns=plan.at_ns)
         return True
 
     def _pop_loop(self, frame: _Frame) -> None:
@@ -1099,6 +1230,13 @@ class ProgramRunner:
             self._stack.pop()
         else:
             self._stack = [f for f in self._stack if f is not frame]
+        spec = frame.loop
+        if spec is not None and spec.index and not frame.index_restored:
+            if frame.had_prev_index:
+                self._ext[spec.index] = frame.prev_index_value
+            else:
+                self._ext.pop(spec.index, None)
+            frame.index_restored = True
         self._current_tick_at_ns = None
 
     def _launch_loop_body(
@@ -1174,18 +1312,33 @@ class ProgramRunner:
             is_cleanup=is_cleanup,
         )
 
+    @staticmethod
+    def _attempt_timeout_ms(
+        budget_ms: int | None,
+        attempt: int,
+        retries: int,
+        remaining_ns: int | None,
+    ) -> int | None:
+        """Per-attempt worker timeout (D3) from remaining total step budget (ES 4.3)."""
+        if budget_ms is None:
+            return None
+        remaining_ms = budget_ms if remaining_ns is None else max(0, remaining_ns // NS_PER_MS)
+        remaining_attempts = max(1, retries - attempt + 1)
+        return max(1, remaining_ms // remaining_attempts)
+
     def _start_send(self, step: SendStep, now: int) -> None:
         spec = step.send
         session_id = self._role_session_or_fail(spec.role, step)
         role = self._doc.role(spec.role)
         pin = _pin_for_session(session_id, self._pins)
-        timeout_ms = resolve_timeout_ms(spec.timeout_ms, role, pin.default_timeout_ms)
+        budget_ms = resolve_timeout_ms(spec.timeout_ms, role, pin.default_timeout_ms)
         expect = spec.await_mode is not AwaitMode.NONE
         params = self._eval_send_params(spec, step)
         at_ns = self._current_tick_at_ns if self._current_tick_at_ns is not None else now
         self._current_tick_at_ns = None
+        attempt_timeout_ms = self._attempt_timeout_ms(budget_ms, 0, spec.retries, None)
         send_at = self._make_send_action(
-            spec, spec.role, session_id, params, timeout_ms, at_ns, step.id, False
+            spec, spec.role, session_id, params, attempt_timeout_ms, at_ns, step.id, False
         )
         self._sent_any = True
         self._queue.append(send_at)
@@ -1196,8 +1349,9 @@ class ProgramRunner:
                 step=step,
                 session_id=session_id,
                 req_id=send_at.request_id,
-                deadline_ns=(now + timeout_ms * NS_PER_MS if timeout_ms else None),
-                timeout_ms=timeout_ms,
+                deadline_ns=(now + budget_ms * NS_PER_MS if budget_ms else None),
+                timeout_ms=attempt_timeout_ms,
+                budget_ms=budget_ms,
                 retries=spec.retries,
                 params=params,
             )
@@ -1445,13 +1599,14 @@ class ProgramRunner:
             self._single_inflight = False
             self._handle_step_error(step, exc.issue, now, exchange_error=False)
 
-    def _can_retry_send(self, active: _Active) -> bool:
+    def _can_retry_send(self, active: _Active, now: int) -> bool:
         allowed = self._state is RunState.RUNNING or (
             self._state is RunState.PAUSED and self._single_inflight
         )
         return (
             active.attempt < active.retries
             and active.session_id in self._bmap.values()
+            and (active.deadline_ns is None or now < active.deadline_ns)
             and allowed
             and self._stop_after_active is None
         )
@@ -1466,6 +1621,21 @@ class ProgramRunner:
             return
         step = active.step
         assert isinstance(step, SendStep)
+        if active.deadline_ns is not None and now >= active.deadline_ns:
+            self._active = None
+            self._single_inflight = False
+            if self._stop_after_active is not None:
+                outcome = self._stop_after_active
+                self._stop_after_active = None
+                self._begin_cleanup(now, outcome)
+                return
+            self._handle_step_error(
+                step,
+                issue("program.error.step_timeout", step=_step_label(step)),
+                now,
+                exchange_error=True,
+            )
+            return
         if event.status is TxOutcome.ANSWERED:
             for key, val in event.values.items():
                 self._ext[f"{step.send.role}.{step.send.command}.{key}"] = val
@@ -1474,14 +1644,18 @@ class ProgramRunner:
             )
             self._complete_active(now)
             return
-        if self._can_retry_send(active):
+        if self._can_retry_send(active, now):
             active.attempt += 1
+            remaining_ns = active.deadline_ns - now if active.deadline_ns is not None else None
+            attempt_timeout_ms = self._attempt_timeout_ms(
+                active.budget_ms, active.attempt, active.retries, remaining_ns
+            )
             send_at = self._make_send_action(
                 step.send,
                 step.send.role,
                 active.session_id,
                 active.params,
-                active.timeout_ms,
+                attempt_timeout_ms,
                 None,
                 step.id,
                 False,
@@ -1757,7 +1931,7 @@ class ProgramRunner:
             if isinstance(step, SendStep):
                 sid = cr.session_id
                 spec = step.send
-                role_id = spec.role or cr.role.id
+                role_id = cr.role.id
                 pin = _pin_for_session(sid, self._pins)
                 timeout_ms = resolve_timeout_ms(
                     spec.timeout_ms, self._doc.role(cr.role.id), pin.default_timeout_ms

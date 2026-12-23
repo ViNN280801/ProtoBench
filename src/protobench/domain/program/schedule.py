@@ -5,9 +5,11 @@ A tick index is always computed as ``k`` from the anchor ``t0_ns``, never by add
 to the previous wake-up, so wake-up jitter never accumulates into phase drift.
 
 Policies (ES 5.2 / E17):
-- ``SKIP`` (default): missed grid instants are skipped and counted exactly in
-  ``skipped_total``; the next tick stays on the original grid ``t0 + k*T`` (next grid
-  instant strictly greater than or equal to ``now_ns``), with no catch-up burst.
+- ``SKIP`` (default): a due pending tick (``now_ns >= t0 + next_index*T``) launches
+  once immediately at ``at_ns = now_ns`` (non-past stamp) and ``next_index`` advances
+  to the smallest ``m`` with ``tick_ns(m) > now_ns``; skipped grid instants between
+  the launched tick and ``m`` are counted exactly in ``skipped_total``, ``t0_ns``
+  phase is kept and there is never a catch-up burst (at most one immediate launch).
 - ``SHIFT``: an overrun starts the next iteration immediately at ``now_ns`` and moves
   the phase anchor so subsequent ticks fall at ``now_ns + m*T``; ``shift_ns`` records
   the phase movement and ``overrun_count`` counts the shift.
@@ -59,6 +61,7 @@ class GridPlan:
     index: int
     skipped: int = 0
     shift_ns: int = 0
+    next_index_after: int | None = None
 
 
 class PeriodGrid:
@@ -101,12 +104,10 @@ class PeriodGrid:
                 0,
                 now_ns - due0,
             )
-        k = max(self.next_index, ceil_div(now_ns - self.t0_ns, self.period_ns))
-        due = self.tick_ns(k)
-        skipped = k - self.next_index
-        if due > now_ns:
-            return GridPlan(GridPlanKind.WAIT, due, k, skipped)
-        return GridPlan(GridPlanKind.LAUNCH, due, k, skipped)
+        k_launch = self.next_index
+        m = max(k_launch + 1, (now_ns - self.t0_ns) // self.period_ns + 1)
+        skipped = max(0, m - k_launch - 1)
+        return GridPlan(GridPlanKind.LAUNCH, now_ns, k_launch, skipped, next_index_after=m)
 
     def commit(self, plan: GridPlan) -> None:
         """Commit a ``LAUNCH`` plan returned by :meth:`plan` (counts skips once)."""
@@ -118,7 +119,10 @@ class PeriodGrid:
         if plan.skipped:
             self.skipped_total += plan.skipped
             self.overrun_count += 1
-        self.next_index = plan.index + 1
+        target_index = (
+            plan.next_index_after if plan.next_index_after is not None else plan.index + 1
+        )
+        self.next_index = max(self.next_index, target_index)
 
     def reanchor(self, now_ns: int) -> None:
         """A46 / E26: restart phase at resume instant ``now_ns`` without a burst.

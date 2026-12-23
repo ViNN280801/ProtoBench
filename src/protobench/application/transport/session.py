@@ -6,7 +6,7 @@ import itertools
 import threading
 from collections.abc import Callable, Mapping
 from enum import StrEnum
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.lease import Lease
@@ -42,11 +42,11 @@ from protobench.domain.transport import (
 
 if TYPE_CHECKING:
     from protobench.domain.devices import ChannelKind
-    from protobench.domain.model.protocol import Overrides
     from protobench.domain.expr import Value
     from protobench.domain.frame.values import Context
+    from protobench.domain.model.protocol import Overrides
     from protobench.domain.model.protocol import Protocol as ProtocolSpec
-    from protobench.domain.receive import BlockValue, ReceivePlan, Received, ResponsePlan
+    from protobench.domain.receive import BlockValue, Received, ReceivePlan, ResponsePlan
     from protobench.domain.receive.settings import Compiler
 
 
@@ -259,7 +259,7 @@ class ChannelSession:
         from protobench.domain.expr import StepCounter
 
         self._send_counter = StepCounter(0)
-        self._send_counter_lock = threading.Lock()
+        self._send_counter_lock = threading.RLock()
 
     @property
     def state(self) -> ChannelState:
@@ -380,6 +380,9 @@ class ChannelSession:
         target: str | None = None,
         context: Context | None = None,
         send: Overrides | None = None,
+        timeout_ms: int | None = None,
+        expect_response: bool | None = None,
+        retries: int | None = None,
     ) -> Transaction:
         from protobench.application import frame_engine
         from protobench.domain.expr import Mode
@@ -422,7 +425,16 @@ class ChannelSession:
                 compiler=compiler,
                 inbound=self._inbound_rules,
             )
-            tx = self.send_raw(lease, built.wire, at_ns=at_ns, target=target, receive=plan)
+            raw_extra: dict[str, Any] = {}
+            if timeout_ms is not None:
+                raw_extra["timeout_ms"] = timeout_ms
+            if expect_response is not None:
+                raw_extra["expect_response"] = expect_response
+            if retries is not None:
+                raw_extra["retries"] = retries
+            tx = self.send_raw(
+                lease, built.wire, at_ns=at_ns, target=target, receive=plan, **raw_extra
+            )
             built.commit_counter()
         return tx
 
@@ -434,6 +446,9 @@ class ChannelSession:
         at_ns: int | None = None,
         target: str | None = None,
         receive: ReceivePlan | ResponsePlan | None = None,
+        timeout_ms: int | None = None,
+        expect_response: bool | None = None,
+        retries: int | None = None,
     ) -> Transaction:
         from protobench.domain.receive import ResponsePlan
 
@@ -452,15 +467,26 @@ class ChannelSession:
         if isinstance(receive, ResponsePlan) and not receive.await_response:
             effective_receive = None
             expect = False
+        if expect_response is False:
+            effective_receive = None
+            expect = False
+        effective_timeout = (
+            timeout_ms
+            if timeout_ms is not None
+            else ((timing.response_timeout_ms or 500) if timing else None)
+        )
+        effective_retries = (
+            retries if retries is not None else ((timing.retries or 0) if timing else 0)
+        )
         request = SendRequest(
             tx_id,
             data,
             at_ns=at_ns,
             target=target,
-            receive=effective_receive,
+            receive=effective_receive if expect else None,
             expect_response=expect,
-            timeout_ms=(timing.response_timeout_ms or 500) if timing and expect else None,
-            retries=(timing.retries or 0) if timing and expect else 0,
+            timeout_ms=effective_timeout if expect else None,
+            retries=effective_retries if expect else 0,
         )
         transaction = Transaction(tx_id, self.session_id, lease, self._worker.cancel)
         self._transactions[tx_id] = transaction

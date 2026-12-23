@@ -257,11 +257,19 @@ def test_overrides_from_tree_and_channel_session_handle_adapter() -> None:
 
         def __init__(self) -> None:
             self.lease = _FakeLease()
+            self.leases: list[_FakeLease] = [self.lease]
+            self.exp_running: list[bool] = []
             self.calls: list[tuple[Any, ...]] = []
 
         def acquire(self, owner: str) -> Any:
+            if self.lease.released:
+                self.lease = _FakeLease()
+                self.leases.append(self.lease)
             self.owner = owner
             return self.lease
+
+        def set_experiment_running(self, running: bool) -> None:
+            self.exp_running.append(running)
 
         def send_command(self, *args: Any, **kwargs: Any) -> _FakeTxBackend:
             self.calls.append((args, kwargs))
@@ -306,6 +314,12 @@ def test_ports_protocol_runtime_conformance_fakes() -> None:
     t: Timer = FakeTimer(fc)
     h: SessionHandle = FakeHandle("x")
     assert c.monotonic_ns() == 0 and h.session_id == "x" and h.protocol() is not None
+    assert isinstance(FakeHandle("x"), SessionHandle) is True
+
+    class _Incomplete:
+        session_id = "inc"
+
+    assert isinstance(_Incomplete(), SessionHandle) is False
     th = t.call_at(1, lambda: None)
     th.cancel()
     tx: TransactionHandle = h.send("c", {})

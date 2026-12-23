@@ -32,29 +32,36 @@ from protobench.application.ports import (
 from protobench.application.transport.lease import Lease
 from protobench.application.transport.session import (
     ChannelSession,
+)
+from protobench.application.transport.session import (
     Transaction as ChannelTx,
 )
 from protobench.domain.expr import Value
 from protobench.domain.formats.project import Projection
 from protobench.domain.model.experiment import ExperimentDocument, RoleBinding
-from protobench.domain.validation import Issue
-from protobench.domain.model.protocol import Overrides, Protocol as ProtocolSpec
-from protobench.domain.transport import TxStatus
+from protobench.domain.model.experiment_preflight import validate_static
+from protobench.domain.model.protocol import Overrides
+from protobench.domain.model.protocol import Protocol as ProtocolSpec
 from protobench.domain.program.runner import (
     Action,
     Cancel,
     Done,
     ProgramRunner,
     RunEvent,
-    RunState,
     RunnerPreflightError,
+    RunState,
     SendAt,
     TimerEvent,
     TxDoneEvent,
     TxOutcome,
-    pin_from_snapshot,
     normalize_bindings,
+    pin_from_snapshot,
 )
+from protobench.domain.program.runner import (
+    preflight as runner_preflight,
+)
+from protobench.domain.transport import TxStatus
+from protobench.domain.validation import Issue, Level
 
 
 class PerfCounterClock:
@@ -122,6 +129,7 @@ class ChannelSessionHandle:
         self._owner = owner
         self._default_protocol = protocol
         self._lease: Lease | None = None
+        self._exp_flag_set = False
 
     def protocol(self) -> object:
         return self._default_protocol
@@ -132,6 +140,8 @@ class ChannelSessionHandle:
             lease = self._session.acquire(self._owner)
             lease.set_manual_gate(True)
             self._lease = lease
+            self._session.set_experiment_running(True)
+            self._exp_flag_set = True
         return lease
 
     def send(
@@ -153,13 +163,19 @@ class ChannelSessionHandle:
             params,
             at_ns=at_ns,
             send=override,
+            timeout_ms=timeout_ms,
+            expect_response=expect_response,
+            retries=0,
         )
         return _ChannelTxHandle(tx)
 
     def release(self) -> None:
-        if self._lease is not None and not self._lease.released:
-            self._lease.release()
-        self._lease = None
+        lease, self._lease = self._lease, None
+        if self._exp_flag_set:
+            self._exp_flag_set = False
+            self._session.set_experiment_running(False)
+        if lease is not None and not lease.released:
+            lease.release()
 
 
 def _to_outcome(status: TxStatus) -> TxOutcome:
@@ -193,6 +209,7 @@ class ProgramService:
         self._period_timer: TimerHandle | None = None
         self._done_action: Done | None = None
         self.preflight_issues: tuple[Issue, ...] = ()
+        self._released_handle_ids: set[int] = set()
 
     @property
     def runner(self) -> ProgramRunner | None:
@@ -217,19 +234,48 @@ class ProgramService:
             raise RuntimeError("a program run is already active")
         bmap = normalize_bindings(bindings)
         self._handles = dict(handles)
+        self._released_handle_ids = set()
         pin_objs = {sid: h.protocol() for sid, h in self._handles.items()}
         pins = {sid: pin_from_snapshot(obj) for sid, obj in pin_objs.items()}
         now = self._clock.monotonic_ns()
+        issues: list[Issue] = list(runner_preflight(document, bmap, pins))
+        proto_timeouts: dict[str, int | None] = {}
+        for rid, sid in bmap.items():
+            p = pins.get(sid)
+            if p is not None:
+                proto_timeouts[rid] = p.default_timeout_ms
+        for item in validate_static(document, protocol_timeouts=proto_timeouts):
+            if item.level is not Level.ERROR:
+                continue
+            # Programmatic drafts have app_version="" (file docs carry writer app.version).
+            if (
+                not document.app_version
+                and item.path == "app.version"
+                and dict(item.args).get("kind") == "app_version"
+            ):
+                continue
+            issues.append(item)
+        seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
+        combined: list[Issue] = []
+        for item in issues:
+            marker = (item.code, item.args, item.path)
+            if marker not in seen:
+                seen.add(marker)
+                combined.append(item)
+        if combined:
+            self.preflight_issues = tuple(combined)
+            self._release_handles()
+            raise RunnerPreflightError(tuple(combined))
         try:
             runner = ProgramRunner.start(document, pins, now, bindings=bmap)
-        except RunnerPreflightError as exc:
-            self.preflight_issues = exc.issues
+            self._pin_objs = pin_objs
+            self._runner = runner
+            self._done_action = None
+            self.preflight_issues = ()
+            self._flush()
+        except Exception:
+            self._release_handles()
             raise
-        self._pin_objs = pin_objs
-        self._runner = runner
-        self._done_action = None
-        self.preflight_issues = ()
-        self._flush()
 
     def on_event(self, event: RunEvent) -> None:
         """Deliver an operator/run event on the GUI thread (pause, stop, prompt, hold...)."""
@@ -252,11 +298,21 @@ class ProgramService:
         if self._runner is not None and self._runner.state is not RunState.FINISHED:
             self.on_event(self._local_stop_command())
         self._cancel_period_timer()
+        if self._runner is None or self._runner.state is RunState.FINISHED:
+            self._release_handles()
 
     def _require_runner(self) -> ProgramRunner:
         if self._runner is None:
             raise RuntimeError("program service has not been started")
         return self._runner
+
+    def _release_handles(self) -> None:
+        for handle in list(self._handles.values()):
+            key = id(handle)
+            if key in self._released_handle_ids:
+                continue
+            self._released_handle_ids.add(key)
+            handle.release()
 
     def _cancel_period_timer(self) -> None:
         handle = self._period_timer
@@ -345,6 +401,7 @@ class ProgramService:
                 tx.cancel()
             self._active_txs.clear()
             self._cancel_period_timer()
+            self._release_handles()
 
     def _execute_cancel(self, action: Cancel) -> None:
         for request_id, (sid, tx) in list(self._active_txs.items()):

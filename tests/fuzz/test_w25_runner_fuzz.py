@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-
 import pytest
-from hypothesis import example, given, strategies as st
+from hypothesis import example, given
+from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from protobench.domain.expr import Value
@@ -42,7 +42,6 @@ from protobench.domain.model.experiment import (
 )
 from protobench.domain.program.runner import (
     AbandonCleanupEvent,
-    SendAt,
     Action,
     Cancel,
     Done,
@@ -58,9 +57,10 @@ from protobench.domain.program.runner import (
     Record,
     ResumeCommand,
     RunEvent,
+    RunnerPreflightError,
     RunOutcome,
     RunState,
-    RunnerPreflightError,
+    SendAt,
     StepOnceCommand,
     StopCommand,
     TimerEvent,
@@ -508,31 +508,120 @@ def test_fuzz_deep_nested_loops_bounded_refusal_or_run(depth: int) -> None:
 
 @given(
     period_ms=st.integers(min_value=1, max_value=40),
-    delays_ms=st.lists(st.integers(min_value=0, max_value=120), min_size=10, max_size=120),
+    lateness_ms=st.lists(st.integers(min_value=0, max_value=80), min_size=10, max_size=120),
 )
-def test_fuzz_grid_skip_never_drifts_or_bursts(period_ms: int, delays_ms: list[int]) -> None:
+def test_fuzz_grid_skip_never_drifts_or_bursts(period_ms: int, lateness_ms: list[int]) -> None:
     p = period_ms * NS
     grid = PeriodGrid(123_000_000, p, OverrunPolicy.SKIP)
-    now = grid.t0_ns
     last_index = -1
     committed_skips = 0
-    for delay in delays_ms:
+    for lateness in lateness_ms:
+        wake_target = grid.tick_ns()
+        assert (wake_target - 123_000_000) % p == 0, "phase anchor must stay on original grid"
+        now = wake_target + lateness * NS
         plan = grid.plan(now)
-        guard = 0
-        while plan.kind is GridPlanKind.WAIT:
-            guard += 1
-            assert guard < 1000, "grid wait did not converge"
-            now = plan.at_ns
-            plan = grid.plan(now)
-        assert plan.kind is GridPlanKind.LAUNCH
-        assert (plan.at_ns - 123_000_000) % p == 0
+        assert plan.kind is GridPlanKind.LAUNCH and plan.at_ns == now, (
+            "late wake launches non-past now"
+        )
         assert plan.index > last_index
         last_index = plan.index
         committed_skips += plan.skipped
         grid.commit(plan)
         assert grid.skipped_total == committed_skips
         assert grid.t0_ns == 123_000_000
-        now = max(now, plan.at_ns) + min(delay, 3 * period_ms) * NS
+        assert grid.next_index > plan.index, (
+            "commit must advance next_index monotonically past launch"
+        )
+
+
+@given(
+    count=st.integers(min_value=1, max_value=20),
+    period_ms=st.integers(min_value=1, max_value=20),
+    lateness_us=st.lists(st.integers(min_value=0, max_value=40_000), min_size=0, max_size=60),
+)
+@example(count=5, period_ms=10, lateness_us=[500] * 16)
+def test_fuzz_period_loop_liveness_under_random_lateness(
+    count: int, period_ms: int, lateness_us: list[int]
+) -> None:
+    doc = ExperimentDocument(
+        id="lf",
+        name="lf",
+        roles=(Role(id="r1", response_timeout_ms=1000),),
+        program=(
+            LoopStep(
+                count=count,
+                period_ms=period_ms,
+                on_overrun=OverrunPolicy.SKIP,
+                steps=(SendStep(id="ls", send=SendSpec(role="r1", command="c", timeout_ms=1000)),),
+            ),
+        ),
+    )
+    r = ProgramRunner.start(
+        doc, {"s1": ProtocolPin(default_timeout_ms=200)}, 0, bindings={"r1": "s1"}
+    )
+    now = 0
+    sends = 0
+    dones = 0
+    max_steps = count * 4 + 30
+    for timer_step in range(max_steps):
+        for a in r.next_actions():
+            if isinstance(a, SendAt) and not a.is_cleanup:
+                sends += 1
+                r.on_event(TxDoneEvent(a.request_id, TxOutcome.ANSWERED, at_ns=now))
+            elif isinstance(a, Done):
+                dones += 1
+        if r.state is RunState.FINISHED:
+            break
+        nt = r.next_timer_ns()
+        assert nt is not None
+        lat = lateness_us[timer_step % len(lateness_us)] if lateness_us else 0
+        now = max(now, nt) + lat * 1_000
+        r.on_event(TimerEvent(now))
+    for a in r.next_actions():
+        if isinstance(a, Done):
+            dones += 1
+    assert r.state is RunState.FINISHED, "bounded period loop livelocked under timer lateness"
+    assert r.outcome is RunOutcome.COMPLETED and sends == count and dones == 1
+
+
+@given(
+    budget_ms=st.integers(min_value=60, max_value=2000),
+    retries=st.integers(min_value=0, max_value=5),
+)
+@example(budget_ms=3000, retries=2)
+def test_fuzz_retry_attempt_bound_and_step_deadline(budget_ms: int, retries: int) -> None:
+    doc = ExperimentDocument(
+        id="rt",
+        name="rt",
+        roles=(Role(id="r1", response_timeout_ms=budget_ms),),
+        program=(
+            SendStep(
+                id="rs",
+                on_error=OnError.SKIP,
+                send=SendSpec(role="r1", command="c", timeout_ms=budget_ms, retries=retries),
+            ),
+        ),
+    )
+    r = ProgramRunner.start(
+        doc, {"s1": ProtocolPin(default_timeout_ms=200)}, 0, bindings={"r1": "s1"}
+    )
+    now = 0
+    sends = 0
+    post_deadline_sends = 0
+    for _ in range(retries + 5):
+        for a in r.next_actions():
+            if isinstance(a, SendAt):
+                sends += 1
+                if now >= budget_ms * NS:
+                    post_deadline_sends += 1
+                now = max(now, r._now_ns) + int(a.timeout_ms or 1) * NS
+                r.on_event(TxDoneEvent(a.request_id, TxOutcome.TIMEOUT, at_ns=now))
+        if r.state is RunState.FINISHED:
+            break
+    r.next_actions()
+    assert r.state is RunState.FINISHED
+    assert 1 <= sends <= 1 + retries
+    assert post_deadline_sends == 0
 
 
 def _cleanup_bound_ms(doc: ExperimentDocument) -> int:

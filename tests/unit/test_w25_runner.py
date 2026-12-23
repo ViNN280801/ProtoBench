@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from typing import TypeVar
 
 import pytest
+from unit.test_w25_support import bindings_for, make_doc
 
 from protobench.domain.model.experiment import (
     AwaitMode,
@@ -39,7 +40,6 @@ from protobench.domain.model.experiment import (
 )
 from protobench.domain.program.runner import (
     AbandonCleanupEvent,
-    SendAt,
     Cancel,
     Done,
     HoldChoice,
@@ -53,9 +53,10 @@ from protobench.domain.program.runner import (
     ProtocolPin,
     Record,
     ResumeCommand,
+    RunnerPreflightError,
     RunOutcome,
     RunState,
-    RunnerPreflightError,
+    SendAt,
     StepOnceCommand,
     StopCommand,
     TimerEvent,
@@ -66,7 +67,6 @@ from protobench.domain.program.runner import (
     preflight,
     start,
 )
-from unit.test_w25_support import bindings_for, make_doc
 
 T = TypeVar("T")
 
@@ -296,8 +296,14 @@ def test_loop_period_overrun_skip_counts_and_stop_policy() -> None:
     r = boot(doc)
     drain(r)
     r.on_event(TimerEvent(35_000_000))
-    w = of_type(drain(r), WaitUntil)[-1]
-    assert w.at_ns == 40_000_000
+    drain(r)
+    # Overrun tick 1 launches once immediately at 35 ms and next body wait runs to 70 ms.
+    assert r.next_timer_ns() == 70_000_000
+    r.on_event(TimerEvent(70_000_000))
+    drain(r)
+    r.on_event(TimerEvent(105_000_000))
+    drain(r)
+    assert runner_state(r) is RunState.FINISHED
 
     doc_stop = make_doc(
         (

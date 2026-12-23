@@ -88,6 +88,13 @@ Programs and plots are planned.
   and forget actions, custom-path and USB list footers, and the remaining UX91 shortcuts.
 - Full device details include first-seen and profile information. Compact details include the
   device path, VID:PID, serial number and manufacturer.
+- Experiment model and versioned JSON, YAML and INI format kind. Static
+  preflight validation with typed issues and lossless extension
+  preservation.
+- Experiment program runner with period grids, overrun and error policies,
+  Hold, staged role cleanup and virtual dry run.
+- GUI-thread program service with pinned protocol snapshots, session
+  adapter, atomic send counter staging and lease release after cleanup.
 
 ### Changed
 
@@ -140,6 +147,11 @@ Programs and plots are planned.
   timeout into a clear startup-stage failure.
 
 ### Fixed
+
+- Partial receive buffers are capped so unterminated device frames cannot grow
+  memory without bound (A1 partial-receive buffer cap).
+- Data tooltips escape untrusted text before rendering so device values cannot
+  inject markup into HTML tooltips.
 
 - Session timers now respect the 30 Hz bulk delivery limit even after a control
   notification drains queued data. Idle sessions stop polling.
