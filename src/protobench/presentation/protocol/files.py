@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from weakref import WeakKeyDictionary, ref
 from pathlib import Path
 from collections.abc import Callable
 
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QWidget
 
-from protobench.application.connection_profiles import ConnectionProfile
+from protobench.application.connection_profiles import ChannelDraft, ConnectionProfile
 from protobench.application.edits import Edit
-from protobench.application.protocol_editor import Draft, Identity, Row, Stored
+from protobench.application.protocol_editor import Draft, Identity, Row, Stored, hint_devices
+from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult
 from protobench.domain.formats.document import Finding, FormatError
 from protobench.presentation import messages
 from protobench.presentation.areas.profiles_window import ProfileEdit
@@ -41,22 +42,50 @@ def choose(ctx: UiContext, parent: QWidget, title: str, save: bool) -> Path | No
     return result
 
 
-def request_value(ctx: UiContext, parent: QWidget, title: str, label: str, items: list[str]) -> str:
+def request_value(
+    ctx: UiContext,
+    parent: QWidget,
+    title: str,
+    label: str,
+    items: list[str],
+    *,
+    kind: ChannelKind | None = None,
+) -> str:
     dialog = QInputDialog(parent)
-    dialog.setWindowTitle(ctx.t(title))
-    dialog.setLabelText(ctx.t(label))
+    if kind:
+        # The list has no default selection, even with just one device.
+        dialog.setOption(QInputDialog.InputDialogOption.UseListViewForComboBoxItems)
     if items:
         dialog.setComboBoxItems(items)
         dialog.setComboBoxEditable(False)
-    dialog.setOkButtonText(ctx.t("common.ok"))
-    dialog.setCancelButtonText(ctx.t("common.cancel"))
-    result = dialog.textValue() if dialog.exec() else ""
-    dialog.deleteLater()
-    return result if items else result.strip()
+
+    def translate(_language: str) -> None:
+        dialog.setWindowTitle(ctx.t(title))
+        dialog.setLabelText(
+            ctx.t(label, kind=ctx.t(f"connection.kind.{kind.value}")) if kind else ctx.t(label)
+        )
+        dialog.setOkButtonText(ctx.t("common.ok"))
+        dialog.setCancelButtonText(ctx.t("common.cancel"))
+
+    translate(ctx.translator.language)
+    unsubscribe = ctx.translator.subscribe(translate)
+    try:
+        result = dialog.textValue() if dialog.exec() else ""
+        return result if items else result.strip()
+    finally:
+        unsubscribe()
+        dialog.deleteLater()
 
 
 class Workspace:
-    def __init__(self, ctx: UiContext, parent: QWidget, initial: Draft):
+    def __init__(
+        self,
+        ctx: UiContext,
+        parent: QWidget,
+        initial: Draft,
+        last_scan: Callable[[ChannelKind], ScanResult | None],
+    ):
+        self.last_scan = last_scan
         self.ctx = ctx
         self.parent = parent
         self.saved: WeakKeyDictionary[Identity, Baseline] = WeakKeyDictionary(
@@ -141,6 +170,34 @@ class Workspace:
             return None
         return file_task(lambda: ctx.protocol_files().copy(options[choice]))
 
+    def _device_notice(self, key: str, kind: ChannelKind) -> None:
+        t = self.ctx.t
+        messages.inform(
+            self.parent,
+            t("editor.profile"),
+            t(key, kind=t(f"connection.kind.{kind.value}")),
+            t("common.close"),
+        )
+
+    def _choose_device(self, channel: ChannelDraft) -> tuple[DeviceKey, DeviceInfo] | None:
+        devices = hint_devices(channel, self.last_scan(channel.kind))
+        if not devices:
+            self._device_notice("editor.no_profile_device", channel.kind)
+            return None
+        options = {
+            f"{i}. {info.system_name}\n{key.value}": (key, info)
+            for i, (key, info) in enumerate(devices.items(), 1)
+        }
+        choice = request_value(
+            self.ctx,
+            self.parent,
+            "editor.profile",
+            "editor.profile_device",
+            list(options),
+            kind=channel.kind,
+        )
+        return options.get(choice)
+
     def profile(self, draft: Draft, push: Callable[[Edit], None]) -> bool:
         ctx = self.ctx
         title = "editor.profile"
@@ -150,11 +207,22 @@ class Workspace:
         if not key:
             return False
         channel = file_task(lambda: ctx.protocol_files().hint(draft, key))
+        selection = None
+        if channel.kind in (ChannelKind.USB, ChannelKind.HID, ChannelKind.ETHERNET):
+            selection = self._choose_device(channel)
+            if not selection:
+                return False
+            channel = replace(channel, device=selection[0])
         if channel.error():
             raise FormatError(Finding(channel.error()))
         name = request_value(ctx, self.parent, title, "editor.name", [])
         if not name:
             return False
+        if selection:
+            current = hint_devices(channel, self.last_scan(channel.kind))
+            if current.get(selection[0]) != selection[1]:
+                self._device_notice("editor.profile_device_changed", channel.kind)
+                return False
         edit = ProfileEdit(
             ctx.connection_files,
             ctx.connection_files.new_path(),

@@ -406,3 +406,28 @@ def test_missing_input_preserves_possible_stage_widths(tmp_path: Path) -> None:
             Row(), "defaults.rules", [{"id": "r", "op": "set", "index": 3, "value": "11"}]
         )
         assert any(i.level == Level.ERROR for i in files.check(literal, "", None).issues)
+
+
+def test_hint_devices_require_a_unique_stable_key_of_the_requested_kind() -> None:
+    from dataclasses import replace
+    from protobench.application.connection_profiles import ChannelDraft
+    from protobench.application.protocol_editor import hint_devices
+    from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult
+    from protobench.domain.usb import UsbSettings
+
+    channel = ChannelDraft(UsbSettings())
+    kind = channel.kind
+    serial = DeviceKey("serial", "usb:aaaa:bbbb:ABC")
+    location = DeviceKey("location", "usb:aaaa:bbbb@2-3")
+    path = DeviceKey("path", "/dev/fixture")
+    row = DeviceInfo(kind, (serial, location, path), "Fixture", "target")
+    scan = ScanResult(kind, (row,))
+    assert hint_devices(channel, scan) == {serial: row}
+    duplicate = replace(row, keys=(serial, path), open_target="other")
+    assert hint_devices(channel, ScanResult(kind, (row, duplicate))) == {location: row}
+    assert hint_devices(channel, replace(scan, errors=("devices.error.scan_failed",))) == {}
+    assert hint_devices(channel, replace(scan, kind=ChannelKind.HID)) == {}
+    assert hint_devices(channel, ScanResult(kind, (replace(row, kind=ChannelKind.HID),))) == {}
+    invalid = replace(row, keys=(DeviceKey("serial", "bad"),))
+    assert hint_devices(channel, ScanResult(kind, (invalid,))) == {}
+    assert channel.device is None

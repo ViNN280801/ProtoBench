@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from protobench.application.edits import Document, Edit, EditCommand
 from protobench.application.protocol_editor import Checked, Draft, Row, read, Recovery, Stored
 from protobench.application.settings.app_keys import PROTOCOL_SPLIT
+from protobench.domain.devices import ChannelKind, ScanResult
 from protobench.domain.formats.document import Finding, FormatError
 from protobench.domain.validation import Issue, Level
 from protobench.presentation import messages
@@ -72,6 +73,7 @@ class ProtocolArea(QWidget):
         *,
         history: QtHistory | None = None,
         push_window: Callable[[Edit], None] | None = None,
+        last_scan: Callable[[ChannelKind], ScanResult | None] = lambda _: None,
     ):
         super().__init__(parent)
         self.ctx = ctx
@@ -79,7 +81,7 @@ class ProtocolArea(QWidget):
         self.push_window = push_window or self.history.push
         self.setObjectName("protocol_area")
         self.document = Document(Selection(Draft.new(ctx.t("editor.untitled"), ctx.version)))
-        self.workspace = Workspace(ctx, self, self.draft)
+        self.workspace = Workspace(ctx, self, self.draft, last_scan)
         self.row = Row()
         self.checked: Checked | None = None
         self._checking: Future[Checked] | None = None

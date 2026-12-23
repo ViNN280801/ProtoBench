@@ -11,6 +11,9 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from protobench.application.connection_profiles import ChannelDraft
+from protobench.application.devices.aliases import AliasRegistry
+from protobench.application.devices.device_list import DeviceListModel
+from protobench.domain.devices import DeviceInfo, DeviceKey, ScanResult
 from protobench.domain.formats.descriptors import KIND, VERSION, Tree
 from protobench.domain.formats.document import Finding
 from protobench.domain.frame.builder import BuiltFrame
@@ -195,6 +198,25 @@ class Recovery:
 
 def valid_recovery_token(token: str) -> bool:
     return re.fullmatch(r"[a-f0-9]{32}\.[a-f0-9]{64}(?:\.(?:[a-f0-9]{64})?){2}", token) is not None
+
+
+def hint_devices(channel: ChannelDraft, scan: ScanResult | None) -> dict[DeviceKey, DeviceInfo]:
+    """Offer only unambiguous profile identities from a successful scan of this kind."""
+    if not scan or scan.kind != channel.kind or scan.errors:
+        return {}
+    # Use the panel's uniqueness rules without importing absent devices or alias preferences.
+    model = DeviceListModel(channel.kind)
+    model.update(scan, AliasRegistry(), 0)
+    result: dict[DeviceKey, DeviceInfo] = {}
+    for row in model.entries:
+        if not row.key or not row.info or row.info.kind != channel.kind:
+            continue
+        try:
+            replace(channel, device=row.key).check_identity()
+        except ValueError:
+            continue
+        result[row.key] = row.info
+    return result
 
 
 class ProtocolFiles(Protocol):
