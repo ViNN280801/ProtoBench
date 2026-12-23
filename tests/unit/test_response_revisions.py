@@ -443,9 +443,16 @@ def test_writer_bytes_never_negative_and_records_never_mutated_after_offer() -> 
 def test_exchange_no_peer_fallback_and_no_duplicate_rows() -> None:
     ex2 = Exchange("s")
     ex2.post(Rx(10, b"\x99\x01", peer="P"))
-    ex2.post(Rx(20, b"\x11\x22", peer="P", matched_tx_id=5))
+    ex2.post(Rx(20, b"\x11\x22", peer="P", matched_tx_id=5, chunk_id=42))
     ex2.post(
-        Frame(20, b"\x22", 5, "P", Received(b"\x22", b"\x22", 20, matches=True, command_id="cmdB"))
+        Frame(
+            20,
+            b"\x22",
+            5,
+            "P",
+            Received(b"\x22", b"\x22", 20, matches=True, command_id="cmdB"),
+            chunk_id=42,
+        )
     )
     rows = [r for r in ex2.since(0).records if r.direction == "rx"]
     assert len(rows) == 2

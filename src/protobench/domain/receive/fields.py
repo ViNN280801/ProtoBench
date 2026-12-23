@@ -1,6 +1,6 @@
 """Decode validated response blocks with positions, tokens, scale, variants and repeats."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
@@ -177,6 +177,7 @@ class DecodeShared:
     budget: expr.Budget
     nodes: int = 0
     token_spans: list[tuple[int, int]] | None = None
+    max_nodes: int = MAX_FRAME_NODES
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +203,7 @@ class LayoutDecoder:
         code: bytes | None,
         padded: bool,
         shared: DecodeShared,
+        guard: Callable[[Mapping[str, expr.Value], bool], bool] | None = None,
     ) -> None:
         self.settings = settings
         self.order: Order = settings.byte_order or "big"
@@ -212,12 +214,22 @@ class LayoutDecoder:
         self.padded = padded
         self.shared = shared
         self.data = shared.data
+        self.guard = guard
 
     def decode(self, blocks: tuple[Block, ...], strict_tail: bool) -> DecodeResult:
-        cursor, _, values, readings, _, code = self._level(blocks, "", {}, 0, 0, 0)
+        cursor, _, values, readings, local, code = self._level(blocks, "", {}, 0, 0, 0)
+        if self.guard is not None and not self.guard(self._scope(local), True):
+            raise _fail("response.variants.when", "receive.error.variant")
         if strict_tail and not self.padded and cursor != len(self.data):
             raise _fail("response.layout", "receive.error.length")
         return DecodeResult(tuple(values), tuple(readings), code)
+
+    def _scope(self, local: Mapping[str, expr.Value]) -> dict[str, expr.Value]:
+        return {**self.params, **local, "frame": self.data}
+
+    def _check_guard(self, local: Mapping[str, expr.Value]) -> None:
+        if self.guard is not None and not self.guard(self._scope(local), False):
+            raise _fail("response.variants.when", "receive.error.variant")
 
     def _level(
         self,
@@ -236,15 +248,19 @@ class LayoutDecoder:
         readings: list[Reading] = []
         steps: list[tuple[Block, _Step]] = []
         code: bytes | None = None
+        if not prefix:
+            self._check_guard(local)
         for b in blocks:
             self.shared.nodes += 1
-            if self.shared.nodes > MAX_FRAME_NODES:
+            if self.shared.nodes > self.shared.max_nodes:
                 raise _fail(prefix + b.id, "receive.error.limit")
             free = isinstance(b, Field) and (
                 b.offset is not None or b.after_marker is not None or b.token is not None
             )
             if b.optional and not free and cursor >= len(self.data):
                 spans[b.id] = (cursor, cursor)
+                if not prefix:
+                    self._check_guard(local)
                 continue
             step = self._block(b, cursor, prefix, local, depth, marker_from)
             steps.append((b, step))
@@ -255,6 +271,8 @@ class LayoutDecoder:
             values.extend(step.values)
             readings.extend(step.readings)
             local.update(step.updates)
+            if not prefix:
+                self._check_guard(local)
             if step.code is not None:
                 code = step.code
         for b, step in steps:

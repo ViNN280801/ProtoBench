@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
@@ -83,6 +83,7 @@ class Rx(BulkEvent):
     peer: str = ""
     local: str = ""
     matched_tx_id: int | None = None
+    chunk_id: int = field(default=0, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,7 @@ class Frame(ControlEvent):
     matched_tx_id: int | None = None
     peer: str = ""
     received: Received | None = None
+    chunk_id: int = field(default=0, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

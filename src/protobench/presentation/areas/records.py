@@ -8,8 +8,9 @@ from html import escape
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QPersistentModelIndex, QObject
 from PySide6.QtGui import QColor
 
-from protobench.application.exchange import Record, Exchange, display_bytes
+from protobench.application.exchange import Record, Exchange, FrameDecode, display_bytes
 from protobench.domain.expr import Value
+from protobench.domain.receive import BlockValue
 from protobench.presentation.context import UiContext
 from protobench.application.settings import monitor
 
@@ -104,41 +105,49 @@ class Records(QAbstractTableModel):
 
     def block_rows(self, r: Record) -> tuple[tuple[str, str, str, str, int, int], ...]:
         """Lazily format visible block rows and keep a small bounded cache (A63)."""
-        key = (r.session, r.seq, r.command_id, r.unsolicited, r.problem, r.decoded)
+        key = (r.session, r.seq, r.command_id, r.unsolicited, r.problem, r.decoded, r.frames)
         cached = self._block_cache.get(key)
         if cached is not None:
             return cached
+        groups = [f.decoded for f in r.frames] if r.frames else [r.decoded]
         rows: list[tuple[str, str, str, str, int, int]] = []
-        for item in r.decoded:
-            hex_text = _value_text(item.raw)
-            rows.append(
-                (
-                    item.path,
-                    hex_text,
-                    _value_text(item.value, short=True),
-                    item.unit or "",
-                    item.start,
-                    item.end,
+        for group in groups:
+            for item in group:
+                hex_text = _value_text(item.raw)
+                rows.append(
+                    (
+                        item.path,
+                        hex_text,
+                        _value_text(item.value, short=True),
+                        item.unit or "",
+                        item.start,
+                        item.end,
+                    )
                 )
-            )
         if len(self._block_cache) >= _BLOCK_CACHE_SIZE:
             self._block_cache.pop(next(iter(self._block_cache)))
         result = tuple(rows)
         self._block_cache[key] = result
         return result
 
+    @staticmethod
+    def _fields_summary(values: tuple[BlockValue, ...]) -> str:
+        fields = [v for v in values if v.field][:4]
+        return ", ".join(
+            f"{v.id}={_value_text(v.value, short=True)}" + (f" {v.unit}" if v.unit else "")
+            for v in fields
+        )
+
     def describe(self, r: Record) -> str:
         t = self.ctx.t
         if r.event:
             return t(r.event, **dict(r.args))
         if self._is_decoded(r):
-            if r.problem:
+            if r.problem and len(r.frames) <= 1:
                 return t("exchange.decoded.summary_problem", reason=t(r.problem))
-            fields = [v for v in r.decoded if v.field][:4]
-            summary = ", ".join(
-                f"{v.id}={_value_text(v.value, short=True)}" + (f" {v.unit}" if v.unit else "")
-                for v in fields
-            )
+            if len(r.frames) > 1:
+                return " / ".join(self._frame_summary(f, r) for f in r.frames)
+            summary = self._fields_summary(tuple(r.decoded))
             if r.unsolicited or r.tx_ref is None:
                 if r.command_id:
                     return t(
@@ -177,6 +186,13 @@ class Records(QAbstractTableModel):
             return line + "\n" + self.ctx.t("monitor.no_protocol")
         t = self.ctx.t
         lines = [line]
+        if len(r.frames) > 1:
+            for fr in r.frames:
+                lines.append(self._frame_summary(fr, r))
+            for name, hex_text, value_text, unit, start, end in self.block_rows(r):
+                unit_text = f" {unit}" if unit else ""
+                lines.append(f"{name}  [{start}:{end}]  {hex_text}  ->  {value_text}{unit_text}")
+            return "\n".join(lines)
         if r.problem:
             lines.append(t("exchange.decoded.summary_problem", reason=t(r.problem)))
         if r.command_id:
@@ -209,6 +225,21 @@ class Records(QAbstractTableModel):
                 return QColor(colors["accent"])
         return None
 
+    def _frame_summary(self, fr: FrameDecode, r: Record) -> str:
+        t = self.ctx.t
+        if fr.problem:
+            return t("exchange.decoded.summary_problem", reason=t(fr.problem))
+        summary = self._fields_summary(tuple(fr.decoded))
+        if fr.unsolicited or r.tx_ref is None:
+            if fr.command_id:
+                return t(
+                    "exchange.decoded.summary_unsolicited", command=fr.command_id, fields=summary
+                )
+            return t("exchange.decoded.unsolicited_raw")
+        if fr.command_id:
+            return t("exchange.decoded.summary_matched", command=fr.command_id, fields=summary)
+        return summary or t("monitor.summary", kind=t(f"monitor.kind.{r.kind}"), n=len(r.raw))
+
     def _refresh_enriched(self, logs: list[Exchange]) -> None:
         updates: list[int] = []
         new_rows = list(self.rows)
@@ -216,15 +247,14 @@ class Records(QAbstractTableModel):
             rev = log.revision
             if self._revisions.get(log.session) == rev:
                 continue
-            self._revisions[log.session] = rev
-            for i in range(max(0, len(new_rows) - 512), len(new_rows)):
-                old = new_rows[i]
+            for i, old in enumerate(new_rows):
                 if old.session != log.session:
                     continue
                 enriched = log.enrich(old)
                 if enriched != old:
                     new_rows[i] = enriched
                     updates.append(i)
+            self._revisions[log.session] = rev
         if not updates:
             return
         self.rows = new_rows

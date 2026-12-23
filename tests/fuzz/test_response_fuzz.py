@@ -481,3 +481,35 @@ def test_next_request_state_machine_never_completes_on_ambiguous_inbound(seq: li
             else:
                 assert frame.matches is True and frame.problem is None
                 assert frame.matches is (hits == 0)
+
+
+@example(count=4, n_variants=64, raw=b"\x01" * 260)
+@example(count=8, n_variants=48, raw=b"\x00" * 520)
+@given(
+    count=st.integers(0, 16),
+    n_variants=st.integers(1, 64),
+    raw=st.binary(min_size=0, max_size=600),
+)
+def test_variant_global_budget_ceiling_never_amplifies_work(
+    count: int, n_variants: int, raw: bytes
+) -> None:
+    inner = (Field("a", "u8"), Field("b", "u8"))
+    layout = (
+        Field("tag", "u8", value=7),
+        Repeat("r", str(count), inner),
+        Field("tail", "bytes", size="rest"),
+    )
+    pool = ("False", "True", "tag == 7", "tag == 9")
+    whens = tuple(pool[i % len(pool)] for i in range(n_variants))
+    plan = ResponsePlan(
+        settings=Settings(receive=Receive("none")),
+        alternatives=tuple([layout] * n_variants),
+        variant_when=whens,
+        match=Match("next"),
+    )
+    try:
+        res = plan.decode(raw)
+    except Invalid as exc:
+        assert exc.problem.code in EN_KEYS
+    else:
+        assert len(res.values) <= 16384

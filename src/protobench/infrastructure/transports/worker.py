@@ -91,6 +91,7 @@ class _Input:
     physical: bool = False
     pending_rx: Rx | None = None
     headers: list[Rx] = field(default_factory=list[Rx])
+    rx_chunk_id: int = 0
 
 
 @dataclass(slots=True)
@@ -231,6 +232,11 @@ class ChannelWorker:
         self._last_lines: LineStates | None = None
         self._last_peers: tuple[str, ...] | None = None
         self._last_tls: TlsNegotiated | None = None
+        self._chunk_counter = 0
+
+    def _next_chunk_id(self) -> int:
+        self._chunk_counter += 1
+        return self._chunk_counter
 
     @property
     def daemon(self) -> bool:
@@ -672,6 +678,7 @@ class ChannelWorker:
             if part.token is not token:
                 active = None
         matched = active.request.tx_id if active is not None else None
+        cid = self._next_chunk_id()
         self._delivery.put(
             Rx(
                 now_ns,
@@ -679,9 +686,10 @@ class ChannelWorker:
                 chunk.peer or peer,
                 local,
                 matched,
+                chunk_id=cid,
             )
         )
-        self._delivery.put(Frame(now_ns, data, matched, chunk.peer))
+        self._delivery.put(Frame(now_ns, data, matched, chunk.peer, chunk_id=cid))
         if active is None:
             return
         self._active = None
@@ -739,6 +747,8 @@ class ChannelWorker:
         # the application protocol yields multiple frames or no matches.
         if chunk.wire is not None:
             source.physical = True
+            if source.pending_rx is not None:
+                source.rx_chunk_id = source.pending_rx.chunk_id
             # An idle gap before this packet belongs to the preceding packet.
             for previous in source.reader.poll(now_ns):
                 self._dispatch_frame(active, source, previous)
@@ -757,7 +767,9 @@ class ChannelWorker:
                 source.peer,
                 local,
                 active.request.tx_id if (match and active is not None) else None,
+                chunk_id=self._next_chunk_id(),
             )
+            source.rx_chunk_id = packet.chunk_id
             if not chunk.data and source.pending_rx is not None:
                 self._hold_header(source, packet)
             elif chunk.data and source.reader.due_ns is not None and not match:
@@ -780,6 +792,7 @@ class ChannelWorker:
     def _flush_rx(self, source: _Input, tx: int | None = None) -> None:
         packet, source.pending_rx = source.pending_rx, None
         if packet is not None:
+            source.rx_chunk_id = packet.chunk_id
             self._delivery.put(replace(packet, matched_tx_id=tx))
             for header in source.headers:
                 self._delivery.put(header)
@@ -817,9 +830,13 @@ class ChannelWorker:
         if source.pending_rx is not None:
             received_at = source.pending_rx.t_ns
             self._flush_rx(source, None)
+        cid = source.rx_chunk_id
         if not source.physical:
-            self._delivery.put(Rx(frame.t_ns, frame.wire, source.peer, source.local, None))
-        self._delivery.put(Frame(received_at, frame.wire, None, source.peer, frame))
+            cid = self._next_chunk_id()
+            self._delivery.put(
+                Rx(frame.t_ns, frame.wire, source.peer, source.local, None, chunk_id=cid)
+            )
+        self._delivery.put(Frame(received_at, frame.wire, None, source.peer, frame, chunk_id=cid))
         if frame.problem:
             self._delivery.put(ChannelError(frame.problem.code, frame.problem.args, received_at))
 
@@ -854,9 +871,13 @@ class ChannelWorker:
             received_at = source.pending_rx.t_ns
             frame = replace(frame, t_ns=received_at)
             self._flush_rx(source, tx)
+        cid = source.rx_chunk_id
         if not source.physical:
-            self._delivery.put(Rx(frame.t_ns, frame.wire, source.peer, source.local, tx))
-        self._delivery.put(Frame(received_at, frame.wire, tx, source.peer, frame))
+            cid = self._next_chunk_id()
+            self._delivery.put(
+                Rx(frame.t_ns, frame.wire, source.peer, source.local, tx, chunk_id=cid)
+            )
+        self._delivery.put(Frame(received_at, frame.wire, tx, source.peer, frame, chunk_id=cid))
         if frame.problem:
             self._delivery.put(ChannelError(frame.problem.code, frame.problem.args, decision_ns))
         if tx is None:

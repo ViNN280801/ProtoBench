@@ -28,7 +28,11 @@ from protobench.domain.model.protocol import Protocol
 from protobench.domain.model.rules import SetByte
 from protobench.domain.model.types import Invalid
 from protobench.domain.receive import Deframer, Received, ReceivePlan, ResponsePlan
-from protobench.domain.receive.fields import MAX_REPEAT_COUNT, cached_expression
+from protobench.domain.receive.fields import (
+    MAX_REPEAT_COUNT,
+    MAX_REPEAT_DEPTH,
+    cached_expression,
+)
 from protobench.domain.receive.settings import Compiler
 from protobench.domain.resolve.resolver import ResolvedCommand, resolve
 from protobench.domain.simulator.device import MAX_IO, Faults
@@ -103,7 +107,28 @@ class _Assigner:
         return out
 
 
+def _check_repeat_shape(items: tuple[Block, ...], path: str) -> None:
+    stack: list[tuple[tuple[Block, ...], int, bool]] = [(items, 0, False)]
+    active: set[int] = set()
+    while stack:
+        blocks, depth, leaving = stack.pop()
+        ident = id(blocks)
+        if leaving:
+            active.discard(ident)
+            continue
+        if depth > MAX_REPEAT_DEPTH:
+            fail(path, "receive.error.repeat")
+        if ident in active:
+            fail(path, "frame.error.value")
+        active.add(ident)
+        stack.append((blocks, depth, True))
+        stack.extend(
+            (b.blocks, depth + 1, False) for b in reversed(blocks) if isinstance(b, Repeat)
+        )
+
+
 def _response_blocks(blocks: tuple[Block, ...], rule: Tree, path: str) -> tuple[Block, ...]:
+    _check_repeat_shape(blocks, path)
     assigner = _Assigner(rule, path)
     result = assigner.walk(blocks)
     if assigner.remaining:
@@ -273,6 +298,7 @@ class _RepeatExpander:
 def _expand_repeats(
     blocks: tuple[Block, ...], params: dict[str, Value], path: str
 ) -> tuple[tuple[Block, ...], dict[str, tuple[int, int]]]:
+    _check_repeat_shape(blocks, path)
     expander = _RepeatExpander(params, path)
     expander.level(blocks, True)
     return tuple(expander.flat), expander.spans
@@ -367,7 +393,6 @@ class _Sample:
                     p.id: p.default for p in self.resolved.command.params if p.default is not None
                 }
                 eff_params.update(self.params)
-                expanded, exp_spans = _expand_repeats(blocks, eff_params, self.path)
                 plan = ResponsePlan.for_command(
                     self.resolved
                     if len(candidates) > 1
@@ -377,6 +402,7 @@ class _Sample:
                     message=True,
                     compiler=compiler,
                 )
+                expanded, exp_spans = _expand_repeats(blocks, eff_params, self.path)
                 response = replace(
                     self.resolved,
                     blocks=expanded,

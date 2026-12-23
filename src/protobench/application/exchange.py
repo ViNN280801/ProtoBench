@@ -18,6 +18,7 @@ from protobench.domain.transport import (
     Tx,
     SessionEvent,
     StateChanged,
+    ChannelState,
     ChannelError,
     TransactionDone,
     TxStatus,
@@ -32,6 +33,18 @@ VIEWS = ("hex", "ascii", "mixed", "decimal", "binary")
 TIMES = ("absolute", "relative", "delta")
 
 
+def _decoded_cost(values: tuple[BlockValue, ...]) -> int:
+    if not values:
+        return 0
+    size = getsizeof(values)
+    for item in values:
+        size += getsizeof(item) + getsizeof(item.raw) + 64
+        size += getsizeof(item.id) + getsizeof(item.path) + 32
+        if item.unit:
+            size += getsizeof(item.unit) + 16
+    return size
+
+
 def display_bytes(raw: bytes, mode: str) -> str:
     if mode == "hex":
         return raw.hex(" ").upper()
@@ -39,6 +52,15 @@ def display_bytes(raw: bytes, mode: str) -> str:
         text = "".join(chr(b) if 32 <= b < 127 else "." for b in raw)
         return text if mode == "ascii" else raw.hex(" ").upper() + "  |" + text + "|"
     return " ".join(format(b, "08b" if mode == "binary" else "d") for b in raw)
+
+
+@dataclass(frozen=True, slots=True)
+class FrameDecode:
+    command_id: str | None
+    unsolicited: bool
+    decoded: tuple[BlockValue, ...]
+    problem: str = ""
+    tx_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +85,7 @@ class Record:
     unsolicited: bool = False
     decoded: tuple[BlockValue, ...] = ()
     problem: str = ""
+    frames: tuple[FrameDecode, ...] = ()
 
     @property
     def memory_cost(self) -> int:
@@ -87,13 +110,10 @@ class Record:
             size += getsizeof(self.command_id) + 16
         if self.problem:
             size += getsizeof(self.problem) + 16
-        if self.decoded:
-            size += getsizeof(self.decoded)
-            for item in self.decoded:
-                size += getsizeof(item) + getsizeof(item.raw) + 64
-                size += getsizeof(item.id) + getsizeof(item.path) + 32
-                if item.unit:
-                    size += getsizeof(item.unit) + 16
+        size += _decoded_cost(self.decoded)
+        if self.frames:
+            size += getsizeof(self.frames) + 64 * len(self.frames)
+            size += sum(_decoded_cost(frame.decoded) for frame in self.frames)
         return size
 
     @property
@@ -175,8 +195,9 @@ class Exchange:
         self.channel = ChannelKind.SERIAL
         self.tls = False
         self._ring: deque[Record] = deque()
-        self._rx_pending: deque[int] = deque(maxlen=256)
-        self._decoded: dict[int, tuple[str | None, bool, tuple[BlockValue, ...], str]] = {}
+        self._rx_pending: dict[tuple[bytes, int | None, str], deque[int]] = {}
+        self._decoded: dict[int, list[FrameDecode]] = {}
+        self._chunk_seqs: dict[int, int] = {}
         self._revision = 0
         self._lock = Lock()
         self._limit = limit
@@ -208,7 +229,16 @@ class Exchange:
                 return
             stored = self._append(record)
             if isinstance(event, Rx):
-                self._rx_pending.append(stored.seq)
+                if event.chunk_id:
+                    self._chunk_seqs[event.chunk_id] = stored.seq
+                    if len(self._chunk_seqs) > 256:
+                        self._chunk_seqs.pop(next(iter(self._chunk_seqs)), None)
+                else:
+                    key = (stored.raw, stored.tx_ref, stored.peer)
+                    self._rx_pending.setdefault(key, deque()).append(stored.seq)
+            elif isinstance(event, StateChanged) and event.state is not ChannelState.OPEN:
+                self._rx_pending.clear()
+                self._chunk_seqs.clear()
 
     def _append(self, record: Record) -> Record:
         self._seq += 1
@@ -231,16 +261,30 @@ class Exchange:
             return self._revision
 
     def _enrich_locked(self, record: Record) -> Record:
-        meta = self._decoded.get(record.seq)
-        if meta is None:
+        stored = self._decoded.get(record.seq)
+        if not stored:
             return record
-        command_id, unsolicited, decoded, problem = meta
+        entries = tuple(stored)
+        primary = next(
+            (e for e in entries if e.tx_id is not None and not e.unsolicited), entries[0]
+        )
+        command_id = (
+            primary.command_id
+            or next((e.command_id for e in entries if e.command_id), None)
+            or record.command_id
+        )
+        decoded = (
+            primary.decoded
+            if primary.tx_id is not None
+            else tuple(item for entry in entries for item in entry.decoded)
+        )
         return replace(
             record,
-            command_id=command_id or record.command_id,
-            unsolicited=unsolicited,
+            command_id=command_id,
+            unsolicited=primary.unsolicited,
             decoded=decoded,
-            problem=problem,
+            problem=primary.problem,
+            frames=entries,
         )
 
     def enrich(self, record: Record) -> Record:
@@ -248,27 +292,36 @@ class Exchange:
         with self._lock:
             return self._enrich_locked(record)
 
-    def _pending_rx(self, event: Frame) -> tuple[Record | None, bool]:
-        """Return (matching unpaired/physical Rx record, is_exact_match)."""
-        first = self._ring[0].seq if self._ring else self._seq + 1
-        last = self._seq
-        self._rx_pending = deque(
-            (seq for seq in self._rx_pending if first <= seq <= last), maxlen=256
-        )
-        for seq in self._rx_pending:
-            rec = self._ring[seq - first]
-            if (
-                rec.raw == event.data
-                and rec.tx_ref == event.matched_tx_id
-                and (not event.peer or rec.peer == event.peer)
-            ):
-                self._rx_pending.remove(seq)
-                return rec, True
-        for seq in self._rx_pending:
-            rec = self._ring[seq - first]
-            if rec.peer == event.peer and event.data and event.data in rec.raw:
-                return rec, False
-        return None, False
+    def enrichments(self, record: Record) -> tuple[FrameDecode, ...]:
+        """All per-frame decoded entries paired to this physical Rx record."""
+        with self._lock:
+            return tuple(self._decoded.get(record.seq, ()))
+
+    def _pending_rx(self, event: Frame) -> Record | None:
+        """Pair only by exact chunk identity, or exact legacy raw/tx match consumed once."""
+        if not self._ring:
+            return None
+        first = self._ring[0].seq
+        if event.chunk_id:
+            seq = self._chunk_seqs.get(event.chunk_id)
+            if seq is not None and first <= seq <= self._seq:
+                rec = self._ring[seq - first]
+                if rec.direction == "rx" and (not event.peer or rec.peer == event.peer):
+                    return rec
+            return None
+        key = (event.data, event.matched_tx_id, event.peer)
+        pending = self._rx_pending.get(key)
+        if not pending:
+            return None
+        while pending and pending[0] < first:
+            pending.popleft()
+        if not pending:
+            self._rx_pending.pop(key, None)
+            return None
+        seq = pending.popleft()
+        if not pending:
+            self._rx_pending.pop(key, None)
+        return self._ring[seq - first]
 
     def _post_frame(self, event: Frame) -> None:
         received = event.received
@@ -280,17 +333,17 @@ class Exchange:
             or received.unsolicited
         ):
             return
-        target, exact = self._pending_rx(event)
+        target = self._pending_rx(event)
         if target is not None:
-            values = (
-                (received.command_id or target.command_id),
-                (event.matched_tx_id is None or received.unsolicited),
+            entry = FrameDecode(
+                received.command_id or target.command_id,
+                event.matched_tx_id is None or received.unsolicited,
                 received.values,
                 received.problem.code if received.problem is not None else "",
+                event.matched_tx_id,
             )
-            if target.seq not in self._decoded or received.matches or exact:
-                self._decoded[target.seq] = values
-                self._revision += 1
+            self._decoded.setdefault(target.seq, []).append(entry)
+            self._revision += 1
             self._trim()
             return
         now = time.monotonic_ns()
@@ -352,12 +405,17 @@ class Exchange:
 
     def _trim(self) -> None:
         while len(self._ring) > self._limit or self._bytes > self._budget:
-            self._bytes -= self._ring.popleft().memory_cost
+            evicted = self._ring.popleft()
+            self._bytes -= evicted.memory_cost
+            self._decoded.pop(evicted.seq, None)
+            if evicted.direction == "rx":
+                key = (evicted.raw, evicted.tx_ref, evicted.peer)
+                pending = self._rx_pending.get(key)
+                if pending and pending[0] == evicted.seq:
+                    pending.popleft()
+                    if not pending:
+                        self._rx_pending.pop(key, None)
             self._lost += 1
-        first = self._ring[0].seq if self._ring else self._seq + 1
-        if self._decoded and any(k < first for k in self._decoded):
-            for key in [k for k in self._decoded if k < first]:
-                del self._decoded[key]
 
     def resize(self, limit: int) -> None:
         with self._lock:
@@ -381,6 +439,7 @@ class Exchange:
             self._ring.clear()
             self._rx_pending.clear()
             self._decoded.clear()
+            self._chunk_seqs.clear()
             self._revision += 1
             self._lost = self._bytes = 0
 

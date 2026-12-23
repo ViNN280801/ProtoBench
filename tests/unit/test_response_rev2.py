@@ -1,0 +1,419 @@
+"""Second review-fix round regressions (N1-N6): budgets, pairing, side-table and scope."""
+
+from dataclasses import replace
+import time
+from time import thread_time
+from typing import Any, cast
+
+import pytest
+
+from protobench import lazy
+import unittest.mock
+
+from protobench.application.exchange import Exchange
+from protobench.domain.devices import ChannelKind
+from protobench.domain.model.layout import BitField, Bits, Block, Const, Field, Repeat
+from protobench.domain.model.protocol import Match, Receive, Settings
+from protobench.domain.model.types import Invalid
+from protobench.domain.receive import BlockValue, Received, ResponsePlan
+from protobench.domain.receive.response import _field_names
+from protobench.domain.transport import Frame, Rx, StateChanged, ChannelState
+from protobench.infrastructure.formats import Codec, FormatError
+from protobench.infrastructure.formats.device import DeviceCodec
+
+_UNIT_SETTINGS = Settings(receive=Receive("none"))
+
+
+def _plan(alts: tuple[tuple[Block, ...], ...], when: tuple[str, ...]) -> ResponsePlan:
+    return ResponsePlan(
+        settings=_UNIT_SETTINGS, alternatives=alts, variant_when=when, match=Match("next")
+    )
+
+
+def _bv(value: int = 1) -> BlockValue:
+    return BlockValue("v", "v", "field", 0, 1, value, bytes([value & 0xFF]), field=True)
+
+
+def test_n1_static_false_variants_skip_field_decode_under_global_budget() -> None:
+    inner = tuple(Field(f"f{k}", "u8") for k in range(4))
+    layout = (Repeat("r", "4000", inner), Field("tail", "bytes", size="rest"))
+    plan = _plan(tuple([layout] * 256), ("False",) * 256)
+    t0, c0 = time.monotonic(), thread_time()
+    with pytest.raises(Invalid) as exc:
+        plan.decode(b"\x01" * 16001)
+    wall_ms = (time.monotonic() - t0) * 1000
+    cpu_ms = (thread_time() - c0) * 1000
+    assert exc.value.problem.code == "receive.error.variant"
+    assert wall_ms < 100 and cpu_ms < 100
+
+
+def test_n1_one_shared_global_node_ceiling_stops_instead_of_iterating_256() -> None:
+    inner = tuple(Field(f"f{k}", "u8") for k in range(4))
+    layout = (Repeat("r", "4000", inner), Const("tail", b"\xff" * 8))
+    plan = _plan(tuple([layout] * 256), ("True",) * 256)
+    calls: list[int] = []
+    orig = ResponsePlan._decode_one
+
+    def wrapped(self: ResponsePlan, *args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return orig(self, *args, **kwargs)
+
+    t0 = time.monotonic()
+    with unittest.mock.patch.object(ResponsePlan, "_decode_one", wrapped):
+        with pytest.raises(Invalid) as exc:
+            plan.decode(b"\x01" * (65536 - 64))
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    assert exc.value.problem.code == "receive.error.limit"
+    assert len(calls) < 10
+    assert elapsed_ms < 1000
+
+
+def test_n1_early_value_and_dynamic_when_abort_before_expensive_repeat() -> None:
+    inner = tuple(Field(f"f{k}", "u8") for k in range(2))
+    bad_val = (Field("tag", "u8", value=2), Repeat("r", "3000", inner))
+    good = (Field("tag", "u8", value=1), Repeat("r", "3000", inner), Field("ok", "u8"))
+    plan = _plan((bad_val, bad_val, good), ("True", "True", "True"))
+    data = b"\x01" + b"\x05" * 6000 + b"\x2a"
+    t0 = time.monotonic()
+    res = plan.decode(data)
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    assert [v.value for v in res.values if v.id == "ok"] == [42]
+    assert elapsed_ms < 500
+
+    # Dynamic `when` on leading field must abort before the 3000-item Repeat.
+    dyn_bad = (Field("mode", "u8"), Repeat("r", "3000", inner), Const("t", b"\xff"))
+    dyn_good = (Field("mode", "u8"), Repeat("r", "10", inner), Field("ok", "u8"))
+    dyn = _plan((dyn_bad, dyn_good), ("mode == 2", "mode == 1"))
+    res2 = dyn.decode(b"\x01" + b"\x07" * 20 + b"\x2a")
+    assert any(v.id == "ok" for v in res2.values)
+
+
+def test_n1_when_depending_on_trailing_field_checked_after_dependency() -> None:
+    lay1 = (Field("mode", "u8"), Field("flag", "u8"))
+    lay2 = (Field("mode", "u8"), Field("flag", "u8"), Field("extra", "u8"))
+    plan = _plan((lay1, lay2), ("flag == 2", "flag == 3"))
+    assert plan.decode(b"\x01\x02").values[-1].value == 2
+    r = plan.decode(b"\x01\x03\x09")
+    assert r.values[-1].value == 9
+
+
+def test_n2_trim_evicts_side_table_by_seq_without_scanning_dict() -> None:
+    class NoScanDict(dict[int, Any]):
+        def items(self) -> Any:  # pragma: no cover - tripwire
+            raise AssertionError("side-table scan")
+
+        def keys(self) -> Any:  # pragma: no cover - tripwire
+            raise AssertionError("side-table scan")
+
+        def __iter__(self) -> Any:  # pragma: no cover - tripwire
+            raise AssertionError("side-table scan")
+
+    ex = Exchange("s", limit=2000, budget=64 * 1024 * 1024)
+    ex._decoded = NoScanDict()
+    t0 = time.monotonic()
+    for i in range(20000):
+        w = b"\x99" + bytes([i % 256])
+        ex.post(Rx(i * 10, w, peer="P", chunk_id=i + 1))
+        ex.post(
+            Frame(
+                i * 10 + 1,
+                w,
+                None,
+                "P",
+                Received(
+                    w,
+                    w,
+                    i * 10,
+                    values=(_bv(i % 256),),
+                    command_id="u",
+                    unsolicited=True,
+                    decoded_response=True,
+                ),
+                chunk_id=i + 1,
+            )
+        )
+    elapsed = time.monotonic() - t0
+    assert len(ex._decoded) <= 2000
+    first = ex._ring[0].seq
+    assert first >= 1 and all(ex._decoded.get(r.seq) is not None for r in list(ex._ring))
+    assert elapsed < 3.0
+    ex.resize(10)
+    assert len(ex._decoded) <= 10
+
+
+def test_n2_eviction_pops_exact_decoded_keys() -> None:
+    ex = Exchange("s", limit=5, budget=10_000_000)
+    for i in range(20):
+        w = b"\x99\x01"
+        ex.post(Rx(i, w, chunk_id=i + 1))
+        ex.post(
+            Frame(
+                i,
+                w,
+                None,
+                "",
+                Received(w, w, i, values=(_bv(),), command_id="c", decoded_response=True),
+                chunk_id=i + 1,
+            )
+        )
+    assert len(ex._decoded) <= 5 and len(ex._ring) <= 5
+    for key in list(ex._decoded.keys()):
+        assert key >= ex._ring[0].seq
+
+
+def test_n3_substring_containment_never_pairs_unrelated_frame() -> None:
+    ex = Exchange("s")
+    ex.post(Rx(10, b"\xaa\x01\x02\xbb", peer="P"))
+    ex.post(
+        Frame(
+            20,
+            b"\x01",
+            9,
+            "P",
+            Received(
+                b"\x01",
+                b"\x01",
+                20,
+                matches=True,
+                command_id="OTHER",
+                values=(_bv(1),),
+                decoded_response=True,
+            ),
+        )
+    )
+    rows = ex.since(0).records
+    chunk_row = next(r for r in rows if r.raw == b"\xaa\x01\x02\xbb")
+    assert chunk_row.command_id is None and chunk_row.decoded == ()
+    assert not chunk_row.unsolicited and chunk_row.tx_ref is None
+
+
+def test_n3_exact_chunk_id_multi_frame_keeps_both_decodes_and_single_row() -> None:
+    ex = Exchange("s")
+    chunk_wire = b"\xaa\xbb\x99\x01\x99\x02"
+    ex.post(Rx(10, chunk_wire, peer="P", chunk_id=77))
+    for i, m in enumerate((1, 2)):
+        w = bytes([0x99, m])
+        vals = (BlockValue("m", "m", "field", 1, 2, m, bytes([m]), field=True),)
+        ex.post(
+            Frame(
+                11 + i,
+                w,
+                None,
+                "P",
+                Received(
+                    w,
+                    w,
+                    11 + i,
+                    values=vals,
+                    command_id="u1",
+                    unsolicited=True,
+                    decoded_response=True,
+                ),
+                chunk_id=77,
+            )
+        )
+    rx_rows = [r for r in ex.since(0).records if r.direction == "rx"]
+    assert len(rx_rows) == 1 and ex.stats.rx_frames == 1
+    assert len(rx_rows[0].frames) == 2
+    assert [v.value for f in rx_rows[0].frames for v in f.decoded if v.id == "m"] == [1, 2]
+    assert [v.value for v in rx_rows[0].decoded if v.id == "m"] == [1, 2]
+    assert len(ex._rx_pending) == 0
+
+
+def test_n3_repeated_identical_frames_and_legacy_exact_pairing_consume_once() -> None:
+    ex = Exchange("s")
+    ex.post(Rx(10, b"\x01", peer="P", chunk_id=1))
+    ex.post(Rx(11, b"\x01", peer="P", chunk_id=2))
+    ex.post(
+        Frame(
+            12,
+            b"\x01",
+            None,
+            "P",
+            Received(b"\x01", b"\x01", 12, values=(_bv(2),), decoded_response=True),
+            chunk_id=2,
+        )
+    )
+    ex.post(
+        Frame(
+            13,
+            b"\x01",
+            None,
+            "P",
+            Received(b"\x01", b"\x01", 13, values=(_bv(1),), decoded_response=True),
+            chunk_id=1,
+        )
+    )
+    rows = [r for r in ex.since(0).records if r.direction == "rx"]
+    assert len(rows) == 2
+    assert [rows[0].decoded[0].value, rows[1].decoded[0].value] == [1, 2]
+
+    leg = Exchange("legacy")
+    leg.post(Rx(1, b"\x01"))
+    leg.post(Rx(2, b"\x01"))
+    leg.post(
+        Frame(
+            3,
+            b"\x01",
+            None,
+            "",
+            Received(b"\x01", b"\x01", 3, values=(_bv(9),), decoded_response=True),
+        )
+    )
+    leg_rows = [r for r in leg.since(0).records if r.direction == "rx"]
+    assert leg_rows[0].decoded[0].value == 9 and leg_rows[1].decoded == ()
+    assert len(leg._rx_pending) == 1
+
+
+def test_n3_pairing_state_cleared_on_reconnect_and_clear() -> None:
+    ex = Exchange("s")
+    ex.post(Rx(1, b"\x01", chunk_id=10))
+    ex.post(Rx(2, b"\x02"))
+    assert ex._rx_pending and ex._chunk_seqs
+    ex.post(StateChanged(ChannelState.RECONNECTING))
+    assert not ex._rx_pending and not ex._chunk_seqs
+    ex.post(Rx(3, b"\x03", chunk_id=11))
+    ex.clear()
+    assert not ex._rx_pending and not ex._chunk_seqs and not ex._decoded
+
+
+def test_n4_bits_component_collisions_rejected_at_compile_and_import() -> None:
+    cases: list[tuple[Block, ...]] = [
+        (Bits("b1", 1, (BitField("mode", 0, 2),)), Bits("b2", 1, (BitField("mode", 0, 2),))),
+        (Field("mode", "u8"), Bits("b", 1, (BitField("mode", 0, 2),))),
+        (Bits("b", 1, (BitField("m", 0, 2), BitField("m", 2, 2))),),
+        (Repeat("r", "1", (Field("x", "u8"), Bits("bb", 1, (BitField("x", 0, 2),)))),),
+    ]
+    for blocks in cases:
+        with pytest.raises(Invalid) as exc:
+            ResponsePlan(settings=_UNIT_SETTINGS, blocks=blocks, match=Match("next"))
+        assert exc.value.problem.code == "frame.error.identity"
+
+    ok_blocks = (
+        Bits("b1", 1, (BitField("m1", 0, 2),)),
+        Bits("b2", 1, (BitField("m2", 0, 2),)),
+        Field("top", "u8"),
+    )
+    ok_plan = ResponsePlan(settings=_UNIT_SETTINGS, blocks=ok_blocks, match=Match("next"))
+    published = [b.id for b in ok_blocks if isinstance(b, Field)] + [
+        f.id for b in ok_blocks if isinstance(b, Bits) for f in b.fields
+    ]
+    assert len(_field_names(ok_blocks)) == len(published)
+    assert len(ok_plan.decode(b"\x01\x02\x03").values) > 0
+
+    tree = {
+        "format": "protobench.protocol",
+        "format_version": 1,
+        "app": {"version": "1.0.0.0"},
+        "protocol": {"id": "p", "name": "P"},
+        "defaults": {
+            "layout": {"blocks": [{"id": "c", "kind": "code"}]},
+            "receive": {"mode": "none"},
+        },
+        "commands": [
+            {
+                "id": "A",
+                "name": "A",
+                "code": "51",
+                "response": {
+                    "match": {"mode": "next"},
+                    "layout": {
+                        "blocks": [
+                            {
+                                "id": "b1",
+                                "kind": "bits",
+                                "size": 1,
+                                "fields": [{"id": "mode", "offset": 0, "width": 2}],
+                            },
+                            {
+                                "id": "b2",
+                                "kind": "bits",
+                                "size": 1,
+                                "fields": [{"id": "mode", "offset": 0, "width": 2}],
+                            },
+                        ]
+                    },
+                },
+            }
+        ],
+    }
+    with pytest.raises(FormatError) as fmt_exc:
+        Codec(lazy.load).validate(tree)
+    assert fmt_exc.value.problem.code == "frame.error.identity"
+
+
+def _deep_repeat(depth: int) -> Block:
+    blk: Block = Field("v", "u8")
+    for i in range(depth):
+        blk = Repeat(f"r{i}", "1", (blk,))
+    return blk
+
+
+def _bind_with_response(blocks: Any) -> Any:
+    pt = {
+        "format": "protobench.protocol",
+        "format_version": 1,
+        "app": {"version": "1.0.0.0"},
+        "protocol": {"id": "p", "name": "P"},
+        "defaults": {
+            "layout": {"blocks": [{"id": "c", "kind": "code"}]},
+            "receive": {"mode": "none"},
+        },
+        "commands": [
+            {
+                "id": "A",
+                "name": "A",
+                "code": "51",
+                "response": {
+                    "match": {"mode": "next"},
+                    "layout": {"blocks": [{"id": "v", "kind": "field", "type": "u8"}]},
+                },
+            }
+        ],
+    }
+    dt = {
+        "format": "protobench.device",
+        "format_version": 1,
+        "app": {"version": "1.0.0.0"},
+        "protocol": "p",
+        "rules": [{"id": "r0", "command": "A", "values": {}}],
+    }
+    protocols, devices = Codec(lazy.load), DeviceCodec(lazy.load)
+    pdoc = protocols.validate(pt)
+    ddoc = devices.validate(dt)
+    cmd = replace(pdoc.protocol.commands[0], response=blocks)
+    proto = replace(pdoc.protocol, commands=(cmd,))
+    return devices.bind(replace(pdoc, _projection=proto), ddoc, ChannelKind.SERIAL)
+
+
+def test_n6_deep_and_cyclic_repeat_typed_errors_never_recursion_error() -> None:
+    import sys
+
+    deep = (_deep_repeat(2000),)
+    old_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(600)
+    try:
+        with pytest.raises(Invalid) as exc:
+            ResponsePlan(settings=_UNIT_SETTINGS, blocks=deep, match=Match("next"))
+        assert exc.value.problem.code == "receive.error.repeat"
+        with pytest.raises(FormatError):
+            _bind_with_response(deep)
+    finally:
+        sys.setrecursionlimit(old_limit)
+
+    items: list[Block] = [Field("v", "u8")]
+    loop_repeat = Repeat("loop", "1", cast(Any, items))
+    items.append(loop_repeat)
+    cyclic = (loop_repeat,)
+    with pytest.raises(Invalid) as cyc_exc:
+        ResponsePlan(settings=_UNIT_SETTINGS, blocks=cyclic, match=Match("next"))
+    assert cyc_exc.value.problem.code in (
+        "receive.error.repeat",
+        "frame.error.value",
+        "frame.error.identity",
+    )
+    with pytest.raises(FormatError):
+        _bind_with_response(cyclic)
+
+    ok9 = _deep_repeat(8)
+    ResponsePlan(settings=_UNIT_SETTINGS, blocks=(ok9,), match=Match("next"))

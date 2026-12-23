@@ -1,13 +1,13 @@
 """Compiled W23 response plan: fields, variants, matchers, budgets and inbound rules."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from protobench.domain import expr
 from protobench.domain.expr.functions import ENCODINGS
-from protobench.domain.expr.nodes import Literal, Name, Unary, children
+from protobench.domain.expr.nodes import Literal, Name, Node, Unary, children
 from protobench.domain.frame.builder import checksum_bytes
 from protobench.domain.model.layout import (
     MAX_FRAME,
@@ -92,6 +92,35 @@ def _field_names(blocks: Sequence[Block]) -> set[str]:
     for b in blocks:
         if isinstance(b, Bits):
             names.update(f.id for f in b.fields)
+    return names
+
+
+def _check_layout_shape(blocks: Sequence[Block]) -> None:
+    stack: list[tuple[Sequence[Block], int, bool]] = [(blocks, 0, False)]
+    active: set[int] = set()
+    while stack:
+        items, depth, leaving = stack.pop()
+        ident = id(items)
+        if leaving:
+            active.discard(ident)
+            continue
+        if depth > MAX_REPEAT_DEPTH:
+            raise Invalid(issue("receive.error.repeat", "response.layout"))
+        if ident in active:
+            raise Invalid(issue("frame.error.value", "response.layout"))
+        active.add(ident)
+        stack.append((items, depth, True))
+        stack.extend((b.blocks, depth + 1, False) for b in reversed(items) if isinstance(b, Repeat))
+
+
+def _expr_names(root: Node) -> set[str]:
+    names: set[str] = set()
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Name):
+            names.add(node.name)
+        stack.extend(children(node))
     return names
 
 
@@ -289,6 +318,11 @@ def _validate_level(
     ids = [b.id for b in blocks]
     if len(set(ids)) != len(ids) or not all(valid_id(i) for i in ids):
         raise Invalid(issue("frame.error.identity", "response.layout"))
+    published = [b.id for b in blocks if isinstance(b, Field)] + [
+        f.id for b in blocks if isinstance(b, Bits) for f in b.fields
+    ]
+    if len(set(published)) != len(published):
+        raise Invalid(issue("frame.error.identity", "response.layout"))
     local_names = set(outer_names)
     for b in blocks:
         if isinstance(b, Repeat):
@@ -334,6 +368,8 @@ class ResponsePlan:
     inbound: tuple["ResponsePlan", ...] = field(default=(), hash=False)
     ambient: bool = False
     _layouts: tuple[tuple[Block, ...], ...] = field(init=False, repr=False)
+    _static_when: tuple[bool | None, ...] = field(init=False, repr=False)
+    _when_deps: tuple[frozenset[str], ...] = field(init=False, repr=False)
     _members: Mapping[str, frozenset[int | str]] = field(init=False, repr=False)
     _params_values: Mapping[str, expr.Value] = field(init=False, repr=False)
     _matcher: ResponseMatcher = field(init=False, repr=False)
@@ -353,8 +389,10 @@ class ResponsePlan:
         object.__setattr__(self, "_layouts", layouts)
         params_names = set(self._params_values)
         for layout in layouts:
+            _check_layout_shape(layout)
             _validate_level(layout, 0, self.command_code, params_names, params_names)
         self._check_variants(layouts, params_names, members)
+        self._prepare_whens(layouts)
         object.__setattr__(self, "_matcher", self._build_matcher())
 
     def _check_basic(self) -> None:
@@ -411,6 +449,39 @@ class ResponsePlan:
             or any(sum(isinstance(b, Code) for b in layout) != 1 for layout in layouts)
         ):
             raise Invalid(issue("receive.error.match", "echo"))
+
+    def _prepare_whens(self, layouts: tuple[tuple[Block, ...], ...]) -> None:
+        if not self.alternatives:
+            object.__setattr__(self, "_static_when", ())
+            object.__setattr__(self, "_when_deps", ())
+            return
+        constants = set(expr.CONSTANTS)
+        param_values = dict(self._params_values)
+        statics: list[bool | None] = []
+        deps: list[frozenset[str]] = []
+        for layout, when in zip(layouts, self.variant_when, strict=True):
+            parsed = cached_expression(when)
+            refs = _expr_names(parsed.root)
+            fields = _field_names(layout)
+            if refs <= (set(param_values) | constants) and not refs & fields:
+                budget = expr.Budget(expr.DEFAULT_LIMITS.max_steps)
+                try:
+                    value = expr.evaluate(
+                        parsed,
+                        param_values,
+                        expr.Environment(mode=expr.Mode.PREVIEW),
+                        budget,
+                    )
+                except expr.ExprError:
+                    statics.append(False)
+                else:
+                    statics.append(value if type(value) is bool else False)
+                deps.append(frozenset())
+            else:
+                statics.append(None)
+                deps.append(frozenset(refs - set(param_values) - constants - {"frame"}))
+        object.__setattr__(self, "_static_when", tuple(statics))
+        object.__setattr__(self, "_when_deps", tuple(deps))
 
     def _build_matcher(self) -> ResponseMatcher:
         spec = self.match
@@ -558,38 +629,42 @@ class ResponsePlan:
     def _decode(self, data: bytes) -> DecodeResult:
         if type(data) is not bytes or len(data) > MAX_FRAME or not self._layouts:
             raise Invalid(issue("receive.error.length"))
+        shared = DecodeShared(data, expr.Budget(expr.DEFAULT_LIMITS.max_steps))
         if not self.alternatives:
-            shared = DecodeShared(data, expr.Budget(expr.DEFAULT_LIMITS.max_steps))
             return self._decode_one(self._layouts[0], data, shared)
         matched: list[DecodeResult] = []
-        for layout, when in zip(self._layouts, self.variant_when, strict=True):
-            # Fresh per-candidate node and expression budgets keep failed candidates
-            # from starving a later valid variant; _MAX_VARIANTS bounds total attempts.
-            shared = DecodeShared(data, expr.Budget(expr.DEFAULT_LIMITS.max_steps))
-            try:
-                result = self._decode_one(layout, data, shared)
-            except Invalid:
+        for index, (layout, when) in enumerate(zip(self._layouts, self.variant_when, strict=True)):
+            static = self._static_when[index]
+            if static is False:
                 continue
+            if shared.nodes >= shared.max_nodes or shared.budget.used >= shared.budget.limit:
+                raise Invalid(issue("receive.error.limit", self.command_id or "response.variants"))
+            active_when = None if static is True else when
             try:
-                cond = expr.evaluate(
-                    cached_expression(when),
-                    self._variant_scope(result, layout, data),
-                    expr.Environment(mode=expr.Mode.PREVIEW),
-                    shared.budget,
-                )
-            except expr.ExprError as exc:
-                raise Invalid(exc.to_issue("response.variants.when")) from exc
-            if type(cond) is not bool:
-                raise Invalid(issue("receive.error.expression", "response.variants.when"))
-            if cond:
-                matched.append(result)
+                result = self._decode_one(layout, data, shared, active_when, self._when_deps[index])
+            except Invalid as exc:
+                code = exc.problem.code
+                if code in ("receive.error.limit", "receive.error.expression") or code.startswith(
+                    "expr.error"
+                ):
+                    raise
+                continue
+            matched.append(result)
+            if len(matched) > 1:
+                break
         if len(matched) != 1:
             raise Invalid(issue("receive.error.variant", self.command_id or "response.variants"))
         return matched[0]
 
     def _decode_one(
-        self, layout: tuple[Block, ...], data: bytes, shared: DecodeShared
+        self,
+        layout: tuple[Block, ...],
+        data: bytes,
+        shared: DecodeShared,
+        when: str | None = None,
+        deps: frozenset[str] = frozenset(),
     ) -> DecodeResult:
+        guard = self._when_guard(when, deps, shared.budget) if when is not None else None
         decoder = LayoutDecoder(
             self.settings,
             self._members,
@@ -598,21 +673,36 @@ class ResponsePlan:
             self.command_code,
             self.padded,
             shared,
+            guard,
         )
         return decoder.decode(layout, not has_free_position(layout))
 
-    def _variant_scope(
-        self, result: DecodeResult, layout: tuple[Block, ...], data: bytes
-    ) -> dict[str, expr.Value]:
-        scope = dict(self._params_values)
-        top_paths = {b.id for b in layout if isinstance(b, Field)} | {
-            f"{b.id}.{f.id}" for b in layout if isinstance(b, Bits) for f in b.fields
-        }
-        scope.update(
-            {item.id: item.value for item in result.values if item.field and item.path in top_paths}
-        )
-        scope["frame"] = data
-        return scope
+    def _when_guard(
+        self, when: str, deps: frozenset[str], budget: expr.Budget
+    ) -> Callable[[Mapping[str, expr.Value], bool], bool]:
+        state = {"done": False, "ok": False}
+        parsed = cached_expression(when)
+
+        def check(scope: Mapping[str, expr.Value], final: bool) -> bool:
+            if state["done"]:
+                return state["ok"]
+            if not final and not deps <= scope.keys():
+                return True
+            try:
+                value = expr.evaluate(
+                    parsed, scope, expr.Environment(mode=expr.Mode.PREVIEW), budget
+                )
+            except expr.ExprError as exc:
+                if exc.code is expr.Code.BUDGET:
+                    raise Invalid(issue("receive.error.limit", "response.variants.when")) from exc
+                raise Invalid(exc.to_issue("response.variants.when")) from exc
+            if type(value) is not bool:
+                raise Invalid(issue("receive.error.expression", "response.variants.when"))
+            state["done"] = True
+            state["ok"] = value
+            return value
+
+        return check
 
     def match_eval(self, data: bytes, result: DecodeResult) -> tuple[bool, Issue | None]:
         return self._matcher.evaluate(data, result.code)
