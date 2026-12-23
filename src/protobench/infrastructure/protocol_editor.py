@@ -145,6 +145,8 @@ def _preview(doc: Document, command: str, variant: str | None) -> Checked:
     problems: list[Issue] = list(doc.issues)
     frame = BuiltFrame()
     reply: tuple[str, ...] = ()
+    selected_resolved: ResolvedCommand | None = None
+    selected_id = ""
     if command and variant not in variants:
         frame = BuiltFrame(issues=(issue("editor.variant_pending", "variants", Level.WARNING),))
     budget = Budget.start()
@@ -162,8 +164,10 @@ def _preview(doc: Document, command: str, variant: str | None) -> Checked:
             if selected:
                 frame = result
                 reply = tuple(b.id for b in resolved.response or () if b.enabled)
+                selected_resolved = resolved
+                selected_id = cmd.id
     budget.check_time()
-    return Checked(doc.digest, tuple(problems), frame, reply)
+    return Checked(doc.digest, tuple(problems), frame, reply, selected_resolved, selected_id)
 
 
 def _entry(raw: object) -> LibraryEntry:

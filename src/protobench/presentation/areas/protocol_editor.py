@@ -12,11 +12,13 @@ from uuid import uuid4
 from PySide6.QtCore import Qt, QTimer, QThreadPool, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QSizePolicy,
     QTabWidget,
@@ -26,11 +28,36 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.application.edits import Document, Edit, EditCommand
+from protobench.application.frame_blocks import (
+    LayoutContext,
+    context_for,
+    detach_layout,
+    hex_edit,
+    insert_block,
+    logical_block_bytes,
+    merge_blocks,
+    move_block,
+    parse_typed_value,
+    remove_block,
+    reset_block,
+    resize_block,
+    set_block_props,
+    set_byte_rule,
+    set_value,
+    split_block,
+    to_raw_block,
+    visual_items,
+)
 from protobench.application.protocol_editor import Checked, Draft, Row, read, Recovery, Stored
-from protobench.application.settings.app_keys import PROTOCOL_SPLIT
+from protobench.application.settings.app_keys import (
+    PROTOCOL_BLOCK_SCOPE,
+    PROTOCOL_BLOCK_SPLIT,
+    PROTOCOL_SPLIT,
+)
 from protobench.domain.devices import ChannelKind, ScanResult
 from protobench.domain.formats.document import Finding, FormatError
-from protobench.domain.validation import Issue, Level
+from protobench.domain.model.types import Invalid
+from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.protocol.files import Workspace, choose, Baseline
@@ -121,6 +148,16 @@ class ProtocolArea(QWidget):
         for widget in (self.details, self.details.overrides, issues_panel):
             self.props.addTab(widget, "")
         self.blocks = Preview(ctx, self)
+        self.blocks_scroll = QScrollArea(self)
+        self.blocks_scroll.setObjectName("protocol_blocks_scroll")
+        self.blocks_scroll.setWidgetResizable(True)
+        self.blocks_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.blocks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.blocks_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.blocks_scroll.setWidget(self.blocks)
+        self.block_target: str = ctx.settings.get(PROTOCOL_BLOCK_SCOPE)
+        self._preview_key: tuple[object, str, str | None] | None = None
+        self._in_push = False
         self.buttons = {key: QToolButton(self) for key in ACTIONS}
         self.add_command = self.buttons["add_command"]
         self.add_group = self.buttons["add_group"]
@@ -137,6 +174,7 @@ class ProtocolArea(QWidget):
         self.empty.setProperty("role", "muted")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.body_splitter = QSplitter(Qt.Orientation.Vertical, self)
         self._layout()
         self._connect()
         self.retranslate()
@@ -193,6 +231,7 @@ class ProtocolArea(QWidget):
         self.splitter.addWidget(left)
         self.splitter.addWidget(self.props)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         percent = self.ctx.settings.get(PROTOCOL_SPLIT)
         self.splitter.setSizes([percent * 10, (100 - percent) * 10])
         layout = QVBoxLayout(self)
@@ -201,8 +240,16 @@ class ProtocolArea(QWidget):
         tools.setContentsMargins(0, 0, 0, 0)
         toolbar.setLayout(tools)
         layout.addWidget(toolbar)
-        layout.addWidget(self.splitter, 1)
-        layout.addWidget(self.blocks)
+        self.body_splitter.setObjectName("protocol_body_splitter")
+        self.body_splitter.addWidget(self.splitter)
+        self.body_splitter.addWidget(self.blocks_scroll)
+        self.body_splitter.setCollapsible(0, True)
+        self.body_splitter.setCollapsible(1, True)
+        QTimer.singleShot(0, self, self._initial_block_sizes)
+        b_pct = self.ctx.settings.get(PROTOCOL_BLOCK_SPLIT)
+        self.body_splitter.setStretchFactor(0, b_pct)
+        self.body_splitter.setStretchFactor(1, 100 - b_pct)
+        layout.addWidget(self.body_splitter, 1)
 
     def _connect(self) -> None:
         self.document.subscribe(self._update)
@@ -229,6 +276,33 @@ class ProtocolArea(QWidget):
         self.details.template_requested.connect(self._template)
         self.details.create_profile.connect(lambda: self.file_action("profile"))
         self.splitter.splitterMoved.connect(self._persist_split)
+        self.body_splitter.splitterMoved.connect(self._persist_block_split)
+        self.blocks.canvas.moveRequested.connect(self._block_move)
+        self.blocks.canvas.hexCommitted.connect(self._block_hex)
+        self.blocks.canvas.byteRuleTyped.connect(self._block_byte_rule)
+        self.blocks.canvas.actionRequested.connect(self._block_action)
+        self.blocks.canvas.blockSelected.connect(self._block_selected)
+        self.blocks.props_panel.scopeChanged.connect(self._block_scope)
+        self.blocks.props_panel.addRequested.connect(self._block_add)
+        self.blocks.props_panel.actionRequested.connect(self._block_action)
+        self.blocks.props_panel.hexCommitted.connect(self._block_hex)
+        self.blocks.props_panel.valueCommitted.connect(self._block_value)
+        self.blocks.props_panel.propCommitted.connect(self._block_prop)
+        self.blocks.props_panel.rangeCommitted.connect(self._block_range)
+
+    def _initial_block_sizes(self) -> None:
+        total = self.body_splitter.height()
+        if total > 0 and self.blocks_scroll.isVisible() is not False:
+            pct = max(15, min(90, int(self.ctx.settings.get(PROTOCOL_BLOCK_SPLIT))))
+            low = min(30, total)
+            high = max(low, total - 60)
+            top_share = max(low, min(high, round(total * pct / 100)))
+            self.body_splitter.setSizes([top_share, total - top_share])
+
+    def _persist_block_split(self) -> None:
+        sizes = self.body_splitter.sizes()
+        total = max(1, sum(sizes))
+        self.ctx.settings.set(PROTOCOL_BLOCK_SPLIT, max(15, min(90, round(sizes[0] * 100 / total))))
 
     def _persist_split(self) -> None:
         sizes = self.splitter.sizes()
@@ -268,7 +342,9 @@ class ProtocolArea(QWidget):
         self.model.refresh()
         self.details.retranslate()
         self.details.show_row(self.draft, self.row, self.model.variant)
+        self._sync_block_context()
         self.blocks.retranslate()
+        self.history.retranslate()
         self._issues()
 
     def _update(self) -> None:
@@ -294,8 +370,13 @@ class ProtocolArea(QWidget):
         self.filter.blockSignals(True)
         self.filter.clear()
         self.filter.blockSignals(False)
+        same_doc = self.model.draft.identity is self.draft.identity
+        keep_row = self.row
         self.model.reset(self.draft, "")
-        self.select(self.document.snapshot.row)
+        target_row = self.document.snapshot.row
+        if not self._in_push and same_doc and keep_row in self.model.rows:
+            target_row = keep_row
+        self.select(target_row)
 
     def _filter(self) -> None:
         self.model.reset(self.draft, self.filter.text())
@@ -327,7 +408,11 @@ class ProtocolArea(QWidget):
         self.table.scrollTo(self.table.currentIndex())
         self._request += 1
         self.checked = None
-        self.blocks.update_frame(None)
+        self._sync_block_context()
+        pkey = (self.draft.identity, self._preview_command_id(), self.model.variant)
+        if pkey != self._preview_key:
+            self._preview_key = pkey
+            self.blocks.update_frame(None)
         self._issues()
         self.poll.start()
 
@@ -340,13 +425,14 @@ class ProtocolArea(QWidget):
             if self._running == self._request:
                 self.poll.stop()
                 self.checked = done.result()
+                self._sync_block_context()
                 self.blocks.update_frame(self.checked)
                 self._issues()
                 return
         self._running = self._request
         factory = self.ctx.protocol_files
         draft = self.draft
-        command = self.row.key if self.row.section == "commands" else ""
+        command = self._preview_command_id()
         variant = self.model.variant
         future: Future[Checked] = Future()
         self._checking = future
@@ -364,6 +450,189 @@ class ProtocolArea(QWidget):
             future.set_result(result)
 
         QThreadPool.globalInstance().start(run)
+
+    def _preview_command_id(self) -> str:
+        if self.row.section == "commands":
+            return self.row.key
+        return context_for(self.draft, self.row, self.block_target).command_id
+
+    def _allowed_scopes(self) -> tuple[str, ...]:
+        if self.row.section == "commands":
+            command = self.draft.record(self.row)
+            gid = command.get("group")
+            has_group = any(g["id"] == gid for g in self.draft.items("groups"))
+            return ("command", "group", "protocol") if has_group else ("command", "protocol")
+        if self.row.section == "groups":
+            return ("group", "protocol")
+        return ("protocol",)
+
+    def _block_ctx(self) -> LayoutContext:
+        return context_for(self.draft, self.row, self.block_target, self.model.variant)
+
+    def _sync_block_context(self) -> None:
+        self.blocks.update_context(
+            self.draft.record(Row()), self._block_ctx(), self._allowed_scopes()
+        )
+
+    def _block_selected(self, _block_id: str) -> None:
+        self._sync_block_context()
+
+    def _block_scope(self, scope: str) -> None:
+        self.block_target = scope
+        self.ctx.settings.set(PROTOCOL_BLOCK_SCOPE, scope)
+        self.blocks.props_panel.clear_error()
+        self._sync_block_context()
+
+    def _apply_block_result(
+        self, updated: Draft | None, label: str, select_id: str | None = None
+    ) -> bool:
+        if updated is None:
+            return False
+        if not self._push(updated, self.row, label):
+            return False
+        self.blocks.props_panel.clear_error()
+        self._sync_block_context()
+        if select_id:
+            self.blocks.canvas.select_block(select_id)
+        return True
+
+    def _run_block_edit(
+        self,
+        fn: Callable[[Draft, LayoutContext], Draft | None],
+        label: str,
+        select_id: str | None = None,
+    ) -> bool:
+        try:
+            updated = fn(self.draft, self._block_ctx())
+        except Invalid as exc:
+            self.blocks.props_panel.set_error(exc.problem)
+            self._sync_block_context()
+            return False
+        return self._apply_block_result(updated, label, select_id)
+
+    def _block_move(self, block_id: str, before_key: object) -> None:
+        anchor = before_key if isinstance(before_key, str) else None
+        self._run_block_edit(
+            lambda d, c: move_block(d, c, block_id, anchor), "block_move", block_id
+        )
+
+    def _block_hex(self, block_id: str, text: str) -> None:
+        self._run_block_edit(lambda d, c: hex_edit(d, c, block_id, text), "block_hex", block_id)
+
+    def _block_byte_rule(self, index: int, value: int, stage: str) -> None:
+        self._run_block_edit(lambda d, c: set_byte_rule(d, c, index, value, stage), "block_rule")
+
+    def _block_prop(self, block_id: str, prop: str, value: object) -> None:
+        self._run_block_edit(
+            lambda d, c: set_block_props(d, c, block_id, {prop: value}), "block_edit", block_id
+        )
+
+    def _block_range(self, block_id: str, from_id: str, to_id: str) -> None:
+        props = {"range": {"from": from_id, "to": to_id}}
+        self._run_block_edit(
+            lambda d, c: set_block_props(d, c, block_id, props), "block_edit", block_id
+        )
+
+    def _block_value(self, block_id: str, text: str) -> None:
+        def run(d: Draft, c: LayoutContext) -> Draft | None:
+            item = next((it for it in visual_items(d.record(Row()), c) if it.key == block_id), None)
+            if item is None:
+                raise Invalid(issue("frame.error.patch", block_id))
+            return set_value(
+                d, c, block_id, parse_typed_value(str(item.block.get("type", "")), text)
+            )
+
+        self._run_block_edit(run, "block_edit", block_id)
+
+    def _block_add(self, kind: str) -> None:
+        sel = self.blocks.canvas.selected_cell()
+        anchor = sel.id if sel is not None else None
+        if sel is not None and sel.is_payload_child and kind in ("code", "payload"):
+            anchor = sel.slot_id
+        ctx = self._block_ctx()
+        try:
+            updated, new_id = insert_block(self.draft, ctx, kind, after_key=anchor)
+        except Invalid as exc:
+            self.blocks.props_panel.set_error(exc.problem)
+            return
+        if self._apply_block_result(updated, "block_add", new_id):
+            self.blocks.canvas.setFocus()
+
+    def _selected_split_offset(self, key: str) -> int:
+        cell = next((c for c in self.blocks.canvas.list_model.cells if c.id == key), None)
+        size = (
+            len(cell.logical)
+            if cell is not None and cell.logical
+            else (len(cell.data) if cell is not None else 2)
+        )
+        intra = self.blocks.canvas.byte_cursor - cell.start if cell is not None else 0
+        if 1 <= intra < size:
+            return intra
+        return max(1, size // 2)
+
+    def _selected_resize_target(self, key: str, bigger: bool) -> int | None:
+        items = visual_items(self.draft.record(Row()), self._block_ctx())
+        item = next((it for it in items if it.key == key), None)
+        if item is None:
+            return None
+        block = item.block
+        if block.get("kind") == "length":
+            sizes = [1, 2, 4]
+            cur = int(block.get("size", 1)) if block.get("size") in sizes else 1
+            idx = max(0, min(len(sizes) - 1, sizes.index(cur) + (1 if bigger else -1)))
+            return sizes[idx]
+        data = block.get("bytes", "")
+        cur = len(data.split()) if data else 0
+        return max(0, cur + (1 if bigger else -1))
+
+    def _block_to_raw(self, key: str, ctx: LayoutContext) -> None:
+        tree = self.draft.record(Row())
+        try:
+            data = logical_block_bytes(tree, ctx, key)
+        except Invalid:
+            cell = self.blocks.canvas.selected_cell()
+            data = cell.logical if cell is not None else b""
+        self._run_block_edit(lambda d, c: to_raw_block(d, c, key, data), "block_edit", key)
+
+    def _block_action(self, action: str) -> None:
+        key = self.blocks.canvas.selected_id
+        ctx = self._block_ctx()
+        if action == "insert":
+            self._block_add("const")
+            return
+        if action == "detach":
+            self._run_block_edit(lambda d, c: detach_layout(d, c), "block_detach")
+            return
+        if action == "focus_props":
+            self.blocks.props_panel.hex_line.setFocus()
+            self.blocks.props_panel.hex_line.selectAll()
+            return
+        if not key:
+            self.blocks.props_panel.set_error(None)
+            return
+        if action == "remove":
+            self._run_block_edit(lambda d, c: remove_block(d, c, key), "block_remove")
+        elif action == "split":
+            offset = self._selected_split_offset(key)
+            self._run_block_edit(lambda d, c: split_block(d, c, key, offset), "block_split", key)
+        elif action == "merge":
+            items = visual_items(self.draft.record(Row()), ctx)
+            ids = [it.key for it in items]
+            pos = ids.index(key) if key in ids else -1
+            right_key = ids[pos + 1] if 0 <= pos < len(ids) - 1 else None
+            self._run_block_edit(
+                lambda d, c: merge_blocks(d, c, key, right_key), "block_merge", key
+            )
+        elif action == "to_raw":
+            self._block_to_raw(key, ctx)
+        elif action == "reset":
+            self._run_block_edit(lambda d, c: reset_block(d, c, key), "block_reset", key)
+        elif action in ("resize_smaller", "resize_bigger"):
+            target = self._selected_resize_target(key, action == "resize_bigger")
+            if target is not None:
+                self._run_block_edit(
+                    lambda d, c: resize_block(d, c, key, target), "block_resize", key
+                )
 
     def _describe(self, found: Issue) -> str:
         text = self.ctx.issue_text(found)
@@ -447,7 +716,11 @@ class ProtocolArea(QWidget):
         self.stop_restore()
         if not self.unresolved:
             self._restore_problem = None
-        self.history.push(EditCommand(self.document, Selection(draft, row), "editor." + key))
+        self._in_push = True
+        try:
+            self.history.push(EditCommand(self.document, Selection(draft, row), "editor." + key))
+        finally:
+            self._in_push = False
         return True
 
     def change(self, row: Row, path: str, value: Any) -> None:

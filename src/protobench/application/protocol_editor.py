@@ -17,6 +17,7 @@ from protobench.domain.devices import DeviceInfo, DeviceKey, ScanResult
 from protobench.domain.formats.descriptors import KIND, VERSION, Tree
 from protobench.domain.formats.document import Finding
 from protobench.domain.frame.builder import BuiltFrame
+from protobench.domain.resolve.resolver import ResolvedCommand
 from protobench.domain.validation import Issue
 
 
@@ -169,6 +170,8 @@ class Checked:
     issues: tuple[Issue, ...]
     frame: BuiltFrame = BuiltFrame()
     reply: tuple[str, ...] = ()
+    resolved: ResolvedCommand | None = None
+    command_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)

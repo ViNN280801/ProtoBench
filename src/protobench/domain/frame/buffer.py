@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from protobench.domain.checksums import Rejected
 from protobench.domain.frame.escape import PRESETS, EscapeScheme, xor_scheme
@@ -42,6 +42,7 @@ class ByteOrigin:
 class Snapshot:
     stage: str
     data: bytes
+    origins: tuple[ByteOrigin, ...] = field(default=(), compare=False, repr=False)
 
 
 def escape_scheme(options: Escaping) -> EscapeScheme:
@@ -78,7 +79,7 @@ class Buffer:
 
     def snapshot(self, stage: str) -> None:
         if self.trace:
-            self.stages.append(Snapshot(stage, bytes(self.data)))
+            self.stages.append(Snapshot(stage, bytes(self.data), tuple(self.origins)))
 
     def _origin(self, block: Block, stage: str) -> ByteOrigin:
         origins = self.resolved.provenance

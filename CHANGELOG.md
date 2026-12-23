@@ -20,6 +20,9 @@ Programs and plots are planned.
 
 - Protocol editor with offline frame preview, undo, support for an optional bundled library and
   JSON, YAML and INI import and export.
+- Interactive frame block strip in the protocol editor with drag reorder, in-place hex and
+  typed value editing, add/remove, split/merge/resize, byte rules, inherited/overridden
+  provenance and per-command layout overrides.
 - Added USB bulk, interrupt and control transfers, HID reports and portable
   connection profiles. Linux uses hidraw for HID and bundled libusb for generic USB.
 - Raw Ethernet device sessions with MAC and EtherType selection, VLAN, receive filters,
