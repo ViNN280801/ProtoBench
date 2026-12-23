@@ -430,7 +430,7 @@ def test_writer_bytes_never_negative_and_records_never_mutated_after_offer() -> 
     assert sink_seen[0] is original_ring_record and sink_seen[0].decoded == ()
     enriched = ex2.since(0).records[-1]
     assert enriched.command_id == "c" and len(enriched.decoded) == 500
-    assert ex2._bytes == sum(r.memory_cost for r in ex2._ring)
+    assert ex2._bytes > sum(r.memory_cost for r in ex2._ring)
 
     # Overflow cap cannot be defeated by negative _bytes.
     small_w = _manual_writer(queue_bytes=500)

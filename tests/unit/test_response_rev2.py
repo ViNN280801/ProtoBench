@@ -13,7 +13,7 @@ import unittest.mock
 from protobench.application.exchange import Exchange
 from protobench.domain.devices import ChannelKind
 from protobench.domain.model.layout import BitField, Bits, Block, Const, Field, Repeat
-from protobench.domain.model.protocol import Match, Receive, Settings
+from protobench.domain.model.protocol import Match, Parameter, Receive, Settings
 from protobench.domain.model.types import Invalid
 from protobench.domain.receive import BlockValue, Received, ResponsePlan
 from protobench.domain.receive.response import _field_names
@@ -417,3 +417,114 @@ def test_n6_deep_and_cyclic_repeat_typed_errors_never_recursion_error() -> None:
 
     ok9 = _deep_repeat(8)
     ResponsePlan(settings=_UNIT_SETTINGS, blocks=(ok9,), match=Match("next"))
+
+
+def test_new1_decoded_side_table_counts_toward_byte_budget_and_eviction() -> None:
+    from protobench.application.exchange import MIB
+
+    budget = 2 * MIB
+    ex = Exchange("s", limit=200_000, budget=budget)
+    posted = 1500
+    for i in range(posted):
+        w = b"\x99\x01\x02\x03"
+        ex.post(Rx(i * 100, w, peer="P", chunk_id=i + 1))
+        for f in range(6):
+            vals = tuple(
+                BlockValue(
+                    f"f{j}", f"f{j}", "field", 0, 1, i + j, b"\x00" * 2, field=True, unit="V"
+                )
+                for j in range(8)
+            )
+            ex.post(
+                Frame(
+                    i * 100 + 1 + f,
+                    w,
+                    None,
+                    "P",
+                    Received(
+                        w,
+                        w,
+                        i * 100,
+                        values=vals,
+                        command_id="u",
+                        unsolicited=True,
+                        decoded_response=True,
+                    ),
+                    chunk_id=i + 1,
+                )
+            )
+    live_seqs = {r.seq for r in ex._ring}
+    assert 0 < len(ex._ring) < posted
+    assert 0 < ex._bytes <= budget
+    assert set(ex._decoded) == live_seqs
+    assert ex._bytes > sum(r.memory_cost for r in ex._ring)
+    ex.resize(10)
+    assert len(ex._ring) <= 10 and ex._bytes <= budget
+    assert set(ex._decoded) <= {r.seq for r in ex._ring}
+    ex.post(Rx(10_000_000, b"\xff" * (3 * MIB)))
+    assert not ex._ring and not ex._decoded and not ex._decoded_cost and ex._bytes == 0
+    ex.clear()
+    assert ex._bytes == 0 and not ex._decoded and not ex._ring
+
+
+def test_new2_static_when_does_not_swallow_nonbool_or_error_or_calls() -> None:
+    lay1 = (Field("x", "u8"),)
+    lay2 = (Field("z", "u8"),)
+    non_bool = _plan((lay1, lay2), ("1 + 2", "True"))
+    assert non_bool._static_when == (None, True)
+    with pytest.raises(Invalid) as nb_exc:
+        non_bool.decode(b"\x05")
+    assert nb_exc.value.problem.code == "receive.error.expression"
+
+    div_zero = _plan((lay1, lay2), ("1 / 0 > 0", "True"))
+    assert div_zero._static_when == (None, True)
+    with pytest.raises(Invalid) as dz_exc:
+        div_zero.decode(b"\x05")
+    assert dz_exc.value.problem.code == "expr.error.division_by_zero"
+
+    dyn_non_bool = _plan((lay1, lay2), ("x + 1", "True"))
+    with pytest.raises(Invalid) as dnb_exc:
+        dyn_non_bool.decode(b"\x05")
+    assert dnb_exc.value.problem.code == "receive.error.expression"
+
+    clock_plan = _plan((lay1, lay2), ("now_ms() == 1", "True"))
+    assert clock_plan._static_when == (None, True)
+    assert [v.id for v in clock_plan.decode(b"\x07").values if v.field] == ["z"]
+
+    counter_plan = _plan((lay1, lay2), ("counter() == 0", "True"))
+    assert counter_plan._static_when[0] is None
+
+    const_false = _plan((lay1, lay2), ("False", "True"))
+    assert const_false._static_when == (False, True)
+
+    p1 = ResponsePlan(
+        settings=_UNIT_SETTINGS,
+        alternatives=((Field("a", "u8"),), (Field("b", "u16"),)),
+        variant_when=("p == 1", "p != 1"),
+        parameters=(Parameter("p", "u8", default=None),),
+        params={"p": 1},
+        match=Match("next"),
+    )
+    p2 = replace(p1, params={"p": 2})
+    assert p1._static_when == (True, False) and p2._static_when == (False, True)
+    assert [v.id for v in p1.decode(b"\x01").values if v.field] == ["a"]
+    assert [v.id for v in p2.decode(b"\x01\x00").values if v.field] == ["b"]
+
+
+def test_new3_omitted_optional_when_dep_skips_candidate_not_all_variants() -> None:
+    vo1 = (Field("a", "u8"), Field("opt", "u8", optional=True))
+    vo2 = (Field("b", "u8"),)
+    plan = _plan((vo1, vo2), ("opt == 1", "True"))
+    omitted = plan.decode(b"\x05")
+    assert [(v.id, v.value) for v in omitted.values if v.field] == [("b", 5)]
+
+    present = plan.decode(b"\x05\x01")
+    assert [(v.id, v.value) for v in present.values if v.field] == [("a", 5), ("opt", 1)]
+
+    none_match = _plan((vo1, vo2), ("opt == 99", "False"))
+    with pytest.raises(Invalid) as nm_exc:
+        none_match.decode(b"\x05")
+    assert nm_exc.value.problem.code == "receive.error.variant"
+
+    short_first = _plan(((Field("w", "u16"),), (Field("z", "u8"),)), ("True", "True"))
+    assert [v.id for v in short_first.decode(b"\x05").values if v.field] == ["z"]

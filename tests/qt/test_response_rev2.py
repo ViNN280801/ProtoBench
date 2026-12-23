@@ -10,7 +10,7 @@ import pytest
 
 from protobench import lazy
 from protobench.app import build as app_build
-from protobench.application.exchange import Exchange
+from protobench.application.exchange import Exchange, FrameDecode, Record
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.domain.model.layout import Const, Field
 from protobench.domain.model.protocol import Command, Match, Protocol, Receive, Settings
@@ -111,3 +111,33 @@ def test_n3_real_worker_multi_frame_chunk_shows_both_decodes_in_records(qt_ctx: 
     finally:
         worker.close()
         worker.join(2)
+
+
+def test_p3_multi_frame_detail_groups_blocks_under_each_frame_header(
+    qt_ctx: UiContext,
+) -> None:
+    from protobench.domain.devices import ChannelKind
+
+    v1 = BlockValue("m", "m", "field", 1, 2, 1, b"\x01", field=True)
+    v2 = BlockValue("m", "m", "field", 3, 4, 2, b"\x02", field=True)
+    fr1 = FrameDecode("u1", True, (v1,), tx_id=None)
+    fr2 = FrameDecode("u1", True, (v2,), tx_id=None)
+    row = Record(
+        "s",
+        1,
+        0,
+        0,
+        ChannelKind.SERIAL,
+        "rx",
+        b"\x99\x01\x99\x02",
+        command_id="u1",
+        decoded=(v1, v2),
+        frames=(fr1, fr2),
+    )
+    model = Records(qt_ctx, cast(QObject, None))
+    lines = model.detail(row).splitlines()
+    h1 = lines.index(model._frame_summary(fr1, row))
+    h2 = lines.index(model._frame_summary(fr2, row))
+    b1 = next(i for i, s in enumerate(lines) if s.startswith("m  [1:2]"))
+    b2 = next(i for i, s in enumerate(lines) if s.startswith("m  [3:4]"))
+    assert b1 == h1 + 1 and b2 == h2 + 1 and h1 < b1 < h2

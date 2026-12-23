@@ -63,6 +63,18 @@ class FrameDecode:
     tx_id: int | None = None
 
 
+_SIDE_TABLE_ROW_COST = 256
+
+
+def _frame_decode_cost(entry: FrameDecode) -> int:
+    size = getsizeof(entry) + _decoded_cost(entry.decoded) + 64
+    if entry.command_id:
+        size += getsizeof(entry.command_id) + 16
+    if entry.problem:
+        size += getsizeof(entry.problem) + 16
+    return size
+
+
 @dataclass(frozen=True, slots=True)
 class Record:
     session: str
@@ -197,6 +209,7 @@ class Exchange:
         self._ring: deque[Record] = deque()
         self._rx_pending: dict[tuple[bytes, int | None, str], deque[int]] = {}
         self._decoded: dict[int, list[FrameDecode]] = {}
+        self._decoded_cost: dict[int, int] = {}
         self._chunk_seqs: dict[int, int] = {}
         self._revision = 0
         self._lock = Lock()
@@ -343,6 +356,11 @@ class Exchange:
                 event.matched_tx_id,
             )
             self._decoded.setdefault(target.seq, []).append(entry)
+            entry_cost = _frame_decode_cost(entry)
+            prev_cost = self._decoded_cost.get(target.seq)
+            delta = entry_cost if prev_cost is not None else entry_cost + _SIDE_TABLE_ROW_COST
+            self._decoded_cost[target.seq] = delta if prev_cost is None else prev_cost + delta
+            self._bytes += delta
             self._revision += 1
             self._trim()
             return
@@ -407,6 +425,7 @@ class Exchange:
         while len(self._ring) > self._limit or self._bytes > self._budget:
             evicted = self._ring.popleft()
             self._bytes -= evicted.memory_cost
+            self._bytes -= self._decoded_cost.pop(evicted.seq, 0)
             self._decoded.pop(evicted.seq, None)
             if evicted.direction == "rx":
                 key = (evicted.raw, evicted.tx_ref, evicted.peer)
@@ -439,6 +458,7 @@ class Exchange:
             self._ring.clear()
             self._rx_pending.clear()
             self._decoded.clear()
+            self._decoded_cost.clear()
             self._chunk_seqs.clear()
             self._revision += 1
             self._lost = self._bytes = 0

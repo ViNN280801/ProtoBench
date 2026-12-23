@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from protobench.domain import expr
 from protobench.domain.expr.functions import ENCODINGS
-from protobench.domain.expr.nodes import Literal, Name, Node, Unary, children
+from protobench.domain.expr.nodes import Call, Literal, Name, Node, Unary, children
 from protobench.domain.frame.builder import checksum_bytes
 from protobench.domain.model.layout import (
     MAX_FRAME,
@@ -122,6 +122,16 @@ def _expr_names(root: Node) -> set[str]:
             names.add(node.name)
         stack.extend(children(node))
     return names
+
+
+def _expr_has_call(root: Node) -> bool:
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Call):
+            return True
+        stack.extend(children(node))
+    return False
 
 
 def _is_free_field(b: Block) -> bool:
@@ -457,13 +467,14 @@ class ResponsePlan:
             return
         constants = set(expr.CONSTANTS)
         param_values = dict(self._params_values)
+        param_or_const = set(param_values) | constants
         statics: list[bool | None] = []
         deps: list[frozenset[str]] = []
         for layout, when in zip(layouts, self.variant_when, strict=True):
             parsed = cached_expression(when)
             refs = _expr_names(parsed.root)
             fields = _field_names(layout)
-            if refs <= (set(param_values) | constants) and not refs & fields:
+            if not _expr_has_call(parsed.root) and refs <= param_or_const and not refs & fields:
                 budget = expr.Budget(expr.DEFAULT_LIMITS.max_steps)
                 try:
                     value = expr.evaluate(
@@ -473,13 +484,14 @@ class ResponsePlan:
                         budget,
                     )
                 except expr.ExprError:
-                    statics.append(False)
+                    pass
                 else:
-                    statics.append(value if type(value) is bool else False)
-                deps.append(frozenset())
-            else:
-                statics.append(None)
-                deps.append(frozenset(refs - set(param_values) - constants - {"frame"}))
+                    if type(value) is bool:
+                        statics.append(value)
+                        deps.append(frozenset())
+                        continue
+            statics.append(None)
+            deps.append(frozenset(refs - param_or_const - {"frame"}))
         object.__setattr__(self, "_static_when", tuple(statics))
         object.__setattr__(self, "_when_deps", tuple(deps))
 
@@ -686,13 +698,15 @@ class ResponsePlan:
         def check(scope: Mapping[str, expr.Value], final: bool) -> bool:
             if state["done"]:
                 return state["ok"]
-            if not final and not deps <= scope.keys():
-                return True
+            if not deps <= scope.keys():
+                return not final
             try:
                 value = expr.evaluate(
                     parsed, scope, expr.Environment(mode=expr.Mode.PREVIEW), budget
                 )
             except expr.ExprError as exc:
+                if exc.code in (expr.Code.UNKNOWN_NAME, expr.Code.UNKNOWN_NAME_HINT):
+                    return False
                 if exc.code is expr.Code.BUDGET:
                     raise Invalid(issue("receive.error.limit", "response.variants.when")) from exc
                 raise Invalid(exc.to_issue("response.variants.when")) from exc

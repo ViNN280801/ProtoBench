@@ -189,9 +189,14 @@ class Records(QAbstractTableModel):
         if len(r.frames) > 1:
             for fr in r.frames:
                 lines.append(self._frame_summary(fr, r))
-            for name, hex_text, value_text, unit, start, end in self.block_rows(r):
-                unit_text = f" {unit}" if unit else ""
-                lines.append(f"{name}  [{start}:{end}]  {hex_text}  ->  {value_text}{unit_text}")
+                for item in fr.decoded:
+                    hex_text = _value_text(item.raw)
+                    unit_text = f" {item.unit}" if item.unit else ""
+                    value_text = _value_text(item.value, short=True)
+                    lines.append(
+                        f"{item.path}  [{item.start}:{item.end}]  "
+                        f"{hex_text}  ->  {value_text}{unit_text}"
+                    )
             return "\n".join(lines)
         if r.problem:
             lines.append(t("exchange.decoded.summary_problem", reason=t(r.problem)))
