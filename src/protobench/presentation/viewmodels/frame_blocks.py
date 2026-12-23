@@ -52,6 +52,8 @@ class BlockCell:
     range_to: str
     summary: str
     logical: bytes = b""
+    provenance: tuple[tuple[int, str, str], ...] = ()
+    origin_counts: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +311,19 @@ def build_canvas_view(
         data = sliced[it.key] if enabled else b""
         kind = str(it.block.get("kind", ""))
         logical = logical_sliced.get(it.key, b"") if enabled else b""
+        meta = (
+            origins[starts[it.key] : starts[it.key] + len(data)]
+            if enabled and len(origins) == len(stage_data)
+            else ()
+        )
+        prov = tuple(
+            (starts[it.key] + off, o.scope, o.rule or "")
+            for off, o in enumerate(meta)
+            if o.rule is not None or o.added
+        )
+        counts: dict[str, int] = {}
+        for o in meta:
+            counts[o.scope] = counts.get(o.scope, 0) + 1
         if not logical and kind in ("const", "raw", "field", "address"):
             try:
                 logical = logical_block_bytes(tree, ctx, it.key, checked)
@@ -337,6 +352,8 @@ def build_canvas_view(
                 rng_to,
                 _summary(it.block, data, example),
                 logical,
+                prov,
+                tuple(counts.items()),
             )
         )
     return CanvasView(tuple(cells), stage_data, wire_data, format_hex(stage_data), False)

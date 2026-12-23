@@ -180,6 +180,15 @@ class Commands(QAbstractTableModel):
             self.change(row, path(row, column), parse(column, value))
         return True
 
+    def _has_overrides(self, item: Tree) -> bool:
+        if item.get("overrides"):
+            return True
+        gid = item.get("group")
+        if not gid:
+            return False
+        group = next((g for g in self.draft.items("groups") if g["id"] == gid), None)
+        return bool(group and group.get("overrides"))
+
     def _value(self, row: Row, column: str, item: Tree) -> str:
         t = self.ctx.t
         if column == "problem":
@@ -198,7 +207,9 @@ class Commands(QAbstractTableModel):
         if column == "response":
             return str(read(item, "response.match.mode") or item.get("await", ""))
         if column == "overrides":
-            return "◆" if row.section and item.get("overrides") else ""
+            if not row.section:
+                return ""
+            return "◆" if self._has_overrides(item) else ""
         if column in TIMES:
             value = read(item if row.section else self.draft.record(row), path(row, column))
             if value is None and row.section:

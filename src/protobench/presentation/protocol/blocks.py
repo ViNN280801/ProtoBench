@@ -562,7 +562,7 @@ class BlockCanvas(QListView):
             else "protocol"
         )
         props = ", ".join(cell.overridden_props) if cell.overridden_props else cell.summary
-        return t(
+        tip = t(
             "blocks.card_tip",
             kind=html.escape(t("blocks.kind." + cell.kind), quote=True),
             id=html.escape(cell.id, quote=True),
@@ -570,6 +570,27 @@ class BlockCanvas(QListView):
             source=html.escape(t(scope_key), quote=True),
             detail=html.escape(props, quote=True),
         )
+        extra: list[str] = []
+        if cell.origin_counts:
+            sources = ", ".join(
+                t("blocks.scope_count", scope=t("editor.scope." + sc), count=n)
+                for sc, n in cell.origin_counts
+            )
+            extra.append(t("blocks.byte_sources", sources=sources))
+        if cell.provenance:
+            items = [
+                t(
+                    "blocks.byte_rule_tip",
+                    index=idx,
+                    rule=rule or t("blocks.rule.escape_name"),
+                    scope=t("editor.scope." + sc),
+                )
+                for idx, sc, rule in cell.provenance[:16]
+            ]
+            extra.append(", ".join(items))
+        if extra:
+            tip += "<br>" + html.escape(" | ".join(extra))
+        return tip
 
     def set_view(self, view: CanvasView, stage_index: int | None = None) -> None:
         if stage_index is not None:

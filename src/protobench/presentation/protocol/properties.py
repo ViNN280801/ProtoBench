@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from protobench.application.protocol_editor import Draft, Row, read
+from protobench.application.protocol_editor import Checked, Draft, Row, read
+from protobench.application.frame_blocks import ByteRuleRow, byte_rule_rows, context_for
 from protobench.application.request_template import append_template
 from protobench.domain import checksums
 from protobench.domain.formats.descriptors import Tree
@@ -242,6 +243,7 @@ class Framing(EditDialog):
 
 class Properties(QScrollArea):
     create_profile = Signal()
+    rule_remove_requested = Signal(str)
     template_requested = Signal()
 
     def __init__(self, ctx: UiContext, change: Change, parent: QWidget):
@@ -295,6 +297,21 @@ class Properties(QScrollArea):
                 self._field(key)
         self.overrides = QListWidget(parent)
         self.overrides.itemActivated.connect(self._revert)
+        self.rules_box = QWidget(self.inside)
+        rules_lay = QVBoxLayout(self.rules_box)
+        self.rules_title = QLabel(self.rules_box)
+        self.rules_list = QListWidget(self.rules_box)
+        self.remove_rule_btn = QPushButton(self.rules_box)
+        self.remove_rule_btn.clicked.connect(self._remove_selected_rule)
+        self.rules_list.itemSelectionChanged.connect(self._update_rule_button)
+        rules_lay.addWidget(self.rules_title)
+        rules_lay.addWidget(self.rules_list)
+        rules_lay.addWidget(self.remove_rule_btn)
+        self.form.addRow(self.rules_box)
+        self._draft: Draft | None = None
+        self._checked: Checked | None = None
+        self._variant: str | None = None
+        self._rule_rows: tuple[ByteRuleRow, ...] = ()
         self.retranslate()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
@@ -378,6 +395,7 @@ class Properties(QScrollArea):
             self.change(self.row, item.data(Qt.ItemDataRole.UserRole), None)
 
     def retranslate(self) -> None:
+        t = self.ctx.t
         for key, widget in self.fields.items():
             label = self.ctx.t("editor." + key)
             if isinstance(widget, QPushButton):
@@ -385,6 +403,11 @@ class Properties(QScrollArea):
             else:
                 self.labels[key].setText(label)
                 self.inputs.get(key, widget).setAccessibleName(label)
+        self.rules_title.setText(t("blocks.rule.title"))
+        self.remove_rule_btn.setText(t("blocks.rule.remove"))
+        self.remove_rule_btn.setIcon(self.ctx.icons.icon("delete"))
+        self.remove_rule_btn.setAccessibleName(t("blocks.rule.remove"))
+        self._render_rules()
         for undo in self.reverts.values():
             undo.setIcon(self.ctx.icons.icon("undo"))
             undo.setToolTip(self.ctx.t("editor.revert"))
@@ -412,7 +435,9 @@ class Properties(QScrollArea):
         font.setBold(value is not None and bool(self.row.section))
         line.setFont(font)
 
-    def show_row(self, draft: Draft, row: Row, variant: str | None) -> None:
+    def show_row(
+        self, draft: Draft, row: Row, variant: str | None, checked: Checked | None = None
+    ) -> None:
         self.row = row
         self.error.clear()
         self.error.hide()
@@ -466,6 +491,8 @@ class Properties(QScrollArea):
             self._list(self.record.get("overrides", {}), "overrides")
         if not self.overrides.count():
             self.overrides.addItem(self.ctx.t("protocol.overrides.hint"))
+        self._draft, self._checked, self._variant = draft, checked, variant
+        self.update_rules()
 
     def _list(self, record: Tree, prefix: str) -> None:
         for key, value in record.items():
@@ -483,7 +510,89 @@ class Properties(QScrollArea):
                 item.setData(Qt.ItemDataRole.UserRole, full)
                 item.setToolTip(self.ctx.t("editor.revert"))
 
+    def update_rules(self) -> None:
+        if self._draft is None:
+            return
+        lctx = context_for(
+            self._draft,
+            self.row,
+            "command" if self.row.section == "commands" else "protocol",
+            self._variant,
+        )
+        try:
+            self._rule_rows = byte_rule_rows(self._draft.tree(), lctx, self._checked)
+        except Exception:
+            self._rule_rows = ()
+        self._render_rules()
+
+    def _render_rules(self) -> None:
+        if not hasattr(self, "rules_list"):
+            return
+        t = self.ctx.t
+        current = self.rules_list.currentItem()
+        selected_id = current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.rules_list.clear()
+        for r in self._rule_rows:
+            if r.op == "set":
+                summary = t(
+                    "blocks.rule.set",
+                    index=r.index,
+                    value=f"{r.value or 0:02X}",
+                    mask=f"{r.mask if r.mask is not None else 255:02X}",
+                )
+            elif r.op == "insert":
+                summary = t("blocks.rule.insert", index=r.index, data=r.data)
+            else:
+                summary = t("blocks.rule.remove_op", index=r.index, count=r.count)
+            text = t("blocks.rule.item", scope=t("editor.scope." + r.scope), summary=summary)
+            marks: list[str] = []
+            if r.retargeted:
+                marks.append(t("blocks.rule.retargeted_mark"))
+            if r.out_of_range:
+                marks.append(t("blocks.rule.out_of_range_mark"))
+            if marks:
+                text = t("blocks.rule.marked", item=text, marks=", ".join(marks))
+            self.rules_list.addItem(text)
+            item = self.rules_list.item(self.rules_list.count() - 1)
+            item.setData(Qt.ItemDataRole.UserRole, r.id)
+            scope_name = t("editor.scope." + r.scope)
+            tip = t(
+                "blocks.rule.origin_tip",
+                scope=scope_name,
+                stage=t("blocks.rule.stage." + r.stage),
+                block=r.owner_block or t("editor.none"),
+            )
+            if r.retargeted:
+                tip += "\n" + t("blocks.rule.retargeted")
+            if r.out_of_range:
+                tip += "\n" + t("blocks.rule.out_of_range")
+            item.setToolTip(tip)
+            if r.id == selected_id:
+                self.rules_list.setCurrentItem(item)
+        if not self._rule_rows:
+            self.rules_list.addItem(t("blocks.rule.empty"))
+        self._update_rule_button()
+
+    def _selected_rule_id(self) -> str | None:
+        item = self.rules_list.currentItem()
+        value = item.data(Qt.ItemDataRole.UserRole) if item else None
+        return value if isinstance(value, str) and value else None
+
+    def _update_rule_button(self) -> None:
+        t = self.ctx.t
+        ok = self._selected_rule_id() is not None
+        self.remove_rule_btn.setEnabled(ok)
+        self.remove_rule_btn.setToolTip(
+            t("blocks.rule.remove_hint") if ok else t("blocks.rule.select_first")
+        )
+
+    def _remove_selected_rule(self) -> None:
+        rule_id = self._selected_rule_id()
+        if rule_id is not None:
+            self.rule_remove_requested.emit(rule_id)
+
     def highlight(self, problem: str, message: str) -> None:
+
         self.error.setText(message)
         self.error.show()
         for key, field in self.inputs.items():

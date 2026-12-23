@@ -21,10 +21,12 @@ from protobench.infrastructure.formats.readers import Json, Budget
 from protobench.infrastructure.connection_tree import MAX_BYTES
 from protobench.infrastructure.profile_ini import read_limited, atomic_write
 from protobench.application.protocol_editor import Checked, Draft, Row, Stored
+from protobench.application import frame_engine
+from protobench.domain.model.protocol import Overrides
 from protobench.domain.formats.document import FormatError
 from protobench.domain.formats.project import literal, literal_count, Projection
-from protobench.domain.frame.builder import BuiltFrame, build
-from protobench.domain.resolve.resolver import resolve, ResolvedCommand
+from protobench.domain.frame.builder import BuiltFrame
+from protobench.domain.resolve.resolver import NO_OVERRIDES, resolve, ResolvedCommand
 from protobench.domain.model.layout import (
     MAX_FRAME,
     Address,
@@ -103,7 +105,10 @@ def _frame(
         for p in resolved.command.params
         if p.id in example
     }
-    frame = build(resolved, values, trace=trace)
+    from protobench.domain.expr import StepCounter
+    from protobench.domain.frame.values import Context
+
+    frame = frame_engine.build_frame(resolved, values, Context(counter=StepCounter(0)), trace=trace)
     if not frame.issues:
         return frame
 
@@ -134,7 +139,9 @@ def _frame(
     return replace(frame, issues=problems)
 
 
-def _preview(doc: Document, command: str, variant: str | None) -> Checked:
+def _preview(
+    doc: Document, command: str, variant: str | None, send: Overrides | None = None
+) -> Checked:
     """Check every offline request. Only the explicitly selected one needs byte traces."""
     tree = doc.root.tree(known_only=True)
     # Advanced reply matching can preclude binding a document. It does not
@@ -158,7 +165,8 @@ def _preview(doc: Document, command: str, variant: str | None) -> Checked:
         for key in variants:
             budget.check_time()
             selected = cmd.id == command and key == variant
-            resolved = resolve(local, cmd.id, variant=key)
+            active_send = (send or NO_OVERRIDES) if selected else NO_OVERRIDES
+            resolved = resolve(local, cmd.id, active_send, variant=key)
             result = _frame(resolved, item.get("example", {}), key, selected)
             problems.extend(result.issues)
             if selected:
@@ -267,8 +275,10 @@ class EditorFiles:
     def forget(self, token: str) -> None:
         self._recovery_file(token).unlink(missing_ok=True)
 
-    def check(self, draft: Draft, command: str, variant: str | None) -> Checked:
-        return _preview(self.codec.validate(draft.tree()), command, variant)
+    def check(
+        self, draft: Draft, command: str, variant: str | None, send: Overrides | None = None
+    ) -> Checked:
+        return _preview(self.codec.validate(draft.tree()), command, variant, send)
 
     def read(self, path: Path) -> Stored:
         self._user_path(path)

@@ -41,6 +41,7 @@ from protobench.domain.transport import (
 
 if TYPE_CHECKING:
     from protobench.domain.devices import ChannelKind
+    from protobench.domain.model.protocol import Overrides
     from protobench.domain.expr import Value
     from protobench.domain.frame.values import Context
     from protobench.domain.model.protocol import Protocol as ProtocolSpec
@@ -232,6 +233,9 @@ class ChannelSession:
         self._inbound_ambient: ResponsePlan | None = None
         self._inbound_rules: tuple[ResponsePlan, ...] = ()
         self._matched_received: dict[int, Received] = {}
+        from protobench.domain.expr import StepCounter
+
+        self._send_counter = StepCounter(0)
 
     @property
     def state(self) -> ChannelState:
@@ -351,21 +355,38 @@ class ChannelSession:
         at_ns: int | None = None,
         target: str | None = None,
         context: Context | None = None,
+        send: Overrides | None = None,
     ) -> Transaction:
-        from protobench.domain.frame.builder import build
+        from protobench.application import frame_engine
+        from protobench.domain.expr import Mode
         from protobench.domain.frame.values import Context
         from protobench.domain.model.types import Invalid
         from protobench.domain.receive import ResponsePlan
-        from protobench.domain.resolve.resolver import resolve
+        from protobench.domain.resolve.resolver import NO_OVERRIDES, resolve
         from protobench.domain.validation import issue
 
+        class _Clock:
+            def now_ms(self) -> int:
+                return int(session_clock.monotonic_ns() // 1_000_000)
+
+        session_clock = self._clock
+        base = context or Context()
+        send_ctx = Context(
+            address=base.address,
+            counter=base.counter if base.counter is not None else self._send_counter,
+            now_ms=base.now_ms,
+            mode=Mode.SEND,
+            clock=base.clock if base.clock is not None else _Clock(),
+        )
         command = next((c for c in protocol.commands if c.id == command_id), None)
         if command is None or not command.opens_request:
             raise Invalid(issue("frame.error.reference", command_id))
-        resolved = resolve(protocol, command_id, channel=channel, variant=variant)
+        resolved = resolve(
+            protocol, command_id, send or NO_OVERRIDES, channel=channel, variant=variant
+        )
         if resolved.issues:
             raise Invalid(resolved.issues[0])
-        built = build(resolved, params or {}, context or Context())
+        built = frame_engine.build_frame(resolved, params or {}, send_ctx)
         if built.issues:
             raise Invalid(built.issues[0])
         plan = ResponsePlan.for_command(
@@ -374,7 +395,9 @@ class ChannelSession:
             compiler=compiler,
             inbound=self._inbound_rules,
         )
-        return self.send_raw(lease, built.wire, at_ns=at_ns, target=target, receive=plan)
+        tx = self.send_raw(lease, built.wire, at_ns=at_ns, target=target, receive=plan)
+        built.commit_counter()
+        return tx
 
     def send_raw(
         self,

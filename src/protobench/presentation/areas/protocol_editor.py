@@ -39,6 +39,7 @@ from protobench.application.frame_blocks import (
     move_block,
     parse_typed_value,
     remove_block,
+    remove_byte_rule,
     reset_block,
     resize_block,
     set_block_props,
@@ -156,7 +157,7 @@ class ProtocolArea(QWidget):
         self.blocks_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.blocks_scroll.setWidget(self.blocks)
         self.block_target: str = ctx.settings.get(PROTOCOL_BLOCK_SCOPE)
-        self._preview_key: tuple[object, str, str | None] | None = None
+        self._preview_key: tuple[object, ...] | None = None
         self._in_push = False
         self.buttons = {key: QToolButton(self) for key in ACTIONS}
         self.add_command = self.buttons["add_command"]
@@ -274,6 +275,8 @@ class ProtocolArea(QWidget):
         self.blocks.variant.currentIndexChanged.connect(self._variant)
         self.problems.itemActivated.connect(self._jump)
         self.details.template_requested.connect(self._template)
+        self.details.rule_remove_requested.connect(self._remove_byte_rule)
+        self.blocks.oneSendChanged.connect(self._one_send_changed)
         self.details.create_profile.connect(lambda: self.file_action("profile"))
         self.splitter.splitterMoved.connect(self._persist_split)
         self.body_splitter.splitterMoved.connect(self._persist_block_split)
@@ -341,7 +344,7 @@ class ProtocolArea(QWidget):
         self.commit_pending()
         self.model.refresh()
         self.details.retranslate()
-        self.details.show_row(self.draft, self.row, self.model.variant)
+        self.details.show_row(self.draft, self.row, self.model.variant, self.checked)
         self._sync_block_context()
         self.blocks.retranslate()
         self.history.retranslate()
@@ -399,7 +402,7 @@ class ProtocolArea(QWidget):
         if not 0 <= i < len(self.model.rows):
             return
         self.row = self.model.rows[i]
-        self.details.show_row(self.draft, self.row, self.model.variant)
+        self.details.show_row(self.draft, self.row, self.model.variant, self.checked)
         self.remove.setEnabled(bool(self.row.section))
         self.buttons["copy"].setEnabled(self.row.section == "commands")
         for key in ("up", "down"):
@@ -409,7 +412,12 @@ class ProtocolArea(QWidget):
         self._request += 1
         self.checked = None
         self._sync_block_context()
-        pkey = (self.draft.identity, self._preview_command_id(), self.model.variant)
+        pkey = (
+            self.draft.identity,
+            self._preview_command_id(),
+            self.model.variant,
+            self.blocks.send_key(),
+        )
         if pkey != self._preview_key:
             self._preview_key = pkey
             self.blocks.update_frame(None)
@@ -427,6 +435,7 @@ class ProtocolArea(QWidget):
                 self.checked = done.result()
                 self._sync_block_context()
                 self.blocks.update_frame(self.checked)
+                self.details.update_rules()
                 self._issues()
                 return
         self._running = self._request
@@ -434,12 +443,17 @@ class ProtocolArea(QWidget):
         draft = self.draft
         command = self._preview_command_id()
         variant = self.model.variant
+        one_send = self.blocks.send_overrides()
         future: Future[Checked] = Future()
         self._checking = future
 
         def run() -> None:
             try:
-                result = factory().check(draft, command, variant)
+                result = (
+                    factory().check(draft, command, variant, send=one_send)
+                    if one_send is not None
+                    else factory().check(draft, command, variant)
+                )
             except FormatError as exc:
                 result = Checked("", (exc.problem,))
             except (ValueError, OverflowError, RecursionError, MemoryError):
@@ -521,6 +535,14 @@ class ProtocolArea(QWidget):
 
     def _block_byte_rule(self, index: int, value: int, stage: str) -> None:
         self._run_block_edit(lambda d, c: set_byte_rule(d, c, index, value, stage), "block_rule")
+
+    def _remove_byte_rule(self, rule_id: str) -> None:
+        self._run_block_edit(lambda d, c: remove_byte_rule(d, c, rule_id), "block_rule")
+
+    def _one_send_changed(self) -> None:
+        self._preview_key = None
+        self._request += 1
+        self.poll.start()
 
     def _block_prop(self, block_id: str, prop: str, value: object) -> None:
         self._run_block_edit(

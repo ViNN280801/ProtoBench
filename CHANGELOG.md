@@ -23,6 +23,8 @@ Programs and plots are planned.
 - Interactive frame block strip in the protocol editor with drag reorder, in-place hex and
   typed value editing, add/remove, split/merge/resize, byte rules, inherited/overridden
   provenance and per-command layout overrides.
+- Per-command and one-send overrides with byte rules in three stages, computed fields,
+  byte-level provenance, rule removal and byte-identical preview and session send.
 - Response field decoding with positioning, scaling, units, token parsing
   and conditional or repeated layouts, plus lossless JSON, YAML and INI
   round-trip.

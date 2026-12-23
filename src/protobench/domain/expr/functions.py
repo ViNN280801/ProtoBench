@@ -16,7 +16,7 @@ import math
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from protobench.domain.expr.errors import Code, ExprError
 from protobench.domain.expr.limits import DEFAULT_LIMITS, Budget, Limits
@@ -104,6 +104,14 @@ class Environment:
     def registry(self) -> FunctionRegistry:
         """``functions`` or the built-in whitelist."""
         return self.functions if self.functions is not None else BUILTINS
+
+
+@runtime_checkable
+class CostedChecksumHook(ChecksumHook, Protocol):
+    """A checksum hook reporting budget units before computing (64 units = one step;
+    baseline xor8 byte work costs 1 unit per byte)."""
+
+    def cost(self, name: str, data: bytes) -> int: ...
 
 
 @dataclass(slots=True)
@@ -324,10 +332,21 @@ def _crc(site: CallSite, args: tuple[Value, ...]) -> Value:
     hook = site.env.checksums
     if hook is None:
         raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name)
-    site.charge(len(data))
-    value = hook.checksum(name, data)
+    try:
+        if isinstance(hook, CostedChecksumHook):
+            units = hook.cost(name, data)
+            if type(units) is not int or units < 0:
+                raise ValueError("checksum hook returned an invalid work cost")
+            site.charge(units)
+        else:
+            site.charge(len(data))
+        value = hook.checksum(name, data)
+    except ValueError as exc:
+        raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name) from exc
     if value is None:
         raise site.fail(Code.CHECKSUM_UNKNOWN, checksum=name[:40])
+    if type(value) is not int:
+        raise TypeError(f"checksum provider returned {type(value).__name__}")
     return site.int_result(value)
 
 
@@ -407,7 +426,12 @@ def _counter(site: CallSite, _args: tuple[Value, ...]) -> Value:
         counter = site.env.counter
         if counter is None:
             raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name)
-        reading = counter.advance() if site.env.mode is Mode.SEND else counter.peek()
+        try:
+            reading = counter.advance() if site.env.mode is Mode.SEND else counter.peek()
+        except ValueError as exc:
+            raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name) from exc
+        if type(reading) is not int:
+            raise TypeError(f"counter provider returned {type(reading).__name__}")
         site.readings["counter"] = reading
     return site.int_result(site.readings["counter"])
 
@@ -420,7 +444,13 @@ def _now_ms(site: CallSite, _args: tuple[Value, ...]) -> Value:
             clock = site.env.clock
             if clock is None:
                 raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name)
-            site.readings["now_ms"] = clock.now_ms()
+            try:
+                now = clock.now_ms()
+            except ValueError as exc:
+                raise site.fail(Code.PROVIDER_UNAVAILABLE, name=site.name) from exc
+            if type(now) is not int:
+                raise TypeError(f"clock provider returned {type(now).__name__}")
+            site.readings["now_ms"] = now
     return site.int_result(site.readings["now_ms"])
 
 

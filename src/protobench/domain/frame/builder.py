@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from protobench.domain import checksums
@@ -35,6 +35,11 @@ class BuiltFrame:
     stages: tuple[Snapshot, ...] = ()
     issues: tuple[Issue, ...] = ()
     counter_used: bool = False
+    _commit: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+
+    def commit_counter(self) -> None:
+        if self._commit is not None:
+            self._commit()
 
 
 def length_bytes(b: Length, count: int, order: Order) -> bytes:
@@ -182,6 +187,7 @@ def build(
             tuple(buffer.origins),
             tuple(buffer.stages),
             counter_used=used,
+            _commit=bindings.commit_counter,
         )
     except Invalid as exc:
         return BuiltFrame(issues=(exc.problem,))

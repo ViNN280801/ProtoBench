@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
+from time import perf_counter_ns
 from graphlib import CycleError, TopologicalSorter
 from heapq import heappop, heappush
 
 from protobench.domain import expr
 from protobench.domain.checksums import Rejected, algorithm
-from protobench.domain.expr.functions import ENCODINGS
+from protobench.domain.expr.functions import BUILTINS, ENCODINGS
 from protobench.domain.expr.nodes import Name, children
 from protobench.domain.frame.buffer import Buffer
 from protobench.domain.model.layout import (
@@ -31,33 +32,93 @@ from protobench.domain.validation import issue
 MAX_EXPANSION_STEPS = 1_000_000
 
 
+RESERVED_PARAMS = frozenset({"pi", "e", "frame", "blk", "series"}) | frozenset(BUILTINS)
+_COST_SAMPLE = bytes(range(256)) * 32
+
+
+def _xor_baseline(data: bytes) -> int:
+    acc = 0
+    for byte in data:
+        acc ^= byte
+    return acc
+
+
 @dataclass(frozen=True, slots=True)
 class Context:
-    """A captured instant and the counter to peek. Only the sender commits the reading."""
+    """A captured instant and counter. Preview reads without advancing; send stages advances."""
 
     address: expr.Value | None = None
     counter: expr.Counter | None = None
     now_ms: int = 0
+    mode: expr.Mode = expr.Mode.PREVIEW
+    clock: expr.Clock | None = None
 
 
 class _Reading:
     def __init__(self, counter: expr.Counter):
         self.counter = counter
         self.value: int | None = None
+        self.steps = 0
 
     def peek(self) -> int:
-        if self.value is None:
-            self.value = self.counter.peek()
+        self.value = self.counter.peek()
         return self.value
 
     def advance(self) -> int:
-        return self.peek()
+        value = self.counter.peek() + self.steps
+        modulus = getattr(self.counter, "modulus", None)
+        if type(modulus) is int and modulus > 0:
+            value %= modulus
+        self.steps += 1
+        self.value = value
+        return value
+
+    def commit(self) -> None:
+        steps, self.steps = self.steps, 0
+        for _ in range(steps):
+            self.counter.advance()
 
 
 class _Catalogue:
+    """W14 catalogue adapter measuring crc work against the xor8 budget baseline."""
+
+    def __init__(self) -> None:
+        self._base_ns: float | None = None
+        self._rates: dict[str, float] = {}
+
     def checksum(self, name: str, data: bytes) -> int | None:
         found = algorithm(name)
-        return None if isinstance(found, Rejected) else found.compute(data)
+        if isinstance(found, Rejected):
+            return None
+        try:
+            return found.compute(data)
+        except ValueError:
+            return None
+
+    def cost(self, name: str, data: bytes) -> int:
+        found = algorithm(name)
+        if isinstance(found, Rejected):
+            return 0
+        if self._base_ns is None:
+            runs: list[int] = []
+            for _ in range(3):
+                t0 = perf_counter_ns()
+                _xor_baseline(_COST_SAMPLE)
+                runs.append(perf_counter_ns() - t0)
+            self._base_ns = min(runs) / len(_COST_SAMPLE)
+        rate = self._rates.get(name)
+        if rate is None:
+            runs = []
+            for _ in range(3):
+                t0 = perf_counter_ns()
+                found.compute(_COST_SAMPLE)
+                runs.append(perf_counter_ns() - t0)
+            per_byte = min(runs) / len(_COST_SAMPLE)
+            base_ns = self._base_ns
+            assert base_ns is not None
+            rate = max(1.0, per_byte / base_ns)
+            self._rates[name] = rate
+        return int(len(data) * rate)
 
 
 def names(expression: expr.Expression) -> Iterator[Name]:
@@ -81,7 +142,9 @@ class Values:
         self.ctx = ctx
         self.reading = _Reading(ctx.counter) if ctx.counter is not None else None
         self.env = expr.Environment(
+            mode=ctx.mode,
             counter=self.reading,
+            clock=ctx.clock,
             preview_now_ms=ctx.now_ms,
             checksums=_Catalogue(),
             limits=replace(expr.DEFAULT_LIMITS, max_steps=10000),
@@ -109,6 +172,8 @@ class Values:
 
     def _parameters(self, supplied: Mapping[str, expr.Value]) -> None:
         for p in self.resolved.command.params:
+            if p.id in RESERVED_PARAMS:
+                raise Invalid(issue("frame.error.parameter", p.id))
             value = supplied.get(p.id, p.default)
             if value is None:
                 raise Invalid(issue("frame.error.parameter", p.id))
@@ -215,6 +280,10 @@ class Values:
         if isinstance(b, Bits):
             return self._bits(b, buffer)
         return encode(b, self._value(b, buffer), self.order, self.encoding)
+
+    def commit_counter(self) -> None:
+        if self.reading is not None:
+            self.reading.commit()
 
     def size(self, expression: Size, path: str) -> int:
         value = self._eval(expression.expr, path)

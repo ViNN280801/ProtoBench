@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -28,6 +31,8 @@ from protobench.application.protocol_editor import Checked
 from protobench.application.settings.app_keys import PROTOCOL_STAGE
 from protobench.domain.formats.descriptors import Tree
 from protobench.domain.model.layout import MAX_FRAME
+from protobench.domain.model.protocol import Overrides
+from protobench.domain.model.rules import SetByte
 from protobench.domain.validation import Level
 from protobench.presentation.context import UiContext
 from protobench.presentation.protocol.block_props import BlockFormState, BlockProperties
@@ -100,8 +105,13 @@ class Bytes(QAbstractTableModel):
         self.endResetModel()
 
 
+RULE_STAGE_NAMES = ("logical", "framed", "wire")
+
+
 class Preview(QFrame):
     """Block canvas with hex mirror and properties right under the strip."""
+
+    oneSendChanged = Signal()
 
     def __init__(self, ctx: UiContext, parent: QWidget):
         super().__init__(parent)
@@ -117,6 +127,34 @@ class Preview(QFrame):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.variant.hide()
+        self._one_send_rules: list[SetByte] = []
+        self._one_send_seq = 0
+        self.one_send_box = QGroupBox(self)
+        self.one_send_index = QLineEdit(self.one_send_box)
+        self.one_send_value = QLineEdit(self.one_send_box)
+        self.one_send_stage = QComboBox(self.one_send_box)
+        self.one_send_add = QPushButton(self.one_send_box)
+        self.one_send_clear = QPushButton(self.one_send_box)
+        self.one_send_state = QLabel(self.one_send_box)
+        self.one_send_state.setWordWrap(True)
+        self.one_send_state.setProperty("role", "muted")
+        os_grid = QGridLayout(self.one_send_box)
+        self.one_send_labels = [
+            QLabel(self.one_send_box),
+            QLabel(self.one_send_box),
+            QLabel(self.one_send_box),
+        ]
+        os_grid.addWidget(self.one_send_labels[0], 0, 0)
+        os_grid.addWidget(self.one_send_index, 0, 1)
+        os_grid.addWidget(self.one_send_labels[1], 0, 2)
+        os_grid.addWidget(self.one_send_value, 0, 3)
+        os_grid.addWidget(self.one_send_labels[2], 0, 4)
+        os_grid.addWidget(self.one_send_stage, 0, 5)
+        os_grid.addWidget(self.one_send_add, 1, 0, 1, 2)
+        os_grid.addWidget(self.one_send_clear, 1, 2, 1, 2)
+        os_grid.addWidget(self.one_send_state, 1, 4, 1, 2)
+        self.one_send_add.clicked.connect(self._add_one_send)
+        self.one_send_clear.clicked.connect(self._clear_one_send)
         self.hint = QLabel(self)
         self.hint.setTextFormat(Qt.TextFormat.PlainText)
         self.hint.setProperty("role", "muted")
@@ -155,6 +193,7 @@ class Preview(QFrame):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(max(3, self.fontMetrics().height() // 6))
         layout.addLayout(head)
+        layout.addWidget(self.one_send_box)
         layout.addWidget(self.canvas, 1)
         layout.addWidget(self.props_panel.top_row)
         layout.addWidget(self.props_panel)
@@ -177,6 +216,54 @@ class Preview(QFrame):
         )
         self.direction.currentIndexChanged.connect(self.refresh)
         self.canvas.bytePending.connect(self._byte_pending)
+
+    def send_overrides(self) -> Overrides | None:
+        if not self._one_send_rules:
+            return None
+        return Overrides(rules=tuple(self._one_send_rules))
+
+    def send_key(self) -> tuple[tuple[str, int, int], ...]:
+        return tuple((r.stage, r.index, r.value) for r in self._one_send_rules)
+
+    def _update_one_send_state(self, invalid: bool = False) -> None:
+        t = self.ctx.t
+        if invalid:
+            self.one_send_state.setText(t("blocks.one_send.invalid"))
+        elif self._one_send_rules:
+            self.one_send_state.setText(
+                t("blocks.one_send.active", count=len(self._one_send_rules))
+            )
+        else:
+            self.one_send_state.setText(t("blocks.one_send.hint"))
+        self.one_send_clear.setEnabled(bool(self._one_send_rules))
+
+    def _add_one_send(self) -> None:
+        try:
+            index = int(self.one_send_index.text().strip(), 10)
+            raw = self.one_send_value.text().strip()
+            value = int(raw[2:] if raw.lower().startswith("0x") else raw, 16)
+        except ValueError:
+            self._update_one_send_state(invalid=True)
+            return
+        if not -MAX_FRAME <= index <= MAX_FRAME or not 0 <= value <= 255:
+            self._update_one_send_state(invalid=True)
+            return
+        stage = str(self.one_send_stage.currentData() or "logical")
+        self._one_send_seq += 1
+        self._one_send_rules.append(
+            SetByte(f"one_send_{self._one_send_seq}", index, value=value, stage=stage)
+        )
+        self.one_send_index.clear()
+        self.one_send_value.clear()
+        self._update_one_send_state()
+        self.oneSendChanged.emit()
+
+    def _clear_one_send(self) -> None:
+        if not self._one_send_rules:
+            return
+        self._one_send_rules.clear()
+        self._update_one_send_state()
+        self.oneSendChanged.emit()
 
     def _byte_pending(self, digit: str) -> None:
         if digit:
@@ -210,6 +297,29 @@ class Preview(QFrame):
         self.hex_line.setToolTip(t("blocks.hex_label"))
         self.canvas.retranslate()
         self.props_panel.retranslate()
+        self.one_send_box.setTitle(t("blocks.one_send.title"))
+        self.one_send_labels[0].setText(t("blocks.one_send.index_label"))
+        self.one_send_labels[1].setText(t("blocks.one_send.value_label"))
+        self.one_send_labels[2].setText(t("blocks.one_send.stage"))
+        self.one_send_index.setPlaceholderText(t("blocks.one_send.index"))
+        self.one_send_value.setPlaceholderText(t("blocks.one_send.value"))
+        self.one_send_index.setToolTip(t("blocks.one_send.index_tip"))
+        self.one_send_value.setToolTip(t("blocks.one_send.value_tip"))
+        self.one_send_index.setAccessibleName(t("blocks.one_send.index_label"))
+        self.one_send_value.setAccessibleName(t("blocks.one_send.value_label"))
+        self.one_send_stage.setAccessibleName(t("blocks.one_send.stage"))
+        self.one_send_stage.setToolTip(t("blocks.one_send.stage"))
+        if self.one_send_stage.count() != len(RULE_STAGE_NAMES):
+            self.one_send_stage.clear()
+            for name in RULE_STAGE_NAMES:
+                self.one_send_stage.addItem(t("blocks.rule.stage." + name), name)
+        else:
+            for i, name in enumerate(RULE_STAGE_NAMES):
+                self.one_send_stage.setItemText(i, t("blocks.rule.stage." + name))
+        self.one_send_add.setText(t("blocks.one_send.add"))
+        self.one_send_clear.setText(t("blocks.one_send.clear"))
+        self.one_send_clear.setToolTip(t("blocks.one_send.clear_tip"))
+        self._update_one_send_state()
         self.refresh()
 
     def update_context(
@@ -378,6 +488,7 @@ class Preview(QFrame):
                 + head_min
                 + canvas_min
                 + top_min
+                + self.one_send_box.sizeHint().height()
                 + props_min
                 + hint_min
                 + max(2, self.fontMetrics().height() // 8)

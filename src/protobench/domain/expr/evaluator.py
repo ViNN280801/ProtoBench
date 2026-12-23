@@ -391,6 +391,7 @@ class _Evaluator:
                 Code.ARG_COUNT_EXACT, node.start, node.end, name=node.name, count=function.min_args
             )
         if not function.min_args <= len(node.args) <= function.max_args:
+            extra = {"count": function.max_args} if function.max_args <= 1 else {}
             raise ExprError(
                 Code.ARG_COUNT,
                 node.start,
@@ -398,10 +399,16 @@ class _Evaluator:
                 name=node.name,
                 min=function.min_args,
                 max=function.max_args,
+                **extra,
             )
         args = tuple(self.run(arg) for arg in node.args)
         site = CallSite(node.name, node.start, node.end, self.env, self.budget, self.readings)
-        return checked(function.impl(site, args), self.limits, node.start, node.end)
+        result = function.impl(site, args)
+        if type(result) not in _SCOPE_TYPES:
+            raise TypeError(f"function {node.name!r} returned {type(result).__name__}")
+        if isinstance(result, str):
+            check_text(result, node.start, node.end)
+        return checked(result, self.limits, node.start, node.end)
 
     def index(self, node: Index) -> Value:
         target = self.run(node.target)

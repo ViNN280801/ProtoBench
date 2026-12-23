@@ -615,6 +615,9 @@ overrides.title = "Overrides"
 overrides.hint = "Values that differ from the inherited ones are listed here."
 
 [blocks]
+byte_sources = "Byte sources: {sources}"
+scope_count = "{scope} ({count})"
+byte_rule_tip = "index {index}: rule {rule} ({scope})"
 title = "Frame"
 stage.fields = "Fields"
 stage.length_crc = "Length and checksum"
@@ -1275,7 +1278,6 @@ unknown_name = "Unknown name \"{name}\"."
 unknown_name_hint = "Unknown name \"{name}\". Did you mean \"{hint}\"?"
 unknown_function = "Unknown function \"{name}\"."
 unknown_function_hint = "Unknown function \"{name}\". Did you mean \"{hint}\"?"
-arg_count = "{name}() takes from {min} to {max} arguments."
 operand_type = "The operation \"{op}\" does not apply to {type}."
 condition_type = "A condition must be bool, not {type}."
 operand_types = "The operation \"{op}\" does not apply to {left} and {right}."
@@ -1329,6 +1331,10 @@ other = "{name}() takes exactly {count} bytes, got {actual}."
 [expr.error.encode_range]
 one = "The value {value} does not fit in {count} byte."
 other = "The value {value} does not fit in {count} bytes."
+
+[expr.error.arg_count]
+one = "{name}() takes from {min} to {max} argument."
+other = "{name}() takes from {min} to {max} arguments."
 
 [formats]
 alias = "Replaced checksum name {alias} with {name}."
@@ -1507,3 +1513,43 @@ help.filter_type = "Require the selected EtherType in replies. Turning this off 
 help.receive_source = "Accept only this device's unicast MAC address. Replies must target the local sender or the exact group or broadcast address used for the request."
 help.promiscuous = "Use this if the adapter drops replies to a custom MAC address. The device and destination filters still apply."
 help.bpf = "Count offsets from byte 0 of the complete frame. Read 1, 2 or 4 bytes in network order. For 802.1Q, ether proto is the outer 0x8100 and ether[16:2] is the inner EtherType."
+
+[blocks.rule]
+title = "Byte rules"
+empty = "No effective byte rules for this command."
+remove = "Remove byte rule"
+remove_hint = "Remove the selected rule from the scope that owns it."
+select_first = "Select a rule in the list first."
+set = "byte {index}: 0x{value}, mask 0x{mask}"
+insert = "insert at {index}: {data}"
+remove_op = "remove at {index}, byte count: {count}"
+item = "[{scope}] {summary}"
+marked = "{item} ({marks})"
+origin_tip = "Source: {scope}; stage: {stage}; current block: {block}"
+retargeted = "After a block is moved, resized, or removed, this index belongs to another block."
+retargeted_mark = "retargeted"
+out_of_range = "Index is out of range. Fix or remove the rule before saving; sending is disabled."
+out_of_range_mark = "out of range"
+escape_name = "escaping"
+
+[blocks.rule.stage]
+logical = "Before checksum"
+framed = "After checksum"
+wire = "On the wire"
+
+[blocks.one_send]
+title = "Single send (rules for one send, not saved)"
+index_label = "Index"
+value_label = "Byte (HEX)"
+stage = "Rule stage"
+index = "0 or -1"
+value = "For example, 5B"
+index_tip = "Byte index at the selected stage. Negative indices count from the end; this rule applies to one send only."
+value_tip = "Hex byte value from 00 to FF. Applied to one send only and not saved to the command."
+add = "Add for single send"
+clear = "Clear"
+clear_tip = "Remove all unsaved single-send byte rules."
+invalid = "Enter an integer index and a hex byte from 00 to FF."
+hint = "No single-send rules. Saved command overrides are unchanged."
+active = "Single send. Rule count: {count}"
+

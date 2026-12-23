@@ -23,6 +23,9 @@ from protobench.domain.model.layout import MAX_FRAME, Field, Order, Size
 from protobench.domain.model.types import Invalid, bounded, decode, encode
 from protobench.domain.resolve.layout import valid_id
 from protobench.domain.validation import issue
+from protobench.domain.frame.buffer import Snapshot
+from protobench.domain.model.protocol import Overrides
+from protobench.domain.model.rules import ByteRule, InsertBytes, RemoveBytes, SetByte
 
 SCOPES = ("protocol", "group", "command")
 SCOPE_RANK = {"protocol": 0, "variant": 1, "group": 2, "command": 3, "send": 4}
@@ -1366,16 +1369,21 @@ def set_byte_rule(
 
 def remove_byte_rule(draft: Draft, ctx: LayoutContext, rule_id: str) -> Draft | None:
     tree = draft.record(Row())
-    if ctx.scope == "protocol":
-        path = "defaults.rules"
-        rules = [deepcopy(r) for r in _block_list(tree.get("defaults", {}).get("rules"))]
-    else:
-        path = "overrides.rules"
-        rules = [deepcopy(r) for r in _block_list(_overrides_for_scope(tree, ctx).get("rules"))]
-    kept = [deepcopy(r) for r in rules if r.get("id") != rule_id]
-    if len(kept) == len(rules):
-        return None
-    return draft.change(Row() if ctx.scope == "protocol" else scope_row(ctx), path, kept)
+    scopes = tuple(dict.fromkeys((ctx.scope, "command", "group", "variant", "protocol")))
+    for scope in scopes:
+        here = LayoutContext(ctx.command_id, ctx.group_id, scope, ctx.variant)
+        if scope == "protocol":
+            raw = tree.get("defaults", {}).get("rules")
+            path = "defaults.rules"
+        else:
+            raw = _overrides_for_scope(tree, here).get("rules")
+            path = "overrides.rules"
+        rules = [deepcopy(r) for r in _block_list(raw)]
+        if not any(r.get("id") == rule_id for r in rules):
+            continue
+        kept = [r for r in rules if r.get("id") != rule_id]
+        return draft.change(Row() if scope == "protocol" else scope_row(here), path, kept)
+    return None
 
 
 def detach_layout(draft: Draft, ctx: LayoutContext) -> Draft | None:
@@ -1419,3 +1427,182 @@ def parse_typed_value(type_name: str, text: str) -> Value:
     else:
         raise Invalid(issue("frame.error.value", "type"))
     return value
+
+
+@dataclass(frozen=True, slots=True)
+class ByteRuleRow:
+    id: str
+    op: str
+    stage: str
+    index: int
+    scope: str
+    owner_block: str
+    value: int | None
+    mask: int | None
+    count: int
+    data: str
+    out_of_range: bool
+    retargeted: bool
+
+
+def byte_rule_rows(
+    tree: Tree, ctx: LayoutContext, checked: Checked | None = None
+) -> tuple[ByteRuleRow, ...]:
+    from protobench.domain.frame.builder import build
+    from protobench.domain.resolve.resolver import resolve
+
+    try:
+        protocol = Projection().project(tree)
+        resolved = resolve(protocol, ctx.command_id, variant=ctx.variant)
+    except Exception:
+        return _raw_rule_rows(tree, ctx, checked)
+    frame = checked.frame if checked is not None else None
+    snapshots = {snap.stage: snap for snap in frame.stages} if frame is not None else {}
+    issues = (tuple(frame.issues) if frame is not None else ()) + (
+        tuple(checked.issues) if checked is not None else ()
+    )
+    base_proto = replace(
+        protocol,
+        groups=(),
+        variants=None,
+        rules=(),
+        commands=tuple(
+            replace(c, overrides=Overrides(layout=(), detached_layout=None, rules=()))
+            for c in protocol.commands
+        ),
+    )
+    base_snaps = {}
+    if resolved.rules:
+        try:
+            base_built = build(resolve(base_proto, ctx.command_id), trace=True)
+            base_snaps = {snap.stage: snap for snap in base_built.stages}
+        except Exception:
+            base_snaps = {}
+
+    def owner_at(snap: Snapshot | None, rule: ByteRule) -> tuple[str, bool]:
+        if snap is None:
+            return "", False
+        data = snap.data
+        origins = snap.origins
+        n = len(data)
+        points = n + (1 if isinstance(rule, InsertBytes) else 0)
+        if points <= 0 or not -points <= rule.index < points:
+            return "", False
+        pos = rule.index % points
+        if isinstance(rule, RemoveBytes) and pos + rule.count > n:
+            return "", False
+        if not origins or pos >= len(origins):
+            return "", True
+        return origins[pos].block, True
+
+    rows: list[ByteRuleRow] = []
+    for rule in resolved.rules:
+        owner, in_range = owner_at(snapshots.get(rule.stage), rule)
+        bad_issue = any(
+            p.code == "frame.error.size" and (p.path == rule.id or p.path.endswith("." + rule.id))
+            for p in issues
+        )
+        out = (not in_range and rule.stage in snapshots) or bad_issue
+        base_owner, base_ok = owner_at(base_snaps.get(rule.stage), rule)
+        retargeted = bool(owner and base_ok and owner != base_owner)
+        value: int | None = None
+        mask: int | None = None
+        if isinstance(rule, SetByte):
+            op, value, mask, count, data_hex = "set", rule.value, rule.mask, 1, ""
+        elif isinstance(rule, InsertBytes):
+            op = "insert"
+            count, data_hex = len(rule.data), rule.data.hex(" ").upper()
+        else:
+            op, value, mask, count, data_hex = "remove", None, None, rule.count, ""
+        rows.append(
+            ByteRuleRow(
+                rule.id,
+                op,
+                rule.stage,
+                rule.index,
+                resolved.provenance.get("rules." + rule.id, "protocol"),
+                owner,
+                value,
+                mask,
+                count,
+                data_hex,
+                out,
+                retargeted,
+            )
+        )
+    return tuple(rows)
+
+
+def _raw_hex_int(item: Tree, key: str, default: int) -> int:
+    val = item.get(key)
+    if type(val) is int:
+        return val
+    if isinstance(val, str):
+        try:
+            return int(val.replace(" ", ""), 16)
+        except ValueError:
+            return default
+    return default
+
+
+def _raw_rule_row(scope: str, item: Tree) -> ByteRuleRow:
+    raw_index = item.get("index", 0)
+    index = raw_index if type(raw_index) is int else 0
+    raw_op = item.get("op")
+    op = raw_op if raw_op in ("set", "insert", "remove") else "set"
+    value = _raw_hex_int(item, "value", 0) if op == "set" else None
+    mask = _raw_hex_int(item, "mask", 255) if op == "set" else None
+    raw_count = item.get("count", 1)
+    count = raw_count if type(raw_count) is int else 1
+    data_hex = str(item.get("bytes", "")).upper() if op == "insert" else ""
+    return ByteRuleRow(
+        str(item.get("id", "")),
+        op,
+        str(item.get("stage", "logical")),
+        index,
+        scope,
+        "",
+        value,
+        mask,
+        count,
+        data_hex,
+        False,
+        False,
+    )
+
+
+def _raw_rule_rows(
+    tree: Tree, ctx: LayoutContext, checked: Checked | None
+) -> tuple[ByteRuleRow, ...]:
+    """Keep invalid rule records visible while an intermediate draft is not projectable."""
+    defaults = tree.get("defaults")
+    layers: list[tuple[str, Tree]] = [("protocol", defaults if isinstance(defaults, dict) else {})]
+    for sec, ident, scope in (
+        ("variants", ctx.variant, "variant"),
+        ("groups", ctx.group_id, "group"),
+        ("commands", ctx.command_id, "command"),
+    ):
+        if ident:
+            rec = next((r for r in _records(tree, sec) if r.get("id") == ident), None)
+            layers.append((scope, _overrides(rec)))
+    disabled: set[str] = set()
+    records: list[tuple[str, Tree]] = []
+    for scope, rec in layers:
+        raw_dis = rec.get("disable_rules")
+        if isinstance(raw_dis, list):
+            disabled.update(str(x) for x in cast("list[object]", raw_dis))
+        for item in _block_list(rec.get("rules")):
+            if str(item.get("id")) not in disabled:
+                records.append((scope, item))
+    issues = (tuple(checked.frame.issues) if checked and checked.frame else ()) + (
+        tuple(checked.issues) if checked else ()
+    )
+    rows: list[ByteRuleRow] = []
+    for scope, item in records:
+        row = _raw_rule_row(scope, item)
+        bad = any(
+            p.code == "frame.error.size" and (p.path == row.id or p.path.endswith("." + row.id))
+            for p in issues
+        )
+        rows.append(replace(row, out_of_range=bad))
+    return tuple(rows)
