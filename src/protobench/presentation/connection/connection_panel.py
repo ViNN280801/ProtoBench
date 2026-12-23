@@ -1472,7 +1472,12 @@ class ConnectionPanel(QWidget):
                     self._selection = row.info
             else:
                 self._selected = ""
-        if target and scan.kind not in _DEVICES and model.find(self._selected) is None:
+        if (
+            scan.kind == self.kind
+            and target
+            and scan.kind not in _DEVICES
+            and model.find(self._selected) is None
+        ):
             for entry in model.entries:
                 if entry.info is not None and entry.info.open_target == target:
                     self._selected = entry.identity

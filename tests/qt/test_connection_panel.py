@@ -1685,3 +1685,69 @@ def test_device_hints_switch_without_reusing_a_selection(
         assert panel.draft() == replace(hint, device=info.keys[0])
         assert panel.connect_button.isEnabled()
         assert panel.channel and panel.channel.state == ChannelState.CLOSED
+
+
+def _remember_serial_path(panel: ConnectionPanel, path: str) -> None:
+    panel.set_kind(SERIAL)
+    panel.endpoint.setText(path)
+    QTest.keyClick(panel.endpoint, Qt.Key.Key_Return)
+    entry = panel.current_entry()
+    assert entry and entry.info and entry.info.open_target == path
+
+
+@pytest.mark.parametrize("kind", [ChannelKind.HID, ChannelKind.ETHERNET])
+def test_late_serial_scan_preserves_device_selection(
+    panel: ConnectionPanel, service: FakeService, kind: ChannelKind
+) -> None:
+    from unit.test_usb_transports import HID
+    from protobench.application.connection_profiles import ChannelDraft
+    from protobench.domain.ethernet import EthernetSettings
+    from protobench.domain.usb import HidSettings
+
+    device = HID if kind == ChannelKind.HID else _ethernet_info()
+    _remember_serial_path(panel, device.open_target)
+    service.devices[kind] = (device,)
+    settings = (
+        HidSettings()
+        if kind == ChannelKind.HID
+        else EthernetSettings(destination="02:00:00:00:00:01")
+    )
+    draft = ChannelDraft(settings, device=device.keys[0])
+    panel.apply_draft(draft, None)
+    service.refresh()
+    selected = panel.current_entry()
+    assert selected and selected.info == device and panel.connect_button.isEnabled()
+    assert service.listener
+    service.listener(ScanResult(SERIAL))
+    assert panel.current_entry() == selected
+    assert panel.draft() == draft and panel.connect_button.isEnabled()
+
+
+@pytest.mark.parametrize("path_key", [False, True])
+def test_late_serial_scan_keeps_transient_hid_open(
+    panel: ConnectionPanel, service: FakeService, qtbot: QtBot, path_key: bool
+) -> None:
+    from dataclasses import replace
+    from unit.test_usb_transports import HID
+    from protobench.domain.devices import DeviceKey
+
+    device = replace(HID, keys=(DeviceKey("path", HID.open_target),) if path_key else ())
+    _remember_serial_path(panel, device.open_target)
+    service.devices[device.kind] = (device,)
+    panel.set_kind(device.kind)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    channel = panel.channel
+    assert channel and service.listener
+    panel.connect_button.click()
+    try:
+        qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+        service.listener(ScanResult(SERIAL))
+        service.refresh()
+        assert channel.state == ChannelState.OPEN
+        service.devices[device.kind] = ()
+        service.refresh()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+    finally:
+        channel.close()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
