@@ -23,6 +23,11 @@ Programs and plots are planned.
 - Interactive frame block strip in the protocol editor with drag reorder, in-place hex and
   typed value editing, add/remove, split/merge/resize, byte rules, inherited/overridden
   provenance and per-command layout overrides.
+- Response field decoding with positioning, scaling, units, token parsing
+  and conditional or repeated layouts, plus lossless JSON, YAML and INI
+  round-trip.
+- Request-response matching by code echo, fixed bytes, parameters, regex and
+  next frame, and unsolicited frame decoding in the exchange log.
 - Added USB bulk, interrupt and control transfers, HID reports and portable
   connection profiles. Linux uses hidraw for HID and bundled libusb for generic USB.
 - Raw Ethernet device sessions with MAC and EtherType selection, VLAN, receive filters,
