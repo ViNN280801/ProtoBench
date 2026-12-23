@@ -90,7 +90,7 @@ AppImage as a source bundle (``runtime_sources``); the licence text offers it.""
 CHECK_OK = "CHECK-START OK"
 #: Libraries the program imports through ``protobench.lazy`` (``importlib``), which PyInstaller
 #: does not see. Protocol parsers, discovery and pyserial URL handlers ship on every OS.
-#: USB and HID drivers are included outside Linux.
+#: Generic USB ships everywhere. Linux HID uses hidraw.
 HIDDEN_IMPORTS = (
     "serial.tools.list_ports",
     "serial.urlhandler.protocol_loop",
@@ -100,8 +100,11 @@ HIDDEN_IMPORTS = (
     "psutil",
     "regex",
     "yaml",
+    "usb",
+    "usb.backend.libusb1",
+    "libusb_package",
 )
-HIDDEN_IMPORTS_NOT_LINUX = ("usb", "usb.backend.libusb1", "hid", "libusb_package")
+HIDDEN_IMPORTS_NOT_LINUX = ("hid",)
 NOT_SHIPPED_YET = ("pyqtgraph", "numpy")
 """Lazy modules of later milestones: not dependencies yet, so no build carries them."""
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
@@ -371,6 +374,8 @@ def pyinstaller(target: Target) -> Path:
         *icon_options(sys.platform),
         *(f"--exclude-module={m}" for m in EXCLUDES),
         *(f"--hidden-import={m}" for m in hidden_imports(sys.platform)),
+        f"--additional-hooks-dir={ROOT / 'buildtools' / 'hooks'}",
+        "--collect-binaries=libusb_package",
     ]  # fmt: skip
     if sys.platform in ("win32", "darwin"):
         cmd.append("--windowed")

@@ -56,7 +56,7 @@ def hid() -> ModuleType:
 
 
 def libusb_package() -> ModuleType:
-    """libusb-package: the libusb library for pyusb on Windows and macOS (discovery)."""
+    """libusb-package: the bundled libusb library for pyusb."""
     return load("libusb_package")
 
 
@@ -79,3 +79,8 @@ def serial_list_ports() -> ModuleType:
 def psutil() -> ModuleType:
     """psutil (network interfaces: discovery)."""
     return load("psutil")
+
+
+def regex() -> ModuleType:
+    """Bounded regular expressions for receive framing."""
+    return load("regex")

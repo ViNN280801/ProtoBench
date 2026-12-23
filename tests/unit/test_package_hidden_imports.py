@@ -23,4 +23,27 @@ def test_every_shipped_lazy_module_is_a_hidden_import() -> None:
 
 
 def test_protocol_and_discovery_imports_on_linux() -> None:
-    assert {m.split(".")[0] for m in HIDDEN_IMPORTS} == {"serial", "psutil", "regex", "yaml"}
+    assert {m.split(".")[0] for m in HIDDEN_IMPORTS} == {
+        "serial",
+        "psutil",
+        "regex",
+        "yaml",
+        "usb",
+        "libusb_package",
+    }
+    assert "usb.backend.libusb1" in HIDDEN_IMPORTS
+    assert HIDDEN_IMPORTS_NOT_LINUX == ("hid",)
+
+
+def test_pinned_usb_binary_packaging() -> None:
+    from pathlib import Path
+    import tomllib
+
+    root = Path(__file__).resolve().parents[2]
+    data = tomllib.loads((root / "src/protobench/resources/licences.toml").read_text("utf-8"))
+    libusb = next(record for record in data["component"] if record["id"] == "libusb")
+    assert libusb["licence"] == "LGPL-2.1-or-later"
+    for ext in ("dll", "dylib", "so*"):
+        assert "_internal/libusb_package/libusb-1.0." + ext in libusb["files"]
+    for name in ("usb", "libusb_package"):
+        assert (root / "buildtools" / "hooks" / f"hook-{name}.py").is_file()

@@ -21,13 +21,12 @@ classifiers = [
 dependencies = [
     "PySide6-Essentials>=6.9.3,<6.10",
     # Device discovery (architecture 6.8): serial ports on every OS, network interfaces (A85).
-    # Linux reads USB and HID facts from sysfs; Windows and macOS use pyusb (descriptors
-    # only, through the bundled libusb) and hidapi.
+    # Generic transfers use the bundled libusb everywhere. Linux HID uses hidraw.
     "pyserial>=3.5",
     "psutil>=7.2.2",
     "regex>=2026.12.19",
-    "pyusb>=1.3.1; sys_platform != 'linux'",
-    "libusb-package>=1.0.30.1; sys_platform != 'linux'",
+    "pyusb>=1.3.1",
+    "libusb-package>=1.0.30.1",
     "hidapi>=0.16.0; sys_platform != 'linux'",
     "PyYAML>=6.0.4",
 ]
