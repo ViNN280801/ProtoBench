@@ -5,35 +5,41 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
 from protobench.domain import expr
 from protobench.domain.expr.nodes import Name
+from protobench.domain.formats.descriptors import SCALARS
 from protobench.domain.model.experiment import (
     AwaitMode,
+    Branch,
     CleanupBlock,
     ExperimentDocument,
+    Guard,
     IfStep,
     LogStep,
     LoopStep,
+    Monitor,
     ParallelStep,
+    PlotBinding,
     PromptStep,
     ProtocolRef,
     RecordStep,
     Role,
     SendSpec,
     SendStep,
+    Series,
     SetStep,
     SettleMode,
     SettleStep,
     Step,
+    Variable,
     VariableType,
     WaitFrameStep,
     WaitStep,
-    iter_steps,
     resolve_timeout_ms,
 )
 from protobench.domain.model.layout import BitField, Field
@@ -72,17 +78,75 @@ class BoundProtocol:
         return self.model.settings.timing.response_timeout_ms
 
 
+def _is_str(value: object) -> TypeGuard[str]:
+    return isinstance(value, str)
+
+
+def _is_int(value: object) -> TypeGuard[int]:
+    return type(value) is int
+
+
+def _is_obj[T](value: object, cls: type[T]) -> TypeGuard[T]:
+    return isinstance(value, cls)
+
+
+def _is_num(value: object) -> TypeGuard[int | float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _seq(value: object) -> tuple[object, ...]:
+    if isinstance(value, (tuple, list)):
+        return tuple(cast("Sequence[object]", value))
+    return ()
+
+
+def _pairs(value: object) -> tuple[tuple[object, object], ...]:
+    out: list[tuple[object, object]] = []
+    for item in _seq(value):
+        if isinstance(item, (tuple, list)):
+            seq = cast("Sequence[object]", item)
+            if len(seq) == 2:
+                out.append((seq[0], seq[1]))
+    return tuple(out)
+
+
 def path_escapes(value: str) -> bool:
     """True when a relative reference leaves the experiment folder or names a device."""
+    if not _is_str(value):
+        return True
     if not value:
         return False
-    if "\x00" in value or "\\" in value or value.startswith("~"):
+    if value != value.strip() or any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in value):
+        return True
+    if "\\" in value or value.startswith("~"):
         return True
     posix = PurePosixPath(value)
     win = PureWindowsPath(value)
     if posix.is_absolute() or win.is_absolute() or bool(win.drive):
         return True
     return any(part in ("..", "") for part in posix.parts)
+
+
+def _resolve_timeout(timeout_ms: int | None, role: Role | None, default: int | None) -> int | None:
+    try:
+        resolved = resolve_timeout_ms(timeout_ms, role, default)
+    except TypeError:
+        return None
+    return resolved if _is_int(resolved) else None
+
+
+def _children_of(step: Step) -> list[Step]:
+    out: list[Step] = []
+    if isinstance(step, ParallelStep):
+        for branch in _seq(step.branches):
+            if isinstance(branch, Branch):
+                out.extend(s for s in _seq(branch.steps) if isinstance(s, Step))
+    elif isinstance(step, LoopStep):
+        out.extend(s for s in _seq(step.steps) if isinstance(s, Step))
+    elif isinstance(step, IfStep):
+        for part in (step.then_steps, step.else_steps):
+            out.extend(s for s in _seq(part) if isinstance(s, Step))
+    return out
 
 
 def _norm_bound(item: BoundProtocol | Protocol | None) -> BoundProtocol | None:
@@ -120,18 +184,19 @@ def _expr_names(
 
 
 def step_depth(steps: tuple[Step, ...], depth: int = 1) -> int:
-    """Nesting depth of a step tree; root steps are depth 1."""
-    if depth > MAX_DEPTH:
-        return depth
-    worst = depth if steps else depth - 1
-    for step in steps:
-        if isinstance(step, ParallelStep):
-            for branch in step.branches:
-                worst = max(worst, step_depth(branch.steps, depth + 1))
-        elif isinstance(step, LoopStep):
-            worst = max(worst, step_depth(step.steps, depth + 1))
-        elif isinstance(step, IfStep):
-            worst = max(worst, step_depth((*step.then_steps, *step.else_steps), depth + 1))
+    """Nesting depth of a step tree; root steps are depth 1. Iterative and cycle-safe."""
+    stack: list[tuple[Step, int, frozenset[int]]] = [
+        (s, depth, frozenset()) for s in reversed(_seq(steps)) if isinstance(s, Step)
+    ]
+    worst = depth - 1
+    while stack:
+        node, d, anc = stack.pop()
+        if id(node) in anc:
+            continue
+        worst = max(worst, d)
+        nanc = anc | {id(node)}
+        for child in reversed(_children_of(node)):
+            stack.append((child, d + 1, nanc))
     return worst
 
 
@@ -147,7 +212,7 @@ def _var_initial_ok(vtype: VariableType, value: object) -> bool:
     return isinstance(value, str)
 
 
-def _step_exprs(step: Step) -> tuple[str, ...]:
+def _step_exprs(step: Step) -> tuple[object, ...]:
     if isinstance(step, WaitStep) and step.until is not None:
         return (step.until,)
     if isinstance(step, IfStep):
@@ -156,17 +221,21 @@ def _step_exprs(step: Step) -> tuple[str, ...]:
         return (step.until,)
     if isinstance(step, SetStep):
         return (step.value,)
-    if isinstance(step, SendStep):
-        return tuple(v for _, v in step.send.params_expr)
+    if isinstance(step, SendStep) and _is_obj(step.send, SendSpec):
+        return tuple(v for _, v in _pairs(step.send.params_expr))
     if isinstance(step, SettleStep):
-        base = tuple(v for _, v in step.sample.params_expr) if step.sample is not None else ()
+        base = (
+            tuple(v for _, v in _pairs(step.sample.params_expr))
+            if _is_obj(step.sample, SendSpec)
+            else ()
+        )
         return (step.target, *base) if step.target else base
-    if isinstance(step, WaitFrameStep) and step.send is not None:
-        return tuple(v for _, v in step.send.params_expr)
+    if isinstance(step, WaitFrameStep) and _is_obj(step.send, SendSpec):
+        return tuple(v for _, v in _pairs(step.send.params_expr))
     return ()
 
 
-def _doc_exprs(doc: ExperimentDocument) -> Iterator[str]:
+def _doc_exprs(doc: ExperimentDocument) -> Iterator[object]:
     for g in doc.guards:
         yield g.when
     for s in doc.series:
@@ -190,21 +259,32 @@ class _Static:
         self.check_time = check_time or (lambda: None)
         self.issues: list[Issue] = []
         self._seen: set[tuple[str, str, tuple[tuple[str, str], ...], Level]] = set()
-        self.role_ids = {r.id for r in doc.roles}
-        self.var_ids = {v.id for v in doc.variables}
-        self.series_ids = {s.id for s in doc.series}
-        self.var_initial = {v.id: v.initial for v in doc.variables}
+        self.roles_by_id = {
+            r.id: r for r in _seq(doc.roles) if isinstance(r, Role) and _is_str(r.id)
+        }
+        self.role_ids = set(self.roles_by_id)
+        self.var_ids = {
+            v.id for v in _seq(doc.variables) if isinstance(v, Variable) and _is_str(v.id)
+        }
+        self.series_ids = {
+            s.id for s in _seq(doc.series) if isinstance(s, Series) and _is_str(s.id)
+        }
+        self.var_initial = {
+            v.id: v.initial
+            for v in _seq(doc.variables)
+            if isinstance(v, Variable) and _is_str(v.id)
+        }
         self.step_ids: set[str] = set()
         self.step_count = 0
-        self.program_writes = {
-            s.variable
-            for s in iter_steps(doc.program)
-            if isinstance(s, (SetStep, PromptStep)) and s.variable
-        }
+        self._depth = 0
+        self.program_writes = self._io_walk(doc.program, "program", False)[0]
         self.expr_refs: list[tuple[str, str, str, str]] = []
         self.cache: dict[
             str, tuple[Issue | None, frozenset[str], tuple[tuple[str, str, str], ...]]
         ] = {}
+
+    def _role(self, role_id: object) -> Role | None:
+        return self.roles_by_id.get(role_id) if _is_str(role_id) else None
 
     def add(self, item: Issue) -> None:
         key = (item.code, item.path, item.args, item.level)
@@ -239,10 +319,13 @@ class _Static:
             self.add(issue("experiment.limit", path, name=name, count=count, maximum=maximum))
 
     def ident(self, path: str, value: str) -> None:
-        if not IDENT_RE.fullmatch(value):
+        if not _is_str(value) or not IDENT_RE.fullmatch(value):
             self.add(issue("experiment.bad_ident", path, id=value))
 
-    def expr(self, source: str, path: str) -> frozenset[str]:
+    def expr(self, source: object, path: str) -> frozenset[str]:
+        if not _is_str(source):
+            self.add(issue("experiment.step_shape", path, kind="expression"))
+            return frozenset()
         if source not in self.cache:
             self.cache[source] = _expr_names(source)
         problem, names, refs = self.cache[source]
@@ -274,19 +357,26 @@ class _Static:
         role: Role | None,
         extra: int | None = None,
     ) -> None:
-        default = self.protocol_timeouts.get(role.id) if role is not None else None
-        resolved = resolve_timeout_ms(timeout_ms or extra, role, default)
+        default = (
+            self.protocol_timeouts.get(role.id) if role is not None and _is_str(role.id) else None
+        )
+        resolved = _resolve_timeout(timeout_ms if timeout_ms is not None else extra, role, default)
         if resolved is None or resolved <= 0:
             self.add(issue("experiment.timeout_missing", path, kind=kind))
 
-    def send_spec(self, send: SendSpec, path: str, scope: frozenset[str]) -> None:
-        if send.role not in self.role_ids:
+    def send_spec(self, send: object, path: str, scope: frozenset[str]) -> None:
+        if not isinstance(send, SendSpec):
+            self.add(issue("experiment.step_shape", path, kind="send"))
+            return
+        if not _is_str(send.role) or send.role not in self.role_ids:
             self.add(issue("experiment.unknown_id", path, kind="role", id=send.role))
-        if not send.command:
+        if not _is_str(send.command) or not send.command:
             self.add(issue("experiment.step_shape", path, kind="send"))
-        if set(send.params_dict()) & set(send.params_expr_dict()):
+        params_keys = {k for k, _ in _pairs(send.params) if _is_str(k)}
+        expr_keys = {k for k, _ in _pairs(send.params_expr) if _is_str(k)}
+        if params_keys & expr_keys:
             self.add(issue("experiment.step_shape", path, kind="send"))
-        for key, expr_src in send.params_expr:
+        for key, expr_src in _pairs(send.params_expr):
             here = f"{path}.params_expr.{key}"
             self.names_known(self.expr(expr_src, here), here, scope)
         self.ms(path, "timeout_ms", send.timeout_ms)
@@ -296,8 +386,9 @@ class _Static:
         base = f"roles[{role.id}].cleanup"
         self.ms(f"{base}.deadline_ms", "deadline_ms", block.deadline_ms)
         self.ms(f"{base}.stage", "stage", block.stage, 1, MAX_STAGE)
-        self.count_limit(f"{base}.steps", "cleanup_steps", len(block.steps), MAX_CLEANUP_STEPS)
-        if not block.steps:
+        steps = _seq(block.steps)
+        self.count_limit(f"{base}.steps", "cleanup_steps", len(steps), MAX_CLEANUP_STEPS)
+        if not steps:
             self.add(
                 issue(
                     "experiment.limit",
@@ -308,36 +399,94 @@ class _Static:
                 )
             )
         worst = 0
-        default = self.protocol_timeouts.get(role.id)
-        for step in block.steps:
-            here = f"{base}.steps[{step.id}]"
+        default = self.protocol_timeouts.get(role.id) if _is_str(role.id) else None
+        for step in steps:
+            sid = getattr(step, "id", "")
+            here = f"{base}.steps[{sid}]"
             if not isinstance(step, (SendStep, WaitStep, LogStep)) or (
                 isinstance(step, WaitStep) and step.duration_ms is None
             ):
-                self.add(issue("experiment.cleanup_kind", here, kind=step.kind.value))
+                kind = step.kind.value if isinstance(step, Step) else "step"
+                self.add(issue("experiment.cleanup_kind", here, kind=kind))
                 continue
-            self.step(step, frozenset(), cleanup_role=role)
+            self.step(step, frozenset(), cleanup_role=role, depth=1)
             if isinstance(step, SendStep):
-                if step.send.role != role.id:
-                    self.add(issue("experiment.cleanup_role", here, role=step.send.role))
-                for _, expr_src in step.send.params_expr:
-                    for name in sorted(self.expr(expr_src, here)):
-                        if "." in name or self.var_initial.get(name) is None:
-                            self.add(issue("experiment.cleanup_variable", here, name=name))
-                if step.send.await_mode is not AwaitMode.NONE:
-                    timeout = resolve_timeout_ms(step.send.timeout_ms, role, default) or 0
-                    worst += timeout * max(1, step.send.retries)
-            elif isinstance(step, WaitStep):
-                worst += step.duration_ms or 0
-        if worst > block.deadline_ms:
+                worst += self._cleanup_send_worst(step, role, default, here)
+            elif isinstance(step, WaitStep) and _is_int(step.duration_ms):
+                worst += step.duration_ms
+        if _is_int(block.deadline_ms) and worst > block.deadline_ms:
             self.add(
                 issue("experiment.cleanup_deadline", base, worst=worst, deadline=block.deadline_ms)
             )
 
-    def step(self, step: Step, scope: frozenset[str], cleanup_role: Role | None = None) -> None:
+    def _cleanup_send_worst(
+        self, step: SendStep, role: Role, default: int | None, here: str
+    ) -> int:
+        if not _is_obj(step.send, SendSpec):
+            return 0
+        if step.send.role != role.id:
+            self.add(issue("experiment.cleanup_role", here, role=step.send.role))
+        for _, expr_src in _pairs(step.send.params_expr):
+            for name in sorted(self.expr(expr_src, here)):
+                if "." in name or self.var_initial.get(name) is None:
+                    self.add(issue("experiment.cleanup_variable", here, name=name))
+        if step.send.await_mode is AwaitMode.NONE:
+            return 0
+        timeout = _resolve_timeout(step.send.timeout_ms, role, default) or 0
+        # ES 4.8 (lines 428-429): worst-case <= deadline_ms; attempts = 1 + retries
+        # (worker.py:522, 1065-1067). Negative retries clamp to 0 here and are
+        # reported by ms() value_range.
+        retries = step.send.retries if _is_int(step.send.retries) else 0
+        return timeout * (max(0, retries) + 1)
+
+    def _io_walk(self, steps: object, here: str, collect_reads: bool) -> tuple[set[str], set[str]]:
+        """Lexical loop-index scoped global reads/writes (E14, ES 4.8 line 426).
+
+        Loop ``index`` binds only inside ``step.steps`` (and not in ``until``); a
+        nested loop with the same index name shadows only its own body. Writes
+        to a loop-local index are loop-local, not global variable writes.
+        """
+        writes: set[str] = set()
+        reads: set[str] = set()
+        stack: list[tuple[Step, frozenset[str], frozenset[int]]] = [
+            (s, frozenset(), frozenset()) for s in reversed(_seq(steps)) if isinstance(s, Step)
+        ]
+        while stack:
+            node, bound, anc = stack.pop()
+            if id(node) in anc:
+                continue
+            nanc = anc | {id(node)}
+            if collect_reads:
+                for src in _step_exprs(node):
+                    reads.update(n for n in self.expr(src, here) if n not in bound)
+            if isinstance(node, (SetStep, PromptStep)) and _is_str(node.variable):
+                if node.variable and node.variable not in bound:
+                    writes.add(node.variable)
+            inner = bound
+            if isinstance(node, LoopStep) and _is_str(node.index) and node.index:
+                inner = bound | {node.index}
+            for child in _children_of(node):
+                stack.append((child, inner, nanc))
+        return writes, reads
+
+    def step(
+        self,
+        step: object,
+        scope: frozenset[str],
+        cleanup_role: Role | None = None,
+        depth: int = 1,
+    ) -> None:
         self.step_count += 1
+        if self.step_count > MAX_STEPS:
+            return
+        if depth > MAX_DEPTH:
+            self.add(issue("experiment.depth_limit", "program", depth=depth))
+            return
         if self.step_count % 64 == 0:
             self.check_time()
+        if not isinstance(step, Step):
+            self.add(issue("experiment.step_shape", "program", kind="step"))
+            return
         here = f"step[{step.id}]"
         self.ident(here, step.id)
         if step.id in self.step_ids:
@@ -345,12 +494,17 @@ class _Static:
         self.step_ids.add(step.id)
         handler = _HANDLERS.get(type(step))
         if handler is not None:
-            handler(self, step, here, scope, cleanup_role)
+            prev_depth = self._depth
+            self._depth = depth
+            try:
+                handler(self, step, here, scope, cleanup_role)
+            finally:
+                self._depth = prev_depth
 
     def c_send(self, step: SendStep, here: str, scope: frozenset[str], _: Role | None) -> None:
         self.send_spec(step.send, here, scope)
-        if step.send.await_mode is not AwaitMode.NONE:
-            self.timeout_ok(here, "send", step.send.timeout_ms, self.doc.role(step.send.role))
+        if _is_obj(step.send, SendSpec) and step.send.await_mode is not AwaitMode.NONE:
+            self.timeout_ok(here, "send", step.send.timeout_ms, self._role(step.send.role))
 
     def c_wait(
         self, step: WaitStep, here: str, scope: frozenset[str], cleanup_role: Role | None
@@ -361,25 +515,34 @@ class _Static:
             self.add(issue("experiment.step_shape", here, kind="wait"))
         if step.until is not None:
             self.names_known(self.expr(step.until, here), here, scope)
-            role = self.doc.role(cleanup_role.id) if cleanup_role else None
+            role = self._role(cleanup_role.id) if cleanup_role else None
             self.timeout_ok(here, "wait", step.timeout_ms, role)
 
     def c_wait_frame(
         self, step: WaitFrameStep, here: str, scope: frozenset[str], _: Role | None
     ) -> None:
-        role_id, command_id = step.target()
-        if step.send is not None:
-            self.send_spec(step.send, here, scope)
-        if role_id not in self.role_ids or not command_id:
+        send = step.send if isinstance(step.send, SendSpec) else None
+        role_id, command_id = (
+            (send.role, send.command) if send is not None else (step.role, step.command)
+        )
+        if send is not None:
+            self.send_spec(send, here, scope)
+        if (
+            not _is_str(role_id)
+            or role_id not in self.role_ids
+            or not _is_str(command_id)
+            or not command_id
+        ):
             self.add(issue("experiment.step_shape", here, kind="wait_frame"))
         self.ms(here, "timeout_ms", step.timeout_ms)
-        extra = step.send.timeout_ms if step.send is not None else None
-        self.timeout_ok(here, "wait_frame", step.timeout_ms or extra, self.doc.role(role_id))
+        extra = send.timeout_ms if send is not None else None
+        eff_timeout = step.timeout_ms if step.timeout_ms is not None else extra
+        self.timeout_ok(here, "wait_frame", eff_timeout, self._role(role_id))
 
     def c_settle(self, step: SettleStep, here: str, scope: frozenset[str], _: Role | None) -> None:
-        if step.value not in self.series_ids:
+        if not _is_str(step.value) or step.value not in self.series_ids:
             self.add(issue("experiment.unknown_id", here, kind="series", id=step.value))
-        if not math.isfinite(step.tolerance) or step.tolerance <= 0:
+        if not _is_num(step.tolerance) or step.tolerance <= 0:
             self.add(
                 issue(
                     "experiment.value_range",
@@ -398,7 +561,8 @@ class _Static:
         role = None
         if step.sample is not None:
             self.send_spec(step.sample, here, scope)
-            role = self.doc.role(step.sample.role)
+            if _is_obj(step.sample, SendSpec):
+                role = self._role(step.sample.role)
             if step.period_ms is None:
                 self.add(issue("experiment.step_shape", here, kind="settle"))
         if step.mode is SettleMode.WITHIN and not step.target:
@@ -413,19 +577,23 @@ class _Static:
         self.timeout_ok(here, "parallel", step.timeout_ms, None)
         if step.max_skew_ms is not None:
             self.ms(here, "max_skew_ms", step.max_skew_ms)
-        if not MIN_BRANCHES <= len(step.branches) <= MAX_BRANCHES:
+        branches = _seq(step.branches)
+        if not MIN_BRANCHES <= len(branches) <= MAX_BRANCHES:
             self.add(
                 issue(
                     "experiment.limit",
                     here,
                     name="branches",
-                    count=len(step.branches),
+                    count=len(branches),
                     maximum=MAX_BRANCHES,
                 )
             )
         branch_ids: set[str] = set()
         io: list[tuple[str, set[str], set[str]]] = []
-        for branch in step.branches:
+        for branch in branches:
+            if not isinstance(branch, Branch):
+                self.add(issue("experiment.step_shape", here, kind="branch"))
+                continue
             bpath = f"{here}.branches[{branch.id}]"
             self.ident(bpath, branch.id)
             if branch.id in branch_ids:
@@ -435,43 +603,28 @@ class _Static:
                 self.add(
                     issue("experiment.branch_empty", bpath, level=Level.WARNING, branch=branch.id)
                 )
-            for child in branch.steps:
-                self.step(child, scope, cleanup_role)
+            for child in _seq(branch.steps):
+                self.step(child, scope, cleanup_role, depth=self._depth + 1)
             io.append(self._branch_io(branch.id, branch.steps, here))
-        self._parallel_vars(step, here, io)
+        self._parallel_vars(here, io)
 
     def _branch_io(
         self, bid: str, steps: tuple[Step, ...], here: str
     ) -> tuple[str, set[str], set[str]]:
-        all_sub = list(iter_steps(steps))
-        b_writes = {
-            s.variable for s in all_sub if isinstance(s, (SetStep, PromptStep)) and s.variable
-        }
-        b_reads: set[str] = set()
-        for s in all_sub:
-            for src in _step_exprs(s):
-                b_reads |= self.expr(src, here)
+        b_writes, b_reads = self._io_walk(steps, here, True)
         return bid, b_writes, b_reads
 
-    def _parallel_vars(
-        self, step: ParallelStep, here: str, io: list[tuple[str, set[str], set[str]]]
-    ) -> None:
-        indexes = {
-            s.index
-            for b in step.branches
-            for s in iter_steps(b.steps)
-            if isinstance(s, LoopStep) and s.index
-        }
+    def _parallel_vars(self, here: str, io: list[tuple[str, set[str], set[str]]]) -> None:
         for i, (_, w, _) in enumerate(io):
             for _, w2, _ in io[i + 1 :]:
                 for var in sorted(w & w2):
                     self.add(issue("experiment.parallel_write", here, variable=var))
-        for bid, _, reads in io:
+        for i, (_, _, reads) in enumerate(io):
             others: set[str] = set()
-            for other_bid, w, _ in io:
-                if other_bid != bid:
+            for j, (_, w, _) in enumerate(io):
+                if j != i:
                     others |= w
-            for var in sorted((reads & others) - indexes):
+            for var in sorted(reads & others):
                 self.add(issue("experiment.parallel_read_write", here, variable=var))
 
     def c_loop(
@@ -487,36 +640,40 @@ class _Static:
         if step.until is not None:
             self.names_known(self.expr(step.until, here), here, scope)
         inner = scope
-        if step.index:
+        if _is_str(step.index) and step.index:
             self.ident(here, step.index)
             inner = scope | {step.index}
-        for child in step.steps:
-            self.step(child, inner, cleanup_role)
+        for child in _seq(step.steps):
+            self.step(child, inner, cleanup_role, depth=self._depth + 1)
 
     def c_if(
         self, step: IfStep, here: str, scope: frozenset[str], cleanup_role: Role | None
     ) -> None:
         self.names_known(self.expr(step.when, here), here, scope)
-        for child in (*step.then_steps, *step.else_steps):
-            self.step(child, scope, cleanup_role)
+        for child in (*_seq(step.then_steps), *_seq(step.else_steps)):
+            self.step(child, scope, cleanup_role, depth=self._depth + 1)
 
     def c_set(self, step: SetStep, here: str, scope: frozenset[str], _: Role | None) -> None:
-        if step.variable not in self.var_ids:
+        if not _is_str(step.variable) or (
+            step.variable not in self.var_ids and step.variable not in scope
+        ):
             self.add(issue("experiment.unknown_id", here, kind="variable", id=step.variable))
         self.names_known(self.expr(step.value, here), here, scope)
 
     def c_record(self, step: RecordStep, here: str, _: frozenset[str], __: Role | None) -> None:
-        bad_list = not 1 <= len(step.series) <= MAX_RECORD_SERIES or len(set(step.series)) != len(
-            step.series
-        )
-        if bad_list:
+        items = _seq(step.series)
+        names = [n for n in items if _is_str(n)]
+        if not 1 <= len(items) <= MAX_RECORD_SERIES or len(set(names)) != len(items):
             self.add(issue("experiment.step_shape", here, kind="record"))
-        for name in step.series:
+        for name in names:
             if name not in self.series_ids:
                 self.add(issue("experiment.unknown_id", here, kind="series", id=name))
 
     def c_prompt(self, step: PromptStep, here: str, _: frozenset[str], __: Role | None) -> None:
-        if step.variable and step.variable not in self.var_ids:
+        if _is_str(step.variable):
+            if step.variable and step.variable not in self.var_ids:
+                self.add(issue("experiment.unknown_id", here, kind="variable", id=step.variable))
+        elif step.variable:
             self.add(issue("experiment.unknown_id", here, kind="variable", id=step.variable))
         self.ms(here, "timeout_ms", step.timeout_ms)
 
@@ -536,32 +693,43 @@ _HANDLERS: dict[type[Step], Callable[[_Static, Any, str, frozenset[str], Role | 
 
 
 def _series_checks(doc: ExperimentDocument, st: _Static) -> None:
-    st.count_limit("series", "series", len(doc.series), MAX_SERIES)
-    for s in doc.series:
+    items = [s for s in _seq(doc.series) if isinstance(s, Series)]
+    st.count_limit("series", "series", len(_seq(doc.series)), MAX_SERIES)
+    for s in items:
         here = f"series[{s.id}]"
         st.ident(here, s.id)
         if (s.source is None) == (not s.expression):
             st.add(issue("experiment.step_shape", here, kind="series"))
         if s.source is not None:
-            if s.source.role not in st.role_ids or not s.source.command or not s.source.field:
+            if (
+                not _is_str(s.source.role)
+                or s.source.role not in st.role_ids
+                or not s.source.command
+                or not s.source.field
+            ):
                 st.add(issue("experiment.unknown_id", here, kind="role", id=s.source.role))
         if s.expression:
             st.names_known(st.expr(s.expression, here), here, frozenset())
-        if s.base and s.base not in st.series_ids:
+        if s.base and _is_str(s.base) and s.base not in st.series_ids:
             st.add(issue("experiment.unknown_id", here, kind="series", id=s.base))
 
 
 def _variable_checks(doc: ExperimentDocument, st: _Static) -> None:
-    st.count_limit("variables", "variables", len(doc.variables), MAX_VARIABLES)
-    for v in doc.variables:
+    st.count_limit("variables", "variables", len(_seq(doc.variables)), MAX_VARIABLES)
+    for v in _seq(doc.variables):
+        if not isinstance(v, Variable):
+            continue
         here = f"variables[{v.id}]"
         st.ident(here, v.id)
+        expected = v.type.value if _is_obj(v.type, VariableType) else str(v.type)
         if v.initial is not None and not _var_initial_ok(v.type, v.initial):
-            st.add(issue("experiment.type_mismatch", here, name=v.id, expected=v.type.value))
+            st.add(issue("experiment.type_mismatch", here, name=v.id, expected=expected))
 
 
 def _role_list_checks(doc: ExperimentDocument, st: _Static) -> None:
-    for r in doc.roles:
+    for r in _seq(doc.roles):
+        if not isinstance(r, Role):
+            continue
         here = f"roles[{r.id}]"
         st.ident(here, r.id)
         st.ms(here, "response_timeout_ms", r.response_timeout_ms)
@@ -572,44 +740,61 @@ def _role_list_checks(doc: ExperimentDocument, st: _Static) -> None:
             st.cleanup(r, r.cleanup)
 
 
-def _plot_monitor_guard_checks(doc: ExperimentDocument, st: _Static) -> None:
-    for p in doc.plots:
+def _plot_checks(doc: ExperimentDocument, st: _Static) -> None:
+    for p in _seq(doc.plots):
+        if not isinstance(p, PlotBinding):
+            continue
         here = f"plots[{p.id}]"
         st.ident(here, p.id)
         if path_escapes(p.template):
             st.add(issue("experiment.path_escape", here, ref=p.template))
-        if bool(p.x.time) == bool(p.x.series) or not (1 <= len(p.y) <= MAX_PLOT_CURVES):
+        curves = _seq(p.y)
+        if bool(p.x.time) == bool(p.x.series) or not (1 <= len(curves) <= MAX_PLOT_CURVES):
             st.add(issue("experiment.step_shape", here, kind="plot"))
-        if p.x.series and p.x.series not in st.series_ids:
+        if p.x.series and _is_str(p.x.series) and p.x.series not in st.series_ids:
             st.add(issue("experiment.unknown_id", here, kind="series", id=p.x.series))
-        for c in p.y:
-            if c.series not in st.series_ids:
-                st.add(issue("experiment.unknown_id", here, kind="series", id=c.series))
-    for m in doc.monitors:
+        for c in curves:
+            cs = getattr(c, "series", None)
+            if not _is_str(cs) or cs not in st.series_ids:
+                st.add(issue("experiment.unknown_id", here, kind="series", id=cs))
+
+
+def _monitor_guard_checks(doc: ExperimentDocument, st: _Static) -> None:
+    for m in _seq(doc.monitors):
+        if not isinstance(m, Monitor):
+            continue
         here = f"monitors[{m.id}]"
         st.ident(here, m.id)
         st.ms(here, "period_ms", m.period_ms)
         st.ms(here, "max_misses", m.max_misses, 1)
         st.send_spec(m.send, here, frozenset())
-        for key, expr_src in m.send.params_expr:
-            used = st.expr(expr_src, here)
-            for var in sorted(used & st.program_writes):
-                st.add(issue("experiment.monitor_variable", f"{here}.{key}", name=var))
-    for g in doc.guards:
+        if _is_obj(m.send, SendSpec):
+            for key, expr_src in _pairs(m.send.params_expr):
+                used = st.expr(expr_src, here)
+                for var in sorted(used & st.program_writes):
+                    st.add(issue("experiment.monitor_variable", f"{here}.{key}", name=var))
+    for g in _seq(doc.guards):
+        if not isinstance(g, Guard):
+            continue
         here = f"guards[{g.id}]"
         st.ident(here, g.id)
         st.names_known(st.expr(g.when, here), here, frozenset())
 
 
 def _duplicate_top_checks(doc: ExperimentDocument, st: _Static) -> None:
-    for label, ids in (
-        ("roles", [r.id for r in doc.roles]),
-        ("variables", [v.id for v in doc.variables]),
-        ("series", [s.id for s in doc.series]),
-        ("monitors", [m.id for m in doc.monitors]),
-        ("guards", [g.id for g in doc.guards]),
-        ("plots", [p.id for p in doc.plots]),
+    for label, items in (
+        ("roles", _seq(doc.roles)),
+        ("variables", _seq(doc.variables)),
+        ("series", _seq(doc.series)),
+        ("monitors", _seq(doc.monitors)),
+        ("guards", _seq(doc.guards)),
+        ("plots", _seq(doc.plots)),
     ):
+        ids: list[str] = []
+        for item in items:
+            item_id = getattr(item, "id", None)
+            if _is_str(item_id):
+                ids.append(item_id)
         for dup, count in Counter(ids).items():
             if count > 1:
                 st.add(issue("experiment.duplicate_id", label, id=dup))
@@ -626,16 +811,23 @@ def validate_static(
 ) -> list[Issue]:
     """File/model static rules (ES 4.8, 11.3, E13, E14, E32)."""
     st = _Static(doc, dict(protocol_timeouts or {}), check_time)
-    st.count_limit("roles", "roles", len(doc.roles), MAX_ROLES)
-    st.count_limit("monitors", "monitors", len(doc.monitors), MAX_MONITORS)
-    st.count_limit("guards", "guards", len(doc.guards), MAX_GUARDS)
-    st.count_limit("plots", "plots", len(doc.plots), MAX_PLOTS)
+    # Match ExperimentCodec / format v1 App.version writer rule (ES 10, F3).
+    if (
+        not _is_str(doc.app_version)
+        or re.fullmatch(str(SCALARS["writer"]["pattern"]), doc.app_version) is None
+    ):
+        st.add(issue("experiment.step_shape", "app.version", kind="app_version"))
+    st.count_limit("roles", "roles", len(_seq(doc.roles)), MAX_ROLES)
+    st.count_limit("monitors", "monitors", len(_seq(doc.monitors)), MAX_MONITORS)
+    st.count_limit("guards", "guards", len(_seq(doc.guards)), MAX_GUARDS)
+    st.count_limit("plots", "plots", len(_seq(doc.plots)), MAX_PLOTS)
     _duplicate_top_checks(doc, st)
     _role_list_checks(doc, st)
     _series_checks(doc, st)
     _variable_checks(doc, st)
-    _plot_monitor_guard_checks(doc, st)
-    for step in doc.program:
+    _plot_checks(doc, st)
+    _monitor_guard_checks(doc, st)
+    for step in _seq(doc.program):
         st.step(step, frozenset())
     st.count_limit("program", "steps", st.step_count, MAX_STEPS)
     depth = step_depth(doc.program)

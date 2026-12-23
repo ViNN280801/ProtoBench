@@ -928,6 +928,7 @@ def test_static_preflight_all_rules() -> None:
     ok_vars = ExperimentDocument(
         id="v",
         name="v",
+        app_version="0.1.0.0",
         variables=(
             Variable("a", VariableType.FLOAT, 3),
             Variable("b", VariableType.BOOL, False),

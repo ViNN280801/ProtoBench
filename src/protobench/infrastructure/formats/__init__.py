@@ -56,6 +56,12 @@ def _bounded(data: bytes) -> bytes:
 
 @dataclass(frozen=True, slots=True)
 class Document:
+    """Immutable ``root`` tree with a model snapshot projected from that tree.
+
+    ``encode`` and ``Files.save`` serialize ``root``; ``_projection`` is a view of
+    the same tree. Do not combine a stale ``root`` with an unrelated model.
+    """
+
     root: Node
     issues: tuple[Finding, ...]
     _projection: Protocol | ExperimentDocument | None
@@ -252,11 +258,26 @@ class Codec(TreeCodec):
         return snapshot
 
 
+DEFAULT_APP_VERSION = "0.1.0.0"
+
+
+def experiment_tree(model: ExperimentDocument) -> Tree:
+    """``model.to_tree()`` with a default 4-part ``app.version`` for new drafts."""
+    tree = model.to_tree()
+    if not model.app_version:
+        tree["app"] = {"version": DEFAULT_APP_VERSION}
+    return tree
+
+
 class ExperimentCodec(TreeCodec):
     """Experiment file kind codec (ES 10, E30, D8); never touches channels."""
 
     kind = EXPERIMENT_KIND
     shape = "Experiment"
+
+    def from_model(self, model: ExperimentDocument) -> Document:
+        """Validate and wrap a typed model into a saveable ``Document``."""
+        return self.validate(experiment_tree(model))
 
     def _parse(self, text: str, fmt: str, budget: Budget) -> Tree:
         result = super()._parse(text, fmt, budget)
