@@ -9,6 +9,8 @@ remain disabled until their milestones.
 
 from __future__ import annotations
 
+import html
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QStyle,
@@ -60,7 +63,15 @@ from protobench.application.devices.endpoints import (
     parse_endpoint,
 )
 from protobench.application.edits import Edit
-from protobench.application.connection_profiles import ChannelDraft, ProfileEntry, Retry
+from protobench.application.connection_profiles import (
+    ChannelDraft,
+    ChannelSettings,
+    ProfileEntry,
+    Retry,
+)
+from protobench.application.transport.channel_state import UsbLocation
+from protobench.domain.usb import UsbSettings, HidSettings, match_usb_device
+from protobench.presentation.connection.usb_settings_panel import UsbEditor
 from protobench.presentation.connection.profile_tools import RetryEditor
 from protobench.application.transport.network_settings import (
     TcpSettingsFacade,
@@ -72,6 +83,7 @@ from protobench.domain.devices import (
     KIND_ORDER,
     ChannelKind,
     DeviceKey,
+    DeviceInfo,
     ScanResult,
     clean_text,
     endpoint_key,
@@ -104,6 +116,7 @@ BAUD_RATES = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 46080
 _PARITY = ("none", "even", "odd", "mark", "space")
 _STOP_BITS = ("1", "1.5", "2")
 _FLOW = FLOW_CONTROLS
+_DEVICES = (ChannelKind.USB, ChannelKind.HID)
 _NETWORK = (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER, ChannelKind.UDP)
 _LOCAL_NETWORK = (ChannelKind.TCP_SERVER, ChannelKind.UDP)
 _HISTORY_KINDS = (ChannelKind.SERIAL, ChannelKind.TCP_CLIENT, ChannelKind.UDP)
@@ -277,6 +290,7 @@ class ConnectionPanel(QWidget):
         self.saved: ProfileEntry | None = None
         self._applying = False
         self._profile_device: DeviceKey | None = None
+        self._selection: DeviceInfo | UsbLocation | None = None
         self._profile_names: dict[tuple[ChannelKind, DeviceKey], list[str]] = {}
         self._saved_targets: dict[ChannelKind, tuple[DeviceKey, ...]] = {}
         self._kind: ChannelKind | None = None
@@ -375,6 +389,13 @@ class ConnectionPanel(QWidget):
         self._basic_label = QLabel(self)
         self._basic_label.setFont(font)
         self.basic = self._build_basic()
+        self.usb = UsbEditor(self._ctx, self._platform, self, hid=False)
+        self.hid = UsbEditor(self._ctx, self._platform, self, hid=True)
+        self.usb_request = QPushButton(self)
+        self.usb_request.setObjectName("usb_request")
+        self.usb_request.clicked.connect(self._request_usb)
+        self.usb.changed.connect(self._sync)
+        self.hid.changed.connect(self._sync)
         self.more_button = QToolButton(self)
         self.more_button.setObjectName("connection_more")
         self.more_button.setCheckable(True)
@@ -415,6 +436,9 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self._about)
         layout.addWidget(self._basic_label)
         layout.addWidget(self.basic)
+        layout.addWidget(self.usb)
+        layout.addWidget(self.hid)
+        layout.addWidget(self.usb_request)
         layout.addWidget(self.more_button)
         layout.addWidget(self.more_hint)
         layout.addWidget(self.advanced)
@@ -460,6 +484,7 @@ class ConnectionPanel(QWidget):
             self.about_warning,
         ):
             label.setWordWrap(True)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.alias_edit = AliasEdit(frame)
@@ -670,6 +695,7 @@ class ConnectionPanel(QWidget):
             self._channel_issue = None
         self._kind = kind
         self._profile_device = None
+        self._selection = None
         if not self._applying:
             self.retry.load(
                 Retry(
@@ -696,8 +722,32 @@ class ConnectionPanel(QWidget):
 
     def select(self, identity: str) -> None:
         """Select the device entry with ``identity``."""
-        self._selected = identity
+        self._select_row(identity)
         self._sync()
+
+    def _select_row(self, identity: str) -> None:
+        self._selected = identity
+        if self._kind is not None and self._kind in _DEVICES:
+            row = self._models[self._kind].find(identity)
+            key = row.key if row else None
+            info = row.info if row else None
+            if self._profile_device != key or not self._same_device(self._selected_info, info):
+                self._channel_issue = None
+                self._channel_error = ""
+            self._profile_device = key
+            self._selection = UsbLocation.for_device(info, key) or info
+
+    @property
+    def _selected_info(self) -> DeviceInfo | None:
+        if isinstance(self._selection, UsbLocation):
+            return self._selection.info
+        return self._selection
+
+    def _same_device(self, previous: DeviceInfo | None, current: DeviceInfo | None) -> bool:
+        if previous is None or current is None:
+            return True
+        key = self._profile_device
+        return match_usb_device(previous, current, key) is not None
 
     # ----- slots ---------------------------------------------------------------------------
     def _on_type(self, index: int) -> None:
@@ -712,8 +762,9 @@ class ConnectionPanel(QWidget):
         if data == _USB_ALL:
             self._show_all_usb()
             return
-        self._profile_device = None
-        self._selected = data if isinstance(data, str) else ""
+        if self.kind not in _DEVICES:
+            self._profile_device = None
+        self._select_row(data if isinstance(data, str) else "")
         self.cancel_rename()
         self._save_serial_port()
         self._sync()
@@ -731,8 +782,8 @@ class ConnectionPanel(QWidget):
 
     def draft(self) -> ChannelDraft | None:
         entry = self.current_entry()
-        key = entry.key if entry else self._profile_device
-        settings: SerialSettings | TcpSettings | UdpSettings
+        key = entry.key if entry and self.kind not in _DEVICES else self._profile_device
+        settings: ChannelSettings
         if self.kind == ChannelKind.SERIAL:
             if self._serial_edit_error:
                 return None
@@ -740,6 +791,10 @@ class ConnectionPanel(QWidget):
             if entry is None and key is None and not self._selected:
                 port = ""
             settings = replace(self._serial_settings, port=port)
+        elif self.kind in _DEVICES:
+            settings = self._device_editor().value()
+            if key and key.tier == "path":
+                key = None
         elif self.kind in _NETWORK:
             if self._network_edit_error:
                 return None
@@ -851,6 +906,10 @@ class ConnectionPanel(QWidget):
             self._serial_settings = value
             self._restore_serial_basics()
             self.advanced.set_settings(value)
+        elif isinstance(value, UsbSettings):
+            self.usb.restore(value)
+        elif isinstance(value, HidSettings):
+            self.hid.restore(value)
         elif isinstance(value, TcpSettings):
             self._tcp_settings = value
             self._restore_network_basics()
@@ -863,6 +922,8 @@ class ConnectionPanel(QWidget):
     def _on_retry(self) -> None:
         if self.kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
             self.network_advanced.auto_reconnect.setChecked(self.retry.enabled.isChecked())
+        if self.kind in _DEVICES:
+            self._sync()
         self._sync_profile()
 
     def reconnect(self) -> None:
@@ -880,8 +941,38 @@ class ConnectionPanel(QWidget):
             self._channel_error = self._ctx.t(exc.message_key)
         self._sync_connection_state()
 
+    def _device_editor(self) -> UsbEditor:
+        return self.hid if self.kind == ChannelKind.HID else self.usb
+
+    def _request_usb(self) -> None:
+        if self.channel is None or not self._device_editor().request_key():
+            return
+        try:
+            self.channel.send_manual(b"")
+        except SessionStateError as exc:
+            self._channel_error = self._ctx.t(exc.message_key)
+        self._sync_connection_state()
+
+    def _device_reason(self) -> str:
+        if self._platform not in ("linux", "win32", "darwin"):
+            return "usb.error.platform"
+        entry = self.current_entry()
+        if not entry or not entry.present or not entry.info:
+            return "usb.error.missing" if self._profile_device else "usb.choose"
+        if not entry.info.open_target:
+            return "usb.error.missing"
+        if "usb.error.winusb" in entry.info.warnings:
+            return "usb.error.winusb"
+        if "devices.warning.no_access" in entry.info.warnings:
+            return "usb.error.access"
+        if self.retry.value().enabled and (
+            not self._profile_device or self._profile_device.tier == "path"
+        ):
+            return "usb.error.unstable"
+        return ""
+
     def _on_connect(self) -> None:
-        if self._kind is None or self._kind not in (ChannelKind.SERIAL, *_NETWORK):
+        if self._kind is None or self._kind not in (ChannelKind.SERIAL, *_NETWORK, *_DEVICES):
             if self._not_implemented is not None:
                 self._not_implemented()
             return
@@ -897,7 +988,13 @@ class ConnectionPanel(QWidget):
             return
         if self.channel.state in (ChannelState.CLOSING, ChannelState.STUCK):
             return
-        if self._kind in _NETWORK:
+        if self._kind in _DEVICES:
+            if self._device_reason():
+                self._sync()
+                return
+            self._channel_error = ""
+            self._channel_issue = None
+        elif self._kind in _NETWORK:
             self._save_network_settings()
         else:
             self._save_serial_settings()
@@ -920,6 +1017,12 @@ class ConnectionPanel(QWidget):
         if self._ctx.channel_kinds is not None:
             self._ctx.channel_kinds.set(session_id, kind)
             self._ctx.channel_kinds.set_policy(session_id, self.retry.value())
+            if kind in _DEVICES:
+                draft, entry = self.draft(), self.current_entry()
+                if draft and entry and entry.info:
+                    self._ctx.channel_kinds.set_device(
+                        session_id, draft, self._selection or entry.info
+                    )
         password = ""
         if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
             password = self.network_advanced.password_text()
@@ -1193,7 +1296,7 @@ class ConnectionPanel(QWidget):
                 if combo.view().isVisible():
                     data = combo.itemData(combo.view().currentIndex().row())
                     if isinstance(data, str) and data not in (_CUSTOM_PATH, _USB_ALL, ""):
-                        self._selected = data
+                        self._select_row(data)
                     combo.hidePopup()
                 self.start_rename()
             return True
@@ -1209,9 +1312,43 @@ class ConnectionPanel(QWidget):
                 if kind in self._models and last is not None:
                     self._apply_scan(last)
             if scan.kind == self._kind:
+                if scan.kind in _DEVICES and not scan.errors:
+                    self._check_open_device()
                 self._scan_message = ""
                 self._sync()
             self._fill_types()
+
+    def _check_open_device(self) -> None:
+        if self.channel is None or self.channel.state is not ChannelState.OPEN:
+            return
+        book = self._ctx.channel_kinds
+        snapshot = book.device(self.channel.session_id) if book else None
+        if snapshot is None:
+            return
+        draft, info = snapshot
+        if draft.kind != self.kind:
+            return
+        row = (
+            self._models[draft.kind].resolve(draft.device) if draft.device else self.current_entry()
+        )
+        location = book.usb_location(self.channel.session_id) if book else None
+        if (
+            not row
+            or not row.info
+            or not self._same_device(info, row.info)
+            or (location and location.observe(row.info) is None)
+        ):
+            self.channel.device_lost("usb.error.missing")
+
+    def _match_selection(self, row: DeviceEntry | None) -> DeviceInfo | UsbLocation | None:
+        selected = self._selection
+        if not row or not row.info:
+            return selected
+        if isinstance(selected, UsbLocation):
+            return selected if selected.observe(row.info) else None
+        if selected is None:
+            return UsbLocation.for_device(row.info, self._profile_device) or row.info
+        return match_usb_device(selected, row.info, self._profile_device)
 
     def _apply_scan(self, scan: ScanResult) -> None:
         previous = self.current_entry()
@@ -1229,8 +1366,34 @@ class ConnectionPanel(QWidget):
         else:
             registry = book.registry
         model = self._models[scan.kind]
+        if (
+            scan.errors
+            and scan.kind in _DEVICES
+            and self.channel
+            and self.channel.state == ChannelState.OPEN
+        ):
+            model.report_errors(scan.errors)
+            return
         model.update(scan, registry, int(self._clock()))
-        if target and model.find(self._selected) is None:
+        if scan.kind == self.kind and scan.kind in _DEVICES:
+            # Keep a stable tier across absence. A transient row must remain continuously present.
+            key = self._profile_device
+            transient = not key or key.tier == "path"
+            row = model.resolve(key) if key else model.find(self._selected)
+            confirmed = self._match_selection(row)
+            if (
+                row
+                and (not transient or (row.present and self._selected_info is not None))
+                and (row.info is None or confirmed is not None)
+            ):
+                self._selected = row.identity
+                self._selection = confirmed
+            else:
+                self._selected = ""
+                if transient:
+                    self._profile_device = None
+                    self._selection = None
+        if target and scan.kind not in _DEVICES and model.find(self._selected) is None:
             for entry in model.entries:
                 if entry.info is not None and entry.info.open_target == target:
                     self._selected = entry.identity
@@ -1406,6 +1569,8 @@ class ConnectionPanel(QWidget):
         self.connect_reason.setText(t("connection.connect_reason"))
         self.advanced.retranslate()
         self.network_advanced.retranslate()
+        self.usb.retranslate()
+        self.hid.retranslate()
         self._sync_serial_capabilities()
         self.canonical.blockSignals(True)
         self.canonical.setChecked(self._ctx.settings.get(CANONICAL_VIEW))
@@ -1436,7 +1601,7 @@ class ConnectionPanel(QWidget):
 
     def _sync_connection_state(self) -> None:
         state = self.channel.state if self.channel is not None else ChannelState.CLOSED
-        supported = self._kind in (ChannelKind.SERIAL, *_NETWORK)
+        supported = self._kind in (ChannelKind.SERIAL, *_NETWORK, *_DEVICES)
         self.retry.setVisible(supported)
         self.retry.setEnabled(state in (ChannelState.CLOSED, ChannelState.FAILED))
         self.reconnect_button.setVisible(state == ChannelState.OPEN)
@@ -1450,6 +1615,15 @@ class ConnectionPanel(QWidget):
         self.advanced.set_connected(state is ChannelState.OPEN)
         self.network_advanced.set_connected(state is ChannelState.OPEN)
         self.type_combo.setEnabled(not connected)
+        self.usb.setEnabled(not connected)
+        self.hid.setEnabled(not connected)
+        request = self._device_editor().request_key() if self.kind in _DEVICES else ""
+        self.usb_request.setVisible(bool(request))
+        if request:
+            self.usb_request.setText(self._ctx.t(request))
+            self.usb_request.setEnabled(
+                state is ChannelState.OPEN and bool(self.channel and self.channel.manual_allowed)
+            )
         self.basic.setEnabled(not connected and self._kind is not None)
         self.endpoint.setEnabled(not connected)
         if connected:
@@ -1527,7 +1701,7 @@ class ConnectionPanel(QWidget):
         combo = self.device_combo
         entries = self.entries()
         found = combo.findData(self._selected) if self._selected else -1
-        if found < 0 and not self._selected and entries:
+        if found < 0 and not self._selected and entries and self._kind not in _DEVICES:
             # Listing saved addresses must not replace a manually edited draft.
             if self._kind is None or entries[0].key not in self._saved_targets.get(self._kind, ()):
                 self._selected = entries[0].identity
@@ -1581,6 +1755,11 @@ class ConnectionPanel(QWidget):
         )
         page = 1 if kind == ChannelKind.SERIAL else 2 if kind in _NETWORK else 0
         self.basic.setCurrentIndex(page)
+        self.basic.setVisible(kind not in _DEVICES)
+        self.usb.setVisible(kind is ChannelKind.USB)
+        self.hid.setVisible(kind is ChannelKind.HID)
+        self.more_button.setVisible(kind not in _DEVICES)
+        self.more_hint.setVisible(self.more_button.isChecked() and kind not in _DEVICES)
         self._tcp_page.setVisible(kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER))
         self._udp_page.setVisible(kind is ChannelKind.UDP)
         self._net_host_label.setText(
@@ -1619,30 +1798,7 @@ class ConnectionPanel(QWidget):
         state = self.channel.state if self.channel is not None else ChannelState.CLOSED
         active = state in (ChannelState.OPENING, ChannelState.OPEN, ChannelState.RECONNECTING)
         serial = kind is ChannelKind.SERIAL
-        capability_reason = ""
-        if serial:
-            candidate = replace(self._serial_settings, port=self._serial_port())
-            reason_key = serial_capability_reason(candidate, self._platform)
-            capability_reason = self._ctx.t(reason_key) if reason_key else ""
-            if capability_reason:
-                self._channel_error = capability_reason
-            elif state is not ChannelState.FAILED and not self._serial_edit_error:
-                self._channel_error = ""
-        network_reason = self._network_reason(state) if network else ""
-        can_open = (
-            serial
-            and self.channel is not None
-            and entry is not None
-            and entry.present
-            and entry.info is not None
-            and not capability_reason
-            and not self._serial_edit_error
-        ) or (
-            network
-            and self.channel is not None
-            and not network_reason
-            and not self._network_edit_error
-        )
+        can_open, capability_reason, network_reason = self._availability(kind, entry, state)
         self.connect_button.setEnabled(active or can_open)
         connect_reason = self._connect_reason_text(
             no_type=no_type,
@@ -1679,6 +1835,44 @@ class ConnectionPanel(QWidget):
             self.scan_state.setText(t("connection.auto_refresh"))
         self._sync_about()
         self._connect_returning_device()
+
+    def _availability(
+        self, kind: ChannelKind | None, entry: DeviceEntry | None, state: ChannelState
+    ) -> tuple[bool, str, str]:
+        t = self._ctx.t
+        network = kind in _NETWORK
+        serial = kind is ChannelKind.SERIAL
+        capability_reason = ""
+        if serial:
+            candidate = replace(self._serial_settings, port=self._serial_port())
+            reason_key = serial_capability_reason(candidate, self._platform)
+            capability_reason = self._ctx.t(reason_key) if reason_key else ""
+            if capability_reason:
+                self._channel_error = capability_reason
+            elif state is not ChannelState.FAILED and not self._serial_edit_error:
+                self._channel_error = ""
+        network_reason = self._network_reason(state) if network else ""
+        can_open = (
+            serial
+            and self.channel is not None
+            and entry is not None
+            and entry.present
+            and entry.info is not None
+            and not capability_reason
+            and not self._serial_edit_error
+        ) or (
+            network
+            and self.channel is not None
+            and not network_reason
+            and not self._network_edit_error
+        )
+        if kind in _DEVICES:
+            reason_key = self._device_reason()
+            capability_reason = t(reason_key) if reason_key else ""
+            if self._channel_issue is None:
+                self._channel_error = ""
+            can_open = self.channel is not None and not capability_reason
+        return can_open, capability_reason, network_reason
 
     def _network_reason(self, state: ChannelState) -> str:
         """Validate the network form for the current state and update the shown reason."""
@@ -1719,29 +1913,41 @@ class ConnectionPanel(QWidget):
             return network_reason
         if self._channel_error:
             return self._channel_error
-        if serial or network:
+        if serial or network or kind in _DEVICES:
             return t(f"channel.state.{state.value}")
         return t("connection.connect_reason")
+
+    def _about_text(self, label: QLabel, text: str) -> None:
+        # Word wrapping cannot break a continuous path or descriptor. Keep
+        # the original available in the tooltip and the full details view.
+        compact = text
+        if self.kind in _DEVICES:
+            compact = re.sub(r"(\S{8})\S{6,}(\S{8})", r"\1...\2", text)
+        label.setText(compact)
+        label.setToolTip(f"<qt>{html.escape(text)}</qt>" if compact != text else "")
 
     def _sync_about(self) -> None:
         t = self._ctx.t
         entry = self.current_entry()
         if entry is None:
-            self.about_name.setText(
-                t("connection.choose_type" if self._kind is None else "connection.no_devices")
-            )
+            reason = "connection.choose_type" if self._kind is None else "connection.no_devices"
+            if self.kind in _DEVICES and self.entries():
+                reason = "usb.error.missing" if self._profile_device else "usb.choose"
+            self._about_text(self.about_name, t(reason))
             for label in (self.about_second, self.about_key, self.about_fields, self.about_warning):
-                label.clear()
+                self._about_text(label, "")
             self.rename_button.setEnabled(False)
             self.details_button.setEnabled(False)
             self.wait_button.hide()
             self.forget_button.hide()
             return
         main, second = entry_lines(self._ctx, entry, self.canonical.isChecked())
-        self.about_name.setText(main)
-        self.about_second.setText(second)
-        self.about_key.setText(t("connection.identified_by", key=key_text(self._ctx, entry)))
-        self.about_fields.setText("\n".join(self._compact_fields(entry)))
+        self._about_text(self.about_name, main)
+        self._about_text(self.about_second, second)
+        self._about_text(
+            self.about_key, t("connection.identified_by", key=key_text(self._ctx, entry))
+        )
+        self._about_text(self.about_fields, "\n".join(self._compact_fields(entry)))
         self.about_fields.setVisible(bool(self.about_fields.text()))
         warnings = list(entry.info.warnings) if entry.info is not None else []
         waiting = self._waiting_identity(entry) in self._ctx.settings.get(WAITING_DEVICES)
@@ -1756,7 +1962,9 @@ class ConnectionPanel(QWidget):
         self.rename_button.setToolTip("" if can else key_text(self._ctx, entry))
         self.details_button.setEnabled(True)
         self.forget_button.setVisible(bool(entry.alias) and not entry.present)
-        self.wait_button.setVisible(bool(entry.alias) and not entry.present)
+        self.wait_button.setVisible(
+            bool(entry.alias) and not entry.present and self.kind not in _DEVICES
+        )
         self.wait_button.setEnabled(not waiting)
         self.wait_button.setToolTip(t("connection.waiting") if waiting else "")
 
@@ -1775,7 +1983,7 @@ class ConnectionPanel(QWidget):
         return tuple(f"{t(key)}: {value}" for key, value in rows if value)
 
     def _connect_returning_device(self) -> None:
-        if self._applying:
+        if self._applying or self.kind in _DEVICES:
             return
         entry = self.current_entry()
         if entry is None or not entry.present:

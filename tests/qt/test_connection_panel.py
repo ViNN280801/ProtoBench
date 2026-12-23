@@ -687,3 +687,641 @@ def test_forget_conflicts_are_visible_in_both_editors(
     window.forget_selected()
     assert not window.error.isHidden()
     assert window.error.text() == ctx.t("devices.error.alias_conflict")
+
+
+@pytest.mark.parametrize("kind", [ChannelKind.USB, ChannelKind.HID])
+def test_usb_panel_round_trip(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext, qtbot: QtBot, kind: ChannelKind
+) -> None:
+    from dataclasses import replace
+
+    from protobench.application.transport.usb_settings import UsbSettingsFacade
+    from protobench.domain.usb import HidSettings, UsbSettings
+
+    panel.set_kind(kind)
+    assert not panel.connect_button.isEnabled()
+    info = replace(ftdi(), kind=kind, warnings=())
+    service.devices[kind] = (info,)
+    service.refresh()
+    assert panel.current_entry() is None
+    panel.select(panel.entries()[0].identity)
+    assert panel.connect_button.isEnabled()
+    facade = UsbSettingsFacade(ctx.settings)
+    editor = panel.usb if kind == ChannelKind.USB else panel.hid
+    assert editor.isVisible()
+    editor.mode.setCurrentIndex(2)
+    if kind == ChannelKind.USB:
+        editor.spins["configuration"].setValue(4)
+        value: UsbSettings | HidSettings = UsbSettings(transfer="control", configuration=4)
+        assert facade.load_usb() == value
+        assert not editor.spins["endpoint_in"].isEnabled()
+        assert editor.spins["request_type"].isEnabled()
+    else:
+        editor.spins["report_length"].setValue(12)
+        value = HidSettings(report="feature", report_length=12)
+        assert facade.load_hid() == value
+    draft = panel.draft()
+    assert draft and draft.settings == value
+    editor.mode.setCurrentIndex(0)
+    panel.apply_draft(draft, None)
+    assert panel.draft() == draft
+    panel.connect_button.click()
+    channel = panel.channel
+    assert channel
+    qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+    assert not editor.isEnabled()
+    assert ctx.channel_kinds and ctx.channel_kinds.device(channel.session_id) == (draft, info)
+    assert panel.usb_request.isVisible() and panel.usb_request.isEnabled()
+    panel.usb_request.click()
+    assert not channel.manual_allowed
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32", "other"])
+def test_usb_enable_rules(
+    qtbot: QtBot, ctx: UiContext, service: FakeService, book: AliasBook, platform: str
+) -> None:
+    from dataclasses import replace
+    from protobench.application.connection_profiles import ChannelDraft
+    from protobench.domain.usb import UsbSettings
+
+    ctx.channel_sessions = fake_channel_session
+    panel = ConnectionPanel(ctx, DiscoveryBridge(service, book), platform=platform)
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.set_kind(ChannelKind.USB)
+    device = replace(ftdi(), kind=ChannelKind.USB, warnings=())
+    service.devices[device.kind] = (device,)
+    service.refresh()
+    panel.apply_draft(ChannelDraft(UsbSettings()), None)
+    assert panel.current_entry() is None
+    draft = ChannelDraft(UsbSettings(detach=True), device=device.keys[0])
+    panel.apply_draft(draft, None)
+    assert panel.usb.detach.isEnabled() == (platform == "linux")
+    assert panel.usb.detach.isChecked() == (platform == "linux")
+    for field, label in panel.usb.labels.items():
+        assert label.buddy().toolTip(), field
+    assert panel.connect_button.isEnabled() == (platform != "other")
+    if platform == "other":
+        assert ctx.t("usb.error.platform") in panel.connect_reason.text()
+        return
+    for warning, key in (("devices.warning.no_access", "access"), ("usb.error.winusb", "winusb")):
+        service.devices[device.kind] = (replace(device, warnings=(warning,)),)
+        service.refresh()
+        assert not panel.connect_button.isEnabled()
+        assert ctx.t(f"usb.error.{key}") in panel.connect_reason.text()
+    service.devices[device.kind] = (replace(device, keys=()),)
+    service.refresh()
+    assert not panel.connect_button.isEnabled()
+    panel.select(panel.entries()[0].identity)
+    panel.retry.enabled.setChecked(True)
+    assert not panel.connect_button.isEnabled()
+    assert ctx.t("usb.error.unstable") in panel.connect_reason.text()
+    panel.retry.enabled.setChecked(False)
+    assert panel.connect_button.isEnabled()
+
+
+@pytest.mark.parametrize("kind", [ChannelKind.USB, ChannelKind.HID])
+def test_usb_capture_unavailable(
+    qtbot: QtBot, ctx: UiContext, kind: ChannelKind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+    from protobench.presentation.areas.capture import CaptureControls
+    from protobench.application.exchange import Exchange
+    from protobench.presentation import messages
+
+    controls = CaptureControls(ctx)
+    qtbot.addWidget(controls)
+    controls.log = Exchange("fake")
+    controls.log.configure(kind, False)
+    controls.format.setCurrentIndex(controls.format.findData("pcapng"))
+    assert ctx.t("monitor.unsupported") in controls.status.text()
+    inform = MagicMock()
+    monkeypatch.setattr(messages, "inform", inform)
+    controls.start()
+    inform.assert_called_once()
+    assert not controls.writers
+
+
+@pytest.mark.parametrize("kind", [ChannelKind.USB, ChannelKind.HID])
+def test_usb_long_text_wraps(
+    panel: ConnectionPanel, service: FakeService, qtbot: QtBot, kind: ChannelKind, ctx: UiContext
+) -> None:
+    from dataclasses import replace
+    from PySide6.QtWidgets import QScrollArea
+    from .layout_probe import clipped_widgets
+
+    panel.set_kind(kind)
+    info = replace(
+        ftdi(),
+        kind=kind,
+        system_name="X" * 130,
+        open_target="Y" * 250,
+        description="Z" * 160,
+        warnings=(),
+    )
+    service.devices[kind] = (info,)
+    service.refresh()
+    assert panel.about_name.text() == ctx.t("usb.choose")
+    panel.select(panel.entries()[0].identity)
+    assert "..." in panel.about_name.text()
+    assert info.system_name in panel.about_name.toolTip()
+    editor = panel.usb if kind == ChannelKind.USB else panel.hid
+    for language, theme, width in (("ru", "dark", 320), ("en", "light", 720)):
+        ctx.translator.set_language(language)
+        ctx.themes.apply(theme)
+        panel.retranslate()
+        panel.resize(width, 600)
+        scroll = panel.findChild(QScrollArea)
+        assert scroll
+        for i in range(3):
+            editor.mode.setCurrentIndex(i)
+            for _ in range(3):
+                QApplication.processEvents()
+            assert scroll.horizontalScrollBar().maximum() == 0
+            assert clipped_widgets(editor) == []
+            assert editor.mode.currentText() == ctx.t(f"usb.mode.{editor.mode.currentData()}")
+
+
+@pytest.mark.parametrize(
+    "kind,reconnect,location",
+    [
+        (ChannelKind.USB, False, False),
+        (ChannelKind.USB, True, False),
+        (ChannelKind.HID, False, False),
+        (ChannelKind.HID, True, False),
+        (ChannelKind.USB, True, True),
+    ],
+)
+def test_usb_worker_only_sends_on_request(
+    reconnect: bool,
+    location: bool,
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: ChannelKind,
+) -> None:
+    from dataclasses import replace
+    from threading import get_ident
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from unit.test_usb_transports import generic, SETTINGS, INFO, HID, cached_usb_scan
+    from protobench import app, lazy
+    from protobench.application.transport.session import EventKind
+    from protobench.domain.transport import Rx
+    from protobench.domain.usb import HidSettings
+
+    gui = get_ident()
+    calls: list[int] = []
+    info = INFO if kind == ChannelKind.USB else HID
+    service = FakeService()
+    initial = cached_usb_scan(4, 5).devices if location else (info,)
+    service.devices[kind] = initial
+
+    def scan() -> ScanResult:
+        calls.append(get_ident())
+        return ScanResult(kind, service.devices[kind])
+
+    def reply(*args: object, **kwargs: object) -> bytes:
+        calls.append(get_ident())
+        return b"data" if kind == ChannelKind.USB else b"\x03data"
+
+    usb_cfg = replace(SETTINGS, transfer="control", detach=False)
+    _, dev, usb = generic(usb_cfg)
+    if location:
+        dev.serial_number = "ABC"
+    hid = MagicMock()
+    hid_device = hid.device.return_value
+    hid_device.get_serial_number_string.return_value = "f"
+    transfer = dev.ctrl_transfer if kind == ChannelKind.USB else hid_device.get_feature_report
+    transfer.side_effect = reply
+    monkeypatch.setattr(app, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        app, "build_discoveries", lambda *a, **kw: {kind: SimpleNamespace(scan=scan)}
+    )
+    monkeypatch.setattr(lazy, "usb", lambda: usb)
+    monkeypatch.setattr(lazy, "libusb_package", MagicMock())
+    monkeypatch.setattr(lazy, "hid", lambda: hid)
+    application = QApplication.instance()
+    assert isinstance(application, QApplication)
+    ctx = build(application, tmp_path / "usb.ini")
+    assert ctx.discovery and ctx.aliases
+    ctx.discovery.stop()
+    panel = ConnectionPanel(ctx, DiscoveryBridge(service, ctx.aliases), platform="win32")
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.set_kind(kind)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    if kind == ChannelKind.USB:
+        panel.usb.restore(usb_cfg)
+    else:
+        panel.hid.restore(HidSettings("feature", 3, 4))
+    channel = panel.channel
+    assert channel
+    received: list[object] = []
+    from protobench.domain.transport import ChannelError
+
+    errors: list[object] = []
+    channel.subscribe(frozenset({EventKind.ERROR}), errors.append)
+    panel.retry.enabled.setChecked(reconnect)
+    channel.subscribe(frozenset({EventKind.RX}), received.append)
+    panel.connect_button.click()
+    try:
+        qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+        assert not transfer.called and calls
+        if location:
+            service.devices[kind] = cached_usb_scan(4).devices
+            service.refresh()
+            service.devices[kind] = initial
+            service.refresh()
+            assert panel.current_entry() and channel.state == ChannelState.OPEN
+        for total in (1, 2):
+            assert panel.usb_request.isEnabled()
+            panel.usb_request.click()
+            assert not panel.usb_request.isEnabled()
+
+            def ready(expected: int = total) -> bool:
+                return len(received) == expected and panel.usb_request.isEnabled()
+
+            qtbot.waitUntil(ready)
+            assert transfer.call_count == total
+        assert all(isinstance(packet, Rx) and packet.data == b"data" for packet in received)
+        assert gui not in calls
+        service.errors[kind] = ("devices.error.scan_failed",)
+        service.devices[kind] = ()
+        service.refresh()
+        assert panel.current_entry() and channel.state == ChannelState.OPEN
+        panel.hide()
+        expected_state = ChannelState.RECONNECTING if reconnect else ChannelState.CLOSED
+        qtbot.waitUntil(lambda: channel.state == expected_state, timeout=2500)
+        assert ChannelError("usb.error.missing") in errors
+        assert not panel.usb_request.isEnabled()
+        if reconnect:
+            if location:
+                # A replacement on the same port must not inherit the open session.
+                dev.serial_number = "OTHER"
+                service.devices[kind] = initial
+                qtbot.waitUntil(lambda: usb.util.dispose_resources.call_count >= 2, timeout=3000)
+                usb.util.claim_interface.assert_called_once()
+                dev.serial_number = "ABC"
+            service.devices[kind] = initial
+            qtbot.waitUntil(
+                lambda: channel.state == ChannelState.OPEN, timeout=5000 if location else 3000
+            )
+        assert transfer.call_count == 2
+    finally:
+        channel.close()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+        panel.shutdown()
+    if kind == ChannelKind.USB:
+        if location:
+            assert usb.util.dispose_resources.call_count >= 3
+            assert usb.util.claim_interface.call_count == 2
+        else:
+            assert usb.util.dispose_resources.call_count == 1 + int(reconnect)
+    else:
+        assert hid_device.close.call_count == 1 + int(reconnect)
+
+
+@pytest.mark.parametrize("missing", ["path", "backend"])
+def test_no_fallback_to_unpinned_libusb(
+    monkeypatch: pytest.MonkeyPatch, qtbot: QtBot, tmp_path: Path, missing: str
+) -> None:
+    from unittest.mock import MagicMock
+    from unit.test_usb_transports import INFO
+    from protobench import app, lazy
+
+    module, usb, discovery = MagicMock(), MagicMock(), MagicMock()
+    if missing == "path":
+        module.get_library_path.return_value = None
+    else:
+        module.get_libusb1_backend.return_value = None
+    discovery.scan.return_value = ScanResult(INFO.kind, (INFO,))
+    monkeypatch.setattr(app, "build_discoveries", lambda *a, **kw: {INFO.kind: discovery})
+    monkeypatch.setattr(lazy, "libusb_package", lambda: module)
+    monkeypatch.setattr(lazy, "usb", lambda: usb)
+    instance = QApplication.instance()
+    assert isinstance(instance, QApplication)
+    ctx = build(instance, tmp_path / "unavailable.ini")
+    assert ctx.discovery and ctx.aliases
+    ctx.discovery.stop()
+    service = FakeService()
+    service.devices[INFO.kind] = (INFO,)
+    panel = ConnectionPanel(ctx, DiscoveryBridge(service, ctx.aliases))
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.set_kind(INFO.kind)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    panel.connect_button.click()
+    try:
+        qtbot.waitUntil(lambda: ctx.t("usb.error.library") in panel.connect_reason.text())
+        usb.core.find.assert_not_called()
+        if missing == "path":
+            module.get_libusb1_backend.assert_not_called()
+    finally:
+        panel.shutdown()
+
+
+@pytest.mark.parametrize("seed", [126, 334, 828])
+def test_impatient_edits_never_connect_or_select_a_missing_device(
+    panel: ConnectionPanel, service: FakeService, seed: int
+) -> None:
+    from random import Random
+    from unit.test_usb_transports import INFO, HID
+
+    random = Random(seed)
+    channel = panel.channel
+    assert channel
+    for _ in range(60):
+        info = random.choice((INFO, HID))
+        editor = panel.hid if info.kind == ChannelKind.HID else panel.usb
+        match random.randrange(6):
+            case 0:
+                panel.set_kind(info.kind)
+            case 1:
+                editor.mode.setCurrentIndex(random.randrange(3))
+            case 2:
+                spin = random.choice(list(editor.spins.values()))
+                spin.setValue(random.choice((spin.minimum(), spin.maximum())))
+            case 3:
+                service.devices[info.kind] = random.choice([(), (info,), (info, info)])
+                service.refresh()
+            case 4:
+                if panel.entries():
+                    panel.select(panel.entries()[0].identity)
+            case _:
+                panel.retry.enabled.click()
+        QApplication.processEvents()
+        assert channel.state == ChannelState.CLOSED
+        if panel.connect_button.isEnabled():
+            current = panel.current_entry()
+            assert current and current.present and panel.draft()
+
+
+@pytest.mark.parametrize("path_key", [True, False])
+@pytest.mark.parametrize("gap", [True, False])
+def test_usb_reused_path_requires_explicit_selection(
+    panel: ConnectionPanel, service: FakeService, path_key: bool, gap: bool
+) -> None:
+    from dataclasses import replace
+    from unit.test_usb_transports import HID
+    from protobench.domain.devices import DeviceKey
+
+    device = replace(HID, keys=(DeviceKey("path", HID.open_target),) if path_key else ())
+    panel.set_kind(device.kind)
+    service.devices[device.kind] = (device,)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    assert panel.connect_button.isEnabled()
+    if gap:
+        service.devices[device.kind] = ()
+        service.refresh()
+    service.devices[device.kind] = (device if gap else replace(device, description="replacement"),)
+    service.refresh()
+    assert not panel.connect_button.isEnabled()
+    assert panel.current_entry() is None
+    panel.select(panel.entries()[0].identity)
+    assert panel.connect_button.isEnabled()
+
+
+def test_usb_location_survives_row_identity_changes(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext
+) -> None:
+    from dataclasses import replace
+    from unit.test_usb_transports import INFO
+    from protobench.application.connection_profiles import ConnectionProfile
+    from protobench.infrastructure.connection_json import encode_profile, decode_profile
+
+    sibling = replace(INFO, keys=usb_keys(1, 2, serial="f", location="3-5"), open_target="usb:3-5")
+    panel.set_kind(INFO.kind)
+    service.devices[INFO.kind] = (INFO, sibling)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    draft = panel.draft()
+    assert draft and draft.device == INFO.keys[1]
+    profile, _ = decode_profile(encode_profile(ConnectionProfile("Fixture", draft), "1.0.0.0"))
+    service.devices[INFO.kind] = (INFO,)
+    service.refresh()
+    assert panel.draft() == draft and panel.connect_button.isEnabled()
+    panel.apply_draft(profile.channel, None)
+    assert panel.draft() == draft and panel.connect_button.isEnabled()
+    for devices in [(sibling,), (INFO, INFO), (INFO, sibling)]:
+        service.devices[INFO.kind] = devices
+        service.refresh()
+        assert panel.draft() == draft
+        assert panel.connect_button.isEnabled() == (devices == (INFO, sibling))
+    panel.connect_button.click()
+    assert ctx.channel_kinds and panel.channel
+    assert ctx.channel_kinds.device(panel.channel.session_id) == (draft, INFO)
+
+
+@pytest.mark.parametrize("weak", [False, True])
+def test_usb_visible_disconnect_logs_and_disables_request(
+    panel: ConnectionPanel, service: FakeService, qtbot: QtBot, weak: bool
+) -> None:
+    from dataclasses import replace
+    from unit.test_usb_transports import HID
+    from protobench.application.exchange import Exchange
+
+    info = replace(HID, keys=()) if weak else HID
+    service.devices[info.kind] = (info,)
+    panel.set_kind(info.kind)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    panel.hid.mode.setCurrentIndex(2)
+    channel = panel.channel
+    assert channel
+    log = Exchange("test")
+    channel.delivery.observer = log.post
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+    service.devices[info.kind] = ()
+    service.refresh()
+    qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+    assert not panel.usb_request.isEnabled()
+    assert [r.event for r in log.since(0).records if r.error] == ["usb.error.missing"]
+    service.devices[info.kind] = (info,)
+    service.refresh()
+    assert panel.connect_button.isEnabled() != weak
+    if weak:
+        panel.select(panel.entries()[0].identity)
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+    panel.connect_button.click()
+    qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_usb_location_retains_cache_evidence(
+    panel: ConnectionPanel, service: FakeService, ctx: UiContext, qtbot: QtBot, active: bool
+) -> None:
+    from unit.test_usb_transports import cached_usb_scan
+    from protobench.application.connection_profiles import ConnectionProfile
+    from protobench.infrastructure.connection_json import encode_profile, decode_profile
+
+    kind = ChannelKind.USB
+    many = cached_usb_scan(4, 5).devices
+    one = cached_usb_scan(4).devices
+
+    def refresh(devices: tuple[DeviceInfo, ...]) -> None:
+        service.devices[kind] = devices
+        service.refresh()
+
+    panel.set_kind(kind)
+    refresh(many)
+    panel.select(panel.entries()[0].identity)
+    draft = panel.draft()
+    assert (
+        draft
+        and draft.device
+        and draft.device == many[0].keys[0]
+        and draft.device.tier == "location"
+    )
+    profile, _ = decode_profile(encode_profile(ConnectionProfile("Port", draft), "1.0.0.0"))
+    channel = panel.channel
+    assert channel and ctx.channel_kinds
+    if active:
+        panel.connect_button.click()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+    refresh(one)
+    entry = panel.current_entry()
+    assert entry and entry.info == one[0] and entry.key != draft.device
+    assert panel.draft() == draft
+    if not active:
+        assert panel.connect_button.isEnabled()
+        panel.apply_draft(profile.channel, None)
+        assert panel.draft() == draft and panel.connect_button.isEnabled()
+    refresh(many)
+    assert panel.current_entry() and panel.draft() == draft
+    if active:
+        assert channel.state == ChannelState.OPEN
+    else:
+        assert panel.connect_button.isEnabled()
+        panel.connect_button.click()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+        snapshot = ctx.channel_kinds.device(channel.session_id)
+        assert snapshot and snapshot[0] == draft
+        assert snapshot[1].prop("serial_number") == "ABC"
+        assert one[0].keys[0] in snapshot[1].keys
+    refresh(cached_usb_scan(4, serial="Other").devices)
+    qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+    assert not panel.connect_button.isEnabled()
+    for conflict in (cached_usb_scan(4, 4), cached_usb_scan(5)):
+        refresh(conflict.devices)
+        assert panel.current_entry() is None
+        assert not panel.connect_button.isEnabled()
+        assert panel.draft() == draft
+
+
+@pytest.mark.parametrize("scenario", ["panel", "worker", "conflict", "reselect"])
+def test_usb_location_learned_after_open(
+    scenario: str, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from threading import Event
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from unit.test_usb_transports import generic, SETTINGS, cached_usb_scan
+    from protobench import app, lazy
+    from protobench.infrastructure.discovery.hid_hidapi import HidapiDiscovery
+    from protobench.infrastructure.transports.native import claim_target
+
+    kind = ChannelKind.USB
+    service = FakeService()
+    many, one = cached_usb_scan(4, 5), cached_usb_scan(4)
+    service.devices[kind] = many.devices
+    visible = scenario == "panel"
+    settings = replace(SETTINGS, transfer="bulk" if visible else "control", detach=False)
+    _, dev, usb = generic(settings, "win32")
+    dev.serial_number = "AbC"
+
+    def timeout(*args: object, **kwargs: object) -> None:
+        Event().wait(0.01)
+        raise TimeoutError
+
+    dev.read.side_effect = timeout
+
+    def scan() -> ScanResult:
+        return ScanResult(kind, service.devices[kind])
+
+    monkeypatch.setattr(app, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        app, "build_discoveries", lambda *a, **kw: {kind: SimpleNamespace(scan=scan)}
+    )
+    monkeypatch.setattr(lazy, "usb", lambda: usb)
+    monkeypatch.setattr(lazy, "libusb_package", MagicMock())
+    application = QApplication.instance()
+    assert isinstance(application, QApplication)
+    ctx = build(application, tmp_path / "usb.ini")
+    assert ctx.discovery and ctx.aliases and ctx.channel_kinds
+    ctx.discovery.stop()
+    panel = ConnectionPanel(ctx, DiscoveryBridge(service, ctx.aliases), platform="win32")
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.set_kind(kind)
+    service.refresh()
+    panel.select(panel.entries()[0].identity)
+    panel.usb.restore(settings)
+    channel = panel.channel
+    assert channel
+    panel.connect_button.click()
+    try:
+        qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+        usb.util.claim_interface.assert_called_once()
+        if not visible:
+            panel.hide()
+        service.devices[kind] = one.devices
+        if visible:
+            service.refresh()
+        else:
+            location = ctx.channel_kinds.usb_location(channel.session_id)
+            assert location
+            qtbot.waitUntil(lambda: location.info.prop("serial_number") == "ABC", timeout=3000)
+        service.devices[kind] = many.devices
+        panel.show()
+        service.refresh()
+        assert channel.state == ChannelState.OPEN
+        if visible:
+            hid = HidapiDiscovery.describe(
+                dict(
+                    path=b"hid#fixture", vendor_id=1, product_id=2, serial_number="AbC", bus_type=1
+                )
+            )
+            other = claim_target(hid, ScanResult(hid.kind, (hid,)), platform="win32")
+            if other:
+                other.release()
+            assert other is None
+        panel.connect_button.click()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+        dev.serial_number = "OTHER"
+        if scenario == "conflict":
+            service.devices[kind] = cached_usb_scan(4, serial="OTHER").devices
+            service.refresh()
+            assert not panel.current_entry() and not panel.connect_button.isEnabled()
+            service.devices[kind] = one.devices
+            service.refresh()
+            assert panel.current_entry() and panel.connect_button.isEnabled()
+            dev.serial_number = "ABC"
+        elif scenario == "reselect":
+            panel.select(panel.entries()[0].identity)
+        else:
+            panel.reconnect()
+            qtbot.waitUntil(
+                lambda: (
+                    usb.util.claim_interface.call_count == 2
+                    or usb.util.dispose_resources.call_count == 2
+                )
+            )
+            usb.util.claim_interface.assert_called_once()
+            qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+            dev.serial_number = "ABC"
+        panel.reconnect()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.OPEN)
+        assert usb.util.claim_interface.call_count == 2
+    finally:
+        channel.close()
+        qtbot.waitUntil(lambda: channel.state == ChannelState.CLOSED)
+        panel.shutdown()

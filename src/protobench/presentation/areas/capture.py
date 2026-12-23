@@ -27,6 +27,9 @@ from protobench.presentation.context import UiContext
 from protobench.presentation.settings_window import PathLabel
 
 
+_NO_PCAP = (ChannelKind.SERIAL, ChannelKind.USB, ChannelKind.HID)
+
+
 @dataclass(frozen=True, slots=True)
 class _Report:
     name: str
@@ -152,9 +155,7 @@ class CaptureControls(QWidget):
         t = self.ctx.t
         tls = any(r.tls for r in snapshot) if snapshot else log.tls
         if fmt == "pcapng" and (
-            any(r.channel == ChannelKind.SERIAL for r in snapshot)
-            if snapshot
-            else log.channel == ChannelKind.SERIAL
+            any(r.channel in _NO_PCAP for r in snapshot) if snapshot else log.channel in _NO_PCAP
         ):
             messages.inform(self, t("monitor.capture"), t("monitor.unsupported"), t("common.close"))
             return
@@ -269,7 +270,7 @@ class CaptureControls(QWidget):
                     _Report(self.names.get(session, session), fmt, snapshot, sink.progress)
                 )
             )
-        if self.log and self.log.channel == ChannelKind.SERIAL and self.fmt == "pcapng":
+        if self.log and self.log.channel in _NO_PCAP and self.fmt == "pcapng":
             rows.insert(0, t("monitor.unsupported"))
         closed = [self._describe(report) for report in self._closed_reports()]
         if closed:

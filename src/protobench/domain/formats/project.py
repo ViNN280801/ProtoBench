@@ -21,6 +21,7 @@ from protobench.domain.network import (
     tcp_settings_error,
     udp_settings_error,
 )
+from protobench.domain.usb import UsbSettings, HidSettings
 from protobench.domain.serial import SerialSettings
 
 _BLOCKS: dict[str, type[layout.Block]] = {
@@ -107,7 +108,11 @@ def _parameter(obj: Tree, path: str) -> p.Parameter:
 def _hint(hint: Tree) -> None:
     kind = hint["kind"]
     data = dict(hint["settings"])
-    if kind == "serial":
+    if kind == "usb":
+        UsbSettings(**data)
+    elif kind == "hid":
+        HidSettings(**data)
+    elif kind == "serial":
         SerialSettings(**data)
     elif kind == "udp":
         if "multicast_groups" in data:

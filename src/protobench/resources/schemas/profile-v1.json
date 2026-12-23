@@ -1675,6 +1675,650 @@
       "propertyNames": {
         "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
       }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "protobench.profile"
+        },
+        "format_version": {
+          "const": 1
+        },
+        "app": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$",
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "version"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "minLength": 1
+        },
+        "kind": {
+          "const": "usb"
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "configuration": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 255
+            },
+            "interface": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "alternate": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "endpoint_out": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 15
+            },
+            "endpoint_in": {
+              "type": "integer",
+              "minimum": 129,
+              "maximum": 143
+            },
+            "transfer": {
+              "enum": [
+                "bulk",
+                "interrupt",
+                "control"
+              ]
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            },
+            "max_packet": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "detach": {
+              "type": "boolean"
+            },
+            "request_type": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "request": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "configuration",
+            "interface",
+            "alternate",
+            "endpoint_out",
+            "endpoint_in",
+            "transfer",
+            "timeout_ms",
+            "max_packet",
+            "detach",
+            "request_type",
+            "request",
+            "value",
+            "index",
+            "length"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "reconnect": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "initial_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600000
+            },
+            "maximum_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600000
+            }
+          },
+          "required": [
+            "enabled",
+            "initial_ms",
+            "maximum_ms"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "device": {
+          "type": "object",
+          "properties": {
+            "tier": {
+              "enum": [
+                "serial",
+                "location",
+                "path",
+                "mac",
+                "os_id",
+                "endpoint"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            }
+          },
+          "required": [
+            "tier",
+            "value"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "alias": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "serial",
+                "tcp_client",
+                "tcp_server",
+                "udp",
+                "ethernet",
+                "usb",
+                "hid"
+              ]
+            },
+            "key": {
+              "type": "object",
+              "properties": {
+                "tier": {
+                  "enum": [
+                    "serial",
+                    "location",
+                    "path",
+                    "mac",
+                    "os_id",
+                    "endpoint"
+                  ]
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "tier",
+                "value"
+              ],
+              "additionalProperties": true,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              }
+            },
+            "alias": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "fingerprint": {
+              "type": "object",
+              "properties": {
+                "system_name": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "manufacturer": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "product": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "vid": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "pid": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                }
+              },
+              "required": [
+                "system_name",
+                "description",
+                "manufacturer",
+                "product",
+                "vid",
+                "pid"
+              ],
+              "additionalProperties": true,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              }
+            },
+            "first_seen": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1099511627775
+            },
+            "last_seen": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1099511627775
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "alias",
+            "fingerprint",
+            "first_seen",
+            "last_seen"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "protocol": {
+          "type": "object",
+          "properties": {
+            "format": {
+              "const": "protobench.protocol"
+            },
+            "format_version": {
+              "const": 1
+            },
+            "app": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$",
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "version"
+              ],
+              "additionalProperties": true,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              }
+            }
+          },
+          "required": [
+            "format",
+            "format_version",
+            "app"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "format_version",
+        "app",
+        "name",
+        "kind",
+        "settings",
+        "reconnect"
+      ],
+      "additionalProperties": true,
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      }
+    },
+    {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "protobench.profile"
+        },
+        "format_version": {
+          "const": 1
+        },
+        "app": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$",
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "version"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "minLength": 1
+        },
+        "kind": {
+          "const": "hid"
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "report": {
+              "enum": [
+                "output",
+                "input",
+                "feature"
+              ]
+            },
+            "report_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "report_length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4095
+            }
+          },
+          "required": [
+            "report",
+            "report_id",
+            "report_length"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "reconnect": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "initial_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600000
+            },
+            "maximum_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600000
+            }
+          },
+          "required": [
+            "enabled",
+            "initial_ms",
+            "maximum_ms"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "device": {
+          "type": "object",
+          "properties": {
+            "tier": {
+              "enum": [
+                "serial",
+                "location",
+                "path",
+                "mac",
+                "os_id",
+                "endpoint"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            }
+          },
+          "required": [
+            "tier",
+            "value"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "alias": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "serial",
+                "tcp_client",
+                "tcp_server",
+                "udp",
+                "ethernet",
+                "usb",
+                "hid"
+              ]
+            },
+            "key": {
+              "type": "object",
+              "properties": {
+                "tier": {
+                  "enum": [
+                    "serial",
+                    "location",
+                    "path",
+                    "mac",
+                    "os_id",
+                    "endpoint"
+                  ]
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "tier",
+                "value"
+              ],
+              "additionalProperties": true,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              }
+            },
+            "alias": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "fingerprint": {
+              "type": "object",
+              "properties": {
+                "system_name": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "manufacturer": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "product": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "vid": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                },
+                "pid": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "minLength": 0
+                }
+              },
+              "required": [
+                "system_name",
+                "description",
+                "manufacturer",
+                "product",
+                "vid",
+                "pid"
+              ],
+              "additionalProperties": true,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              }
+            },
+            "first_seen": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1099511627775
+            },
+            "last_seen": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1099511627775
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "alias",
+            "fingerprint",
+            "first_seen",
+            "last_seen"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        },
+        "protocol": {
+          "type": "object",
+          "properties": {
+            "format": {
+              "const": "protobench.protocol"
+            },
+            "format_version": {
+              "const": 1
+            },
+            "app": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$",
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "version"
+              ],
+              "additionalProperties": true,
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              }
+            }
+          },
+          "required": [
+            "format",
+            "format_version",
+            "app"
+          ],
+          "additionalProperties": true,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "format_version",
+        "app",
+        "name",
+        "kind",
+        "settings",
+        "reconnect"
+      ],
+      "additionalProperties": true,
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      }
     }
   ]
 }

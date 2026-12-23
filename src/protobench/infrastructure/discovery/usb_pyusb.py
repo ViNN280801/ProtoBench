@@ -1,13 +1,10 @@
-"""USB generic devices from pyusb descriptors (Windows and macOS).
-
-Only cached descriptors are read: string descriptors need an opened device in libusb, so
-manufacturer, product and serial number stay empty here (A84) and the key falls back to the
-port location. On Linux :mod:`.usb_linux` reads the same facts and the strings from sysfs.
-"""
+"""Read only cached descriptors, enriched by unambiguous OS properties."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable
+from protobench.infrastructure.discovery.usb_cache import UsbStrings
 from types import ModuleType
 from typing import Any, cast
 
@@ -35,9 +32,11 @@ class PyusbDiscovery:
         self,
         load_usb: Callable[[], ModuleType],
         backend: Callable[[], object | None] = lambda: None,
+        strings: Callable[[], tuple[UsbStrings, ...]] = tuple,
     ) -> None:
         self._load = load_usb
         self._backend = backend
+        self._strings = strings
 
     @property
     def kind(self) -> ChannelKind:
@@ -50,11 +49,23 @@ class PyusbDiscovery:
         usb = self._load()
         core: Any = usb.core  # pyright: ignore[reportAttributeAccessIssue]
         found = cast(Iterable[object], core.find(find_all=True, backend=self._backend()))
-        devices = [self.describe(dev) for dev in found]
+        nodes = [
+            (dev, (getattr(dev, "idVendor", None), getattr(dev, "idProduct", None)))
+            for dev in found
+        ]
+        counts = Counter(pair for _, pair in nodes)
+        cache = self._strings()
+        available = Counter((item.vid, item.pid) for item in cache)
+        unique: dict[tuple[object, object], UsbStrings] = {
+            (item.vid, item.pid): item
+            for item in cache
+            if available[item.vid, item.pid] == 1 and counts[item.vid, item.pid] == 1
+        }
+        devices = [self.describe(dev, unique.get(pair)) for dev, pair in nodes]
         return [d for d in devices if d is not None], []
 
     @staticmethod
-    def describe(dev: Any) -> DeviceInfo | None:
+    def describe(dev: Any, cached: UsbStrings | None = None) -> DeviceInfo | None:
         """One ``usb.core.Device`` as a record (descriptors only)."""
         vid = _int(getattr(dev, "idVendor", None))
         pid = _int(getattr(dev, "idProduct", None))
@@ -70,6 +81,18 @@ class PyusbDiscovery:
         props = PropList(SOURCE)
         props.add("identity", "vid", hex4(vid))
         props.add("identity", "pid", hex4(pid))
+        serial = ""
+        warnings: list[str] = []
+        if cached:
+            serial = cached.serial
+            props.add("identity", "manufacturer", cached.manufacturer, source=cached.source)
+            props.add("identity", "product", cached.product, source=cached.source)
+            props.add("identity", "serial_number", serial, source=cached.source)
+            props.add("identity", "driver", cached.driver, source=cached.source)
+            if cached.driver.lower() in {"hidusb", "usbstor", "usbser", "usbhub", "usbhub3"}:
+                warnings.append("usb.error.winusb")
+        if not cached or not (cached.manufacturer or cached.product or serial):
+            warnings.append(WARNING_NO_STRINGS)
         props.add("location", "bus", bus)
         props.add("location", "port_path", location)
         props.add("location", "address", _int(getattr(dev, "address", None)))
@@ -117,9 +140,11 @@ class PyusbDiscovery:
                     props.add(egroup, "interval", str(ep.bInterval))
         return DeviceInfo(
             kind=ChannelKind.USB,
-            keys=usb_keys(vid, pid, location=location),
-            system_name=f"{hex4(vid)}:{hex4(pid)}",
+            keys=usb_keys(vid, pid, serial=serial, location=location),
+            system_name=f"{hex4(vid)}:{hex4(pid)}"
+            + (f" {cached.product}" if cached and cached.product else ""),
+            description=cached.manufacturer if cached else "",
             open_target=f"usb:{location}" if location else f"usb:{hex4(vid)}:{hex4(pid)}",
             properties=props.items(),
-            warnings=(WARNING_NO_STRINGS,),
+            warnings=tuple(warnings),
         )

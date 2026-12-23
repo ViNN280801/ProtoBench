@@ -439,11 +439,12 @@ def test_invalid_options_and_retranslation(work: MainWindow) -> None:
 
 @pytest.mark.parametrize("mouse", [False, True])
 def test_type_selection(work: MainWindow, mouse: bool) -> None:
+    assert work.ctx.discovery and work.ctx.discovery.stop()
     tab = work.tab_for(work.sessions.sessions[0])
     combo = tab.panel.type_combo
     controls = work.exchange.capture
     controls.format.setCurrentIndex(controls.format.findData("pcapng"))
-    for i in range(1, combo.findData(ChannelKind.UDP.value) + 1):
+    for i in range(1, combo.count()):
         if mouse:
             combo.showPopup()
             view = combo.view()
@@ -458,7 +459,7 @@ def test_type_selection(work: MainWindow, mouse: bool) -> None:
         assert tab.log.channel == kind
         work.exchange.refresh()
         assert (work.ctx.t("monitor.unsupported") in controls.status.text()) == (
-            kind == ChannelKind.SERIAL
+            kind in (ChannelKind.SERIAL, ChannelKind.HID, ChannelKind.USB)
         )
         assert tab.terminal.target_row.isHidden() == (kind != ChannelKind.TCP_SERVER)
         if kind == ChannelKind.TCP_CLIENT:

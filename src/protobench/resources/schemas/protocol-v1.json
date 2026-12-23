@@ -2571,6 +2571,81 @@
         "$ref": "#/$defs/extra"
       }
     },
+    "UsbSettings": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "configuration": {
+          "$ref": "#/$defs/int"
+        },
+        "interface": {
+          "$ref": "#/$defs/int"
+        },
+        "alternate": {
+          "$ref": "#/$defs/int"
+        },
+        "endpoint_out": {
+          "$ref": "#/$defs/int"
+        },
+        "endpoint_in": {
+          "$ref": "#/$defs/int"
+        },
+        "transfer": {
+          "$ref": "#/$defs/str"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/int"
+        },
+        "max_packet": {
+          "$ref": "#/$defs/int"
+        },
+        "detach": {
+          "$ref": "#/$defs/bool"
+        },
+        "request_type": {
+          "$ref": "#/$defs/int"
+        },
+        "request": {
+          "$ref": "#/$defs/int"
+        },
+        "value": {
+          "$ref": "#/$defs/int"
+        },
+        "index": {
+          "$ref": "#/$defs/int"
+        },
+        "length": {
+          "$ref": "#/$defs/int"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
+    "HidSettings": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [],
+      "properties": {
+        "report": {
+          "$ref": "#/$defs/str"
+        },
+        "report_id": {
+          "$ref": "#/$defs/int"
+        },
+        "report_length": {
+          "$ref": "#/$defs/int"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
     "Pending": {
       "type": "object",
       "propertyNames": {
@@ -2725,7 +2800,7 @@
           "$ref": "#/$defs/is_usb"
         },
         "settings": {
-          "$ref": "#/$defs/Pending"
+          "$ref": "#/$defs/UsbSettings"
         }
       },
       "additionalProperties": {
@@ -2750,7 +2825,7 @@
           "$ref": "#/$defs/is_hid"
         },
         "settings": {
-          "$ref": "#/$defs/Pending"
+          "$ref": "#/$defs/HidSettings"
         }
       },
       "additionalProperties": {

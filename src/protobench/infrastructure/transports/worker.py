@@ -23,8 +23,15 @@ from protobench.application.transport.ports import (
     ReplyPeerBackend,
     TcpServerStatus,
     TlsInfoBackend,
+    WireBackend,
+    ImmediateReplyBackend,
+    ReconnectGuard,
+    PartialWrite,
+    InterruptibleWriteBackend,
+    UncertainWrite,
+    WriteNotStarted,
 )
-from protobench.domain.network import RequestError, TlsNegotiated
+from protobench.domain.network import NetworkError, RequestError, TlsNegotiated
 from protobench.domain.transport import (
     ChannelError,
     ChannelState,
@@ -139,6 +146,14 @@ class _RunResult:
     manual_reconnect: bool = False
 
 
+class _InterruptedFrame(NetworkError):
+    """The next command could complete a partially transmitted frame."""
+
+    def __init__(self, *, cancelled: bool) -> None:
+        super().__init__("channel.error.interrupted_frame", permanent=True)
+        self.cancelled = cancelled
+
+
 class _WriteFailure(Exception):
     def __init__(self, original: Exception) -> None:
         super().__init__(str(original))
@@ -188,6 +203,7 @@ class ChannelWorker:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._backend: Backend | None = None
+        self._cancellations: set[int] = set()
         self._closing = False
         self._accepting = True
         self._reconnect_enabled = False
@@ -223,16 +239,21 @@ class ChannelWorker:
 
     def submit(self, request: SendRequest) -> None:
         with self._lock:
-            accepting = self._accepting and not self._closing
-        if accepting:
-            self._commands.put(_Submit(request))
-        else:
-            self._delivery.put(
-                TransactionDone(request.tx_id, TxStatus.ERROR, error=ErrorKey.DISCONNECTED)
-            )
+            if self._accepting and not self._closing:
+                self._commands.put(_Submit(request))
+                return
+        self._delivery.put(
+            TransactionDone(request.tx_id, TxStatus.ERROR, error=ErrorKey.DISCONNECTED)
+        )
 
     def cancel(self, tx_id: int) -> None:
-        self._commands.put(_Cancel(tx_id))
+        with self._lock:
+            # Publish immediately, even between dequeue and the first write,
+            # or while a read is about to trigger a retry. Only the worker
+            # removes the flag, when it handles the corresponding FIFO command.
+            if not self._closing and tx_id not in self._cancellations:
+                self._cancellations.add(tx_id)
+                self._commands.put(_Cancel(tx_id))
 
     def control(self, op: ControlOp) -> None:
         self._commands.put(_Control(op))
@@ -273,16 +294,26 @@ class ChannelWorker:
                     backend = self._backend_factory()
                     with self._lock:
                         self._backend = backend
+                    if self._is_closing():
+                        break
                     backend.open()
+                    if self._is_closing():
+                        break
                 except Exception as exc:
                     self._error("channel.error.open_failed", exc)
+                    retry_safe = True
                     if backend is not None:
-                        self._close_backend(backend)
+                        retry_safe = self._close_backend(backend)
                         with self._lock:
                             self._backend = None
                         backend = None
                     self._fail_all(ErrorKey.DISCONNECTED)
-                    if self._can_reconnect() and not _is_permanent(exc) and self._wait_reconnect():
+                    if (
+                        retry_safe
+                        and self._can_reconnect()
+                        and not _is_permanent(exc)
+                        and self._wait_reconnect()
+                    ):
                         continue
                     if not self._is_closing():
                         self._delivery.put(StateChanged(ChannelState.FAILED))
@@ -296,7 +327,7 @@ class ChannelWorker:
                     self._accepting = True
                 self._delivery.put(StateChanged(ChannelState.OPEN))
                 result = self._io_loop(backend)
-                self._close_backend(backend)
+                retry_safe = self._close_backend(backend)
                 with self._lock:
                     self._backend = None
                 backend = None
@@ -304,7 +335,8 @@ class ChannelWorker:
                     break
                 self._fail_all(ErrorKey.DISCONNECTED)
                 if (
-                    (result.manual_reconnect or self._can_reconnect())
+                    retry_safe
+                    and (result.manual_reconnect or self._can_reconnect())
                     and not (result.error is not None and _is_permanent(result.error))
                     and self._wait_reconnect()
                 ):
@@ -390,27 +422,66 @@ class ChannelWorker:
                 raise RequestError("network.error.peer_not_connected")
             self._write(backend, request, sent_at_ns, attempt, deadline_ns)
         except Exception as exc:
+            status, error = TxStatus.ERROR, ErrorKey.WRITE_FAILED
+            if isinstance(exc, (UncertainWrite, WriteNotStarted, _InterruptedFrame)):
+                status, error = (
+                    (TxStatus.CANCELLED, ErrorKey.CANCELLED)
+                    if exc.cancelled
+                    else (TxStatus.TIMEOUT, ErrorKey.TIMEOUT)
+                )
             self._delivery.put(
                 TransactionDone(
                     request.tx_id,
-                    TxStatus.ERROR,
+                    status,
                     sent_at_ns=sent_at_ns,
-                    error=ErrorKey.WRITE_FAILED,
+                    error=error,
                 )
             )
+            if isinstance(exc, WriteNotStarted):
+                return
             raise _WriteFailure(exc) from exc
+        reply = backend.take_reply() if isinstance(backend, ImmediateReplyBackend) else None
         if not request.expect_response:
+            if reply is not None:
+                now = self._clock.monotonic_ns()
+                self._delivery.put(Rx(now, reply.data, matched_tx_id=request.tx_id))
+                self._delivery.put(Frame(now, reply.data, request.tx_id))
             self._delivery.put(TransactionDone(request.tx_id, TxStatus.SENT, sent_at_ns=sent_at_ns))
             return
         assert deadline_ns is not None
-        active = _Active(request, sent_at_ns, deadline_ns, attempts_left, attempt)
+        self._start_match(
+            backend, _Active(request, sent_at_ns, deadline_ns, attempts_left, attempt), reply
+        )
+
+    def _start_match(self, backend: Backend, active: _Active, reply: Chunk | None) -> None:
+        request = active.request
         self._active = active
+        # A synchronous control transfer can complete before the loop handles
+        # a cancellation issued during native I/O. Preserve its late reply.
+        with self._lock:
+            cancelled = request.tx_id in self._cancellations
+        if cancelled:
+            self._cancel_request(request.tx_id)
         if request.receive is not None:
             active.datagram = isinstance(backend, DatagramBackend) and backend.datagram
             if isinstance(backend, PeerBackend):
                 active.recipients = set(backend.peers())
             elif isinstance(backend, ReplyPeerBackend) and (peer := backend.reply_peer()):
                 active.recipients = {peer}
+        if reply is not None:
+            now = self._clock.monotonic_ns()
+            self._receive(reply, now, active if now < active.deadline_ns else None)
+
+    def _write_budget(self, deadline_ns: int | None, cancelled: Callable[[], bool]) -> float:
+        remaining = (
+            math.inf
+            if deadline_ns is None
+            else (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000
+        )
+        stopped = cancelled()
+        if stopped or remaining <= 0:
+            raise WriteNotStarted(cancelled=stopped)
+        return remaining
 
     def _write(
         self,
@@ -420,37 +491,60 @@ class ChannelWorker:
         attempt: int,
         deadline_ns: int | None,
     ) -> None:
-        def remaining_time() -> float:
-            if deadline_ns is None:
-                return math.inf
-            return max(0.0, (deadline_ns - self._clock.monotonic_ns()) / 1_000_000_000)
+        def cancelled() -> bool:
+            with self._lock:
+                return self._closing or request.tx_id in self._cancellations
 
         if isinstance(backend, PeerWriteBackend):
-
-            def report(peer: str, accepted: int) -> None:
-                self._delivery.put(
-                    Tx(sent_at_ns, request.data[:accepted], request.tx_id, attempt, peer)
-                )
-
-            backend.write_to_peers(request.data, remaining_time(), report)
+            self._write_to_peers(
+                backend, request, sent_at_ns, attempt, self._write_budget(deadline_ns, cancelled)
+            )
             return
 
         remaining = request.data
         try:
             datagram = isinstance(backend, DatagramBackend) and backend.datagram
+            if not remaining and not datagram:
+                # Even an empty stream request must honor cancellation.
+                self._write_budget(deadline_ns, cancelled)
             while remaining or datagram:
-                written = backend.write(remaining, remaining_time())
+                if isinstance(backend, InterruptibleWriteBackend):
+                    written = backend.write_interruptible(
+                        remaining, self._write_budget(deadline_ns, cancelled), cancelled
+                    )
+                else:
+                    written = backend.write(remaining, self._write_budget(deadline_ns, cancelled))
                 if datagram and written == len(remaining):
                     break
                 if datagram or written <= 0 or written > len(remaining):
                     raise OSError("backend made no write progress")
                 remaining = remaining[written:]
-        except Exception:
+        except Exception as exc:
             accepted = len(request.data) - len(remaining)
-            if accepted:
+            if isinstance(exc, PartialWrite) and (prefix := exc.accepted_prefix()):
+                self._delivery.put(Tx(sent_at_ns, prefix, request.tx_id, attempt))
+            elif accepted:
                 self._publish_tx(backend, request, sent_at_ns, attempt, request.data[:accepted])
+                if isinstance(exc, WriteNotStarted):
+                    # Only the suffix was withheld. The stream is no longer at a frame boundary.
+                    raise _InterruptedFrame(cancelled=exc.cancelled) from exc
             raise
         self._publish_tx(backend, request, sent_at_ns, attempt, request.data)
+
+    def _write_to_peers(
+        self,
+        backend: PeerWriteBackend,
+        request: SendRequest,
+        sent_at_ns: int,
+        attempt: int,
+        budget: float,
+    ) -> None:
+        def report(peer: str, accepted: int) -> None:
+            self._delivery.put(
+                Tx(sent_at_ns, request.data[:accepted], request.tx_id, attempt, peer)
+            )
+
+        backend.write_to_peers(request.data, budget, report)
 
     def _publish_tx(
         self, backend: Backend, request: SendRequest, sent_at_ns: int, attempt: int, data: bytes
@@ -462,6 +556,8 @@ class ChannelWorker:
             except (OSError, RuntimeError):
                 # A broken connection can lose endpoint metadata after a successful write.
                 pass
+        if isinstance(backend, WireBackend):
+            data = backend.transmitted_frame()
         self._delivery.put(
             Tx(sent_at_ns, data, request.tx_id, attempt, request.target or peer, local)
         )
@@ -726,7 +822,7 @@ class ChannelWorker:
             self._handle(command, None)
         return False
 
-    def _drain_commands(self, backend: Backend) -> None:
+    def _drain_commands(self, backend: Backend | None) -> None:
         while True:
             try:
                 command = self._commands.get_nowait()
@@ -746,6 +842,8 @@ class ChannelWorker:
                 )
         elif isinstance(command, _Cancel):
             self._cancel_request(command.tx_id)
+            with self._lock:
+                self._cancellations.discard(command.tx_id)
         elif isinstance(command, _Control):
             if backend is not None:
                 backend.control(command.op)
@@ -796,6 +894,10 @@ class ChannelWorker:
                 )
             )
 
+        # Submissions accepted during blocking I/O have not reached _pending yet.
+        # Reject them before reconnect or shutdown can strand or replay them.
+        self._drain_commands(None)
+
     def _error(self, code: str, exc: Exception) -> None:
         key = _message_key(exc)
         if key is not None:
@@ -812,11 +914,14 @@ class ChannelWorker:
         with self._lock:
             return self._closing
 
-    def _close_backend(self, backend: Backend) -> None:
+    def _close_backend(self, backend: Backend) -> bool:
         if self._active and self._active.inputs:
             self._finish_inputs(self._active, self._clock.monotonic_ns())
         self._rx_parts.clear()
         try:
             backend.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            if key := _message_key(exc):
+                self._delivery.put(ChannelError(key))
+                return False
+        return not isinstance(backend, ReconnectGuard) or backend.allow_reconnect()

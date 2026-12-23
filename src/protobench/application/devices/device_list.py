@@ -135,6 +135,10 @@ class DeviceListModel:
         """Message ids of the last scan's errors (shown per type, not as a dialog)."""
         return self._errors
 
+    def report_errors(self, errors: tuple[str, ...]) -> None:
+        """Retain the last confirmed device list when an active scan fails."""
+        self._errors = errors
+
     def present_keys(self) -> tuple[DeviceKey, ...]:
         """Keys of the present devices (for :meth:`AliasBook.observe`)."""
         keys: list[DeviceKey] = []
@@ -142,6 +146,15 @@ class DeviceListModel:
             if entry.present and entry.info is not None:
                 keys.extend(entry.info.keys)
         return tuple(keys)
+
+    def resolve(self, key: DeviceKey) -> DeviceEntry | None:
+        """Resolve the requested tier even when a row now prefers a stronger key."""
+        matches = [entry for entry in self._entries if entry.info and key in entry.info.keys]
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+        return next(
+            (entry for entry in self._entries if not entry.present and entry.key == key), None
+        )
 
     def find(self, identity: str) -> DeviceEntry | None:
         """The row with ``identity``, or ``None``."""

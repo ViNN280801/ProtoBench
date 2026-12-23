@@ -14,6 +14,7 @@ from protobench.domain.network import (
     tcp_settings_error,
     udp_settings_error,
 )
+from protobench.domain.usb import UsbSettings, HidSettings
 from protobench.domain.serial import SerialSettings
 
 MAX_DELAY = 600_000
@@ -30,7 +31,7 @@ class Retry:
             raise ValueError("reconnect")
 
 
-type ChannelSettings = SerialSettings | TcpSettings | UdpSettings
+type ChannelSettings = SerialSettings | TcpSettings | UdpSettings | UsbSettings | HidSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +44,10 @@ class ChannelDraft:
     def kind(self) -> ChannelKind:
         if isinstance(self.settings, SerialSettings):
             return ChannelKind.SERIAL
+        if isinstance(self.settings, UsbSettings):
+            return ChannelKind.USB
+        if isinstance(self.settings, HidSettings):
+            return ChannelKind.HID
         if isinstance(self.settings, UdpSettings):
             return ChannelKind.UDP
         return ChannelKind.TCP_CLIENT if self.settings.role == "client" else ChannelKind.TCP_SERVER
@@ -65,7 +70,10 @@ class ChannelDraft:
         key = self.device
         if not key:
             return
-        if self.kind == ChannelKind.SERIAL:
+        if self.kind in (ChannelKind.USB, ChannelKind.HID):
+            if key.tier not in ("serial", "location") or not key.value.startswith("usb:"):
+                raise ValueError("$.device")
+        elif self.kind == ChannelKind.SERIAL:
             if key.tier not in ("serial", "location", "path"):
                 raise ValueError("$.device.tier")
             if key.tier == "path" and self.default_key() and self.default_key() != key:
@@ -81,6 +89,8 @@ class ChannelDraft:
             return tcp_settings_error(self.settings)
         if isinstance(self.settings, UdpSettings):
             return udp_settings_error(self.settings)
+        if isinstance(self.settings, (UsbSettings, HidSettings)):
+            return "" if self.device else "connection_profiles.choose_device"
         if not self.settings.port.strip() and self.device is None:
             return "connection_profiles.choose_device"
         return ""

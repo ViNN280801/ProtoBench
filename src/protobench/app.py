@@ -30,6 +30,7 @@ from protobench.application.transport.network_settings import (
 )
 from protobench.application.transport.ports import WorkerBinding
 from protobench.application.transport.policy import SwitchIntervalPolicy
+from protobench.application.transport.usb_settings import USB_KEYS
 from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
 from protobench.application.transport.session import ChannelSession
 from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, Settings
@@ -47,6 +48,8 @@ from protobench.application.themes import (
 from protobench import lazy
 from protobench.application.protocol_editor import ProtocolFiles
 from protobench.domain.devices import ChannelKind
+from protobench.domain.usb import UsbSettings, HidSettings
+from protobench.infrastructure.transports.usb import UsbBackend, HidBackend, UsbError
 from protobench.domain.validation import Issue, issue
 from protobench.infrastructure.discovery.factory import build_discoveries
 from protobench.infrastructure.discovery.poller import DiscoveryPoller
@@ -128,9 +131,13 @@ def open_store(path: Path, check: StartupCheck) -> SettingsStore:
 
 
 def _libusb_backend() -> object | None:
-    """The libusb backend of libusb-package for pyusb (Windows, macOS)."""
+    """The libusb backend of libusb-package for pyusb."""
     module: Any = lazy.libusb_package()
+    if module.get_library_path() is None:
+        raise ImportError("libusb")
     backend: object | None = module.get_libusb1_backend()
+    if backend is None:
+        raise ImportError("libusb")
     return backend
 
 
@@ -183,7 +190,7 @@ def build(app: QApplication, path: Path) -> UiContext:
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
     registry = build_registry(default_language, (s.id for s in specs))
-    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS, *NETWORK_KEYS):
+    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS, *NETWORK_KEYS, *USB_KEYS):
         registry.register(device_key)
     check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
     settings = Settings(open_store(path, check), registry)
@@ -202,17 +209,16 @@ def build(app: QApplication, path: Path) -> UiContext:
     manager.apply(settings.get(THEME))
     icons = IconProvider(resources_dir() / "icons", manager.theme)
     aliases = AliasBook(settings)
-    discovery = DiscoveryPoller(
-        build_discoveries(
-            lambda: aliases.registry,
-            lazy.usb,
-            lazy.hid,
-            lazy.serial_list_ports,
-            lazy.psutil,
-            sys.platform,
-            usb_backend=_libusb_backend,
-        )
+    discoveries = build_discoveries(
+        lambda: aliases.registry,
+        lazy.usb,
+        lazy.hid,
+        lazy.serial_list_ports,
+        lazy.psutil,
+        sys.platform,
+        usb_backend=_libusb_backend,
     )
+    discovery = DiscoveryPoller(discoveries)
     serial_settings = SerialSettingsFacade(settings)
     tcp_settings = TcpSettingsFacade(settings)
     udp_settings = UdpSettingsFacade(settings)
@@ -280,6 +286,36 @@ def build(app: QApplication, path: Path) -> UiContext:
                         clock,
                         reconnect=policy,
                     ),
+                    auto_reconnect=enabled,
+                )
+            if kind in (ChannelKind.USB, ChannelKind.HID):
+                selected = channel_kinds.device_for_open(session_id)
+                location = channel_kinds.usb_location(session_id)
+                delivery.configure(kind, False)
+
+                def device_backend() -> UsbBackend | HidBackend:
+                    if selected is None:
+                        raise UsbError("usb.error.missing")
+                    draft, info = selected
+                    scan = discoveries[kind].scan
+                    if isinstance(draft.settings, UsbSettings):
+                        return UsbBackend(
+                            draft.settings,
+                            info,
+                            scan,
+                            platform,
+                            lazy.usb,
+                            _libusb_backend,
+                            key=draft.device,
+                            location=location,
+                        )
+                    assert isinstance(draft.settings, HidSettings)
+                    return HidBackend(
+                        draft.settings, info, scan, platform, lazy.hid, key=draft.device
+                    )
+
+                return WorkerBinding(
+                    ChannelWorker(device_backend, delivery, clock, reconnect=policy),
                     auto_reconnect=enabled,
                 )
             serial_current = serial_settings.load()

@@ -20,6 +20,8 @@ Programs and plots are planned.
 
 - Protocol editor with offline frame preview, undo, support for an optional bundled library and
   JSON, YAML and INI import and export.
+- Added USB bulk, interrupt and control transfers, HID reports and portable
+  connection profiles. Linux uses hidraw for HID and bundled libusb for generic USB.
 
 - Channel benchmarks for serial throughput, exchange display time, worker and
   Qt signal latency, and UDP recording. CI checks throughput and display time.

@@ -269,6 +269,7 @@ def _hints() -> None:
 
     from protobench.domain.network import TcpSettings, TlsSettings, UdpSettings
     from protobench.domain.serial import SerialSettings
+    from protobench.domain.usb import UsbSettings, HidSettings
 
     shapes: dict[type[object], str] = {
         str: "str",
@@ -276,7 +277,7 @@ def _hints() -> None:
         tuple: "strings",
         TlsSettings: "TlsSettings",
     }
-    for cls in (SerialSettings, TcpSettings, TlsSettings, UdpSettings):
+    for cls in (SerialSettings, TcpSettings, TlsSettings, UdpSettings, UsbSettings, HidSettings):
         defaults = cls()
         members: list[str] = []
         for f in fields(defaults):
@@ -290,6 +291,8 @@ def _hints() -> None:
         "tcp_server": "TcpSettings",
         "udp": "UdpSettings",
         "serial": "SerialSettings",
+        "usb": "UsbSettings",
+        "hid": "HidSettings",
     }
     _choice(
         "Hint",

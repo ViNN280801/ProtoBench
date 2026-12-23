@@ -6,10 +6,12 @@ Root hubs (``usbN``) are the host controllers and are not listed; external hubs 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from protobench.domain.devices import ChannelKind, DeviceInfo, ScanResult, usb_keys
 from protobench.infrastructure.discovery.common import PropList, hex4, timed_scan
+from protobench.infrastructure.discovery.serial_ports import WARNING_NO_ACCESS, can_open
 from protobench.infrastructure.discovery.sysfs import Sysfs, parse_hex
 from protobench.infrastructure.discovery.usb_descriptors import (
     DeviceDescriptor,
@@ -28,7 +30,13 @@ SOURCE = "sysfs"
 class LinuxUsbDiscovery:
     """Lists USB devices with descriptors, strings, drivers and endpoints from sysfs."""
 
-    def __init__(self, sysfs: Sysfs | None = None, usb_ids: UsbIds | None = None) -> None:
+    def __init__(
+        self,
+        sysfs: Sysfs | None = None,
+        usb_ids: UsbIds | None = None,
+        access: Callable[[str], bool] = can_open,
+    ) -> None:
+        self._access = access
         self._sysfs = sysfs or Sysfs()
         self._ids = usb_ids or UsbIds()
 
@@ -67,9 +75,15 @@ class LinuxUsbDiscovery:
         props.add("identity", "serial_number", serial)
         props.add("identity", "vendor_name", self._ids.vendor(vid), source="usb.ids")
         props.add("identity", "product_name", self._ids.product(vid, pid), source="usb.ids")
-        props.add("location", "bus", fs.text(folder / "busnum"))
+        bus, address = fs.text(folder / "busnum"), fs.text(folder / "devnum")
+        warnings: tuple[str, ...] = ()
+        if re.fullmatch("[0-9]{1,3}", bus) and re.fullmatch("[0-9]{1,3}", address):
+            path = fs.path(f"/dev/bus/usb/{int(bus):03d}/{int(address):03d}")
+            if not self._access(str(path)):
+                warnings = (WARNING_NO_ACCESS,)
+        props.add("location", "bus", bus)
         props.add("location", "port_path", port)
-        props.add("location", "address", fs.text(folder / "devnum"))
+        props.add("location", "address", address)
         props.add("location", "speed_mbit", fs.text(folder / "speed"))
         props.add("location", "removable", fs.text(folder / "removable"), enum=True)
         props.add("location", "sysfs_path", str(fs.resolve(folder) or folder))
@@ -87,6 +101,7 @@ class LinuxUsbDiscovery:
             open_target=f"usb:{port}",
             description=manufacturer or self._ids.vendor(vid),
             properties=props.items(),
+            warnings=warnings,
         )
 
     @staticmethod

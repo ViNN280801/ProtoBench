@@ -45,6 +45,7 @@ SAME_EVERYWHERE = frozenset(
         "profile.change_line",
         "terminal.mode.hex",
         "monitor.end.crlf",
+        "usb.hex",
     }
 )
 WIDGET_METHODS = frozenset(

@@ -19,6 +19,7 @@ from protobench.infrastructure.discovery.network import (
 )
 from protobench.infrastructure.discovery.serial_ports import SerialDiscovery, pyserial_comports
 from protobench.infrastructure.discovery.sysfs import Sysfs
+from protobench.infrastructure.discovery.usb_cache import cached_strings
 from protobench.infrastructure.discovery.usb_ids import UsbIds
 from protobench.infrastructure.discovery.usb_linux import LinuxUsbDiscovery
 from protobench.infrastructure.discovery.usb_pyusb import PyusbDiscovery
@@ -39,7 +40,9 @@ def build_discoveries(
     ids = UsbIds()
     linux = platform.startswith("linux")
     usb: DeviceDiscovery = (
-        LinuxUsbDiscovery(fs, ids) if linux else PyusbDiscovery(load_usb, usb_backend)
+        LinuxUsbDiscovery(fs, ids)
+        if linux
+        else PyusbDiscovery(load_usb, usb_backend, lambda: cached_strings(platform))
     )
     hid: DeviceDiscovery = LinuxHidDiscovery(fs, ids) if linux else HidapiDiscovery(load_hid)
     net = psutil_snapshot(load_psutil)

@@ -53,7 +53,10 @@ class HidapiDiscovery:
         interface = _int(entry.get("interface_number"))
         if interface is not None and interface < 0:
             interface = None
-        path = clean_text(entry.get("path"))
+        raw = entry.get("path")
+        path = clean_text(raw)
+        if raw not in (path, path.encode("utf-8", errors="replace")) or not path.isprintable():
+            path = ""
         serial = clean_text(entry.get("serial_number"))
         manufacturer = clean_text(entry.get("manufacturer_string"))
         product = clean_text(entry.get("product_string"))
@@ -84,5 +87,5 @@ class HidapiDiscovery:
             open_target=path,
             description=manufacturer,
             properties=props.items(),
-            warnings=() if keys else (WARNING_NO_KEY,),
+            warnings=("usb.error.missing",) if not path else (() if keys else (WARNING_NO_KEY,)),
         )

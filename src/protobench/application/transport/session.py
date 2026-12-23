@@ -252,6 +252,16 @@ class ChannelSession:
         self._close_deadline_ns = self._clock.monotonic_ns() + self._close_timeout_ns
         self._worker.close()
 
+    def device_lost(self, reason: str) -> None:
+        """A successful scan no longer identifies the open physical device."""
+        if self._state is not ChannelState.OPEN:
+            return
+        self.delivery.put(ChannelError(reason))
+        if self._auto_reconnect or self._experiment_running:
+            self.reconnect()
+        else:
+            self.close()
+
     def reconnect(self) -> None:
         if self._state in (ChannelState.CLOSED, ChannelState.FAILED):
             self.open()
