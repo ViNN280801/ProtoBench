@@ -1586,3 +1586,30 @@ compat_field = "Response to command \"{command}\" for role \"{role}\" has no fie
 no_roles = "At least one role is required to run the experiment."
 unbound_role = "Role \"{role}\" is not bound to a session."
 session_closed = "Session \"{session}\" bound to role \"{role}\" is not active."
+
+[program.error]
+unsupported_step = "Step kind \"{kind}\" is not supported by this runner (step \"{step}\")."
+missing_binding = "Role \"{role}\" has no session binding (step \"{step}\")."
+missing_timeout = "Step \"{step}\" has no resolvable positive timeout."
+invalid_period = "Loop period {period} ms of step \"{step}\" must be at least 1 ms."
+invalid_loop = "Loop \"{step}\" requires a repeat count of at least 0, a duration, or an exit condition."
+expression = "Expression failed in step \"{step}\": \"{reason}\"."
+variable_type = "Variable \"{variable}\" expects a value of type \"{expected}\"."
+unknown_variable = "Unknown variable \"{variable}\"."
+step_timeout = "Step \"{step}\" timed out."
+tx_failed = "Exchange in step \"{step}\" ended with status \"{status}\"."
+overrun = "Loop \"{step}\" stopped because of a period overrun."
+cleanup_step = "Step or parameter \"{kind}\" is not allowed in the cleanup block of role \"{role}\"."
+time_scale = "Time scale {scale} must be greater than 0."
+limits = "Program limit \"{path}\" exceeded: at most {limit} allowed."
+
+[program.warning]
+step_skipped = "Step \"{step}\" was skipped after error \"{reason}\"."
+
+[program.hold]
+entered = "Hold mode at step \"{step}\". Cause code: {reason}. Waiting for operator decision."
+timeout = "Hold time at step \"{step}\" has expired."
+
+[program.cleanup]
+failed = "Cleanup block of role \"{role}\" failed."
+started = "Cleanup execution started."

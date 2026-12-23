@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import threading
 from collections.abc import Callable, Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, cast
@@ -258,6 +259,7 @@ class ChannelSession:
         from protobench.domain.expr import StepCounter
 
         self._send_counter = StepCounter(0)
+        self._send_counter_lock = threading.Lock()
 
     @property
     def state(self) -> ChannelState:
@@ -405,22 +407,23 @@ class ChannelSession:
             raise Invalid(issue("frame.error.reference", command_id))
         if send is not None and not _is_valid_send_overrides(send):
             raise Invalid(issue("frame.error.rule", "send"))
-        resolved = resolve(
-            protocol, command_id, send or NO_OVERRIDES, channel=channel, variant=variant
-        )
-        if resolved.issues:
-            raise Invalid(resolved.issues[0])
-        built = frame_engine.build_frame(resolved, params or {}, send_ctx)
-        if built.issues:
-            raise Invalid(built.issues[0])
-        plan = ResponsePlan.for_command(
-            resolved,
-            params=params,
-            compiler=compiler,
-            inbound=self._inbound_rules,
-        )
-        tx = self.send_raw(lease, built.wire, at_ns=at_ns, target=target, receive=plan)
-        built.commit_counter()
+        with self._send_counter_lock:
+            resolved = resolve(
+                protocol, command_id, send or NO_OVERRIDES, channel=channel, variant=variant
+            )
+            if resolved.issues:
+                raise Invalid(resolved.issues[0])
+            built = frame_engine.build_frame(resolved, params or {}, send_ctx)
+            if built.issues:
+                raise Invalid(built.issues[0])
+            plan = ResponsePlan.for_command(
+                resolved,
+                params=params,
+                compiler=compiler,
+                inbound=self._inbound_rules,
+            )
+            tx = self.send_raw(lease, built.wire, at_ns=at_ns, target=target, receive=plan)
+            built.commit_counter()
         return tx
 
     def send_raw(
