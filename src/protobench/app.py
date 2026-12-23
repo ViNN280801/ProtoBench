@@ -45,6 +45,7 @@ from protobench.application.themes import (
     resolve,
 )
 from protobench import lazy
+from protobench.application.protocol_editor import ProtocolFiles
 from protobench.domain.devices import ChannelKind
 from protobench.domain.validation import Issue, issue
 from protobench.infrastructure.discovery.factory import build_discoveries
@@ -299,7 +300,15 @@ def build(app: QApplication, path: Path) -> UiContext:
 
     from protobench.infrastructure.capture import Writer
 
+    def protocol_files() -> ProtocolFiles:
+        from protobench.infrastructure.protocol_editor import EditorFiles
+
+        return EditorFiles(
+            lazy.load, version(), resources_dir() / "library", path.parent / "drafts"
+        )
+
     return UiContext(
+        protocol_files=protocol_files,
         capture_factory=lambda options: Writer(
             options, Translator(catalogues, translator.language)
         ),

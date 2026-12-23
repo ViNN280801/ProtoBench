@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -46,12 +48,14 @@ if TYPE_CHECKING:
 MIN_SIZE = QSize(960, 600)  # UX16
 _MENUS = ("file", "edit", "view", "session", "settings", "help")  # UX1, working menus only
 #: Mock-up actions without behaviour yet: they show "not implemented" in the status bar.
-_MOCK_ACTIONS = (
+_PROTOCOL_ACTIONS = (
     "file_open_protocol",
     "file_save",
     "file_save_as",
     "file_import_protocol",
     "file_export_protocol",
+)
+_MOCK_ACTIONS = (
     "session_connect",
     "session_disconnect",
     "program_run",
@@ -152,6 +156,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.installEventFilter(self._undo_filter)
         self._restore()
+        self.first_painted.connect(self._schedule_protocols)
         self.layouts.restore()
         if ctx.settings.get(monitor.COLLAPSED):
             self.exchange.collapse_panel()
@@ -172,6 +177,8 @@ class MainWindow(QMainWindow):
         a = self.actions_
         m = self._menus
         m["file"].addActions([a["file_new_session"], a["file_close_session"]])
+        m["file"].addSeparator()
+        m["file"].addActions([a[key] for key in _PROTOCOL_ACTIONS])
         m["file"].addSeparator()
         m["file"].addAction(a["session_profiles"])
         m["file"].addSeparator()
@@ -263,6 +270,10 @@ class MainWindow(QMainWindow):
         a["settings_reset_profile"].triggered.connect(lambda: self._profile_page().reset_profile())
         a["help_licences"].triggered.connect(self.open_licences)
         a["help_about"].triggered.connect(self.show_about)
+        for key in _PROTOCOL_ACTIONS:
+            a[key].triggered.connect(
+                lambda checked=False, action=key: self._protocol_action(action)
+            )
         for action_id in _MOCK_ACTIONS:
             a[action_id].triggered.connect(self.not_implemented)
         a["view_exchange"].toggled.connect(self._toggle_dock)
@@ -296,10 +307,103 @@ class MainWindow(QMainWindow):
         """Close the current tab (Ctrl+W); the last one is replaced by an empty one (UX6)."""
         self.close_session(self.sessions.current_index)
 
+    def _protocol_action(self, key: str) -> None:
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, SessionTab):
+            tab.work.setCurrentWidget(tab.protocol)
+            tab.protocol.file_action(key)
+
+    def _protocol_changed(self, tab: SessionTab) -> None:
+        if tab.session not in self.sessions.sessions or self._restoring:
+            return
+        self._update_tab_title(tab.session)
+        self._persist_protocol(tab)
+        if tab is self.tabs.currentWidget():
+            for key in ("file_save", "file_save_as", "file_export_protocol"):
+                self.actions_[key].setEnabled(tab.protocol.save.isEnabled())
+                self.actions_[key].setToolTip(tab.protocol.save.toolTip())
+
+    def _persist_protocol(self, tab: SessionTab) -> None:
+        path = tab.protocol.session_path
+        index = self.sessions.sessions.index(tab.session)
+        self.ctx.settings.set(keys.PROTOCOL_DRAFTS[index], tab.protocol.recovery)
+        self.ctx.settings.set(keys.PROTOCOL_CLEANUP[index], tab.protocol.cleanup)
+        key = keys.PROTOCOL_PATHS[index]
+        try:
+            self.ctx.settings.set(key, str(path) if path else "")
+        except ValueError:
+            self.ctx.settings.reset(key)
+
+    def _discard(self, tabs: list[SessionTab], *, exiting: bool = False) -> bool:
+        if not all(tab.protocol.prepare_close() for tab in tabs):
+            return False
+        restore = exiting and self.ctx.settings.get(keys.RESTORE_SESSIONS)
+        if not restore and any(tab.protocol.pending and tab.protocol.unresolved for tab in tabs):
+            self.show_status(Issue("editor.loading"))
+            return False
+        dirty = [tab for tab in tabs if tab.protocol.dirty]
+        if dirty:
+            names = "\n".join(f"{tab.session.name} · {tab.protocol.draft.name}" for tab in dirty)
+            keep = restore and not any(tab.protocol.unresolved for tab in dirty)
+            if restore and not keep:
+                names += "\n\n" + self.ctx.t("editor.recovery_keep")
+            choice = dirty[0].protocol.workspace.unsaved(names, keep=keep)
+            if choice == 3 and keep:
+                return self._keep_drafts(dirty)
+            if choice == 2:
+                if not all(tab.protocol.save_now() for tab in dirty):
+                    return False
+            elif choice == 0:
+                if not all(
+                    tab.protocol.unresolved or tab.protocol.discard_recovery() for tab in dirty
+                ):
+                    return False
+            else:
+                return False
+        # Saving or discarding the placeholder cannot decide the fate of a
+        # separate local draft. On normal exit leave it queued for the next run.
+        return restore or all(
+            tab.protocol.discard_recovery(tab.session.name)
+            for tab in tabs
+            if tab.protocol.unresolved
+        )
+
+    def _keep_drafts(self, tabs: list[SessionTab]) -> bool:
+        staged: list[tuple[SessionTab, str, str]] = []
+        saved = False
+        try:
+            for tab in tabs:
+                staged.append((tab, tab.protocol.recovery, tab.protocol.keep_draft()))
+            # Commit both associations together. Only after sync succeeds
+            # may the previous snapshot be removed.
+            for tab, previous, token in staged:
+                tab.protocol.recovery = token
+                tab.protocol.cleanup = previous
+            self._persist_sessions()
+            saved = self.flush_settings()
+        except (OSError, ValueError, RecursionError, MemoryError):
+            saved = False
+        if not saved:
+            for tab, previous, token in staged:
+                tab.protocol.recovery = previous
+                tab.protocol.cleanup = token
+                self._persist_protocol(tab)
+        cleaned = True
+        for tab, _, _ in staged:
+            if not tab.protocol.retry_cleanup():
+                cleaned = False
+        if not saved:
+            t = self.ctx.t
+            messages.inform(
+                self, t("editor.unsaved"), t("settings.save_failed"), t("common.close"), error=True
+            )
+        return saved and cleaned
+
     def close_session(self, index: int) -> None:
-        """Close the session at ``index``. M0 sessions hold nothing to lose (UX7)."""
+        """Close the session after identifying unsaved data (UX7)."""
         if 0 <= index < len(self.sessions.sessions):
-            self.sessions.close(index)
+            if self._discard([self.tab_for(self.sessions.sessions[index])]):
+                self.sessions.close(index)
 
     def go_to_session(self, number: int) -> None:
         """Ctrl+1..Ctrl+8 select a tab by number, Ctrl+9 the last one."""
@@ -368,6 +472,8 @@ class MainWindow(QMainWindow):
         tab = SessionTab(
             self.ctx, session, history, self.bridge, self.not_implemented, self.push_window
         )
+        tab.protocol.changed.connect(lambda: self._protocol_changed(tab))
+        tab.protocol.profile_created.connect(self._load_profiles)
         tab.panel.profiles_requested.connect(self.open_profiles)
         tab.panel.set_profiles(self._profile_entries)
         tab.panel.draft_changed.connect(lambda: self._persist_draft(session))
@@ -386,7 +492,8 @@ class MainWindow(QMainWindow):
 
     def _update_tab_title(self, session: Session) -> None:
         index = self.tabs.indexOf(self._tab_of[session.id])
-        self.tabs.setTabText(index, session.name)
+        mark = " •" if self._tab_of[session.id].protocol.dirty else ""
+        self.tabs.setTabText(index, session.name + mark)
         self.tabs.setTabToolTip(index, session.name)
 
     def _on_tab_changed(self, index: int) -> None:
@@ -396,6 +503,7 @@ class MainWindow(QMainWindow):
                 return
             tab = self._tab_of[self.sessions.sessions[index].id]
             self.undo_group.setActiveStack(tab.history.stack)
+            self._protocol_changed(tab)
             self._sync_dock()
             self._refresh_undo()
             self._persist_sessions()
@@ -448,6 +556,13 @@ class MainWindow(QMainWindow):
         if not self._restoring:
             for session in self.sessions.sessions:
                 self._persist_draft(session)
+                self._persist_protocol(self.tab_for(session))
+            for key in keys.PROTOCOL_DRAFTS[len(self.sessions.sessions) :]:
+                settings.reset(key)
+            for key in keys.PROTOCOL_CLEANUP[len(self.sessions.sessions) :]:
+                settings.reset(key)
+            for key in keys.PROTOCOL_PATHS[len(self.sessions.sessions) :]:
+                settings.reset(key)
             for stale in keys.SESSION_DRAFTS[len(self.sessions.sessions) :]:
                 settings.reset(stale)
 
@@ -775,9 +890,32 @@ class MainWindow(QMainWindow):
         self._load_profiles()
         self.sessions.restore(names, settings.get(keys.SESSION_CURRENT), automatic)
         self._restore_drafts(ids, drafts)
+        tokens = [settings.get(k) for k in keys.PROTOCOL_DRAFTS[: len(names)]]
+        active = {token.partition(".")[0] for token in tokens}
+        for index, session in enumerate(self.sessions.sessions[: len(names)]):
+            path = settings.get(keys.PROTOCOL_PATHS[index])
+            token = tokens[index]
+            cleanup = settings.get(keys.PROTOCOL_CLEANUP[index])
+            if cleanup.partition(".")[0] not in active:
+                self.tab_for(session).protocol.cleanup = cleanup
+            if not (
+                path
+                and Path(path).is_absolute()
+                and not path.replace("\\", "/").startswith("//")
+                and "\x00" not in path
+            ):
+                path = ""
+            if path or token:
+                self.tab_for(session).protocol.queue_restore(Path(path) if path else None, token)
         self._restoring = False
         if self.ctx.startup_issues:
             self.show_status(self.ctx.startup_issues[-1])
+
+    def _schedule_protocols(self) -> None:
+        # All observers of the first paint must run before a YAML import.
+        for tab in self._tab_of.values():
+            if tab.protocol.pending:
+                QTimer.singleShot(0, tab.protocol, tab.protocol.start_restore)
 
     def show_status(self, found: Issue) -> None:
         """Show ``found`` in the status bar; it stays (and follows the language) until the
@@ -819,7 +957,9 @@ class MainWindow(QMainWindow):
         return answer == 0
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
-        if not self._closing_confirmed and not self.confirm_exit():
+        if not self._closing_confirmed and (
+            not self.confirm_exit() or not self._discard(list(self._tab_of.values()), exiting=True)
+        ):
             event.ignore()
             return
         self.shutdown()

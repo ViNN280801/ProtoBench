@@ -1,202 +1,777 @@
-"""Protocol area: command table, properties, frame-blocks strip (UX41-UX46, UX55, UX59)."""
+"""Per-session protocol editor. Validation and preview never touch a live transport."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import Future
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QStandardItemModel
+from PySide6.QtCore import Qt, QTimer, QThreadPool, Signal
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QButtonGroup,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QPushButton,
-    QRadioButton,
     QSplitter,
-    QTableView,
+    QSizePolicy,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from protobench.application.edits import Document, Edit, EditCommand
+from protobench.application.protocol_editor import Checked, Draft, Row, read, Recovery, Stored
+from protobench.application.settings.app_keys import PROTOCOL_SPLIT
+from protobench.domain.formats.document import Finding, FormatError
+from protobench.domain.validation import Issue, Level
+from protobench.presentation import messages
 from protobench.presentation.context import UiContext
-
-COLUMNS = ("problem", "name", "request", "params", "response", "timeout", "overrides")
-STAGES = ("fields", "length_crc", "escaping", "wire")
-DIRECTIONS = ("request", "response")
-
-
-def _muted(parent: QWidget, wrap: bool = True) -> QLabel:
-    label = QLabel(parent)
-    label.setProperty("role", "muted")
-    label.setWordWrap(wrap)
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    return label
+from protobench.presentation.protocol.files import Workspace, choose, Baseline
+from protobench.presentation.connection.profile_tools import file_task
+from protobench.presentation.protocol.preview import Preview
+from protobench.presentation.protocol.properties import Properties, Template
+from protobench.presentation.protocol.table import Commands, Table
+from protobench.presentation.undo_qt import QtHistory
 
 
-class BlocksStrip(QFrame):
-    """Placeholder of the frame view: stage switch, request/response switch, empty area."""
+@dataclass(frozen=True, slots=True)
+class Selection:
+    draft: Draft
+    row: Row = Row()
 
-    def __init__(self, ctx: UiContext, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._ctx = ctx
-        self.setObjectName("blocks_strip")
-        self.setFrameShape(QFrame.Shape.StyledPanel)
-        self._title = QLabel(self)
-        font = self._title.font()
-        font.setBold(True)
-        self._title.setFont(font)
-        self.stage_group = QButtonGroup(self)
-        self.stage_buttons: dict[str, QRadioButton] = {}
-        self.direction_group = QButtonGroup(self)
-        self.direction_buttons: dict[str, QRadioButton] = {}
-        head = QHBoxLayout()
-        head.addWidget(self._title)
-        for stage in STAGES:
-            button = QRadioButton(self)
-            button.setObjectName(f"blocks_stage_{stage}")
-            self.stage_group.addButton(button)
-            self.stage_buttons[stage] = button
-            head.addWidget(button)
-        self.stage_buttons["wire"].setChecked(True)
-        head.addStretch(1)
-        for direction in DIRECTIONS:
-            button = QRadioButton(self)
-            button.setObjectName(f"blocks_direction_{direction}")
-            self.direction_group.addButton(button)
-            self.direction_buttons[direction] = button
-            head.addWidget(button)
-        self.direction_buttons["request"].setChecked(True)
-        self._empty = _muted(self)
-        self._empty.setFrameShape(QFrame.Shape.StyledPanel)
-        layout = QVBoxLayout(self)
-        layout.addLayout(head)
-        layout.addWidget(self._empty, 1)
-        self.retranslate()
 
-    def retranslate(self) -> None:
-        """Every text in the current language."""
-        t = self._ctx.t
-        self._title.setText(t("blocks.title"))
-        for stage, button in self.stage_buttons.items():
-            button.setText(t(f"blocks.stage.{stage}"))
-        for direction, button in self.direction_buttons.items():
-            button.setText(t(f"blocks.direction.{direction}"))
-        self._empty.setText(t("blocks.empty"))
-        self.setAccessibleName(t("blocks.title"))
+ACTIONS = {
+    "add_command": ("protocol.add_command", "add-command"),
+    "add_group": ("protocol.add_group", "add-group"),
+    "remove": ("protocol.remove", "delete"),
+    "copy": ("editor.copy", "copy"),
+    "paste": ("editor.paste", "paste"),
+    "up": ("editor.up", "move-up"),
+    "down": ("editor.down", "move-down"),
+    "new": ("editor.new", "session-new"),
+    "open": ("action.file_open_protocol", "open"),
+    "save": ("action.file_save", "save"),
+    "library": ("editor.library", "import-protocol"),
+}
 
 
 class ProtocolArea(QWidget):
-    """Table left, properties right, frame blocks below (UX41)."""
+    changed = Signal()
+    profile_created = Signal()
 
     def __init__(
         self,
         ctx: UiContext,
         parent: QWidget | None = None,
-        on_not_implemented: Callable[[], None] | None = None,
-    ) -> None:
+        *,
+        history: QtHistory | None = None,
+        push_window: Callable[[Edit], None] | None = None,
+    ):
         super().__init__(parent)
-        self._ctx = ctx
-        self._on_not_implemented = on_not_implemented
+        self.ctx = ctx
+        self.history = history or QtHistory(lambda key, args: ctx.t(key, **args), self)
+        self.push_window = push_window or self.history.push
         self.setObjectName("protocol_area")
-        self.add_command = QToolButton(self)
-        self.add_command.setObjectName("protocol_add_command")
-        self.add_group = QToolButton(self)
-        self.add_group.setObjectName("protocol_add_group")
-        self.remove = QToolButton(self)
-        self.remove.setObjectName("protocol_remove")
-        self.remove.setEnabled(False)
-        for button in (self.add_command, self.add_group, self.remove):
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.add_command.clicked.connect(self._not_implemented)
-        self.add_group.clicked.connect(self._not_implemented)
+        self.document = Document(Selection(Draft.new(ctx.t("editor.untitled"), ctx.version)))
+        self.workspace = Workspace(ctx, self, self.draft)
+        self.row = Row()
+        self.checked: Checked | None = None
+        self._checking: Future[Checked] | None = None
+        self._request = 0
+        self._restore_problem: Finding | None = None
+        self.recovery = ""
+        # Only a successful recovery gives the editable document ownership
+        # of this token. Placeholder edits and Undo never make it obsolete.
+        self.unresolved = False
+        self.cleanup = ""
+        self.pending = False
+        self._closed = False
+        self._restore_path: Path | None = None
+        self._opening: Future[Stored | Recovery] | None = None
+        self._loading = QTimer(self)
+        self._loading.setInterval(15)
+        self._loading.timeout.connect(self._finish_restore)
+        self._running = 0
+        self.poll = QTimer(self)
+        self.poll.setInterval(15)
+        self.poll.timeout.connect(self._validate)
+        self.model = Commands(ctx, self.draft, self.change, self)
+        self.table = Table(ctx, self.model, self)
+        self.props = QTabWidget(self)
+        self.props.setObjectName("protocol_props")
+        self.details = Properties(ctx, self.change, self.props)
+        self.problems = QListWidget(self.props)
+        self.problems.setUniformItemSizes(True)
+        self.problem_page = 0
+        self.more = QPushButton(self.props)
+        self.more.clicked.connect(self._more)
+        issues_panel = QWidget(self.props)
+        issues_layout = QVBoxLayout(issues_panel)
+        issues_layout.setContentsMargins(0, 0, 0, 0)
+        issues_layout.addWidget(self.problems)
+        issues_layout.addWidget(self.more)
+        for widget in (self.details, self.details.overrides, issues_panel):
+            self.props.addTab(widget, "")
+        self.blocks = Preview(ctx, self)
+        self.buttons = {key: QToolButton(self) for key in ACTIONS}
+        self.add_command = self.buttons["add_command"]
+        self.add_group = self.buttons["add_group"]
+        self.remove = self.buttons["remove"]
+        self.save = self.buttons["save"]
+        self.save.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.filter = QLineEdit(self)
         self.filter.setObjectName("protocol_filter")
         self.filter.setClearButtonEnabled(True)
-        tools = QHBoxLayout()
-        tools.addWidget(self.add_command)
-        tools.addWidget(self.add_group)
-        tools.addWidget(self.remove)
-        tools.addStretch(1)
-        tools.addWidget(self.filter)
-
-        self.model = QStandardItemModel(0, len(COLUMNS), self)
-        self.table = QTableView(self)
-        self.table.setObjectName("protocol_table")
-        self.table.setModel(self.model)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self._empty = _muted(self)
         self.empty_add = QPushButton(self)
-        self.empty_add.setObjectName("protocol_empty_add")
-        self.empty_add.clicked.connect(self._not_implemented)
+        self.empty_add.setProperty("role", "send")
         self.empty_open = QPushButton(self)
-        self.empty_open.setObjectName("protocol_empty_open")
-        self.empty_open.clicked.connect(self._not_implemented)
+        self.empty = QLabel(self)
+        self.empty.setProperty("role", "muted")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._layout()
+        self._connect()
+        self.retranslate()
+        self._update()
+
+    @property
+    def draft(self) -> Draft:
+        return self.document.snapshot.draft
+
+    @property
+    def filename(self) -> Path | None:
+        if self.pending:
+            return self._restore_path
+        baseline = self.workspace.saved.get(self.draft.identity)
+        return baseline.path if baseline else None
+
+    @property
+    def session_path(self) -> Path | None:
+        # Retain the association after failed recovery without making the
+        # original file a save target for the empty placeholder.
+        if self.unresolved:
+            return self._restore_path
+        return self.filename
+
+    @property
+    def dirty(self) -> bool:
+        base = self.workspace.saved.get(self.draft.identity)
+        if base is None or (not base.path and base.disk):
+            return True
+        if base.snapshot and self.draft is base.snapshot():
+            return False
+        return not self.checked or not self.checked.digest or base.digest != self.checked.digest
+
+    def _layout(self) -> None:
+        tools = QHBoxLayout()
+        tools.setSpacing(0)
+        for key, button in self.buttons.items():
+            button.setObjectName("protocol_" + key)
+            button.setAutoRaise(True)
+            if key == "new":
+                tools.addWidget(self.filter, 1)
+            tools.addWidget(button)
+        left = QWidget()
+        box = QVBoxLayout(left)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(self.table, 1)
+        box.addWidget(self.empty)
         actions = QHBoxLayout()
-        actions.addStretch(1)
+        actions.addStretch()
         actions.addWidget(self.empty_add)
         actions.addWidget(self.empty_open)
-        actions.addStretch(1)
-        left = QWidget(self)
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.addLayout(tools)
-        left_layout.addWidget(self.table, 1)
-        left_layout.addWidget(self._empty)
-        left_layout.addLayout(actions)
-
-        self.props = QTabWidget(self)
-        self.props.setObjectName("protocol_props")
-        self._props_hint = _muted(self)
-        self._overrides_hint = _muted(self)
-        self.props.addTab(self._props_hint, "")
-        self.props.addTab(self._overrides_hint, "")
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.splitter.setChildrenCollapsible(False)
+        actions.addStretch()
+        box.addLayout(actions)
         self.splitter.addWidget(left)
         self.splitter.addWidget(self.props)
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 2)
-        self.blocks = BlocksStrip(ctx, self)
+        self.splitter.setChildrenCollapsible(False)
+        percent = self.ctx.settings.get(PROTOCOL_SPLIT)
+        self.splitter.setSizes([percent * 10, (100 - percent) * 10])
         layout = QVBoxLayout(self)
+        toolbar = QWidget(self)
+        toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        tools.setContentsMargins(0, 0, 0, 0)
+        toolbar.setLayout(tools)
+        layout.addWidget(toolbar)
         layout.addWidget(self.splitter, 1)
         layout.addWidget(self.blocks)
-        self.retranslate()
 
-    def _not_implemented(self) -> None:
-        if self._on_not_implemented is not None:
-            self._on_not_implemented()
+    def _connect(self) -> None:
+        self.document.subscribe(self._update)
+        self.add_command.clicked.connect(lambda: self.add("commands"))
+        self.add_group.clicked.connect(lambda: self.add("groups"))
+        self.empty_add.clicked.connect(self.add_command.click)
+        self.empty_open.clicked.connect(self.buttons["open"].click)
+        self.buttons["open"].clicked.connect(lambda: self.file_action("file_open_protocol"))
+        self.buttons["save"].clicked.connect(lambda: self.file_action("file_save"))
+        self.buttons["copy"].clicked.connect(self.copy_rows)
+        self.buttons["paste"].clicked.connect(self.paste_rows)
+        self.buttons["up"].clicked.connect(lambda: self.move_row(-1))
+        self.buttons["down"].clicked.connect(lambda: self.move_row(1))
+        self.buttons["new"].clicked.connect(self.new)
+        self.buttons["library"].clicked.connect(lambda: self.file_action("library"))
+        self.remove.clicked.connect(self.delete_rows)
+        self.table.copy_requested.connect(self.copy_rows)
+        self.table.paste_requested.connect(self.paste_rows)
+        self.table.moved.connect(self._drop)
+        self.filter.textChanged.connect(self._filter)
+        self.table.selectionModel().currentRowChanged.connect(self._selected)
+        self.blocks.variant.currentIndexChanged.connect(self._variant)
+        self.problems.itemActivated.connect(self._jump)
+        self.details.template_requested.connect(self._template)
+        self.details.create_profile.connect(lambda: self.file_action("profile"))
+        self.splitter.splitterMoved.connect(self._persist_split)
+
+    def _persist_split(self) -> None:
+        sizes = self.splitter.sizes()
+        self.ctx.settings.set(
+            PROTOCOL_SPLIT, max(15, min(85, round(sizes[0] * 100 / max(1, sum(sizes)))))
+        )
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        wide = event.size().width() > self.fontMetrics().averageCharWidth() * 130
+        for key in ("add_command", "add_group", "save", "library"):
+            self.buttons[key].setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+                if wide
+                else Qt.ToolButtonStyle.ToolButtonIconOnly
+            )
 
     def retranslate(self) -> None:
-        """Every text in the current language."""
-        t = self._ctx.t
-        icons = self._ctx.icons
-        self.add_command.setText(t("protocol.add_command"))
-        self.add_command.setIcon(icons.icon("add-command"))
-        self.add_group.setText(t("protocol.add_group"))
-        self.add_group.setIcon(icons.icon("add-group"))
-        self.remove.setText(t("protocol.remove"))
-        self.remove.setIcon(icons.icon("delete"))
-        self.remove.setToolTip(t("protocol.remove_reason"))
+        t = self.ctx.t
+        for key, button in self.buttons.items():
+            label, icon = ACTIONS[key]
+            text = t(label)
+            button.setText(text)
+            button.setToolTip(text)
+            button.setAccessibleName(text)
+            button.setIcon(self.ctx.icons.icon(icon))
         self.filter.setPlaceholderText(t("protocol.filter"))
         self.filter.setAccessibleName(t("protocol.filter"))
-        self.model.setHorizontalHeaderLabels(
-            ["" if c == "problem" else t(f"protocol.column.{c}") for c in COLUMNS]
-        )
-        self.model.horizontalHeaderItem(0).setToolTip(t("protocol.column.problem"))
         self.table.setAccessibleName(t("protocol.table"))
-        self._empty.setText(t("protocol.empty"))
+        self.empty.setText(t("protocol.empty"))
         self.empty_add.setText(t("protocol.empty_add"))
         self.empty_open.setText(t("protocol.empty_open"))
         self.props.setTabText(0, t("protocol.props.title"))
+        self.problems.setAccessibleName(t("editor.problems", n=self.problems.count()))
         self.props.setTabText(1, t("protocol.overrides.title"))
-        self._props_hint.setText(t("protocol.props.hint"))
-        self._overrides_hint.setText(t("protocol.overrides.hint"))
+        self.commit_pending()
+        self.model.refresh()
+        self.details.retranslate()
+        self.details.show_row(self.draft, self.row, self.model.variant)
         self.blocks.retranslate()
+        self._issues()
+
+    def _update(self) -> None:
+        # Workspace owns the disk baseline. Do not pin the first loaded file
+        # in Document after the corresponding history entries have expired.
+        if self.document.modified:
+            self.document.mark_saved()
+            return
+        for widget in (self.empty, self.empty_add, self.empty_open):
+            widget.setVisible(not self.draft.items("commands"))
+        combo = self.blocks.variant
+        last = combo.currentData() if self.draft.identity is self.model.draft.identity else None
+        combo.blockSignals(True)
+        combo.clear()
+        if self.draft.items("variants"):
+            combo.addItem(self.ctx.t("editor.choose_variant"))
+        for variant in self.draft.items("variants"):
+            combo.addItem(variant["id"], variant["id"])
+        combo.setCurrentIndex(max(0, combo.findData(last)))
+        combo.setVisible(bool(combo.count()))
+        combo.blockSignals(False)
+        self.model.variant = combo.currentData()
+        self.filter.blockSignals(True)
+        self.filter.clear()
+        self.filter.blockSignals(False)
+        self.model.reset(self.draft, "")
+        self.select(self.document.snapshot.row)
+
+    def _filter(self) -> None:
+        self.model.reset(self.draft, self.filter.text())
+        self.select(self.row)
+
+    def select(self, row: Row) -> None:
+        index = self.model.rows.index(row) if row in self.model.rows else 0
+        if self.table.currentIndex().row() == index:
+            self._selected()
+        else:
+            self.table.selectRow(index)
+
+    def _variant(self) -> None:
+        self.model.variant = self.blocks.variant.currentData()
+        self.model.refresh()
+        self._selected()
+
+    def _selected(self) -> None:
+        i = self.table.currentIndex().row()
+        if not 0 <= i < len(self.model.rows):
+            return
+        self.row = self.model.rows[i]
+        self.details.show_row(self.draft, self.row, self.model.variant)
+        self.remove.setEnabled(bool(self.row.section))
+        self.buttons["copy"].setEnabled(self.row.section == "commands")
+        for key in ("up", "down"):
+            self.buttons[key].setEnabled(bool(self.row.section))
+        self.problem_page = 0
+        self.table.scrollTo(self.table.currentIndex())
+        self._request += 1
+        self.checked = None
+        self.blocks.update_frame(None)
+        self._issues()
+        self.poll.start()
+
+    def _validate(self) -> None:
+        if self._checking is not None:
+            if not self._checking.done():
+                return
+            done = self._checking
+            self._checking = None
+            if self._running == self._request:
+                self.poll.stop()
+                self.checked = done.result()
+                self.blocks.update_frame(self.checked)
+                self._issues()
+                return
+        self._running = self._request
+        factory = self.ctx.protocol_files
+        draft = self.draft
+        command = self.row.key if self.row.section == "commands" else ""
+        variant = self.model.variant
+        future: Future[Checked] = Future()
+        self._checking = future
+
+        def run() -> None:
+            try:
+                result = factory().check(draft, command, variant)
+            except FormatError as exc:
+                result = Checked("", (exc.problem,))
+            except (ValueError, OverflowError, RecursionError, MemoryError):
+                result = Checked("", (Finding("formats.limit"),))
+            except Exception:
+                # A failed worker must release the pending request, even if a provider fails.
+                result = Checked("", (Finding("formats.io"),))
+            future.set_result(result)
+
+        QThreadPool.globalInstance().start(run)
+
+    def _describe(self, found: Issue) -> str:
+        text = self.ctx.issue_text(found)
+        if isinstance(found, Finding) and found.line:
+            return self.ctx.t("editor.position", message=text, line=found.line, path=found.path)
+        return f"{found.path} · {text}" if found.path else text
+
+    def _more(self) -> None:
+        self.problem_page += 1
+        self._issues()
+
+    def _issues(self) -> None:
+        t = self.ctx.t
+        self.problems.clear()
+        self.model.marks = {}
+        issues = self.checked.issues if self.checked else ()
+        preview = self.checked.frame.issues if self.checked else ()
+        failed = self._restore_problem
+        visible = issues + tuple(p for p in preview if p not in issues)
+        preview = visible[len(issues) :]
+        if failed:
+            visible = (failed, *visible)
+        if self.problem_page * 200 >= len(visible):
+            self.problem_page = 0
+        start = self.problem_page * 200
+        self.more.setVisible(len(visible) > 200)
+        self.more.setText(
+            t("editor.page", page=self.problem_page + 1, total=(len(visible) + 199) // 200)
+        )
+        for index, found in enumerate(visible):
+            row = self.row if index >= len(visible) - len(preview) else self._owner(found.path)
+            if found.level == Level.ERROR or row not in self.model.marks:
+                self.model.marks[row] = "!" if found.level == Level.ERROR else "△"
+            if start <= index < start + 200:
+                text = self._describe(found)
+                if failed is not None and found is failed and failed.source:
+                    text = f"{failed.source} · {text}"
+                self.problems.addItem(text)
+                item = self.problems.item(self.problems.count() - 1)
+                item.setData(Qt.ItemDataRole.UserRole, row.path)
+                item.setToolTip(text.replace("<", "&lt;"))
+        self.model.refresh(marks_only=True)
+        self.props.setTabText(2, t("editor.problems", n=len(visible)))
+        error = next((f for f in issues if f.level == Level.ERROR), None)
+        self.save.setEnabled(bool(self.checked) and not error and not self.pending)
+        self.save.setToolTip(
+            t("editor.loading")
+            if self.pending
+            else self._describe(error)
+            if error
+            else t("action.file_save")
+            if self.checked
+            else t("editor.checking")
+        )
+        for problem in issues:
+            if problem.level == Level.ERROR and self._owner(problem.path) == self.row:
+                self.details.highlight(problem.path, self.ctx.issue_text(problem))
+                break
+        self.changed.emit()
+
+    def _owner(self, problem: str) -> Row:
+        for section in ("commands", "groups"):
+            if problem.startswith(section + "["):
+                key = problem.partition("[")[2].partition("]")[0]
+                return Row(section, key)
+        return Row()
+
+    def _jump(self) -> None:
+        current = self.problems.currentItem()
+        if current:
+            path = current.data(Qt.ItemDataRole.UserRole)
+            self.filter.clear()
+            self.select(self._owner(path))
+            self.props.setCurrentIndex(0)
+
+    def _push(self, draft: Draft, row: Row, key: str) -> bool:
+        if self.pending and self.unresolved:
+            return False
+        if draft.identity is not self.draft.identity and not self.discard_recovery():
+            return False
+        self.stop_restore()
+        if not self.unresolved:
+            self._restore_problem = None
+        self.history.push(EditCommand(self.document, Selection(draft, row), "editor." + key))
+        return True
+
+    def change(self, row: Row, path: str, value: Any) -> None:
+        old = read(self.draft.record(row), path)
+        if type(old) is type(value) and old == value and not isinstance(old, (list, dict)):
+            return
+        self._push(self.draft.change(row, path, value), row, "edit")
+
+    def _template(self) -> None:
+        dialog = Template(self, self.ctx, self.draft, self.row)
+        if dialog.exec():
+            self._push(dialog.draft, self.row, "edit")
+        dialog.deleteLater()
+
+    def save_now(self) -> bool:
+        self.commit_pending()
+        if self.pending:
+            return False
+        try:
+            return self._save("file_save")
+        except FormatError as exc:
+            self._report(exc.problem)
+        except (OSError, ValueError):
+            self._report(Finding("formats.io"))
+        return False
+
+    def _replace_allowed(self) -> bool:
+        self.commit_pending()
+        if self.pending and self.unresolved:
+            return False
+        if not self.dirty and (not self.recovery or self.unresolved):
+            return True
+        choice = self.workspace.unsaved(self.draft.name)
+        return choice == 0 or choice == 2 and self.save_now()
+
+    def new(self) -> None:
+        if not self._replace_allowed():
+            return
+        self._push(Draft.new(self.ctx.t("editor.untitled"), self.ctx.version), Row(), "new")
+
+    def add(self, section: str) -> None:
+        key = "add_command" if section == "commands" else "add_group"
+        name = self.ctx.t("protocol." + key) + " " + str(len(self.draft.items(section)) + 1)
+        row = Row(section, uuid4().hex)
+        group = (
+            self.row.key
+            if self.row.section == "groups"
+            else self.draft.record(self.row).get("group", "")
+            if self.row.section == "commands"
+            else ""
+        )
+        self._push(self.draft.add(row, name, group), row, key)
+        self.props.setCurrentIndex(0)
+        self.details.inputs["name"].setFocus()
+        self.details.inputs["name"].selectAll()
+
+    def _rows(self) -> list[Row]:
+        return [
+            self.model.rows[i.row()]
+            for i in sorted(self.table.selectionModel().selectedRows(), key=lambda i: i.row())
+            if i.row()
+        ]
+
+    def delete_rows(self) -> None:
+        rows = self._rows()
+        if rows:
+            self._push(self.draft.remove(rows), Row(), "remove")
+
+    def copy_rows(self) -> None:
+        commands = tuple(self.draft.record(r) for r in self._rows() if r.section == "commands")
+        if commands:
+            self.ctx.clipboard_source = self.draft.identity
+            origin = self.draft.record(Row()).get("x-library")
+            if origin is not None:
+                commands = tuple({"x-library": origin} | record for record in commands)
+            self.ctx.protocol_clipboard = commands
+
+    def paste_rows(self) -> None:
+        if self.ctx.protocol_clipboard:
+            if (
+                self.ctx.clipboard_source is not self.draft.identity
+                and any("x-library" in item for item in self.ctx.protocol_clipboard)
+                and not self.workspace.confirm("editor.private_paste")
+            ):
+                return
+            draft, row = self.draft.paste(self.ctx.protocol_clipboard)
+            self._push(draft, row, "paste")
+
+    def move_row(self, delta: int) -> None:
+        rows = [r for r in self.model.rows if r.section == self.row.section]
+        index = rows.index(self.row) + delta
+        if self.row.section and 0 <= index < len(rows):
+            rows.remove(self.row)
+            self._push(
+                self.draft.move(self.row, rows[index] if index < len(rows) else None),
+                self.row,
+                "reorder",
+            )
+
+    def _drop(self, source: int, target: int) -> None:
+        if 0 < source < len(self.model.rows) and source != target:
+            row = self.model.rows[source]
+            before = self.model.rows[target] if 0 <= target < len(self.model.rows) else None
+            if before is None or before.section == row.section:
+                self._push(self.draft.move(row, before), row, "reorder")
+
+    def commit_pending(self) -> None:
+        """A menu command can arrive while the focused line still owns its edit."""
+        focus = self.focusWidget()
+        if isinstance(focus, QLineEdit) and self.table.isAncestorOf(focus):
+            focus.clearFocus()
+        self.details.commit_pending()
+
+    def file_action(self, key: str) -> None:
+        allowed = self.save.isEnabled()
+        self.commit_pending()
+        try:
+            self._file(key, allowed)
+        except FormatError as exc:
+            self._report(exc.problem)
+        except (OSError, ValueError):
+            self._report(Finding("formats.io"))
+
+    def _report(self, found: Finding) -> None:
+        t = self.ctx.t
+        messages.inform(
+            self,
+            t("editor.files"),
+            self._describe(found),
+            t("common.close"),
+            details=found.source,
+            error=True,
+        )
+
+    def _file(self, key: str, allowed: bool) -> None:
+        if self.pending and self.unresolved:
+            return
+        if key == "library":
+            copy = self.workspace.library()
+            if copy and self._replace_allowed():
+                self._push(copy, Row(), "library_copy")
+        elif key == "profile":
+            if self.workspace.profile(self.draft, self.push_window):
+                self.profile_created.emit()
+        elif key in ("file_open_protocol", "file_import_protocol"):
+            path = choose(self.ctx, self, "action." + key, False)
+            if path and self._replace_allowed():
+                draft = self.workspace.opened(path, key == "file_import_protocol")
+                if self._push(draft, Row(), "load"):
+                    self._show_report(draft)
+        elif allowed and not self.pending:
+            self._save(key)
+
+    def _save(self, key: str) -> bool:
+        if not self.retry_cleanup():
+            return False
+        destination = self.filename if key == "file_save" else None
+        destination = destination or choose(self.ctx, self, "action." + key, True)
+        if not destination:
+            return False
+        source = self._restore_path
+        if (
+            self.unresolved
+            and source
+            and file_task(lambda: destination.resolve() == source.resolve())
+        ):
+            self._report(Finding("editor.recovery_path"))
+            return False
+        if not self.workspace.write(self.draft, destination, key == "file_export_protocol"):
+            return False
+        if not self.dirty and self.recovery and not self.unresolved:
+            # The write already committed. Never restore the older snapshot.
+            self.cleanup, self.recovery = self.recovery, ""
+        self.changed.emit()
+        return self.retry_cleanup()
+
+    def _show_report(self, draft: Draft) -> None:
+        report = self.workspace.saved[draft.identity].report
+        if report:
+            t = self.ctx.t
+            self.props.setCurrentIndex(2)
+            messages.inform(
+                self,
+                t("editor.files"),
+                t("editor.report", n=len(report)),
+                t("common.close"),
+                details="\n".join(self._describe(f) for f in report[:20]),
+            )
+
+    def keep_draft(self) -> str:
+        if self.unresolved:
+            raise ValueError
+        base = self.workspace.saved.get(self.draft.identity)
+        snapshot = (
+            Recovery(self.draft, base.digest, base.disk)
+            if base and base.path
+            else Recovery(self.draft)
+        )
+        return file_task(lambda: self.ctx.protocol_files().keep(snapshot))
+
+    def _forget(self, token: str) -> bool:
+        try:
+            file_task(lambda: self.ctx.protocol_files().forget(token))
+        except (OSError, ValueError):
+            self._report(Finding("editor.cleanup_error"))
+            return False
+        return True
+
+    def retry_cleanup(self) -> bool:
+        """An obsolete token must remain reachable but never be restored."""
+        if not self.cleanup:
+            return True
+        if not self._forget(self.cleanup):
+            return False
+        self.cleanup = ""
+        self.changed.emit()
+        return True
+
+    def _confirm_recovery_deletion(self, session: str) -> bool:
+        t = self.ctx.t
+        details = [t("editor.discard_recovery"), session, str(self._restore_path or "")]
+        choice = messages.ask(
+            self,
+            t("editor.unsaved"),
+            "\n\n".join(part for part in details if part),
+            [(t("editor.delete_draft"), "destructive"), (t("common.cancel"), "reject")],
+            default=1,
+        )
+        return choice == 0
+
+    def discard_recovery(self, session: str = "") -> bool:
+        if not self.retry_cleanup():
+            return False
+        if self.recovery:
+            if self.unresolved and (self.pending or not self._confirm_recovery_deletion(session)):
+                return False
+            if not self._forget(self.recovery):
+                return False
+            self.recovery = ""
+            self.unresolved = False
+            self._restore_problem = None
+            self.changed.emit()
+        return True
+
+    def prepare_close(self) -> bool:
+        self.commit_pending()
+        if self.pending or self.unresolved or self.dirty:
+            return self.retry_cleanup()
+        return self.discard_recovery()
+
+    def queue_restore(self, path: Path | None, token: str) -> None:
+        if self.recovery:
+            return
+        self.pending = True
+        self.recovery = token
+        self.unresolved = bool(token)
+        self._restore_path = path
+        self.setEnabled(False)
+        self._issues()
+
+    def shutdown(self) -> None:
+        # Retain a queued path through MainWindow's final settings flush.
+        self._closed = True
+        self._loading.stop()
+        self._opening = None
+        self.poll.stop()
+
+    def stop_restore(self) -> None:
+        if self.pending:
+            self._loading.stop()
+            self._opening = None
+            self.pending = False
+            self.setEnabled(True)
+
+    def restore(self, path: Path) -> None:
+        self.queue_restore(path, "")
+        self.start_restore()
+
+    def start_restore(self) -> None:
+        if self._closed or not self.pending:
+            return
+        factory = self.ctx.protocol_files
+        token, path = self.recovery, self._restore_path
+        future: Future[Stored | Recovery] = Future()
+        self._opening = future
+
+        def load() -> None:
+            try:
+                files = factory()
+                if token:
+                    future.set_result(files.recover(token))
+                elif path:
+                    future.set_result(files.read(path))
+            except Exception as exc:
+                future.set_exception(exc)
+
+        QThreadPool.globalInstance().start(load)
+        self._loading.start()
+
+    def _finish_restore(self) -> None:
+        future = self._opening
+        if not future or not future.done():
+            return
+        self.stop_restore()
+        path = self._restore_path
+        try:
+            snapshot = future.result()
+        except Exception as exc:
+            if self.recovery:
+                problem = Finding("editor.recovery_error")
+            else:
+                problem = exc.problem if isinstance(exc, FormatError) else Finding("formats.io")
+            self._restore_problem = replace(problem, source=str(path or ""))
+            self.props.setCurrentIndex(2)
+            self._issues()
+            return
+        if isinstance(snapshot, Stored):
+            draft = self.workspace.attach(snapshot, path)
+        else:
+            draft = snapshot.draft
+            if path and snapshot.disk:
+                self.workspace.saved[draft.identity] = Baseline(
+                    None, snapshot.digest, path, snapshot.disk
+                )
+        self.unresolved = False
+        self._restore_problem = None
+        self.document = Document(Selection(draft))
+        self.document.subscribe(self._update)
+        self._update()

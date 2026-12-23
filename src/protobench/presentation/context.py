@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from protobench.application.protocol_editor import EditorFactory
 from protobench.application.connection_profiles import ProfileFiles
 from protobench.application.exchange import CaptureFactory
 from protobench.application.devices.aliases import AliasBook
@@ -18,6 +19,7 @@ from protobench.application.shortcuts import ActionSpec
 from protobench.application.transport.channel_state import ChannelKindBook, TlsPasswordBook
 from protobench.application.transport.ports import TlsFileCheck
 from protobench.application.transport.session import ChannelSession
+from protobench.domain.formats.descriptors import Tree
 from protobench.domain.validation import Issue
 from protobench.presentation.icons import IconProvider
 from protobench.presentation.theme_qt import ThemeManager
@@ -43,6 +45,9 @@ class UiContext:
     version: str
     check_tls_files: TlsFileCheck
     connection_files: ProfileFiles
+    protocol_files: EditorFactory
+    protocol_clipboard: tuple[Tree, ...] = ()
+    clipboard_source: object | None = None
     startup_issues: tuple[Issue, ...] = field(default=())
     #: Device discovery (A79) and the alias registry (A77); ``None`` in tests without them.
     discovery: DiscoveryService | None = None

@@ -461,3 +461,24 @@ def decode_profile(data: bytes) -> tuple[ConnectionProfile, bool]:
     alias = _alias(obj["alias"]) if "alias" in obj else None
     protocol = render(mapping(obj["protocol"])) if "protocol" in obj else None
     return ConnectionProfile(str(obj["name"]), draft, alias, protocol, extras), migrated
+
+
+def from_hint(hint: dict[str, Any]) -> ChannelDraft:
+    """Expand a validated protocol hint with the profile codec's channel defaults."""
+    kind = _channel_kind(hint)
+    data = asdict(_KINDS[kind]())
+    supplied = dict(cast(dict[str, Any], hint["settings"]))
+    if kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
+        data["role"] = kind.value.removeprefix("tcp_")
+        data["tls"].update(supplied.pop("tls", {}))
+    data.update(supplied)
+    settings = {k: v for k, v in data.items() if v is not None}
+    if kind == ChannelKind.UDP:
+        settings["multicast_groups"] = list(settings["multicast_groups"])
+    return decode_draft(
+        {
+            "kind": kind.value,
+            "settings": settings,
+            "reconnect": asdict(Retry(enabled=data.get("auto_reconnect", False))),
+        }
+    )

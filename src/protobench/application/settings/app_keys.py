@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from protobench.application.protocol_editor import valid_recovery_token
 from protobench.application.settings.keys import (
     BoolCodec,
     BytesCodec,
@@ -51,6 +52,40 @@ SESSION_DRAFTS = tuple(
     SettingKey(f"session/draft_{index}", "", StrCodec(MAX_TEXT), in_profile=False)
     for index in range(64)
 )
+PROTOCOL_COLUMNS = SettingKey(
+    "protocol/columns", (), StrListCodec(max_items=16, max_item_length=64)
+)
+PROTOCOL_SPLIT = SettingKey("protocol/split", 55, IntCodec(15, 85))
+PROTOCOL_STAGE = SettingKey("protocol/stage", 3, IntCodec(0, 3))
+
+
+def _recovery_setting(token: str) -> bool:
+    return not token or valid_recovery_token(token)
+
+
+PROTOCOL_DRAFTS = tuple(
+    SettingKey(
+        f"session/protocol_draft_{i}",
+        "",
+        StrCodec(256),
+        validator=_recovery_setting,
+        in_profile=False,
+    )
+    for i in range(64)
+)
+PROTOCOL_CLEANUP = tuple(
+    SettingKey(
+        f"session/protocol_cleanup_{i}",
+        "",
+        StrCodec(256),
+        validator=_recovery_setting,
+        in_profile=False,
+    )
+    for i in range(64)
+)
+PROTOCOL_PATHS = tuple(
+    SettingKey(f"session/protocol_{i}", "", StrCodec(4096), in_profile=False) for i in range(64)
+)
 KEYS_GROUP = "keys"
 MAX_STORED_KEYS = 16
 """Keys stored for one action: its defaults (never cut) plus the user's own."""
@@ -84,6 +119,12 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             SESSION_AUTO_NUMBERS,
             SESSION_PROFILES,
             *SESSION_DRAFTS,
+            *PROTOCOL_PATHS,
+            *PROTOCOL_DRAFTS,
+            *PROTOCOL_CLEANUP,
+            PROTOCOL_COLUMNS,
+            PROTOCOL_SPLIT,
+            PROTOCOL_STAGE,
             SESSION_CURRENT,
             DETAILS_OPEN,
             CONFIRM_EXIT,

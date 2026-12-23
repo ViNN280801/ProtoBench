@@ -567,6 +567,11 @@ def test_menus_contain_only_working_items_in_their_approved_places(
         "file_open_protocol",
         "file_save",
         "file_save_as",
+        "file_import_protocol",
+        "file_export_protocol",
+    ):
+        assert window.actions_[action_id] in file_actions
+    for action_id in (
         "view_layout_terminal",
         "view_reset_layout",
         "session_connect",

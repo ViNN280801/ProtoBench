@@ -188,7 +188,7 @@ class SessionTab(QWidget):
         page_layout.setContentsMargins(margins.left(), 2, margins.right(), 2)
         page_layout.addLayout(row)
         page_layout.addWidget(self.terminal, 1)
-        self.protocol = ProtocolArea(ctx, self.work, on_not_implemented)
+        self.protocol = ProtocolArea(ctx, self.work, history=history, push_window=push_window)
         self.programs = ProgramsArea(ctx, self.work, on_not_implemented)
         self.plots = PlotsArea(ctx, self.work, on_not_implemented)
         for page in (scroll, self.protocol, self.programs, self.plots):
@@ -226,6 +226,7 @@ class SessionTab(QWidget):
         self.terminal.set_server_mode(self.log.channel == ChannelKind.TCP_SERVER)
 
     def shutdown(self) -> None:
+        self.protocol.shutdown()
         self.terminal.shutdown()
         self.panel.shutdown()
 

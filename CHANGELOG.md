@@ -13,10 +13,13 @@ tag, published builds). The version lives only in `pyproject.toml`.
 
 ## [0.1.0.0] - in development
 
-The current build includes channel connections and a terminal. Protocol editing,
-programs and plots are planned.
+The current build includes channel connections, a terminal and a protocol editor.
+Programs and plots are planned.
 
 ### Added
+
+- Protocol editor with offline frame preview, undo, support for an optional bundled library and
+  JSON, YAML and INI import and export.
 
 - Channel benchmarks for serial throughput, exchange display time, worker and
   Qt signal latency, and UDP recording. CI checks throughput and display time.

@@ -1,0 +1,490 @@
+"""Scope-sensitive properties. Advanced records use the same grammar as interchange."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QResizeEvent
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from protobench.application.protocol_editor import Draft, Row, read
+from protobench.application.request_template import append_template
+from protobench.domain import checksums
+from protobench.domain.formats.descriptors import Tree
+from protobench.domain.formats.document import FormatError
+from protobench.presentation.connection.profile_tools import file_task
+from protobench.presentation.context import UiContext
+from protobench.presentation.protocol.table import TIMES, parse, path
+
+type Change = Callable[[Row, str, Any], None]
+GENERAL = ("name", "description", "version", "author", "device")
+SETTINGS = ("byte_order", "encoding", *TIMES)
+ADVANCED = {
+    "layout": ("defaults.layout.blocks", "[Block]"),
+    "variants": ("variants", "[Variant]"),
+    "channels": ("channels", "[Hint]"),
+    "tables": ("tables", "[Table]"),
+    "link": ("link", "Link"),
+    "keepalive": ("keepalive", "Keepalive"),
+    "params": ("params", "[Parameter]"),
+    "payload": ("payload", "[Block]"),
+    "example": ("example", "{scalar}"),
+    "response": ("response", "Response"),
+    "overrides": ("overrides", "Overrides"),
+    "receive": ("defaults.receive", "Receive"),
+    "escaping": ("defaults.escaping", "Escaping"),
+    "rules": ("defaults.rules", "[Rule]"),
+}
+
+
+def prop_path(row: Row, key: str) -> str:
+    if key in ("encoding", "byte_order") and row.section:
+        return "overrides.settings." + key
+    return path(row, key)
+
+
+def invalid(widget: QWidget, state: bool) -> None:
+    if widget.property("invalid") != state:
+        widget.setProperty("invalid", state)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+class EditDialog(QDialog):
+    def __init__(self, parent: QWidget, ctx: UiContext, title: str):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.setWindowTitle(ctx.t("editor." + title))
+        self.body = QVBoxLayout(self)
+        self.error = QLabel(self)
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.setWordWrap(True)
+        self.error.setProperty("role", "danger")
+        self.body.addWidget(self.error)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        self.ok = QPushButton(ctx.t("common.ok"), self)
+        self.ok.setProperty("role", "send")
+        self.ok.clicked.connect(self.accept)
+        buttons.addWidget(self.ok)
+        cancel = QPushButton(ctx.t("common.cancel"), self)
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.body.addLayout(buttons)
+
+
+def plain_text(editor: QPlainTextEdit) -> str:
+    # toPlainText also folds non-breaking spaces. Only undo Qt paragraph delimiters.
+    return editor.document().toRawText().replace("\u2029", "\n")
+
+
+class Structured(EditDialog):
+    def __init__(self, parent: QWidget, ctx: UiContext, key: str, value: Any):
+        super().__init__(parent, ctx, key)
+        self.key = key
+        self.shape = ADVANCED[key][1]
+        self.value: Any = value
+        self.text = QPlainTextEdit(self)
+        self.text.setTabChangesFocus(True)
+        self.text.setAccessibleName(self.windowTitle())
+        if value is not None:
+            formatted = json.dumps(value, ensure_ascii=False, indent=2)
+            for char in ("\u00a0", "\u2028", "\u2029", "\ufdd0", "\ufdd1"):
+                formatted = formatted.replace(char, f"\\u{ord(char):04x}")
+            self.text.setPlainText(formatted)
+        self.initial = plain_text(self.text)
+        hint = QLabel(ctx.t("editor.json", shape=self.shape), self)
+        hint.setWordWrap(True)
+        self.body.insertWidget(0, hint)
+        self.body.insertWidget(1, self.text, 1)
+        self.resize(self.fontMetrics().averageCharWidth() * 72, self.fontMetrics().height() * 24)
+
+    def accept(self) -> None:
+        raw = plain_text(self.text).strip(" \r\n\t")
+        try:
+            if raw:
+                self.value = file_task(lambda: self.ctx.protocol_files().parse(raw, self.shape))
+            else:
+                self.value = list[Tree]() if self.key == "layout" else None
+        except FormatError as exc:
+            self.error.setText(
+                self.ctx.t(
+                    "editor.position",
+                    message=self.ctx.issue_text(exc.problem),
+                    line=exc.problem.line or 1,
+                    path=exc.problem.path,
+                )
+            )
+            invalid(self.text, True)
+            return
+        super().accept()
+
+
+class Template(EditDialog):
+    def __init__(self, parent: QWidget, ctx: UiContext, draft: Draft, row: Row):
+        super().__init__(parent, ctx, "template")
+        self.draft = draft
+        self.row = row
+        self.kind = QComboBox(self)
+        self.kind.addItems([ctx.t("editor.hex_template"), ctx.t("editor.text_template")])
+        self.input = QPlainTextEdit(self)
+        self.input.setAccessibleName(self.windowTitle())
+        self.input.setTabChangesFocus(True)
+        hint = QLabel(ctx.t("editor.template_hint"), self)
+        hint.setWordWrap(True)
+        self.body.insertWidget(0, hint)
+        self.body.insertWidget(1, self.kind)
+        self.body.insertWidget(2, self.input, 1)
+        self.input.setFocus()
+
+    def accept(self) -> None:
+        try:
+            value = plain_text(self.input)
+            text = self.kind.currentIndex() == 1
+            self.draft = file_task(lambda: append_template(self.draft, self.row, value, text))
+        except ValueError:
+            self.error.setText(self.ctx.t("editor.template_invalid"))
+            return
+        super().accept()
+
+
+class Framing(EditDialog):
+    """Simple editor only for the standard layout. Other layouts stay intact."""
+
+    def __init__(self, parent: QWidget, ctx: UiContext, blocks: list[Tree]):
+        super().__init__(parent, ctx, "framing")
+        form = QFormLayout()
+        self.body.insertLayout(0, form)
+        self.prefix = QLineEdit(self)
+        self.suffix = QLineEdit(self)
+        for line in (self.prefix, self.suffix):
+            line.setMaxLength(1048576)
+        self.length = QComboBox(self)
+        self.length.addItems([ctx.t("editor.none"), "1", "2", "4"])
+        self.algorithm = QComboBox(self)
+        self.algorithm.addItems([ctx.t("editor.none"), *checksums.names()])
+        for key, widget in (
+            ("prefix", self.prefix),
+            ("length", self.length),
+            ("checksum", self.algorithm),
+            ("suffix", self.suffix),
+        ):
+            form.addRow(ctx.t("editor." + key), widget)
+        hint = QLabel(ctx.t("editor.coverage"), self)
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        for block in blocks:
+            key = block["id"]
+            if (
+                key in ("prefix", "suffix")
+                and block["kind"] == "const"
+                and isinstance(block.get("bytes"), str)
+            ):
+                (self.prefix if key == "prefix" else self.suffix).setText(block.get("bytes", ""))
+            elif key == "length" and block["kind"] == "length":
+                self.length.setCurrentText(str(block.get("size", "")))
+            elif key == "checksum" and block["kind"] == "checksum":
+                self.algorithm.setCurrentText(str(block.get("algorithm", "")))
+        if self.blocks() != blocks:
+            self.error.setText(ctx.t("editor.custom"))
+            self.ok.setDisabled(True)
+
+    def blocks(self) -> list[Tree]:
+        result: list[Tree] = []
+        if self.prefix.text():
+            result.append(
+                {"id": "prefix", "kind": "const", "bytes": parse("request", self.prefix.text())}
+            )
+        result.append({"id": "code", "kind": "code"})
+        if self.length.currentIndex():
+            result.append(
+                {
+                    "id": "length",
+                    "kind": "length",
+                    "size": int(self.length.currentText()),
+                    "range": {"from": "data", "to": "data"},
+                }
+            )
+        result.append({"id": "data", "kind": "payload"})
+        if self.algorithm.currentIndex():
+            result.append(
+                {
+                    "id": "checksum",
+                    "kind": "checksum",
+                    "algorithm": self.algorithm.currentText(),
+                    "range": {"from": "code", "to": "data"},
+                }
+            )
+        if self.suffix.text():
+            result.append(
+                {"id": "suffix", "kind": "const", "bytes": parse("request", self.suffix.text())}
+            )
+        return result
+
+
+class Properties(QScrollArea):
+    create_profile = Signal()
+    template_requested = Signal()
+
+    def __init__(self, ctx: UiContext, change: Change, parent: QWidget):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.change = change
+        self.row = Row()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.inside = QWidget()
+        self.setWidget(self.inside)
+        self.form = QFormLayout(self.inside)
+        self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.error = QLabel(self.inside)
+        self.error.setWordWrap(True)
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.setProperty("role", "danger")
+        self.form.addRow(self.error)
+        self.inputs: dict[str, QLineEdit] = {}
+        self.reverts: dict[str, QToolButton] = {}
+        self.labels: dict[str, QLabel] = {}
+        self.fields: dict[str, QWidget] = {}
+        self.identity = QLineEdit(self)
+        self.identity.setReadOnly(True)
+        self.group = QComboBox(self)
+        self.group.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.group.activated.connect(self._group)
+        for key in (
+            "name",
+            "request",
+            "group",
+            "description",
+            "framing",
+            "template",
+            "params",
+            "payload",
+            "example",
+            "response",
+            *SETTINGS,
+            "id",
+            "version",
+            "device",
+            "author",
+            *ADVANCED,
+            "profile",
+        ):
+            if key not in self.fields:
+                self._field(key)
+        self.overrides = QListWidget(parent)
+        self.overrides.itemActivated.connect(self._revert)
+        self.retranslate()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        policy = QFormLayout.RowWrapPolicy
+        self.form.setRowWrapPolicy(
+            policy.WrapAllRows
+            if event.size().width() < self.fontMetrics().averageCharWidth() * 36
+            else policy.WrapLongRows
+        )
+
+    def _field(self, key: str) -> None:
+        widget: QWidget
+        if key in ("id", "group"):
+            widget = self.identity if key == "id" else self.group
+        elif key in ADVANCED or key in ("framing", "profile", "template"):
+            button = QPushButton(self.inside)
+            button.clicked.connect(lambda: self._edit(key))
+            widget = button
+        else:
+            widget = QWidget(self.inside)
+            line = QLineEdit(widget)
+            line.setMaxLength(1048576)
+            self.inputs[key] = line
+            line.editingFinished.connect(lambda: self._commit(key))
+            box = QHBoxLayout(widget)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.addWidget(line)
+            if key in SETTINGS:
+                undo = QToolButton(widget)
+                undo.clicked.connect(lambda: self.change(self.row, prop_path(self.row, key), None))
+                box.addWidget(undo)
+                self.reverts[key] = undo
+        widget.setObjectName("property_" + key)
+        self.fields[key] = widget
+        if isinstance(widget, QPushButton):
+            self.form.addRow(widget)
+        else:
+            label = QLabel(self.inside)
+            label.setBuddy(self.inputs.get(key, widget))
+            self.labels[key] = label
+            self.form.addRow(label, widget)
+
+    def _group(self) -> None:
+        self.change(self.row, "group", self.group.currentData() or None)
+
+    def commit_pending(self) -> None:
+        for key, widget in self.inputs.items():
+            if widget.isModified() and not self.fields[key].isHidden():
+                self._commit(key)
+
+    def _commit(self, key: str) -> None:
+        line = self.inputs[key]
+        if line.isModified():
+            line.setModified(False)
+            self.change(self.row, prop_path(self.row, key), parse(key, line.text()))
+
+    def _edit(self, key: str) -> None:
+        if key == "template":
+            self.template_requested.emit()
+            return
+        if key == "profile":
+            self.create_profile.emit()
+            return
+        if key == "framing":
+            layout = ADVANCED["layout"][0]
+            framing = Framing(self, self.ctx, read(self.record, layout))
+            if framing.exec():
+                self.change(self.row, layout, framing.blocks())
+            framing.deleteLater()
+            return
+        field = ADVANCED[key][0]
+        dialog = Structured(self, self.ctx, key, read(self.record, field))
+        if dialog.exec() and plain_text(dialog.text) != dialog.initial:
+            self.change(self.row, field, dialog.value)
+        dialog.deleteLater()
+
+    def _revert(self) -> None:
+        item = self.overrides.currentItem()
+        if item and item.data(Qt.ItemDataRole.UserRole):
+            self.change(self.row, item.data(Qt.ItemDataRole.UserRole), None)
+
+    def retranslate(self) -> None:
+        for key, widget in self.fields.items():
+            label = self.ctx.t("editor." + key)
+            if isinstance(widget, QPushButton):
+                widget.setText(label)
+            else:
+                self.labels[key].setText(label)
+                self.inputs.get(key, widget).setAccessibleName(label)
+        for undo in self.reverts.values():
+            undo.setIcon(self.ctx.icons.icon("undo"))
+            undo.setToolTip(self.ctx.t("editor.revert"))
+            undo.setAccessibleName(undo.toolTip())
+
+    def _setting(self, key: str, draft: Draft, variant: str | None, value: Any) -> None:
+        line = self.inputs[key]
+        source = self.ctx.t("editor.base")
+        inherited = None
+        if self.row.section:
+            leaf = prop_path(self.row, key).removeprefix("overrides.settings.")
+            inherited, owner = draft.inherited(self.row, leaf, variant)
+            if owner != "protocol":
+                source = owner
+        if inherited is None:
+            inherited = {"encoding": "ascii", "byte_order": "big"}.get(key, "")
+        line.setPlaceholderText(
+            self.ctx.t("editor.source", value=inherited, source=source)
+            if inherited != ""
+            else self.ctx.t("editor.default")
+        )
+        line.setToolTip(line.placeholderText())
+        self.reverts[key].setVisible(value is not None)
+        font = line.font()
+        font.setBold(value is not None and bool(self.row.section))
+        line.setFont(font)
+
+    def show_row(self, draft: Draft, row: Row, variant: str | None) -> None:
+        self.row = row
+        self.error.clear()
+        self.error.hide()
+        self.record = draft.record(row)
+        active = {"name", "description", "id", *SETTINGS}
+        if not row.section:
+            active.update(
+                (
+                    "version",
+                    "device",
+                    "author",
+                    "framing",
+                    "layout",
+                    "receive",
+                    "escaping",
+                    "channels",
+                    "variants",
+                    "rules",
+                    "tables",
+                    "link",
+                    "keepalive",
+                )
+            )
+            if draft.items("channels"):
+                active.add("profile")
+        else:
+            active.add("overrides")
+            if row.section == "commands":
+                active.update(
+                    ("group", "request", "template", "params", "payload", "response", "example")
+                )
+        for key, widget in self.fields.items():
+            self.form.setRowVisible(widget, key in active)
+        self.identity.setText(row.key or self.record["protocol"]["id"])
+        for key, line in self.inputs.items():
+            if key not in active:
+                continue
+            value = read(self.record, prop_path(row, key))
+            line.setText("" if value is None else str(value))
+            invalid(line, False)
+            if key in SETTINGS:
+                self._setting(key, draft, variant, value)
+        self.group.clear()
+        self.group.addItem(self.ctx.t("editor.none"), "")
+        for group in draft.items("groups"):
+            self.group.addItem(group["name"], group["id"])
+        if row.section == "commands":
+            self.group.setCurrentIndex(self.group.findData(self.record.get("group", "")))
+        self.overrides.clear()
+        if row.section:
+            self._list(self.record.get("overrides", {}), "overrides")
+        if not self.overrides.count():
+            self.overrides.addItem(self.ctx.t("protocol.overrides.hint"))
+
+    def _list(self, record: Tree, prefix: str) -> None:
+        for key, value in record.items():
+            full = prefix + "." + key
+            if (
+                key in ("settings", "timing", "escaping", "receive")
+                and isinstance(value, dict)
+                and value
+            ):
+                self._list(record[key], full)
+            else:
+                summary = json.dumps(value, ensure_ascii=False)[:256]
+                self.overrides.addItem(f"{full.removeprefix('overrides.')}: {summary}")
+                item = self.overrides.item(self.overrides.count() - 1)
+                item.setData(Qt.ItemDataRole.UserRole, full)
+                item.setToolTip(self.ctx.t("editor.revert"))
+
+    def highlight(self, problem: str, message: str) -> None:
+        self.error.setText(message)
+        self.error.show()
+        for key, field in self.inputs.items():
+            invalid(field, problem.endswith(prop_path(self.row, key)))
