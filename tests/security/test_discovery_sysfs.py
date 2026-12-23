@@ -41,7 +41,10 @@ def run_with_watchdog(script: str, path: Path) -> None:
 
 def test_native_linux_fifo_attribute_does_not_block(tmp_path: Path) -> None:
     path = tmp_path / "attribute"
-    os.mkfifo(path)  # type: ignore[attr-defined]
+    mkfifo = getattr(os, "mkfifo", None)
+    if mkfifo is None:
+        pytest.skip("os.mkfifo is unavailable on this platform")
+    mkfifo(path)
 
     run_with_watchdog(
         """

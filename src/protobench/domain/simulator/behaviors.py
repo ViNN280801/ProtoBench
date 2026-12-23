@@ -140,7 +140,7 @@ class CorruptedCrc(Perfect):
         super().reset()
         self._rng.seed(self._seed)
 
-    def add_response(self, data: bytes, ready_ns: int = 0) -> None:
+    def add_response(self, data: bytes, ready_ns: int = 0, *, copies: int = 1) -> None:
         if payload(data) and self._rng.random() < self._rate:
             frame = bytearray(data)
             if self._strategy == "random":
@@ -151,7 +151,7 @@ class CorruptedCrc(Perfect):
                 pos = 0 if self._strategy == "first" else -1
                 frame[pos] = (frame[pos] + 1) % 256
             data = bytes(frame)
-        super().add_response(data, ready_ns)
+        super().add_response(data, ready_ns, copies=copies)
 
 
 class CableUnplugged(Device):

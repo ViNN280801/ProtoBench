@@ -11,8 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from security.a59_native_mutex import native_registry_mutex
-from security.test_a59_main import FILE_DIALOG_REGISTRY, registry_snapshot, restore_registry
+from security.a59_native_mutex import HELD_ENV, native_registry_mutex
+from security.test_a59_main import (
+    FILE_DIALOG_REGISTRY,
+    RegistrySnapshot,
+    file_dialog_value,
+    registry_snapshot,
+    restore_registry,
+)
 
 NESTED_MUTEX = textwrap.dedent(
     """
@@ -90,6 +96,28 @@ SECOND_PROCESS = textwrap.dedent(
 
 def environment() -> dict[str, str]:
     return dict(os.environ, QT_QPA_PLATFORM="offscreen")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_registry_helpers_fail_closed_off_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv(HELD_ENV, raising=False)
+    with native_registry_mutex():
+        pass
+    assert registry_snapshot(str(tmp_path)) is None
+    restore_registry(str(tmp_path), RegistrySnapshot({}, {}))
+    with pytest.raises(RuntimeError, match="Windows"):
+        file_dialog_value("lastVisited")
+
+
+def test_reentrant_mutex_on_windows_skips_native_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv(HELD_ENV, "1")
+    with native_registry_mutex():
+        assert os.environ.get(HELD_ENV) == "1"
+    assert os.environ.get(HELD_ENV) == "1"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the native registry exists on Windows only")

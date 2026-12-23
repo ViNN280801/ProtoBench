@@ -184,50 +184,51 @@ class RegistrySnapshot:
 
 def registry_snapshot(path: str = FILE_DIALOG_REGISTRY) -> RegistrySnapshot | None:
     """Capture every value and child of the native file-dialog key on Windows."""
-    if not is_windows():
-        return None
-    import winreg
+    if sys.platform == "win32":
+        import winreg
 
-    try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
-    except FileNotFoundError:
-        return None
-    with key:
-        values: dict[str, tuple[object, int]] = {}
-        for index in range(winreg.QueryInfoKey(key)[1]):
-            name, data, kind = winreg.EnumValue(key, index)
-            values[name] = (data, kind)
-        children: dict[str, RegistrySnapshot] = {}
-        for index in range(winreg.QueryInfoKey(key)[0]):
-            child = winreg.EnumKey(key, index)
-            found = registry_snapshot(f"{path}\\{child}")
-            if found is not None:
-                children[child] = found
-    return RegistrySnapshot(values, children)
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+        except FileNotFoundError:
+            return None
+        with key:
+            values: dict[str, tuple[object, int]] = {}
+            for index in range(winreg.QueryInfoKey(key)[1]):
+                name, data, kind = winreg.EnumValue(key, index)
+                values[name] = (data, kind)
+            children: dict[str, RegistrySnapshot] = {}
+            for index in range(winreg.QueryInfoKey(key)[0]):
+                child = winreg.EnumKey(key, index)
+                found = registry_snapshot(f"{path}\\{child}")
+                if found is not None:
+                    children[child] = found
+        return RegistrySnapshot(values, children)
+    return None
 
 
 def restore_registry(path: str, snapshot: RegistrySnapshot | None) -> None:
     """Restore a registry snapshot without retaining values created by a test."""
-    if not is_windows():
-        return
-    import winreg
+    if sys.platform == "win32":
+        import winreg
 
-    if snapshot is None:
-        _delete_tree(winreg.HKEY_CURRENT_USER, path)
-        return
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as key:
-        current = [winreg.EnumValue(key, index)[0] for index in range(winreg.QueryInfoKey(key)[1])]
-        for name in current:
-            if name not in snapshot.values:
-                winreg.DeleteValue(key, name)
-        for name, (data, kind) in snapshot.values.items():
-            winreg.SetValueEx(key, name, 0, kind, cast(Any, data))
-        children = [winreg.EnumKey(key, index) for index in range(winreg.QueryInfoKey(key)[0])]
-        for child in children:
-            if child not in snapshot.children:
-                _delete_tree(winreg.HKEY_CURRENT_USER, f"{path}\\{child}")
-    for child, found in snapshot.children.items():
-        restore_registry(f"{path}\\{child}", found)
+        if snapshot is None:
+            _delete_tree(winreg.HKEY_CURRENT_USER, path)
+            return
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as key:
+            current = [
+                winreg.EnumValue(key, index)[0] for index in range(winreg.QueryInfoKey(key)[1])
+            ]
+            for name in current:
+                if name not in snapshot.values:
+                    winreg.DeleteValue(key, name)
+            for name, (data, kind) in snapshot.values.items():
+                winreg.SetValueEx(key, name, 0, kind, cast(Any, data))
+            children = [winreg.EnumKey(key, index) for index in range(winreg.QueryInfoKey(key)[0])]
+            for child in children:
+                if child not in snapshot.children:
+                    _delete_tree(winreg.HKEY_CURRENT_USER, f"{path}\\{child}")
+        for child, found in snapshot.children.items():
+            restore_registry(f"{path}\\{child}", found)
 
 
 @pytest.fixture(autouse=True)
@@ -247,12 +248,12 @@ def restore_file_dialog_registry() -> Iterator[None]:
 
 def file_dialog_value(name: str) -> object:
     """Read one value of the real native file-dialog key."""
-    if not is_windows():
-        raise RuntimeError("the registry exists on Windows only")
-    import winreg
+    if sys.platform == "win32":
+        import winreg
 
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, FILE_DIALOG_REGISTRY) as key:
-        return winreg.QueryValueEx(key, name)[0]
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, FILE_DIALOG_REGISTRY) as key:
+            return winreg.QueryValueEx(key, name)[0]
+    raise RuntimeError("the registry exists on Windows only")
 
 
 def write_dialog_payload(marker: Path) -> None:

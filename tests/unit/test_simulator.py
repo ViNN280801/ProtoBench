@@ -207,6 +207,14 @@ def test_corrupted_crc_changes_selected_byte_once(strategy: str, expected: bytes
     assert backend.read(1, 0) == Chunk(expected[1:])
 
 
+def test_corrupted_crc_forwards_copies_to_the_queue() -> None:
+    device = CorruptedCrc(strategy="last", rate=1.0)
+    device.add_response(b"\x01\xff", copies=3)
+    chunks = [device.produce(16, 0) for _ in range(3)]
+    assert [chunk.data for chunk in chunks if chunk is not None] == [b"\x01\x00"] * 3
+    assert device.produce(16, 0) is None
+
+
 def test_oversized_is_lazy_and_disconnects_after_last_byte() -> None:
     backend = opened(Oversized(65536))
     data = backend.read(65536, 0)

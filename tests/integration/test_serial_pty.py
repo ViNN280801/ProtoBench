@@ -19,8 +19,11 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_native_pty_pair_exchanges_both_directions() -> None:
-    master, slave = os.openpty()  # type: ignore[attr-defined]
-    path = os.ttyname(slave)  # type: ignore[attr-defined]
+    openpty = getattr(os, "openpty", None)
+    if openpty is None:
+        pytest.skip("os.openpty is unavailable on this platform")
+    master, slave = openpty()
+    path = os.ttyname(slave)
     backend = PySerialBackend(
         SerialSettings(port=path, exclusive=False), lazy.serial, platform=sys.platform
     )
