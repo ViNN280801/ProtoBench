@@ -1739,6 +1739,7 @@ unbound_role = "Role \"{role}\" is not bound to a session."
 session_closed = "Session \"{session}\" bound to role \"{role}\" is not active."
 
 [program.error]
+parallel_role = "Parallel branches of \"{step}\" use role \"{role}\" concurrently; give concurrent branches distinct roles."
 unsupported_step = "Step kind \"{kind}\" is not supported by this runner (step \"{step}\")."
 missing_binding = "Role \"{role}\" has no session binding (step \"{step}\")."
 missing_timeout = "Step \"{step}\" has no resolvable positive timeout."
@@ -1755,6 +1756,8 @@ time_scale = "Time scale {scale} must be greater than 0."
 limits = "Program limit \"{path}\" exceeded: at most {limit} allowed."
 
 [program.warning]
+guard_triggered = "Guard \"{guard}\" triggered action {action}."
+skew_exceeded = "Skew of {skew_ms} ms on step \"{step}\" exceeds limit {limit} ms."
 step_skipped = "Step \"{step}\" was skipped after error \"{reason}\"."
 
 [program.hold]

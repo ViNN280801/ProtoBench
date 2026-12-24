@@ -29,11 +29,16 @@ W25 step scope and wave boundary (wave table rows W25 vs W27/W28):
   ``VariableType`` check), ``log``, plus ``record`` (emits ``Record`` marker action;
   W29 owns recording storage) and ``prompt`` (emits ``Prompt`` action; timeout continue /
   hold / stop per ES 8.4). ``enabled=False`` steps are skipped.
-- Deferred to W27/W28 and refused by :func:`preflight` (typed ``RunnerPreflightError``
-  before run start, never silently ignored): ``ParallelStep``, ``SettleStep``,
-  ``WaitFrameStep``, monitors, guards, disconnect auto-reconnect policies. ``ParallelStep``
-  arrival in W27 extends the coordinator loop over branches; single sequential branch
-  here is the N=1 / non-parallel case (D8, E2).
+- W27 scope: ``ParallelStep`` (structured ``join: all / any``, branch cancellation and
+  sibling drain without new sends, common first-send ``at_ns`` lead, journalled skew and
+  ``max_skew_ms`` policy, nested branches down to E32 depth), ``SettleStep`` (``within`` /
+  ``stable`` windows with ES 4.4 coverage rules, optional ``sample`` exchange period,
+  band-restart and post-pause window restart per E26, mandatory timeout and step policy),
+  ``WaitFrameStep`` (spontaneous frame matching via ``FrameEvent`` per D15), monitors
+  (drift-free ``PeriodGrid`` polls until cleanup start, ``during_pause``, ``max_misses``
+  role fault) and guards (W21 ``expr`` conditions evaluated on input change with
+  ``pause`` / ``stop`` / ``emergency_stop`` actions and monitor staleness faults).
+- Remaining W28 scope (disconnect auto-reconnect policy details) uses W25 fault policy.
 
 Action protocol (``next_actions()`` returns and clears newly queued actions):
 - ``SendAt``: ``request_id`` correlates ``TxDoneEvent.request_id``; ``session_id``,
@@ -126,7 +131,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping
+import math
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from enum import Enum, StrEnum
 from types import MappingProxyType
@@ -149,14 +155,20 @@ from protobench.domain.expr import (
 from protobench.domain.expr.nodes import Name, children
 from protobench.domain.model.experiment import (
     AwaitMode,
+    Branch,
     CleanupBlock,
     ExperimentDocument,
     FaultAction,
+    Guard,
+    GuardAction,
     IfStep,
+    JoinMode,
     LogStep,
     LoopStep,
+    Monitor,
     OnError,
     OnTimeout,
+    OverrunPolicy,
     ParallelStep,
     PromptMode,
     PromptStep,
@@ -167,6 +179,7 @@ from protobench.domain.model.experiment import (
     SendStep,
     Series,
     SetStep,
+    SettleMode,
     SettleStep,
     Step,
     Variable,
@@ -176,6 +189,11 @@ from protobench.domain.model.experiment import (
     resolve_timeout_ms,
 )
 from protobench.domain.model.protocol import Protocol as ProtocolSpec
+from protobench.domain.program.monitor import (
+    guard_severity,
+    sample_outside_band,
+    settle_window_satisfied,
+)
 from protobench.domain.program.schedule import (
     MAX_DEPTH,
     MAX_ROLES,
@@ -208,6 +226,12 @@ class CleanupVerdict(StrEnum):
     FAILED = "failed"
     NOT_REACHABLE = "not reachable"
     NOT_NEEDED = "not needed"
+
+
+DEFAULT_PARALLEL_LEAD_MS = 10
+MIN_PARALLEL_BRANCHES = 2
+MAX_PARALLEL_BRANCHES = 32
+MAX_SERIES_POINTS = 8192
 
 
 class TxOutcome(StrEnum):
@@ -309,6 +333,7 @@ class SendAt:
     snapshot_digest: str = ""
     snapshot_version: int = 0
     is_cleanup: bool = False
+    is_monitor: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,12 +399,25 @@ class TxDoneEvent:
     at_ns: int = 0
     values: Mapping[str, Value] = field(default_factory=dict[str, Value])
     error: str = ""
+    sent_at_ns: int | None = None
+    received_at_ns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ValueEvent:
     values: Mapping[str, Value]
     at_ns: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FrameEvent:
+    """Spontaneous / unsolicited decoded frame (D15 ``Unsolicited``) for ``wait_frame``."""
+
+    session_id: str
+    command: str
+    values: Mapping[str, Value] = field(default_factory=dict[str, Value])
+    at_ns: int = 0
+    role: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,6 +468,7 @@ RunEvent: TypeAlias = (
     TimerEvent
     | TxDoneEvent
     | ValueEvent
+    | FrameEvent
     | PauseCommand
     | ResumeCommand
     | StopCommand
@@ -508,7 +547,11 @@ _SUPPORTED_CORE = (
     LogStep,
     RecordStep,
     PromptStep,
+    ParallelStep,
+    SettleStep,
+    WaitFrameStep,
 )
+_DAY_MS = 31_622_400_000
 
 
 def _session_for(role_id: str, bmap: Mapping[str, str]) -> str | None:
@@ -521,8 +564,48 @@ def _pin_for_session(session_id: str | None, pins: Mapping[str, ProtocolPin]) ->
     return ProtocolPin()
 
 
-def _step_label(step: Step) -> str:
-    return step.id or str(step.kind)
+def _step_label(step: object) -> str:
+    raw_id = getattr(step, "id", "")
+    if isinstance(raw_id, str) and raw_id:
+        return raw_id
+    kind = getattr(step, "kind", "step")
+    return str(getattr(kind, "value", kind))
+
+
+def _check_w27_timeout_rules(
+    step: Step,
+    label: str,
+    bmap: Mapping[str, str],
+    pins: Mapping[str, ProtocolPin],
+    default_timeout: int | None,
+    document: ExperimentDocument | None,
+) -> list[Issue]:
+    if isinstance(step, ParallelStep):
+        if type(step.timeout_ms) is not int or step.timeout_ms <= 0:
+            return [issue("program.error.missing_timeout", step=label)]
+        return []
+    if isinstance(step, SettleStep):
+        sample_role = step.sample.role if isinstance(step.sample, SendSpec) else ""
+        s_role_obj = document.role(sample_role) if (document is not None and sample_role) else None
+        pin_dt = (
+            _pin_for_session(bmap.get(sample_role), pins).default_timeout_ms
+            if sample_role
+            else default_timeout
+        )
+        t_set = resolve_timeout_ms(step.timeout_ms, s_role_obj, pin_dt)
+        if t_set is None or t_set <= 0:
+            return [issue("program.error.missing_timeout", step=label)]
+        return []
+    if isinstance(step, WaitFrameStep):
+        send_wf = step.send if isinstance(step.send, SendSpec) else None
+        eff = (
+            step.timeout_ms
+            if step.timeout_ms is not None
+            else (send_wf.timeout_ms if send_wf is not None else None)
+        )
+        if type(eff) is not int or eff <= 0:
+            return [issue("program.error.missing_timeout", step=label)]
+    return []
 
 
 def _check_timeout_rules(
@@ -531,6 +614,7 @@ def _check_timeout_rules(
     pins: Mapping[str, ProtocolPin],
     role_obj: Role | None,
     default_timeout: int | None,
+    document: ExperimentDocument | None = None,
 ) -> list[Issue]:
     out: list[Issue] = []
     label = _step_label(step)
@@ -553,6 +637,7 @@ def _check_timeout_rules(
             out.append(issue("program.error.invalid_loop", step=label))
         if step.count is not None and step.count < 0:
             out.append(issue("program.error.invalid_loop", step=label))
+    out.extend(_check_w27_timeout_rules(step, label, bmap, pins, default_timeout, document))
     return out
 
 
@@ -562,6 +647,23 @@ def _check_expr_syntax(source: str, label: str) -> list[Issue]:
     except ExprError as exc:
         return [issue("program.error.expression", step=label, reason=exc.code.value)]
     return []
+
+
+def _check_w27_step_exprs(step: Step, label: str) -> list[Issue]:
+    out: list[Issue] = []
+    if isinstance(step, SendStep):
+        for _name, src in step.send.params_expr:
+            out.extend(_check_expr_syntax(src, label))
+    if isinstance(step, SettleStep):
+        if step.target:
+            out.extend(_check_expr_syntax(step.target, label))
+        if isinstance(step.sample, SendSpec):
+            for _name, src in step.sample.params_expr:
+                out.extend(_check_expr_syntax(src, label))
+    if isinstance(step, WaitFrameStep) and isinstance(step.send, SendSpec):
+        for _name, src in step.send.params_expr:
+            out.extend(_check_expr_syntax(src, label))
+    return out
 
 
 def _check_expressions(step: Step) -> list[Issue]:
@@ -578,9 +680,7 @@ def _check_expressions(step: Step) -> list[Issue]:
             out.extend(_check_expr_syntax(step.value, label))
         else:
             out.append(issue("program.error.expression", step=label, reason="empty"))
-    if isinstance(step, SendStep):
-        for _name, src in step.send.params_expr:
-            out.extend(_check_expr_syntax(src, label))
+    out.extend(_check_w27_step_exprs(step, label))
     return out
 
 
@@ -658,6 +758,249 @@ def check_var_type(vtype: VariableType, value: Value) -> Value | None:
     return value if isinstance(value, str) else None
 
 
+def _branch_direct_send_roles(steps: tuple[Step, ...]) -> set[str]:
+    roles: set[str] = set()
+    stack: list[Step] = list(steps)
+    while stack:
+        node = stack.pop()
+        if not node.enabled:
+            continue
+        if isinstance(node, SendStep):
+            roles.add(node.send.role)
+        elif isinstance(node, LoopStep):
+            stack.extend(node.steps)
+        elif isinstance(node, IfStep):
+            stack.extend(node.then_steps)
+            stack.extend(node.else_steps)
+    return roles
+
+
+def _range_issue(label: str, field_name: str, value: object, minimum: int) -> Issue:
+    return issue(
+        "experiment.value_range",
+        path=label,
+        field=field_name,
+        value=value,
+        minimum=minimum,
+        maximum=_DAY_MS,
+    )
+
+
+def _check_parallel_step(st: ParallelStep, label: str) -> list[Issue]:
+    out: list[Issue] = []
+    raw_brs: Any = st.branches
+    branches: list[object] = (
+        list(cast("Iterable[object]", raw_brs)) if isinstance(raw_brs, tuple) else []
+    )
+    n = len(branches)
+    if not MIN_PARALLEL_BRANCHES <= n <= MAX_PARALLEL_BRANCHES:
+        out.append(
+            issue(
+                "experiment.limit",
+                path=label,
+                name="branches",
+                count=n,
+                maximum=MAX_PARALLEL_BRANCHES,
+            )
+        )
+    seen_ids: set[str] = set()
+    branch_roles: list[set[str]] = []
+    for b_obj in branches:
+        if not isinstance(b_obj, Branch):
+            out.append(issue("experiment.step_shape", path=label, kind="branch"))
+            continue
+        if not b_obj.id or b_obj.id in seen_ids:
+            out.append(issue("experiment.duplicate_id", path=label, id=b_obj.id or "branch"))
+        seen_ids.add(b_obj.id)
+        branch_roles.append(_branch_direct_send_roles(b_obj.steps))
+    for i, rset in enumerate(branch_roles):
+        for other in branch_roles[i + 1 :]:
+            for rid in sorted(rset & other):
+                out.append(issue("program.error.parallel_role", step=label, role=rid))
+    if st.max_skew_ms is not None and (type(st.max_skew_ms) is not int or st.max_skew_ms <= 0):
+        out.append(_range_issue(label, "max_skew_ms", st.max_skew_ms, 1))
+    return out
+
+
+def _check_settle_bounds(st: SettleStep, label: str) -> list[Issue]:
+    out: list[Issue] = []
+    tol: Any = st.tolerance
+    if (
+        isinstance(tol, bool)
+        or not isinstance(tol, (int, float))
+        or not math.isfinite(tol)
+        or tol <= 0
+    ):
+        out.append(_range_issue(label, "tolerance", st.tolerance, 1))
+    if type(st.hold_ms) is not int or st.hold_ms <= 0:
+        out.append(_range_issue(label, "hold_ms", st.hold_ms, 1))
+    if type(st.min_samples) is not int or st.min_samples < 2:
+        out.append(_range_issue(label, "min_samples", st.min_samples, 2))
+    if st.period_ms is not None and (type(st.period_ms) is not int or st.period_ms < MIN_PERIOD_MS):
+        out.append(issue("program.error.invalid_period", step=label, period=st.period_ms))
+    if st.max_gap_ms is not None and (type(st.max_gap_ms) is not int or st.max_gap_ms < 1):
+        out.append(_range_issue(label, "max_gap_ms", st.max_gap_ms, 1))
+    return out
+
+
+def _check_settle_step(
+    st: SettleStep,
+    label: str,
+    document: ExperimentDocument,
+    bmap: Mapping[str, str],
+    pins: Mapping[str, ProtocolPin],
+) -> list[Issue]:
+    out = _check_settle_bounds(st, label)
+    series_ids = {s.id for s in document.series}
+    val: Any = st.value
+    if not isinstance(val, str) or not val or val not in series_ids:
+        out.append(
+            issue(
+                "experiment.unknown_id",
+                path=label,
+                kind="series",
+                id=val if isinstance(val, str) else "",
+            )
+        )
+    mode_obj: Any = st.mode
+    if not isinstance(mode_obj, SettleMode) or (mode_obj is SettleMode.WITHIN and (not st.target)):
+        out.append(issue("experiment.step_shape", path=label, kind="settle"))
+    sample_obj: Any = st.sample
+    if sample_obj is None:
+        return out
+    if not isinstance(sample_obj, SendSpec):
+        out.append(issue("experiment.step_shape", path=label, kind="sample"))
+        return out
+    if sample_obj.role not in bmap:
+        out.append(issue("program.error.missing_binding", role=sample_obj.role, step=label))
+    if not sample_obj.command or st.period_ms is None:
+        out.append(issue("experiment.step_shape", path=label, kind="settle"))
+        return out
+    sample_pin_dt = _pin_for_session(bmap.get(sample_obj.role), pins).default_timeout_ms
+    s_timeout = resolve_timeout_ms(
+        sample_obj.timeout_ms, document.role(sample_obj.role), sample_pin_dt
+    )
+    if s_timeout is None:
+        out.append(issue("program.error.missing_timeout", step=label))
+    return out
+
+
+def _check_wait_frame_step(st: WaitFrameStep, label: str, bmap: Mapping[str, str]) -> list[Issue]:
+    out: list[Issue] = []
+    send_obj: Any = st.send
+    if send_obj is not None and not isinstance(send_obj, SendSpec):
+        out.append(issue("experiment.step_shape", path=label, kind="wait_frame"))
+        return out
+    send = send_obj
+    role_id: Any = send.role if send is not None else st.role
+    cmd: Any = send.command if send is not None else st.command
+    if not isinstance(role_id, str) or role_id not in bmap:
+        out.append(
+            issue(
+                "program.error.missing_binding",
+                role=role_id if isinstance(role_id, str) else "",
+                step=label,
+            )
+        )
+    if not isinstance(cmd, str) or not cmd:
+        out.append(issue("experiment.step_shape", path=label, kind="wait_frame"))
+    return out
+
+
+def _monitor_one_preflight_issue(
+    m_obj: object,
+    document: ExperimentDocument,
+    bmap: Mapping[str, str],
+    pins: Mapping[str, ProtocolPin],
+) -> list[Issue]:
+    if not isinstance(m_obj, Monitor):
+        return [issue("program.error.unsupported_step", kind="monitor", step="monitor")]
+    m_id = m_obj.id or "monitor"
+    send_obj: Any = m_obj.send
+    if not isinstance(send_obj, SendSpec):
+        return [issue("program.error.unsupported_step", kind="monitor", step=m_id)]
+    send = send_obj
+    if not send.role or not send.command:
+        return [issue("program.error.unsupported_step", kind="monitor", step=m_id)]
+    role_ids = {r.id for r in document.roles}
+    if send.role not in role_ids or send.role not in bmap:
+        return [issue("program.error.missing_binding", role=send.role, step=m_id)]
+    out: list[Issue] = []
+    if type(m_obj.period_ms) is not int or m_obj.period_ms < MIN_PERIOD_MS:
+        out.append(issue("program.error.invalid_period", step=m_id, period=m_obj.period_ms))
+    if type(m_obj.max_misses) is not int or m_obj.max_misses < 1:
+        out.append(_range_issue(m_id, "max_misses", m_obj.max_misses, 1))
+    for _k, src in send.params_expr:
+        out.extend(_check_expr_syntax(src, m_id))
+    pin_dt = _pin_for_session(bmap.get(send.role), pins).default_timeout_ms
+    if resolve_timeout_ms(send.timeout_ms, document.role(send.role), pin_dt) is None:
+        out.append(issue("program.error.missing_timeout", step=m_id))
+    return out
+
+
+def _guard_names_issues(
+    g_id: str,
+    names: set[str],
+    document: ExperimentDocument,
+    bmap: Mapping[str, str],
+) -> list[Issue]:
+    if not names:
+        return [issue("program.error.unsupported_step", kind="guard", step=g_id)]
+    out: list[Issue] = []
+    var_ids = {v.id for v in document.variables}
+    series_ids = {s.id for s in document.series}
+    role_ids = {r.id for r in document.roles}
+    for name in sorted(names):
+        if name in var_ids or name in series_ids:
+            continue
+        if "." not in name:
+            out.append(issue("program.error.unknown_variable", variable=name))
+            continue
+        parts = name.split(".")
+        if len(parts) == 3 and parts[0] in role_ids:
+            if parts[0] not in bmap:
+                out.append(issue("program.error.missing_binding", role=parts[0], step=g_id))
+        else:
+            rid = parts[0] if parts and parts[0] else name
+            out.append(issue("experiment.unknown_id", path=g_id, kind="role", id=rid))
+    return out
+
+
+def _guard_one_preflight_issue(
+    g_obj: object, document: ExperimentDocument, bmap: Mapping[str, str]
+) -> list[Issue]:
+    if not isinstance(g_obj, Guard):
+        return [issue("program.error.unsupported_step", kind="guard", step="guard")]
+    g_id = g_obj.id or "guard"
+    act_obj: Any = g_obj.action
+    if not isinstance(act_obj, GuardAction):
+        return [issue("experiment.step_shape", path=g_id, kind="guard")]
+    when_obj: Any = g_obj.when
+    if not isinstance(when_obj, str) or not when_obj.strip():
+        return [issue("program.error.expression", step=g_id, reason="empty")]
+    expr_issues = _check_expr_syntax(when_obj, g_id)
+    if expr_issues:
+        return expr_issues
+    try:
+        names = _cleanup_expr_names(when_obj) - {str(k) for k in CONSTANTS}
+    except ExprError:
+        return []
+    return _guard_names_issues(g_id, names, document, bmap)
+
+
+def _monitor_guard_issues(
+    document: ExperimentDocument,
+    bmap: Mapping[str, str],
+    pins: Mapping[str, ProtocolPin],
+) -> list[Issue]:
+    out: list[Issue] = []
+    for m_obj in document.monitors:
+        out.extend(_monitor_one_preflight_issue(m_obj, document, bmap, pins))
+    for g_obj in document.guards:
+        out.extend(_guard_one_preflight_issue(g_obj, document, bmap))
+    return out
+
+
 def _check_one_step(
     st: Step,
     depth: int,
@@ -668,22 +1011,37 @@ def _check_one_step(
     var_ids: set[str],
 ) -> list[Issue]:
     label = _step_label(st)
-    if isinstance(st, (ParallelStep, SettleStep, WaitFrameStep)) or not isinstance(
-        st, _SUPPORTED_CORE
-    ):
-        return [issue("program.error.unsupported_step", kind=st.kind.value, step=label)]
-    role_obj = document.role(st.send.role) if isinstance(st, SendStep) else None
-    out = _check_timeout_rules(st, bmap, pins, role_obj, default_timeout)
+    if not isinstance(st, _SUPPORTED_CORE) or not hasattr(st, "kind"):
+        kind_val = getattr(st, "kind", "unknown")
+        return [
+            issue(
+                "program.error.unsupported_step",
+                kind=str(getattr(kind_val, "value", kind_val)),
+                step=label,
+            )
+        ]
+    role_obj = None
+    if isinstance(st, SendStep):
+        st_send: Any = st.send
+        if isinstance(st_send, SendSpec):
+            role_obj = document.role(st_send.role)
+    out = _check_timeout_rules(st, bmap, pins, role_obj, default_timeout, document)
     out.extend(_check_expressions(st))
     if isinstance(st, SendStep) and st.send.role not in bmap:
         out.append(issue("program.error.missing_binding", role=st.send.role, step=label))
+    if isinstance(st, ParallelStep):
+        out.extend(_check_parallel_step(st, label))
+    if isinstance(st, SettleStep):
+        out.extend(_check_settle_step(st, label, document, bmap, pins))
+    if isinstance(st, WaitFrameStep):
+        out.extend(_check_wait_frame_step(st, label, bmap))
     if isinstance(st, LoopStep) and st.index and st.index in var_ids:
         out.append(issue("program.error.invalid_loop", step=label))
     if isinstance(st, SetStep) and st.variable not in var_ids:
         out.append(issue("program.error.unknown_variable", variable=st.variable))
     if isinstance(st, PromptStep) and st.variable and st.variable not in var_ids:
         out.append(issue("program.error.unknown_variable", variable=st.variable))
-    has_children = isinstance(st, (LoopStep, IfStep))
+    has_children = isinstance(st, (LoopStep, IfStep, ParallelStep))
     if has_children and depth + 1 > MAX_DEPTH:
         out.append(issue("program.error.limits", path="depth", limit=MAX_DEPTH))
     return out
@@ -703,15 +1061,35 @@ def _preflight_var_issues(document: ExperimentDocument) -> list[Issue]:
     return out
 
 
-def _unsupported_feature_issues(document: ExperimentDocument) -> list[Issue]:
-    out: list[Issue] = []
-    if document.monitors:
-        m_id = getattr(document.monitors[0], "id", "") or "monitor"
-        out.append(issue("program.error.unsupported_step", kind="monitor", step=m_id))
-    if document.guards:
-        g_id = getattr(document.guards[0], "id", "") or "guard"
-        out.append(issue("program.error.unsupported_step", kind="guard", step=g_id))
-    return out
+def _preflight_children(st: Step, depth: int) -> list[tuple[tuple[Step, ...], int]]:
+    if isinstance(st, LoopStep):
+        return [(st.steps, depth + 1)]
+    if isinstance(st, IfStep):
+        return [(st.then_steps, depth + 1), (st.else_steps, depth + 1)]
+    if isinstance(st, ParallelStep):
+        st_brs: Any = st.branches
+        return [(b.steps, depth + 1) for b in st_brs if isinstance(b, Branch)]
+    return []
+
+
+def _preflight_final_issues(
+    out: list[Issue], document: ExperimentDocument, initial_var_ids: set[str], total_steps: int
+) -> tuple[Issue, ...]:
+    cleanup_total = sum(len(r.cleanup.steps) for r in document.roles if r.cleanup is not None)
+    if total_steps + cleanup_total > MAX_STEPS and not any(
+        i.code == "program.error.limits" and i.path == "steps" for i in out
+    ):
+        out.append(issue("program.error.limits", path="steps", limit=MAX_STEPS))
+    for role in document.roles:
+        out.extend(_check_cleanup_block(role, initial_var_ids))
+    seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
+    unique: list[Issue] = []
+    for item in out:
+        marker = (item.code, item.args, item.path)
+        if marker not in seen:
+            seen.add(marker)
+            unique.append(item)
+    return tuple(unique)
 
 
 def preflight(
@@ -734,41 +1112,23 @@ def preflight(
     var_ids = {v.id for v in document.variables}
     initial_var_ids = {v.id for v in document.variables if v.initial is not None}
     out.extend(_preflight_var_issues(document))
-    out.extend(_unsupported_feature_issues(document))
+    out.extend(_monitor_guard_issues(document, bmap, pins))
 
     stack: list[tuple[tuple[Step, ...], int]] = [(document.program, 1)]
     total_steps = 0
     while stack:
         items, depth = stack.pop()
         if depth > MAX_DEPTH:
-            continue  # already reported at parent edge
+            continue
         total_steps += len(items)
         if total_steps > MAX_STEPS:
             out.append(issue("program.error.limits", path="steps", limit=MAX_STEPS))
             break
         for st in items:
             out.extend(_check_one_step(st, depth, document, bmap, pins, default_timeout, var_ids))
-            if isinstance(st, LoopStep):
-                stack.append((st.steps, depth + 1))
-            elif isinstance(st, IfStep):
-                stack.append((st.then_steps, depth + 1))
-                stack.append((st.else_steps, depth + 1))
+            stack.extend(_preflight_children(st, depth))
 
-    cleanup_total = sum(len(r.cleanup.steps) for r in document.roles if r.cleanup is not None)
-    if total_steps + cleanup_total > MAX_STEPS and not any(
-        i.code == "program.error.limits" and i.path == "steps" for i in out
-    ):
-        out.append(issue("program.error.limits", path="steps", limit=MAX_STEPS))
-    for role in document.roles:
-        out.extend(_check_cleanup_block(role, initial_var_ids))
-    seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
-    unique: list[Issue] = []
-    for item in out:
-        marker = (item.code, item.args, item.path)
-        if marker not in seen:
-            seen.add(marker)
-            unique.append(item)
-    return tuple(unique)
+    return _preflight_final_issues(out, document, initial_var_ids, total_steps)
 
 
 # --- Internal execution frames ----------------------------------------------
@@ -805,6 +1165,14 @@ class _Active:
     timeout_ms: int | None = None
     budget_ms: int | None = None
     params: Mapping[str, Value] = field(default_factory=dict[str, Value])
+    scope: _Scope | None = None
+    frame_cmd: str = ""
+    frame_role: str = ""
+    window_floor_ns: int = 0
+    window_origin_ns: int = 0
+    target_val: Value | None = None
+    sample_req_id: int | None = None
+    sample_grid: PeriodGrid | None = None
 
 
 @dataclass(slots=True)
@@ -818,6 +1186,49 @@ class _CleanupRun:
     failed: bool = False
     req_id: int | None = None
     wait_end_ns: int | None = None
+
+
+@dataclass(slots=True)
+class _Scope:
+    stack: list[_Frame]
+    ext: dict[str, Value] = field(default_factory=dict[str, Value])
+    active: _Active | None = None
+    parallel: _ParallelRun | None = None
+    done: bool = False
+    failed: bool = False
+    cancelling: bool = False
+    failure: Issue | None = None
+    first_send: bool = True
+    common_at_ns: int | None = None
+    first_req_id: int | None = None
+    first_at_ns: int | None = None
+    first_tx_ns: int | None = None
+    tick_at_ns: int | None = None
+
+
+@dataclass(slots=True)
+class _ParallelRun:
+    step: ParallelStep
+    is_main: bool
+    branches: list[_Scope]
+    start_ns: int
+    deadline_ns: int
+    common_at_ns: int
+    parent_scope: _Scope | None = None
+    failing: bool = False
+    failure: Issue | None = None
+
+
+@dataclass(slots=True)
+class _MonitorState:
+    spec: Monitor
+    grid: PeriodGrid
+    session_id: str
+    timeout_ms: int | None
+    req_id: int | None = None
+    deadline_ns: int | None = None
+    misses: int = 0
+    last_sample_ns: int = 0
 
 
 class ProgramRunner:
@@ -863,6 +1274,17 @@ class ProgramRunner:
         self._final_error: Issue | None = None
         self._cleanup_started = False
         self._current_tick_at_ns: int | None = None
+        self._parallel: _ParallelRun | None = None
+        self._series_samples: dict[str, list[tuple[int, float]]] = {}
+        self._monitors: list[_MonitorState] = []
+        self._monitor_req_ids: dict[int, _MonitorState] = {}
+        self._monitor_hold_until: dict[str, int] = {}
+        self._sample_req_owner: dict[int, _Scope | None] = {}
+        self._guard_monitors: dict[str, tuple[_MonitorState, ...]] = {}
+        self._guard_true: set[str] = set()
+        self._guard_warned: set[str] = set()
+        self._skew_ns_by_step: dict[str, int] = {}
+        self._parallel_lead_ns = int(DEFAULT_PARALLEL_LEAD_MS * NS_PER_MS)
 
     # -- Construction / start (AD 7.2) ---------------------------------------
 
@@ -877,9 +1299,12 @@ class ProgramRunner:
         wall_anchor_ns: int = 0,
         time_scale: float = 1.0,
         max_leaf_per_advance: int = 256,
+        parallel_lead_ms: float = DEFAULT_PARALLEL_LEAD_MS,
     ) -> ProgramRunner:
         if time_scale <= 0:
             raise ValueError(issue("program.error.time_scale", scale=time_scale).code)
+        if not math.isfinite(parallel_lead_ms) or parallel_lead_ms < 0:
+            raise ValueError("parallel_lead_ms must be finite and non-negative")
         bmap = _as_bindings(bindings)
         pins = dict(snapshots_by_session or {})
         for sid in bmap.values():
@@ -899,11 +1324,34 @@ class ProgramRunner:
             self._var_types[var.id] = var.type
             self._vars[var.id] = _var_default(var)
         self._series_by_id = {s.id: s for s in program.series}
+        self._parallel_lead_ns = int(round(parallel_lead_ms * NS_PER_MS))
+        for m in program.monitors:
+            m_send: Any = m.send
+            if isinstance(m_send, SendSpec) and m.period_ms >= MIN_PERIOD_MS:
+                sid = bmap.get(m.send.role, "")
+                role_obj = program.role(m.send.role)
+                m_timeout = resolve_timeout_ms(
+                    m.send.timeout_ms,
+                    role_obj,
+                    pins[sid].default_timeout_ms if sid in pins else None,
+                )
+                grid = PeriodGrid(now, m.period_ms * NS_PER_MS, OverrunPolicy.SKIP)
+                self._monitors.append(
+                    _MonitorState(
+                        spec=m,
+                        grid=grid,
+                        session_id=sid,
+                        timeout_ms=m_timeout,
+                        last_sample_ns=now,
+                    )
+                )
+        self._build_guard_monitor_map()
         self._state = RunState.RUNNING
         self._journal_entry("state", detail=self._state.value)
         if program.program:
             self._stack.append(_Frame(steps=program.program))
         self._advance(now)
+        self._drive_all(now)
         return self
 
     # -- Public read views ----------------------------------------------------
@@ -940,6 +1388,11 @@ class ProgramRunner:
     def pinned_snapshots(self) -> Mapping[str, ProtocolPin]:
         return self._pins
 
+    @property
+    def parallel_skews_ns(self) -> Mapping[str, int]:
+        """Last measured first-exchange ``t_tx`` skew in ns per ``parallel`` step id."""
+        return MappingProxyType(dict(self._skew_ns_by_step))
+
     def update_pending_params(self, specs_by_step_id: Mapping[str, SendSpec]) -> bool:
         """Update ``SendSpec`` values of unstarted steps while ``PAUSED`` only.
 
@@ -958,6 +1411,13 @@ class ProgramRunner:
                     step,
                     then_steps=update_list(step.then_steps, 0),
                     else_steps=update_list(step.else_steps, 0),
+                )
+            if isinstance(step, ParallelStep):
+                return replace(
+                    step,
+                    branches=tuple(
+                        replace(b, steps=update_list(b.steps, 0)) for b in step.branches
+                    ),
                 )
             return step
 
@@ -991,20 +1451,26 @@ class ProgramRunner:
         """Earliest clock instant the runner wants a ``TimerEvent`` wake (or None)."""
         if self._state in (RunState.FINISHED, RunState.IDLE):
             return None
-        if self._state is RunState.HOLD:
-            return self._hold_deadline_ns
         if self._state is RunState.STOPPING:
             return self._cleanup_wake_ns()
         candidates: list[int] = []
-        active_timer = self._active_timer_ns()
-        if active_timer is not None:
-            candidates.append(active_timer)
-        if self._state is RunState.RUNNING:
-            if self._yield_ns is not None:
+        if self._state is RunState.HOLD:
+            if self._hold_deadline_ns is not None:
+                candidates.append(self._hold_deadline_ns)
+        else:
+            active_timer = self._active_timer_ns()
+            if active_timer is not None:
+                candidates.append(active_timer)
+            if self._state is RunState.RUNNING and self._yield_ns is not None:
                 candidates.append(self._yield_ns)
+        if self._state is RunState.RUNNING:
             for frame in self._stack:
                 if frame.loop is not None and not frame.in_body and frame.wake_ns is not None:
                     candidates.append(frame.wake_ns)
+        self._collect_parallel_timer_candidates(
+            candidates, include_loops=self._state is RunState.RUNNING
+        )
+        self._collect_monitor_timer_candidates(candidates)
         return min(candidates) if candidates else None
 
     # -- Event entry point -----------------------------------------------------
@@ -1017,6 +1483,7 @@ class ProgramRunner:
             TimerEvent: self._ev_timer,
             TxDoneEvent: self._ev_tx_done,
             ValueEvent: self._ev_value,
+            FrameEvent: self._ev_frame,
             PauseCommand: self._ev_pause,
             ResumeCommand: self._ev_resume,
             StopCommand: self._ev_stop,
@@ -1029,6 +1496,7 @@ class ProgramRunner:
         handler = handlers.get(type(event))
         if handler is not None:
             cast("Callable[[RunEvent], None]", handler)(event)
+        self._drive_all(self._now_ns)
 
     # -- Scope / expression evaluation ----------------------------------------
 
@@ -1037,7 +1505,7 @@ class ProgramRunner:
         merged.update(self._vars)
         return merged
 
-    def _eval(self, source: str, step: Step) -> Value:
+    def _eval(self, source: str, step: object, scope: Mapping[str, Value] | None = None) -> Value:
         try:
             expr = self._expr_cache.get(source)
             if expr is None:
@@ -1047,16 +1515,19 @@ class ProgramRunner:
                 mode=Mode.PREVIEW,
                 clock=FixedClock(ms=max(0, (self._now_ns - self._t0_ns) // NS_PER_MS)),
             )
-            return evaluate(expr, self._scope(), env, Budget(DEFAULT_LIMITS.max_steps))
+            env_scope = dict(scope) if scope is not None else self._scope()
+            return evaluate(expr, env_scope, env, Budget(DEFAULT_LIMITS.max_steps))
         except ExprError as exc:
             raise _ExprFailure(
                 issue("program.error.expression", step=_step_label(step), reason=exc.code.value)
             ) from exc
 
-    def _eval_wait_until_bool(self, step: WaitStep) -> bool:
+    def _eval_wait_until_bool(
+        self, step: WaitStep, scope: Mapping[str, Value] | None = None
+    ) -> bool:
         """Evaluate ``wait.until``: unobserved field/series names mean not yet True."""
         try:
-            return bool(self._eval(step.until or "", step))
+            return bool(self._eval(step.until or "", step, scope=scope))
         except _ExprFailure as exc:
             reason = dict(exc.issue.args).get("reason", "")
             if reason in (Code.UNKNOWN_NAME.value, Code.UNKNOWN_NAME_HINT.value):
@@ -1167,10 +1638,20 @@ class ProgramRunner:
             self._last_error = exc.issue
             self._handle_step_error(step, exc.issue, now, exchange_error=False)
 
-    def _start_leaf(self, step: Step, now: int) -> None:
+    def _start_w27_leaf(self, step: Step, now: int) -> None:
+        if isinstance(step, ParallelStep):
+            self._start_parallel(step, now, None)
+        elif isinstance(step, SettleStep):
+            self._active = self._build_settle_active(step, now, None)
+            self._drive_one_settle_sample(self._active, None, now)
+        elif isinstance(step, WaitFrameStep):
+            self._active = self._build_wait_frame_active(step, now)
+
+    def _start_leaf_inner(self, step: Step, now: int) -> None:
         if isinstance(step, SetStep):
             value = self._eval(step.value, step)
             self._set_var(step.variable, value, step)
+            self._check_guards(now)
         elif isinstance(step, LogStep):
             self._queue.append(Log(message=step.message, at_ns=now, step_id=step.id))
             self._journal_entry("log", step_id=step.id, detail=step.message)
@@ -1191,6 +1672,16 @@ class ProgramRunner:
             self._start_record(step, now)
         elif isinstance(step, PromptStep):
             self._start_prompt(step, now)
+
+    def _start_leaf(self, step: Step, now: int) -> None:
+        if isinstance(step, (ParallelStep, SettleStep, WaitFrameStep)):
+            self._start_w27_leaf(step, now)
+            return
+        try:
+            self._start_leaf_inner(step, now)
+        except _ExprFailure as exc:
+            self._last_error = exc.issue
+            self._handle_step_error(step, exc.issue, now, exchange_error=False)
 
     # -- Loop (ES 4.1, 5.2, A43, E17, A46) --------------------------------------
 
@@ -1335,6 +1826,7 @@ class ProgramRunner:
         at_ns: int | None,
         step_id: str,
         is_cleanup: bool,
+        is_monitor: bool = False,
     ) -> SendAt:
         pin = _pin_for_session(session_id, self._pins)
         self._req_counter += 1
@@ -1352,6 +1844,7 @@ class ProgramRunner:
             snapshot_digest=pin.digest,
             snapshot_version=pin.version,
             is_cleanup=is_cleanup,
+            is_monitor=is_monitor,
         )
 
     @staticmethod
@@ -1471,11 +1964,24 @@ class ProgramRunner:
         active = self._active
         if active is None:
             return None
+        if active.kind == "parallel":
+            return None
         if self._state is RunState.PAUSED:
             if active.kind == "prompt":
                 return active.deadline_ns
             if not self._single_inflight:
                 return None
+        if active.kind == "settle":
+            values: list[int] = []
+            if active.deadline_ns is not None:
+                values.append(active.deadline_ns)
+            if (
+                active.sample_grid is not None
+                and active.sample_req_id is None
+                and self._state is RunState.RUNNING
+            ):
+                values.append(active.sample_grid.tick_ns())
+            return min(values) if values else None
         if active.kind == "wait":
             values = [v for v in (active.deadline_ns, active.wait_end_ns) if v is not None]
             return min(values) if values else None
@@ -1598,6 +2104,20 @@ class ProgramRunner:
                     )
                 return True
             return False
+        if active.kind in ("settle", "wait_frame"):
+            if active.deadline_ns is not None and now >= active.deadline_ns:
+                step = active.step
+                self._active = None
+                self._single_inflight = False
+                if not self._finish_stopped_active(now):
+                    self._handle_step_error(
+                        step,
+                        issue("program.error.step_timeout", step=_step_label(step)),
+                        now,
+                        exchange_error=False,
+                    )
+                return True
+            return False
         if active.kind == "wait":
             return self._timer_wait(active, now)
         if (
@@ -1653,10 +2173,22 @@ class ProgramRunner:
             and self._stop_after_active is None
         )
 
+    def _route_special_tx(self, event: TxDoneEvent, now: int) -> bool:
+        if event.request_id in self._monitor_req_ids:
+            self._ev_monitor_tx(event, now)
+            return True
+        if event.request_id in self._sample_req_owner:
+            self._ev_sample_tx(event, now)
+            return True
+        return self._ev_branch_tx_done(event, now)
+
     def _ev_tx_done(self, event: TxDoneEvent) -> None:
         now = self._now_ns
         if self._state is RunState.STOPPING:
             self._on_cleanup_tx(event, now)
+            return
+        self._note_first_tx_stamp(event)
+        if self._route_special_tx(event, now):
             return
         active = self._active
         if active is None or active.kind != "send" or active.req_id != event.request_id:
@@ -1681,9 +2213,13 @@ class ProgramRunner:
         if event.status is TxOutcome.ANSWERED:
             for key, val in event.values.items():
                 self._ext[f"{step.send.role}.{step.send.command}.{key}"] = val
+            self._record_response_series(step.send.role, step.send.command, event.values, now)
             self._journal_entry(
                 "tx", step_id=step.id, role=step.send.role, detail=event.status.value
             )
+            self._check_guards(now)
+            if self._is_stopped_or_cleaning():
+                return
             self._complete_active(now)
             return
         if self._can_retry_send(active, now):
@@ -1726,6 +2262,10 @@ class ProgramRunner:
         for key, val in event.values.items():
             self._ext[key] = val
         self._journal_entry("values", detail=str(len(event.values)))
+        self._record_value_event_series(event.values, event.at_ns or self._now_ns)
+        self._check_guards(self._now_ns)
+        if self._state in (RunState.STOPPING, RunState.FINISHED) or self._cleanup_started:
+            return
         if self._state is RunState.PAUSED:
             return
         active = self._active
@@ -1749,6 +2289,7 @@ class ProgramRunner:
         now = self._now_ns
         delta = max(0, now - (self._paused_at_ns or now))
         self._shift_frozen_deadlines(delta)
+        self._resume_w27_deadlines(delta, now)
         for frame in self._stack:
             if frame.grid is not None:
                 frame.grid.reanchor(now)
@@ -1844,6 +2385,8 @@ class ProgramRunner:
     def _ev_prompt_answer(self, event: PromptAnswerEvent) -> None:
         active = self._active
         if active is None or active.kind != "prompt" or active.prompt_id != event.prompt_id:
+            if self._ev_branch_prompt_answer(event):
+                return
             return
         step = active.step
         assert isinstance(step, PromptStep)
@@ -1902,6 +2445,12 @@ class ProgramRunner:
         if self._cleanup_started or self._state is RunState.FINISHED:
             return
         self._cleanup_started = True
+        self._parallel = None
+        self._sample_req_owner.clear()
+        self._monitor_req_ids.clear()
+        for ms in self._monitors:
+            ms.req_id = None
+            ms.deadline_ns = None
         self._final_outcome = outcome
         self._state = RunState.STOPPING
         self._journal_entry("state", detail=self._state.value)
@@ -2075,6 +2624,1464 @@ class ProgramRunner:
         )
         self._journal_entry("done", detail=self._outcome.value)
         self._queue.append(done)
+
+    # -- W27 parallel / settle / wait_frame / monitor / guard helpers -------------
+
+    def _iter_paruns(self) -> Iterator[_ParallelRun]:
+        if self._parallel is None:
+            return
+        stack: list[_ParallelRun] = [self._parallel]
+        seen: set[int] = set()
+        while stack:
+            pr = stack.pop()
+            if id(pr) in seen:
+                continue
+            seen.add(id(pr))
+            yield pr
+            for b in pr.branches:
+                if b.parallel is not None:
+                    stack.append(b.parallel)
+
+    def _iter_parallel_pairs(self) -> Iterator[tuple[_ParallelRun, _Scope]]:
+        for pr in self._iter_paruns():
+            for b in pr.branches:
+                yield pr, b
+
+    def _iter_branch_scopes(self) -> Iterator[_Scope]:
+        for _pr, b in self._iter_parallel_pairs():
+            yield b
+
+    def _scope_with(self, scope: _Scope | None) -> dict[str, Value]:
+        merged: dict[str, Value] = dict(self._ext)
+        if scope is not None:
+            merged.update(scope.ext)
+        merged.update(self._vars)
+        return merged
+
+    def _step_sessions(self, steps: tuple[Step, ...]) -> set[str]:
+        sids: set[str] = set()
+        stack: list[Step] = list(steps)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, SendStep):
+                sid = _session_for(node.send.role, self._bmap)
+                if sid is not None:
+                    sids.add(sid)
+            elif isinstance(node, LoopStep):
+                stack.extend(node.steps)
+            elif isinstance(node, IfStep):
+                stack.extend(node.then_steps)
+                stack.extend(node.else_steps)
+            elif isinstance(node, ParallelStep):
+                for br in node.branches:
+                    stack.extend(br.steps)
+            elif isinstance(node, SettleStep) and isinstance(node.sample, SendSpec):
+                sid = _session_for(node.sample.role, self._bmap)
+                if sid is not None:
+                    sids.add(sid)
+            elif isinstance(node, WaitFrameStep):
+                rid, _cid = node.target()
+                sid = _session_for(rid, self._bmap)
+                if sid is not None:
+                    sids.add(sid)
+        return sids
+
+    def _start_parallel(self, step: ParallelStep, now: int, parent_scope: _Scope | None) -> None:
+        common_at = now + self._parallel_lead_ns
+        b_scopes = [
+            _Scope(
+                stack=[_Frame(steps=b.steps)] if b.steps else [],
+                common_at_ns=common_at,
+            )
+            for b in step.branches
+        ]
+        prun = _ParallelRun(
+            step=step,
+            is_main=parent_scope is None,
+            branches=b_scopes,
+            start_ns=now,
+            deadline_ns=now + step.timeout_ms * NS_PER_MS,
+            common_at_ns=common_at,
+            parent_scope=parent_scope,
+        )
+        if parent_scope is None:
+            self._parallel = prun
+            self._active = _Active(kind="parallel", step=step, deadline_ns=prun.deadline_ns)
+            if self._state is RunState.PAUSED:
+                self._single_inflight = True
+        else:
+            parent_scope.parallel = prun
+        for sid in self._step_sessions(tuple(s for br in step.branches for s in br.steps)):
+            self._monitor_hold_until[sid] = max(self._monitor_hold_until.get(sid, 0), common_at)
+        self._journal_entry("parallel_start", step_id=step.id, detail=str(len(step.branches)))
+        self._drive_parallel(prun, now)
+
+    def _parallel_attached(self, prun: _ParallelRun) -> bool:
+        if prun.is_main:
+            return self._parallel is prun
+        ps = prun.parent_scope
+        return ps is not None and ps.parallel is prun
+
+    def _is_terminal_or_cleaning(self) -> bool:
+        return self._cleanup_started or self._state in (
+            RunState.STOPPING,
+            RunState.FINISHED,
+            RunState.IDLE,
+        )
+
+    def _is_stopped_or_cleaning(self) -> bool:
+        return self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED)
+
+    def _is_running(self) -> bool:
+        return self._state is RunState.RUNNING
+
+    def _drive_parallel_one_branch(self, prun: _ParallelRun, b: _Scope, now: int) -> bool:
+        if b.active is not None:
+            self._scope_service_active(prun, b, now)
+        if self._is_stopped_or_cleaning():
+            return False
+        if b.parallel is not None and not self._parallel_attached(b.parallel):
+            b.parallel = None
+        if b.parallel is not None:
+            self._drive_parallel(b.parallel, now)
+        if self._is_stopped_or_cleaning():
+            return False
+        if self._is_running() and not b.done and not b.failed and not b.cancelling:
+            self._scope_advance(b, now)
+            if not self._is_running() or self._is_stopped_or_cleaning():
+                return False
+        return True
+
+    def _drive_parallel(self, prun: _ParallelRun, now: int) -> None:
+        if self._is_terminal_or_cleaning() or not self._parallel_attached(prun):
+            return
+        for b in prun.branches:
+            if not self._drive_parallel_one_branch(prun, b, now):
+                return
+        self._check_parallel_terminal(prun, now)
+
+    def _scope_service_send_timeout(
+        self, scope: _Scope, active: _Active, prun: _ParallelRun, now: int
+    ) -> None:
+        if active.deadline_ns is not None and now >= active.deadline_ns:
+            if active.req_id is not None:
+                self._queue.append(Cancel(active.session_id, active.req_id))
+            scope.active = None
+            if scope.cancelling or prun.failing:
+                scope.done = True
+            else:
+                self._scope_handle_error(
+                    scope,
+                    active.step,
+                    issue("program.error.step_timeout", step=_step_label(active.step)),
+                    now,
+                )
+
+    def _scope_service_wait(
+        self, prun: _ParallelRun, scope: _Scope, active: _Active, now: int
+    ) -> None:
+        del prun
+        step = active.step
+        if scope.cancelling:
+            scope.active = None
+            scope.done = True
+            return
+        if not self._is_running():
+            return
+        done = active.wait_end_ns is not None and now >= active.wait_end_ns
+        expired = active.deadline_ns is not None and now >= active.deadline_ns
+        if not done and expired:
+            scope.active = None
+            self._scope_handle_error(
+                scope, step, issue("program.error.step_timeout", step=_step_label(step)), now
+            )
+            return
+        if done:
+            scope.active = None
+            self._scope_advance(scope, now)
+            return
+        if isinstance(step, WaitStep) and step.until:
+            try:
+                if self._eval_wait_until_bool(step, scope=self._scope_with(scope)):
+                    scope.active = None
+                    self._scope_advance(scope, now)
+            except _ExprFailure as exc:
+                scope.active = None
+                self._scope_handle_error(scope, step, exc.issue, now)
+
+    def _scope_service_prompt(self, scope: _Scope, active: _Active, now: int) -> None:
+        step = active.step
+        if scope.cancelling:
+            scope.active = None
+            scope.done = True
+            return
+        if not (
+            isinstance(step, PromptStep)
+            and active.deadline_ns is not None
+            and now >= active.deadline_ns
+        ):
+            return
+        scope.active = None
+        on_timeout = step.on_timeout or OnTimeout.CONTINUE
+        if on_timeout is OnTimeout.CONTINUE:
+            self._journal_entry("step", step_id=step.id, detail="prompt_timeout_continue")
+            self._scope_advance(scope, now)
+        else:
+            self._scope_handle_error(
+                scope, step, issue("program.error.step_timeout", step=_step_label(step)), now
+            )
+
+    def _scope_service_settle(
+        self, prun: _ParallelRun, scope: _Scope, active: _Active, now: int
+    ) -> None:
+        step = active.step
+        if scope.cancelling:
+            self._clear_settle_sample(active)
+            scope.active = None
+            scope.done = True
+            return
+        if active.deadline_ns is not None and now >= active.deadline_ns:
+            self._clear_settle_sample(active)
+            scope.active = None
+            self._scope_handle_error(
+                scope, step, issue("program.error.step_timeout", step=_step_label(step)), now
+            )
+            return
+        if self._is_running() and not prun.failing and isinstance(step, SettleStep):
+            self._drive_one_settle_sample(active, scope, now)
+            self._check_one_settle(active, scope, now)
+
+    def _scope_service_active(self, prun: _ParallelRun, scope: _Scope, now: int) -> None:
+        active = scope.active
+        if active is None:
+            return
+        if active.kind == "send":
+            self._scope_service_send_timeout(scope, active, prun, now)
+        elif active.kind == "wait":
+            self._scope_service_wait(prun, scope, active, now)
+        elif active.kind == "prompt":
+            self._scope_service_prompt(scope, active, now)
+        elif active.kind == "settle":
+            self._scope_service_settle(prun, scope, active, now)
+        elif active.kind == "wait_frame":
+            if scope.cancelling:
+                scope.active = None
+                scope.done = True
+            elif active.deadline_ns is not None and now >= active.deadline_ns:
+                scope.active = None
+                self._scope_handle_error(
+                    scope,
+                    active.step,
+                    issue("program.error.step_timeout", step=_step_label(active.step)),
+                    now,
+                )
+
+    def _session_for_role(self, role_id: str) -> str:
+        return self._bmap.get(role_id, "")
+
+    def _clear_settle_sample(self, active: _Active) -> None:
+        if active.sample_req_id is not None:
+            rid = active.sample_req_id
+            self._sample_req_owner.pop(rid, None)
+            sid = active.session_id
+            if (
+                not sid
+                and isinstance(active.step, SettleStep)
+                and isinstance(active.step.sample, SendSpec)
+            ):
+                sid = _session_for(active.step.sample.role, self._bmap) or ""
+            if sid:
+                self._queue.append(Cancel(sid, rid))
+            active.sample_req_id = None
+
+    def _cancel_scope_non_send(self, scope: _Scope) -> None:
+        a = scope.active
+        if a is not None and a.kind != "send":
+            if a.kind == "settle":
+                self._clear_settle_sample(a)
+            scope.active = None
+
+    def _cancel_scope_sends(self, scope: _Scope) -> None:
+        a = scope.active
+        if a is not None and a.kind == "send" and a.req_id is not None:
+            self._queue.append(Cancel(a.session_id, a.req_id))
+            scope.active = None
+        if a is not None and a.kind == "settle":
+            self._clear_settle_sample(a)
+            scope.active = None
+
+    def _cancel_prun_branches(self, prun: _ParallelRun, *, cancel_inflight: bool) -> None:
+        for b in prun.branches:
+            if b.done:
+                continue
+            b.cancelling = True
+            if cancel_inflight:
+                self._cancel_scope_sends(b)
+                self._cancel_scope_non_send(b)
+            else:
+                self._cancel_scope_non_send(b)
+            if b.parallel is not None:
+                self._cancel_prun_branches(b.parallel, cancel_inflight=cancel_inflight)
+            if b.active is None and b.parallel is None:
+                b.done = True
+
+    def _check_parallel_terminal(self, prun: _ParallelRun, now: int) -> None:
+        if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
+            return
+        if not self._parallel_attached(prun):
+            return
+        if any(b.failed for b in prun.branches) and not prun.failing:
+            prun.failing = True
+            for b in prun.branches:
+                if b.failed and b.failure is not None:
+                    prun.failure = b.failure
+                    break
+            self._cancel_prun_branches(prun, cancel_inflight=False)
+        if now >= prun.deadline_ns:
+            self._cancel_prun_branches(prun, cancel_inflight=True)
+            iss = prun.failure or issue("program.error.step_timeout", step=_step_label(prun.step))
+            self._finish_parallel(prun, False, iss, now)
+            return
+        if prun.failing:
+            if all(b.done or (b.active is None and b.parallel is None) for b in prun.branches):
+                iss = prun.failure or issue(
+                    "program.error.step_timeout", step=_step_label(prun.step)
+                )
+                self._finish_parallel(prun, False, iss, now)
+            return
+        if prun.step.join is JoinMode.ANY:
+            if any(b.done and not b.failed for b in prun.branches):
+                self._cancel_prun_branches(prun, cancel_inflight=True)
+                self._finish_parallel(prun, True, None, now)
+            return
+        if all(b.done and not b.failed for b in prun.branches):
+            self._finish_parallel(prun, True, None, now)
+
+    def _measure_skew(self, prun: _ParallelRun, now: int) -> Issue | None:
+        stamps = [b.first_tx_ns for b in prun.branches if b.first_tx_ns is not None]
+        if len(stamps) < 2:
+            return None
+        skew_ns = int(max(stamps) - min(stamps))
+        self._skew_ns_by_step[prun.step.id] = skew_ns
+        self._journal_entry("skew", step_id=prun.step.id, detail=str(skew_ns))
+        limit_ms = prun.step.max_skew_ms
+        if limit_ms is not None and skew_ns > limit_ms * NS_PER_MS:
+            self._emit_log(
+                issue(
+                    "program.warning.skew_exceeded",
+                    step=_step_label(prun.step),
+                    skew_ms=f"{skew_ns / NS_PER_MS:.3f}",
+                    limit=limit_ms,
+                ),
+                now,
+            )
+            if prun.step.on_error in (OnError.HOLD, OnError.STOP):
+                return issue(
+                    "program.error.tx_failed", step=_step_label(prun.step), status="skew_exceeded"
+                )
+        return None
+
+    def _finish_parallel(
+        self, prun: _ParallelRun, success: bool, failure: Issue | None, now: int
+    ) -> None:
+        if prun.is_main:
+            if self._parallel is not prun:
+                return
+            self._parallel = None
+        else:
+            ps = prun.parent_scope
+            if ps is None or ps.parallel is not prun:
+                return
+            ps.parallel = None
+        self._drop_parallel_sample_map(prun)
+
+        skew_failure = self._measure_skew(prun, now)
+        if skew_failure is not None and success:
+            success = False
+            failure = skew_failure
+
+        if prun.is_main:
+            if self._active is not None and self._active.kind == "parallel":
+                self._active = None
+            if success:
+                self._complete_active(now)
+                return
+            self._active = None
+            self._single_inflight = False
+            if failure is not None:
+                self._handle_step_error(prun.step, failure, now, exchange_error=False)
+            return
+        scope = prun.parent_scope
+        if scope is None or scope.done:
+            return
+        if success:
+            self._scope_advance(scope, now)
+            return
+        iss = failure or issue("program.error.step_timeout", step=_step_label(prun.step))
+        self._scope_handle_error(scope, prun.step, iss, now)
+
+    def _drop_parallel_sample_map(self, prun: _ParallelRun) -> None:
+        branch_ids = {id(b) for b in prun.branches}
+        for rid, owner in list(self._sample_req_owner.items()):
+            if owner is not None and id(owner) in branch_ids:
+                self._sample_req_owner.pop(rid, None)
+
+    def _scope_handle_error(self, scope: _Scope, step: Step, failure: Issue, now: int) -> None:
+        self._last_error = failure
+        if step.on_error is OnError.SKIP:
+            skip_issue = issue(
+                "program.warning.step_skipped", step=_step_label(step), reason=failure.code
+            )
+            self._emit_log(skip_issue, now, step)
+            scope.active = None
+            return
+        scope.active = None
+        scope.failed = True
+        scope.failure = failure
+
+    def _scope_pop_loop(self, scope: _Scope, frame: _Frame) -> None:
+        scope.stack = [f for f in scope.stack if f is not frame]
+        spec = frame.loop
+        if spec is not None and spec.index and not frame.index_restored:
+            if frame.had_prev_index:
+                scope.ext[spec.index] = frame.prev_index_value
+            else:
+                scope.ext.pop(spec.index, None)
+            frame.index_restored = True
+
+    def _scope_loop_terminated(self, scope: _Scope, frame: _Frame, now: int) -> bool:
+        spec = frame.loop
+        assert spec is not None
+        if spec.count is not None and frame.launched >= spec.count:
+            return True
+        if spec.duration_ms is not None and now - frame.start_ns >= spec.duration_ms * NS_PER_MS:
+            return True
+        if spec.until and bool(self._eval(spec.until, spec, scope=self._scope_with(scope))):
+            return True
+        return False
+
+    def _scope_loop_idle(self, scope: _Scope, frame: _Frame, now: int) -> bool:
+        spec = frame.loop
+        assert spec is not None
+        try:
+            if self._scope_loop_terminated(scope, frame, now):
+                self._scope_pop_loop(scope, frame)
+                return True
+        except _ExprFailure as exc:
+            self._scope_pop_loop(scope, frame)
+            self._scope_handle_error(scope, spec, exc.issue, now)
+            return False
+
+        grid = frame.grid
+        if grid is None:
+            self._scope_launch_body(scope, frame, now, grid_at_ns=None)
+            return True
+        plan = grid.plan(now)
+        if plan.kind is GridPlanKind.WAIT:
+            frame.wake_ns = plan.at_ns
+            return False
+        if plan.kind is GridPlanKind.STOP_OVERRUN:
+            self._scope_pop_loop(scope, frame)
+            self._scope_handle_error(
+                scope, spec, issue("program.error.overrun", step=_step_label(spec)), now
+            )
+            return False
+        frame.wake_ns = None
+        if plan.skipped:
+            self._journal_entry("loop_skip", step_id=spec.id, detail=str(plan.skipped))
+        grid.commit(plan)
+        self._scope_launch_body(scope, frame, now, grid_at_ns=plan.at_ns)
+        return True
+
+    def _scope_launch_body(
+        self, scope: _Scope, frame: _Frame, now: int, grid_at_ns: int | None
+    ) -> None:
+        spec = frame.loop
+        assert spec is not None
+        index_val = frame.launched
+        frame.launched += 1
+        frame.in_body = True
+        frame.pos = 0
+        frame.wake_ns = None
+        scope.tick_at_ns = grid_at_ns if grid_at_ns is not None else now
+        if spec.index:
+            scope.ext[spec.index] = index_val
+
+    def _scope_compound_step(self, scope: _Scope, st: Step, now: int) -> bool:
+        if isinstance(st, LoopStep):
+            self._enter_scope_loop(scope, st, now)
+            return True
+        if isinstance(st, IfStep):
+            try:
+                cond = bool(self._eval(st.when, st, scope=self._scope_with(scope)))
+            except _ExprFailure as exc:
+                self._scope_handle_error(scope, st, exc.issue, now)
+                return True
+            branch = st.then_steps if cond else st.else_steps
+            self._journal_entry("if", step_id=st.id, detail="then" if cond else "else")
+            if branch:
+                scope.stack.append(_Frame(steps=branch))
+            return True
+        return False
+
+    def _scope_pull(self, scope: _Scope, now: int) -> Step | None:
+        guard = 0
+        while scope.stack:
+            guard += 1
+            if guard > MAX_STEPS:
+                return None
+            top = scope.stack[-1]
+            if top.loop is not None:
+                if not top.in_body:
+                    if self._scope_loop_idle(scope, top, now):
+                        continue
+                    return None
+                if top.pos >= len(top.steps):
+                    top.in_body = False
+                    top.iter_count += 1
+                    scope.tick_at_ns = None
+                    continue
+            if top.pos >= len(top.steps):
+                scope.stack.pop()
+                self._scope_restore_frame_index(scope, top)
+                continue
+            st = top.steps[top.pos]
+            top.pos += 1
+            if not st.enabled:
+                continue
+            if self._scope_compound_step(scope, st, now):
+                continue
+            return st
+        return None
+
+    def _scope_restore_frame_index(self, scope: _Scope, frame: _Frame) -> None:
+        if frame.loop is not None and not frame.index_restored:
+            self._scope_pop_loop(scope, frame)
+
+    def _enter_scope_loop(self, scope: _Scope, spec: LoopStep, now: int) -> None:
+        if (spec.count is not None and spec.count <= 0) or (
+            spec.duration_ms is not None and spec.duration_ms <= 0
+        ):
+            return
+        grid = (
+            PeriodGrid(now, spec.period_ms * NS_PER_MS, spec.on_overrun)
+            if spec.period_ms is not None
+            else None
+        )
+        frame = _Frame(steps=spec.steps, loop=spec, start_ns=now, grid=grid)
+        if spec.index:
+            frame.had_prev_index = spec.index in scope.ext
+            frame.prev_index_value = scope.ext.get(spec.index, "")
+        scope.stack.append(frame)
+
+    def _scope_advance(self, scope: _Scope, now: int) -> None:
+        if (
+            scope.done
+            or scope.failed
+            or scope.cancelling
+            or self._cleanup_started
+            or not self._is_running()
+        ):
+            return
+        budget = self._max_leaf_budget
+        while (
+            scope.active is None
+            and scope.parallel is None
+            and not scope.done
+            and not scope.failed
+            and not scope.cancelling
+            and budget > 0
+            and self._is_running()
+        ):
+            budget -= 1
+            step = self._scope_pull(scope, now)
+            if step is None or scope.failed or scope.cancelling:
+                break
+            self._scope_start_leaf(scope, step, now)
+            if not self._is_running():
+                return
+        if (
+            not scope.done
+            and not scope.failed
+            and scope.active is None
+            and scope.parallel is None
+            and not scope.stack
+        ):
+            scope.done = True
+
+    def _scope_start_leaf(self, scope: _Scope, step: Step, now: int) -> None:
+        try:
+            self._scope_start_leaf_inner(scope, step, now)
+        except _ExprFailure as exc:
+            self._scope_handle_error(scope, step, exc.issue, now)
+
+    def _scope_start_leaf_inner(self, scope: _Scope, step: Step, now: int) -> None:
+        if isinstance(step, SetStep):
+            value = self._eval(step.value, step, scope=self._scope_with(scope))
+            self._set_var(step.variable, value, step)
+            self._check_guards(now)
+        elif isinstance(step, LogStep):
+            self._queue.append(Log(message=step.message, at_ns=now, step_id=step.id))
+            self._journal_entry("log", step_id=step.id, detail=step.message)
+        elif isinstance(step, SendStep):
+            self._scope_start_send(scope, step, now)
+        elif isinstance(step, WaitStep):
+            self._scope_start_wait(scope, step, now)
+        elif isinstance(step, RecordStep):
+            values: dict[str, Value | None] = {}
+            for sid in step.series:
+                values[sid] = self._series_value(sid, step)
+            self._queue.append(
+                Record(series=step.series, values=values, at_ns=now, step_id=step.id)
+            )
+            self._journal_entry("record", step_id=step.id, detail=",".join(step.series))
+        elif isinstance(step, PromptStep):
+            deadline = now + step.timeout_ms * NS_PER_MS if step.timeout_ms else None
+            scope.active = _Active(
+                kind="prompt", step=step, deadline_ns=deadline, timeout_ms=step.timeout_ms
+            )
+            self._prompt_counter += 1
+            scope.active.prompt_id = self._prompt_counter
+            self._queue.append(
+                Prompt(
+                    prompt_id=self._prompt_counter,
+                    step_id=step.id,
+                    message=step.message,
+                    mode=step.mode,
+                    variable=step.variable,
+                    timeout_ms=step.timeout_ms,
+                )
+            )
+            self._journal_entry("prompt", step_id=step.id)
+        elif isinstance(step, ParallelStep):
+            self._start_parallel(step, now, scope)
+        elif isinstance(step, SettleStep):
+            active = self._build_settle_active(step, now, scope)
+            scope.active = active
+            self._drive_one_settle_sample(active, scope, now)
+            self._check_one_settle(active, scope, now)
+        elif isinstance(step, WaitFrameStep):
+            scope.active = self._build_wait_frame_active(step, now)
+
+    def _scope_start_send(self, scope: _Scope, step: SendStep, now: int) -> None:
+        spec = step.send
+        session_id = self._role_session_or_fail(spec.role, step)
+        role = self._doc.role(spec.role)
+        pin = _pin_for_session(session_id, self._pins)
+        budget_ms = resolve_timeout_ms(spec.timeout_ms, role, pin.default_timeout_ms)
+        params: dict[str, Value] = dict(spec.params)
+        branch_scope = self._scope_with(scope)
+        for name, src in spec.params_expr:
+            params[name] = self._eval(src, step, scope=branch_scope)
+        if scope.first_send and scope.common_at_ns is not None:
+            at_ns: int | None = scope.common_at_ns
+        elif scope.tick_at_ns is not None:
+            at_ns = scope.tick_at_ns
+        else:
+            at_ns = now
+        scope.tick_at_ns = None
+        attempt_timeout_ms = self._attempt_timeout_ms(budget_ms, 0, spec.retries, None)
+        send_at = self._make_send_action(
+            spec, spec.role, session_id, params, attempt_timeout_ms, at_ns, step.id, False
+        )
+        self._sent_any = True
+        self._queue.append(send_at)
+        self._journal_entry("send", step_id=step.id, role=spec.role, detail=spec.command)
+        if scope.first_send:
+            scope.first_send = False
+            scope.first_req_id = send_at.request_id
+            scope.first_at_ns = send_at.at_ns or now
+            scope.first_tx_ns = send_at.at_ns or now
+        if spec.await_mode is not AwaitMode.NONE:
+            scope.active = _Active(
+                kind="send",
+                step=step,
+                session_id=session_id,
+                req_id=send_at.request_id,
+                deadline_ns=(now + budget_ms * NS_PER_MS if budget_ms else None),
+                timeout_ms=attempt_timeout_ms,
+                budget_ms=budget_ms,
+                retries=max(0, spec.retries),
+                params=params,
+                scope=scope,
+            )
+
+    def _scope_start_wait(self, scope: _Scope, step: WaitStep, now: int) -> None:
+        pin_dt = next(iter(self._pins.values()), ProtocolPin()).default_timeout_ms
+        timeout_ms = resolve_timeout_ms(step.timeout_ms, None, pin_dt)
+        wait_end = now + step.duration_ms * NS_PER_MS if step.duration_ms is not None else None
+        deadline = now + timeout_ms * NS_PER_MS if (timeout_ms and step.until) else None
+        if step.until and self._eval_wait_until_bool(step, scope=self._scope_with(scope)):
+            self._journal_entry("step", step_id=step.id, detail="until")
+            return
+        if wait_end is not None and (step.duration_ms or 0) <= 0 and not step.until:
+            self._journal_entry("step", step_id=step.id, detail="wait0")
+            return
+        scope.active = _Active(kind="wait", step=step, deadline_ns=deadline, wait_end_ns=wait_end)
+
+    def _ev_branch_tx_done(self, event: TxDoneEvent, now: int) -> bool:
+        matches = [
+            (pr, b)
+            for pr, b in self._iter_parallel_pairs()
+            if b.active is not None
+            and b.active.kind == "send"
+            and b.active.req_id == event.request_id
+        ]
+        if not matches:
+            return False
+        prun, scope = matches[0]
+        active = scope.active
+        assert active is not None
+        step = active.step
+        assert isinstance(step, SendStep)
+        if active.deadline_ns is not None and now >= active.deadline_ns:
+            scope.active = None
+            if scope.cancelling or prun.failing:
+                scope.done = True
+            else:
+                self._scope_handle_error(
+                    scope, step, issue("program.error.step_timeout", step=_step_label(step)), now
+                )
+            return True
+        if event.status is TxOutcome.ANSWERED:
+            scope.active = None
+            for key, val in event.values.items():
+                self._ext[f"{step.send.role}.{step.send.command}.{key}"] = val
+            self._record_response_series(step.send.role, step.send.command, event.values, now)
+            self._journal_entry(
+                "tx", step_id=step.id, role=step.send.role, detail=event.status.value
+            )
+            self._check_guards(now)
+            if self._state in (RunState.STOPPING, RunState.FINISHED) or self._cleanup_started:
+                return True
+            if scope.cancelling or prun.failing:
+                scope.done = True
+                return True
+            self._scope_advance(scope, now)
+            return True
+        if scope.cancelling or prun.failing:
+            scope.active = None
+            scope.done = True
+            return True
+        if (
+            active.attempt < active.retries
+            and self._state is RunState.RUNNING
+            and self._stop_after_active is None
+            and (active.deadline_ns is None or now < active.deadline_ns)
+        ):
+            active.attempt += 1
+            remaining_ns = active.deadline_ns - now if active.deadline_ns is not None else None
+            attempt_timeout_ms = self._attempt_timeout_ms(
+                active.budget_ms, active.attempt, active.retries, remaining_ns
+            )
+            send_at = self._make_send_action(
+                step.send,
+                step.send.role,
+                active.session_id,
+                active.params,
+                attempt_timeout_ms,
+                None,
+                step.id,
+                False,
+            )
+            active.req_id = send_at.request_id
+            self._queue.append(send_at)
+            self._journal_entry(
+                "retry", step_id=step.id, role=step.send.role, detail=str(active.attempt)
+            )
+            return True
+        scope.active = None
+        self._scope_handle_error(
+            scope,
+            step,
+            issue("program.error.tx_failed", step=_step_label(step), status=event.status.value),
+            now,
+        )
+        return True
+
+    def _note_first_tx_stamp(self, event: TxDoneEvent) -> None:
+        if event.sent_at_ns is None:
+            return
+        for b in self._iter_branch_scopes():
+            if b.first_req_id is not None and b.first_req_id == event.request_id:
+                b.first_tx_ns = int(event.sent_at_ns)
+
+    def _ev_branch_prompt_answer(self, event: PromptAnswerEvent) -> bool:
+        matches = [
+            b
+            for b in self._iter_branch_scopes()
+            if b.active is not None
+            and b.active.kind == "prompt"
+            and b.active.prompt_id == event.prompt_id
+        ]
+        if not matches:
+            return False
+        scope = matches[0]
+        active = scope.active
+        assert active is not None
+        step = active.step
+        assert isinstance(step, PromptStep)
+        scope.active = None
+        self._journal_entry("answer", step_id=step.id, detail=repr(event.value))
+        try:
+            if step.variable:
+                self._set_var(step.variable, event.value, step)
+        except _ExprFailure as exc:
+            self._scope_handle_error(scope, step, exc.issue, self._now_ns)
+            return True
+        if not scope.cancelling and self._state is RunState.RUNNING:
+            self._scope_advance(scope, self._now_ns)
+        return True
+
+    def _collect_branch_active_timer(
+        self, a: _Active | None, scope: _Scope, running: bool, candidates: list[int]
+    ) -> None:
+        if a is None:
+            return
+        if a.kind in ("prompt", "send") and a.deadline_ns is not None:
+            candidates.append(a.deadline_ns)
+            return
+        if not running or scope.cancelling:
+            return
+        if a.kind == "wait":
+            vals = [v for v in (a.deadline_ns, a.wait_end_ns) if v is not None]
+            if vals:
+                candidates.append(min(vals))
+        elif a.kind == "settle":
+            if a.deadline_ns is not None:
+                candidates.append(a.deadline_ns)
+            if a.sample_grid is not None and a.sample_req_id is None and a.deadline_ns is not None:
+                next_sample = a.sample_grid.tick_ns()
+                candidates.append(next_sample if next_sample > self._now_ns else a.deadline_ns)
+        elif a.kind == "wait_frame" and a.deadline_ns is not None:
+            candidates.append(a.deadline_ns)
+
+    def _collect_parallel_timer_candidates(
+        self, candidates: list[int], include_loops: bool
+    ) -> None:
+        if self._parallel is None:
+            return
+        running = self._state is RunState.RUNNING
+        for pr in self._iter_paruns():
+            candidates.append(pr.deadline_ns)
+        for b in self._iter_branch_scopes():
+            self._collect_branch_active_timer(b.active, b, running, candidates)
+            if (
+                include_loops
+                and b.active is None
+                and b.parallel is None
+                and not b.done
+                and not b.failed
+            ):
+                for frame in b.stack:
+                    if frame.loop is not None and not frame.in_body and frame.wake_ns is not None:
+                        candidates.append(frame.wake_ns)
+
+    def _build_wait_frame_active(self, step: WaitFrameStep, now: int) -> _Active:
+        send = step.send if isinstance(step.send, SendSpec) else None
+        role_id = send.role if send is not None else step.role
+        cmd = send.command if send is not None else step.command
+        sid = self._role_session_or_fail(role_id, step)
+        timeout_ms = (
+            step.timeout_ms if step.timeout_ms is not None else (send.timeout_ms if send else None)
+        )
+        t_ms = timeout_ms if type(timeout_ms) is int and timeout_ms > 0 else 1
+        return _Active(
+            kind="wait_frame",
+            step=step,
+            session_id=sid,
+            deadline_ns=now + t_ms * NS_PER_MS,
+            frame_cmd=cmd,
+            frame_role=role_id,
+        )
+
+    @staticmethod
+    def _wf_matches(active: _Active, session_id: str, command: str, now: int) -> bool:
+        return (
+            active.kind == "wait_frame"
+            and active.session_id == session_id
+            and (not active.frame_cmd or active.frame_cmd == command)
+            and (active.deadline_ns is None or now < active.deadline_ns)
+        )
+
+    def _ev_frame(self, event: FrameEvent) -> None:
+        if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
+            return
+        now = self._now_ns
+        roles: list[str] = (
+            [event.role]
+            if event.role
+            else sorted({r for r, sid in self._bmap.items() if sid == event.session_id})
+        )
+        for r in roles:
+            for k, val in event.values.items():
+                self._ext[f"{r}.{event.command}.{k}"] = val
+            if event.command:
+                self._record_response_series(r, event.command, event.values, now)
+        self._check_guards(now)
+        if self._is_stopped_or_cleaning():
+            return
+
+        main_match = False
+        cur_main: _Active | None = self._active
+        if cur_main is not None and self._wf_matches(
+            cur_main, event.session_id, event.command, now
+        ):
+            self._active = None
+            self._single_inflight = False
+            main_match = True
+
+        branch_hits: list[_Scope] = []
+        for b in list(self._iter_branch_scopes()):
+            wa: _Active | None = b.active
+            if wa is not None and self._wf_matches(wa, event.session_id, event.command, now):
+                b.active = None
+                if b.cancelling:
+                    b.done = True
+                else:
+                    branch_hits.append(b)
+        self._journal_entry("frame", role=event.role, detail=event.command)
+        if main_match:
+            self._complete_active(now)
+        for b in branch_hits:
+            self._scope_advance(b, now)
+
+    # -- W27 settle helpers ----------------------------------------------------
+
+    def _series_role_for(self, series_id: str) -> str:
+        ser = self._series_by_id.get(series_id)
+        if ser is not None and ser.source is not None:
+            return ser.source.role
+        return ""
+
+    def _build_settle_active(self, step: SettleStep, now: int, scope: _Scope | None) -> _Active:
+        sample_role = step.sample.role if isinstance(step.sample, SendSpec) else ""
+        role_id = sample_role or self._series_role_for(step.value)
+        role_obj = self._doc.role(role_id) if role_id else None
+        pin_dt = _pin_for_session(self._bmap.get(role_id), self._pins).default_timeout_ms
+        timeout_ms = resolve_timeout_ms(step.timeout_ms, role_obj, pin_dt) or 1
+        target_val: Value | None = None
+        if step.mode is SettleMode.WITHIN:
+            raw_target = self._eval(step.target or "0", step, scope=self._scope_with(scope))
+            if isinstance(raw_target, bool) or not isinstance(raw_target, (int, float)):
+                raise _ExprFailure(
+                    issue("program.error.expression", step=_step_label(step), reason="target_type")
+                )
+            target_val = float(raw_target)
+        hold_ns = step.hold_ms * NS_PER_MS
+        sample_grid = (
+            PeriodGrid(now, step.period_ms * NS_PER_MS, OverrunPolicy.SKIP)
+            if isinstance(step.sample, SendSpec)
+            and step.period_ms is not None
+            and step.period_ms >= MIN_PERIOD_MS
+            else None
+        )
+        return _Active(
+            kind="settle",
+            step=step,
+            deadline_ns=now + timeout_ms * NS_PER_MS,
+            timeout_ms=timeout_ms,
+            window_floor_ns=now - hold_ns,
+            window_origin_ns=now - hold_ns,
+            target_val=target_val,
+            sample_grid=sample_grid,
+            scope=scope,
+        )
+
+    def _iter_active_settles(self) -> list[tuple[_Active, _Scope | None]]:
+        out: list[tuple[_Active, _Scope | None]] = []
+        if self._active is not None and self._active.kind == "settle":
+            out.append((self._active, None))
+        for b in self._iter_branch_scopes():
+            if b.active is not None and b.active.kind == "settle":
+                out.append((b.active, b))
+        return out
+
+    def _drive_settle_samples(self, now: int) -> None:
+        if (
+            self._state is not RunState.RUNNING
+            or self._cleanup_started
+            or self._stop_after_active is not None
+        ):
+            return
+        for active, scope in self._iter_active_settles():
+            if active.deadline_ns is not None and now >= active.deadline_ns:
+                continue
+            if scope is not None and scope.cancelling:
+                continue
+            self._drive_one_settle_sample(active, scope, now)
+
+    def _drive_one_settle_sample(self, active: _Active, scope: _Scope | None, now: int) -> None:
+        step = active.step
+        if not isinstance(step, SettleStep) or not isinstance(step.sample, SendSpec):
+            return
+        if active.sample_grid is None or active.sample_req_id is not None:
+            return
+        if self._state is not RunState.RUNNING:
+            return
+        plan = active.sample_grid.plan(now)
+        if plan.kind is not GridPlanKind.LAUNCH:
+            return
+        active.sample_grid.commit(plan)
+        spec = step.sample
+        sid = _session_for(spec.role, self._bmap)
+        if sid is None:
+            return
+        role_obj = self._doc.role(spec.role)
+        pin_dt = _pin_for_session(sid, self._pins).default_timeout_ms
+        s_budget = resolve_timeout_ms(spec.timeout_ms, role_obj, pin_dt) or active.timeout_ms or 1
+        if active.deadline_ns is not None:
+            rem_ms = max(1, (active.deadline_ns - now) // NS_PER_MS)
+            tx_timeout = max(1, min(s_budget, rem_ms))
+        else:
+            tx_timeout = s_budget
+        try:
+            params: dict[str, Value] = dict(spec.params)
+            branch_scope = self._scope_with(scope)
+            for name, src in spec.params_expr:
+                params[name] = self._eval(src, step, scope=branch_scope)
+        except _ExprFailure:
+            params = dict(spec.params)
+        send_at = self._make_send_action(
+            spec, spec.role, sid, params, tx_timeout, now, step.id, False
+        )
+        self._sent_any = True
+        self._queue.append(send_at)
+        self._journal_entry("settle_sample", step_id=step.id, role=spec.role, detail=spec.command)
+        if send_at.expect_response:
+            active.sample_req_id = send_at.request_id
+            self._sample_req_owner[send_at.request_id] = scope
+
+    def _ev_sample_tx(self, event: TxDoneEvent, now: int) -> None:
+        self._sample_req_owner.pop(event.request_id, None)
+        for active, scope in self._iter_active_settles():
+            if active.sample_req_id == event.request_id:
+                active.sample_req_id = None
+                step = active.step
+                if (
+                    event.status is TxOutcome.ANSWERED
+                    and isinstance(step, SettleStep)
+                    and isinstance(step.sample, SendSpec)
+                    and not self._cleanup_started
+                    and self._state not in (RunState.STOPPING, RunState.FINISHED)
+                ):
+                    self._record_response_values_with_t(
+                        role_id=step.sample.role,
+                        command=step.sample.command,
+                        values=event.values,
+                        sample_t=event.at_ns,
+                    )
+                    self._check_guards(now)
+                    self._check_one_settle(active, scope, now)
+                return
+
+    def _check_settles(self, now: int) -> None:
+        if not self._is_running() or self._cleanup_started:
+            return
+        for active, scope in self._iter_active_settles():
+            if not self._is_running() or self._cleanup_started:
+                return
+            self._check_one_settle(active, scope, now)
+
+    def _check_one_settle(self, active: _Active, scope: _Scope | None, now: int) -> None:
+        step = active.step
+        if not isinstance(step, SettleStep):
+            return
+        if scope is None and self._active is not active:
+            return
+        if scope is not None and scope.active is not active:
+            return
+        if active.deadline_ns is not None and now >= active.deadline_ns:
+            return  # deadline handled on timer path
+        target_f = float(active.target_val) if active.target_val is not None else None
+        max_gap_ns = step.max_gap_ms * NS_PER_MS if step.max_gap_ms is not None else None
+        ok = settle_window_satisfied(
+            self._series_samples.get(step.value, ()),
+            now_ns=now,
+            hold_ns=step.hold_ms * NS_PER_MS,
+            tolerance=float(step.tolerance),
+            target=target_f,
+            mode=step.mode,
+            min_samples=step.min_samples,
+            max_gap_ns=max_gap_ns,
+            floor_ns=active.window_floor_ns,
+            hold_since_ns=active.window_origin_ns,
+        )
+        if not ok:
+            return
+        self._journal_entry("step", step_id=step.id, detail="settled")
+        self._clear_settle_sample(active)
+        if scope is None:
+            self._complete_active(now)
+        else:
+            scope.active = None
+            if scope.cancelling:
+                scope.done = True
+            elif self._state is RunState.RUNNING:
+                self._scope_advance(scope, now)
+
+    def _record_series_point(self, series_id: str, t_ns: int, value: Value) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return
+        fv = float(value)
+        if not math.isfinite(fv):
+            return
+        lst = self._series_samples.setdefault(series_id, [])
+        if lst and lst[-1][0] >= t_ns:
+            if lst[-1][0] == t_ns:
+                return
+        lst.append((t_ns, fv))
+        if len(lst) > MAX_SERIES_POINTS:
+            del lst[: len(lst) - MAX_SERIES_POINTS]
+        self._ext[series_id] = fv
+        for active, _scope in self._iter_active_settles():
+            st = active.step
+            if isinstance(st, SettleStep) and st.value == series_id:
+                target_f = float(active.target_val) if active.target_val is not None else None
+                if sample_outside_band(
+                    fv, target=target_f, tolerance=float(st.tolerance), mode=st.mode
+                ):
+                    active.window_floor_ns = t_ns + 1
+                    active.window_origin_ns = t_ns
+
+    def _record_response_values_with_t(
+        self, role_id: str, command: str, values: Mapping[str, Value], sample_t: int
+    ) -> None:
+        for key, val in values.items():
+            self._ext[f"{role_id}.{command}.{key}"] = val
+        for ser in self._series_by_id.values():
+            if (
+                ser.source is not None
+                and ser.source.role == role_id
+                and ser.source.command == command
+            ):
+                if ser.source.field in values:
+                    self._record_series_point(ser.id, sample_t, values[ser.source.field])
+        self._update_expr_series(sample_t)
+
+    def _record_response_series(
+        self, role_id: str, command: str, values: Mapping[str, Value], now: int
+    ) -> None:
+        self._record_response_values_with_t(role_id, command, values, now)
+
+    def _record_value_event_series(self, values: Mapping[str, Value], sample_t: int) -> None:
+        for ser in self._series_by_id.values():
+            if ser.id in values:
+                self._record_series_point(ser.id, sample_t, values[ser.id])
+            elif ser.source is not None:
+                key = f"{ser.source.role}.{ser.source.command}.{ser.source.field}"
+                if key in values:
+                    self._record_series_point(ser.id, sample_t, values[key])
+        self._update_expr_series(sample_t)
+
+    def _update_expr_series(self, sample_t: int) -> None:
+        for ser in self._series_by_id.values():
+            if not ser.expression:
+                continue
+            try:
+                val = self._eval(ser.expression, LogStep(id=ser.id), scope=self._scope())
+            except _ExprFailure:
+                continue
+            self._record_series_point(ser.id, sample_t, val)
+
+    # -- W27 monitor and guard helpers -----------------------------------------
+
+    def _build_guard_monitor_map(self) -> None:
+        self._guard_monitors.clear()
+        for g in self._doc.guards:
+            g_obj: Any = g
+            matched: list[_MonitorState] = []
+            names: set[str] = set()
+            if isinstance(g_obj, Guard):
+                when_any: Any = g_obj.when
+                if isinstance(when_any, str):
+                    try:
+                        names = _cleanup_expr_names(when_any)
+                    except ExprError:
+                        names = set()
+            for ms in self._monitors:
+                m = ms.spec
+                prefix = f"{m.send.role}.{m.send.command}."
+                direct = any(n.startswith(prefix) for n in names)
+                series_hit = False
+                for ser in self._series_by_id.values():
+                    if (
+                        ser.id in names
+                        and ser.source is not None
+                        and ser.source.role == m.send.role
+                        and ser.source.command == m.send.command
+                    ):
+                        series_hit = True
+                        break
+                if direct or series_hit:
+                    matched.append(ms)
+            self._guard_monitors[g.id] = tuple(matched)
+
+    def _session_monitor_busy(
+        self, session_id: str, except_ms: _MonitorState | None = None
+    ) -> bool:
+        for other in self._monitors:
+            if (
+                other is not except_ms
+                and other.session_id == session_id
+                and other.req_id is not None
+            ):
+                return True
+        return False
+
+    def _collect_monitor_timer_candidates(self, candidates: list[int]) -> None:
+        if self._cleanup_started or self._state not in (
+            RunState.RUNNING,
+            RunState.PAUSED,
+            RunState.HOLD,
+        ):
+            return
+        if self._stop_after_active is not None:
+            return
+        for ms in self._monitors:
+            if ms.req_id is not None:
+                if ms.deadline_ns is not None:
+                    candidates.append(ms.deadline_ns)
+                continue
+            if self._state is RunState.PAUSED and not ms.spec.during_pause:
+                continue
+            if self._session_monitor_busy(ms.session_id, ms):
+                continue
+            due = ms.grid.tick_ns()
+            hold = self._monitor_hold_until.get(ms.session_id, 0)
+            candidates.append(max(due, hold))
+
+    def _monitor_watchdog(self, ms: _MonitorState, now: int) -> None:
+        if ms.req_id is not None and ms.deadline_ns is not None and now >= ms.deadline_ns:
+            self._monitor_req_ids.pop(ms.req_id, None)
+            self._queue.append(Cancel(ms.session_id, ms.req_id))
+            ms.req_id = None
+            self._monitor_miss(ms, now)
+
+    def _monitor_poll_launchable(self, ms: _MonitorState, now: int) -> bool:
+        if ms.req_id is not None:
+            return False
+        if self._stop_after_active is not None or self._cleanup_started:
+            return False
+        if self._state is RunState.PAUSED and not ms.spec.during_pause:
+            return False
+        if self._monitor_hold_until.get(ms.session_id, 0) > now:
+            return False
+        return not self._session_monitor_busy(ms.session_id, ms)
+
+    def _launch_monitor_poll(self, ms: _MonitorState, now: int) -> None:
+        plan = ms.grid.plan(now)
+        if plan.kind is not GridPlanKind.LAUNCH:
+            return
+        ms.grid.commit(plan)
+        try:
+            params = self._eval_send_params(ms.spec.send, LogStep(id=ms.spec.id))
+        except _ExprFailure:
+            self._monitor_miss(ms, now)
+            return
+        pin_dt = _pin_for_session(ms.session_id, self._pins).default_timeout_ms
+        tx_timeout = (
+            resolve_timeout_ms(ms.spec.send.timeout_ms, self._doc.role(ms.spec.send.role), pin_dt)
+            or ms.timeout_ms
+            or 100
+        )
+        send_at = self._make_send_action(
+            ms.spec.send,
+            ms.spec.send.role,
+            ms.session_id,
+            params,
+            tx_timeout,
+            plan.at_ns,
+            ms.spec.id,
+            False,
+            is_monitor=True,
+        )
+        self._sent_any = True
+        self._queue.append(send_at)
+        self._journal_entry(
+            "monitor_poll",
+            step_id=ms.spec.id,
+            role=ms.spec.send.role,
+            detail=ms.spec.send.command,
+        )
+        if send_at.expect_response:
+            ms.req_id = send_at.request_id
+            watch_ms = tx_timeout + max(1, ms.spec.period_ms)
+            ms.deadline_ns = now + watch_ms * NS_PER_MS
+            self._monitor_req_ids[send_at.request_id] = ms
+
+    def _advance_monitors(self, now: int) -> None:
+        if self._cleanup_started or self._state not in (
+            RunState.RUNNING,
+            RunState.PAUSED,
+            RunState.HOLD,
+        ):
+            return
+        self._now_ns = max(self._now_ns, now)
+        for ms in self._monitors:
+            self._monitor_watchdog(ms, now)
+            if self._is_stopped_or_cleaning():
+                return
+            if self._monitor_poll_launchable(ms, now):
+                self._launch_monitor_poll(ms, now)
+
+    def _monitor_miss(self, ms: _MonitorState, now: int) -> None:
+        ms.misses += 1
+        self._journal_entry(
+            "monitor_miss", step_id=ms.spec.id, role=ms.spec.send.role, detail=str(ms.misses)
+        )
+        if (
+            ms.misses >= max(1, ms.spec.max_misses)
+            and not self._cleanup_started
+            and self._state not in (RunState.STOPPING, RunState.FINISHED)
+        ):
+            failure = issue("program.error.tx_failed", step=ms.spec.id, status="monitor_misses")
+            self._last_error = failure
+            if self._doc.fault_policy.on_step_error is FaultAction.STOP:
+                self._begin_stop(now, RunOutcome.FAILED, True, failure)
+            else:
+                self._enter_hold(failure, None, now)
+
+    def _ev_monitor_tx(self, event: TxDoneEvent, now: int) -> None:
+        ms = self._monitor_req_ids.pop(event.request_id, None)
+        if ms is None:
+            return
+        ms.req_id = None
+        ms.deadline_ns = None
+        if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
+            return
+        if event.status is TxOutcome.ANSWERED:
+            ms.misses = 0
+            sample_t = event.received_at_ns or event.at_ns or now
+            ms.last_sample_ns = sample_t
+            self._record_response_values_with_t(
+                role_id=ms.spec.send.role,
+                command=ms.spec.send.command,
+                values=event.values,
+                sample_t=sample_t,
+            )
+            self._journal_entry(
+                "monitor_ok", step_id=ms.spec.id, role=ms.spec.send.role, detail=str(ms.misses)
+            )
+            self._check_guards(now)
+        elif event.status is TxOutcome.TIMEOUT or event.status is TxOutcome.ERROR:
+            self._monitor_miss(ms, now)
+
+    def _eval_guard_newly_true(self, now: int) -> list[tuple[int, int, Guard]]:
+        scope = self._scope()
+        newly: list[tuple[int, int, Guard]] = []
+        for idx, g_raw in enumerate(self._doc.guards):
+            g_obj: Any = g_raw
+            if not isinstance(g_obj, Guard):
+                continue
+            g = g_obj
+            if g.action is GuardAction.PAUSE and self._state is not RunState.RUNNING:
+                continue
+            try:
+                val = bool(self._eval(g.when, g, scope=scope))
+            except _ExprFailure as exc:
+                reason = dict(exc.issue.args).get("reason", "")
+                if reason in (Code.UNKNOWN_NAME.value, Code.UNKNOWN_NAME_HINT.value):
+                    self._guard_true.discard(g.id)
+                    continue
+                if g.id not in self._guard_warned:
+                    self._guard_warned.add(g.id)
+                    self._emit_log(exc.issue, now)
+                continue
+            if val:
+                if g.id not in self._guard_true:
+                    self._guard_true.add(g.id)
+                    newly.append((guard_severity(g.action), -idx, g))
+            else:
+                self._guard_true.discard(g.id)
+        return newly
+
+    def _check_guard_staleness(self, now: int) -> None:
+        for g in self._doc.guards:
+            mons = self._guard_monitors.get(g.id, ())
+            for ms in mons:
+                period_ns = ms.spec.period_ms * NS_PER_MS
+                limit_ns = max(1, ms.spec.max_misses) * period_ns
+                if now - ms.last_sample_ns > limit_ns:
+                    failure = issue("program.error.tx_failed", step=g.id, status="guard_stale")
+                    self._last_error = failure
+                    self._journal_entry("guard_fault", step_id=g.id, detail=ms.spec.id)
+                    if self._doc.fault_policy.on_step_error is FaultAction.STOP:
+                        self._begin_stop(now, RunOutcome.FAILED, True, failure)
+                    else:
+                        self._enter_hold(failure, None, now)
+                    return
+
+    def _check_guards(self, now: int) -> None:
+        if (
+            not self._doc.guards
+            or self._cleanup_started
+            or self._state in (RunState.STOPPING, RunState.FINISHED, RunState.IDLE)
+            or self._stop_after_active is not None
+        ):
+            return
+        newly = self._eval_guard_newly_true(now)
+        if newly and not self._is_stopped_or_cleaning():
+            _sev, _neg_idx, chosen = max(newly, key=lambda item: (item[0], item[1]))
+            trig_issue = issue(
+                "program.warning.guard_triggered",
+                guard=chosen.id,
+                action=chosen.action.value,
+            )
+            self._emit_log(trig_issue, now)
+            self._journal_entry("guard", step_id=chosen.id, role="", detail=chosen.action.value)
+            if chosen.action is GuardAction.EMERGENCY_STOP:
+                self._ev_stop(StopCommand(at_ns=now, emergency=True))
+            elif chosen.action is GuardAction.STOP:
+                self._ev_stop(StopCommand(at_ns=now, emergency=False))
+            else:
+                self._ev_pause(PauseCommand(at_ns=now))
+        if not self._is_stopped_or_cleaning():
+            self._check_guard_staleness(now)
+
+    # -- W27 shared drive, timers, resume --------------------------------------
+
+    def _drive_all(self, now: int) -> None:
+        if self._is_terminal_or_cleaning():
+            return
+        self._check_guards(now)
+        if self._is_stopped_or_cleaning():
+            return
+        if self._parallel is not None:
+            self._drive_parallel(self._parallel, now)
+        if self._is_stopped_or_cleaning():
+            return
+        self._advance_monitors(now)
+        if self._is_running():
+            self._drive_settle_samples(now)
+            self._check_settles(now)
+
+    def _shift_w27_active(self, a: _Active | None, delta: int, now: int) -> None:
+        if a is None or a.kind not in ("send", "wait", "settle", "wait_frame"):
+            return
+        if a.deadline_ns is not None:
+            a.deadline_ns += delta
+        if a.wait_end_ns is not None:
+            a.wait_end_ns += delta
+        if a.kind == "settle":
+            a.window_floor_ns = now
+            a.window_origin_ns = now
+
+    def _resume_w27_deadlines(self, delta: int, now: int) -> None:
+        main_a: _Active | None = self._active
+        if main_a is not None and main_a.kind in ("settle", "wait_frame"):
+            self._shift_w27_active(main_a, delta, now)
+        for pr in list(self._iter_paruns()):
+            pr.deadline_ns += delta
+            for b in pr.branches:
+                self._shift_w27_active(b.active, delta, now)
+                for frame in b.stack:
+                    if frame.grid is not None:
+                        frame.grid.reanchor(now)
+                        frame.wake_ns = None
+        for ms in self._monitors:
+            if not ms.spec.during_pause and ms.req_id is None:
+                ms.grid.reanchor(now)
 
 
 def start(

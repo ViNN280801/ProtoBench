@@ -315,8 +315,8 @@ def test_add_menu_kinds_record_properties_and_preflight(
             assert isinstance(action, QAction)
             action_kinds.append(kind)
         assert action_kinds == list(_ADD_KIND_ORDER)
-        # Parallel/W27 kinds refused by area helper.
-        assert area.add_step_of_kind(StepKind.PARALLEL) is None
+        # W27 kinds are enabled in the Add menu and offered by the area helper since W27.
+        assert {StepKind.PARALLEL, StepKind.SETTLE, StepKind.WAIT_FRAME} <= set(_ADD_KIND_ORDER)
 
         added: list[str] = []
         for kind in _ADD_KIND_ORDER:

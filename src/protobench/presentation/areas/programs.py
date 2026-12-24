@@ -46,6 +46,7 @@ from protobench.application.experiment_editor import (
 from protobench.application.experiment_editor_run import ProgramRunController
 from protobench.application.ports import Clock, SessionHandle, Timer
 from protobench.domain.expr import Value
+from protobench.application.program_defaults import add_w27_default_step
 from protobench.application.programs import PerfCounterClock
 from protobench.application.settings.app_keys import (
     PROGRAM_FOLLOW,
@@ -107,6 +108,9 @@ _ADD_KIND_ORDER: tuple[StepKind, ...] = (
     StepKind.RECORD,
     StepKind.PROMPT,
     StepKind.LOG,
+    StepKind.PARALLEL,
+    StepKind.SETTLE,
+    StepKind.WAIT_FRAME,
 )
 
 
@@ -745,6 +749,11 @@ class ProgramsArea(QWidget):
         if kind not in _ADD_KIND_ORDER or self._shut_down:
             return None
         role_id = self._editor.model.roles[0].id if self._editor.model.roles else None
+        if kind in (StepKind.PARALLEL, StepKind.SETTLE, StepKind.WAIT_FRAME):
+            sid = add_w27_default_step(self._editor, kind, role_id)
+            if sid is not None:
+                self._select_step(sid)
+            return sid
         sid = self._editor.add_step(kind, role_id=role_id)
         if sid is not None:
             self._select_step(sid)

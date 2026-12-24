@@ -18,9 +18,10 @@ Qt-free application service:
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
 from queue import Empty, SimpleQueue
 from time import perf_counter_ns
-from typing import cast
+from typing import Protocol, cast, runtime_checkable
 
 from protobench.application.ports import (
     Clock,
@@ -32,6 +33,7 @@ from protobench.application.ports import (
 from protobench.application.transport.lease import Lease
 from protobench.application.transport.session import (
     ChannelSession,
+    EventKind,
 )
 from protobench.application.transport.session import (
     Transaction as ChannelTx,
@@ -46,6 +48,7 @@ from protobench.domain.program.runner import (
     Action,
     Cancel,
     Done,
+    FrameEvent,
     ProgramRunner,
     RunEvent,
     RunnerPreflightError,
@@ -60,7 +63,7 @@ from protobench.domain.program.runner import (
 from protobench.domain.program.runner import (
     preflight as runner_preflight,
 )
-from protobench.domain.transport import TxStatus
+from protobench.domain.transport import Frame, TxStatus
 from protobench.domain.validation import Issue, Level
 
 
@@ -102,6 +105,14 @@ class _ChannelTxHandle:
     @property
     def values(self) -> Mapping[str, Value]:
         return {v.id: v.value for v in self._tx.decoded if v.field}
+
+    @property
+    def sent_at_ns(self) -> int | None:
+        return self._tx.sent_at_ns
+
+    @property
+    def received_at_ns(self) -> int | None:
+        return self._tx.received_at_ns
 
     def on_done(self, cb: Callable[[TransactionHandle], None]) -> None:
         def _forward(_done: ChannelTx) -> None:
@@ -169,6 +180,17 @@ class ChannelSessionHandle:
         )
         return _ChannelTxHandle(tx)
 
+    def subscribe_frames(self, listener: Callable[[object], None]) -> Callable[[], None]:
+        """Subscribe to session ``Frame`` events (GUI thread when session is drained).
+
+        Returns an idempotent unsubscribe callable. Used by ``ProgramService`` to feed
+        D15 spontaneous frames into ``wait_frame`` without touching ``ports.py``.
+        """
+        sub = getattr(self._session, "subscribe", None)
+        if not callable(sub):
+            return lambda: None
+        return cast("Callable[[], None]", sub(frozenset({EventKind.FRAME}), listener))
+
     def release(self) -> None:
         lease, self._lease = self._lease, None
         if self._exp_flag_set:
@@ -186,6 +208,11 @@ def _to_outcome(status: TxStatus) -> TxOutcome:
     if status is TxStatus.CANCELLED:
         return TxOutcome.CANCELLED
     return TxOutcome.ERROR
+
+
+@runtime_checkable
+class _FrameSubscribable(Protocol):
+    def subscribe_frames(self, listener: Callable[[object], None]) -> Callable[[], None]: ...
 
 
 class ProgramService:
@@ -209,6 +236,8 @@ class ProgramService:
         self._period_timer: TimerHandle | None = None
         self._done_action: Done | None = None
         self._bmap: dict[str, str] = {}
+        self._frame_inbox: SimpleQueue[FrameEvent] = SimpleQueue()
+        self._unsubscribes: list[Callable[[], None]] = []
         self.preflight_issues: tuple[Issue, ...] = ()
         self._released_handle_ids: set[int] = set()
 
@@ -235,8 +264,10 @@ class ProgramService:
             raise RuntimeError("a program run is already active")
         bmap = normalize_bindings(bindings)
         self._bmap = dict(bmap)
-        self._handles = dict(handles)
+        self._handles = self._normalize_handles(handles, bmap)
         self._released_handle_ids = set()
+        self._drain_frame_queue_only()
+        self._clear_unsubscribes()
         pin_objs = {sid: h.protocol() for sid, h in self._handles.items()}
         pins = {sid: pin_from_snapshot(obj) for sid, obj in pin_objs.items()}
         now = self._clock.monotonic_ns()
@@ -274,6 +305,7 @@ class ProgramService:
             self._runner = runner
             self._done_action = None
             self.preflight_issues = ()
+            self._subscribe_frames()
             self._flush()
         except Exception:
             self._release_handles()
@@ -351,7 +383,110 @@ class ProgramService:
             raise RuntimeError("program service has not been started")
         return self._runner
 
+    @staticmethod
+    def _normalize_handles(
+        handles: Mapping[str, SessionHandle], bmap: Mapping[str, str]
+    ) -> dict[str, SessionHandle]:
+        """Map ``session_id -> SessionHandle`` from session-keyed or role-keyed input.
+
+        Two roles sharing one session resolve to the same handle under one session key,
+        so the handle is never clobbered and is released once at run end.
+        """
+        out: dict[str, SessionHandle] = {}
+        for rid, sid in bmap.items():
+            handle = handles.get(sid)
+            if handle is None:
+                handle = handles.get(rid)
+            if handle is not None:
+                out.setdefault(sid, handle)
+        for key, handle in handles.items():
+            if key in bmap.values():
+                out.setdefault(key, handle)
+        return out
+
+    def _clear_unsubscribes(self) -> None:
+        subs, self._unsubscribes = self._unsubscribes, []
+        for unsub in subs:
+            with suppress(Exception):
+                unsub()
+
+    def _subscribe_frames(self) -> None:
+        self._clear_unsubscribes()
+        seen: set[int] = set()
+        for handle in self._handles.values():
+            if id(handle) in seen:
+                continue
+            seen.add(id(handle))
+            if isinstance(handle, _FrameSubscribable):
+                sid = handle.session_id
+
+                def _on_frame(ev: object, _sid: str = sid) -> None:
+                    self._on_raw_frame(_sid, ev)
+
+                self._unsubscribes.append(handle.subscribe_frames(_on_frame))
+
+    def _on_raw_frame(self, session_id: str, ev: object) -> None:
+        """Session ``Frame`` listener (may be called from session drain thread): enqueue only."""
+        if not isinstance(ev, Frame) or ev.matched_tx_id is not None:
+            return
+        recv = ev.received
+        command = ""
+        if recv is not None and isinstance(recv.command_id, str) and recv.command_id:
+            command = recv.command_id
+        else:
+            command = self._match_command_id_by_code(session_id, ev.data)
+        if not command:
+            return
+        values: dict[str, Value] = {}
+        if recv is not None:
+            values = {bv.id: bv.value for bv in recv.values if bv.field}
+        t_ns = ev.t_ns
+        if recv is not None and recv.t_ns > 0:
+            t_ns = recv.t_ns
+        if t_ns <= 0:
+            t_ns = self._clock.monotonic_ns()
+        roles = sorted(r for r, sid in self._bmap.items() if sid == session_id)
+        role = roles[0] if len(roles) == 1 else ""
+        self._frame_inbox.put(
+            FrameEvent(
+                session_id=session_id,
+                command=command,
+                values=values,
+                at_ns=t_ns,
+                role=role,
+            )
+        )
+        self._timer.call_at(self._clock.monotonic_ns(), self._on_drain_timer)
+
+    def _match_command_id_by_code(self, session_id: str, data: bytes) -> str:
+        proto = self._pin_objs.get(session_id)
+        if not isinstance(proto, ProtocolSpec) or not data:
+            return ""
+        matches = [c for c in proto.commands if c.code and data.startswith(c.code)]
+        if not matches:
+            return ""
+        non_request = [c for c in matches if c.direction != "request"]
+        return (non_request[0] if non_request else matches[0]).id
+
+    def _drain_frame_queue_only(self) -> None:
+        while True:
+            try:
+                self._frame_inbox.get_nowait()
+            except Empty:
+                return
+
+    def _drain_frames_into_runner(self, runner: ProgramRunner) -> None:
+        while True:
+            try:
+                fe = self._frame_inbox.get_nowait()
+            except Empty:
+                break
+            if runner.state is RunState.FINISHED:
+                continue
+            runner.on_event(fe)
+
     def _release_handles(self) -> None:
+        self._clear_unsubscribes()
         for handle in list(self._handles.values()):
             key = id(handle)
             if key in self._released_handle_ids:
@@ -406,8 +541,20 @@ class ProgramService:
                     at_ns=self._clock.monotonic_ns(),
                     values=dict(tx.values),
                     error="",
+                    sent_at_ns=self._stamp_of(tx, "sent_at_ns"),
+                    received_at_ns=self._stamp_of(tx, "received_at_ns"),
                 )
             )
+        self._drain_frames_into_runner(runner)
+
+    @staticmethod
+    def _stamp_of(tx: TransactionHandle, name: str) -> int | None:
+        raw = getattr(tx, name, None)
+        if callable(raw):
+            raw = raw()
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+        return None
 
     def _enqueue_tx(self, request_id: int, tx: TransactionHandle) -> None:
         """Called by ``tx.on_done`` (GUI or worker thread); never touches the runner."""

@@ -26,11 +26,14 @@ from protobench.domain.model.experiment import (
     LogStep,
     LoopStep,
     OnError,
+    ParallelStep,
     PromptStep,
     RecordStep,
     SendStep,
     SetStep,
+    SettleStep,
     Step,
+    WaitFrameStep,
     WaitStep,
 )
 from protobench.presentation.program_tab.labels import KIND_KEYS, ON_ERROR_KEYS, TFunc, blank_t
@@ -221,19 +224,7 @@ class StepPropertiesPanel(QWidget):
 
         if isinstance(step, SendStep):
             self._build_send_fields(step, free, param_ok)
-        if isinstance(step, (WaitStep, PromptStep)):
-            timeout = QSpinBox(self.form_host)
-            timeout.setRange(0, 86_400_000)
-            timeout.setSpecialValueText(t("programs.props.timeout_default"))
-            timeout.setValue(step.timeout_ms or 0)
-            timeout.editingFinished.connect(lambda: self._commit_timeout(timeout.value()))
-            self.widgets["timeout_ms"] = timeout
-            self._add_row("timeout_ms", "programs.props.timeout", timeout, free)
-        if isinstance(step, WaitStep) and step.duration_ms is not None:
-            duration = self._make_spin("prop_duration_ms", step.duration_ms)
-            duration.editingFinished.connect(lambda: self._commit_int("duration_ms", duration))
-            self.widgets["duration_ms"] = duration
-            self._add_row("duration_ms", "programs.props.duration", duration, free)
+        self._build_w27_fields(step, free)
         if isinstance(step, LoopStep):
             if step.count is not None:
                 count = self._make_spin("prop_count", step.count)
@@ -273,6 +264,55 @@ class StepPropertiesPanel(QWidget):
             val_edit.editingFinished.connect(lambda: self._commit_text("value", val_edit.text()))
             self.widgets["value"] = val_edit
             self._add_row("value", "programs.props.value", val_edit, free)
+
+    def _build_w27_fields(self, step: Step, free: bool) -> None:
+        t = self._t
+        editor = self._editor
+        assert editor is not None
+        if isinstance(step, (WaitStep, PromptStep, ParallelStep, SettleStep, WaitFrameStep)):
+            timeout = QSpinBox(self.form_host)
+            if isinstance(step, (ParallelStep, SettleStep, WaitFrameStep)):
+                timeout.setRange(1, 86_400_000)
+            else:
+                timeout.setRange(0, 86_400_000)
+                timeout.setSpecialValueText(t("programs.props.timeout_default"))
+            timeout.setValue(
+                step.timeout_ms or (0 if isinstance(step, (WaitStep, PromptStep)) else 1)
+            )
+            timeout.editingFinished.connect(lambda: self._commit_timeout(timeout.value()))
+            self.widgets["timeout_ms"] = timeout
+            self._add_row("timeout_ms", "programs.props.timeout", timeout, free)
+        if isinstance(step, SettleStep):
+            series_box = QComboBox(self.form_host)
+            series_box.setObjectName("prop_settle_series")
+            series_ids = [sr.id for sr in editor.model.series]
+            for sid_opt in series_ids:
+                series_box.addItem(sid_opt, sid_opt)
+            idx_s = next((i for i, sv in enumerate(series_ids) if sv == step.value), 0)
+            series_box.setCurrentIndex(idx_s)
+            series_box.currentIndexChanged.connect(self._commit_settle_series)
+            self.widgets["series"] = series_box
+            self._add_row("series", "programs.props.series", series_box, free)
+        if isinstance(step, WaitFrameStep):
+            wf_cmd = QLineEdit(self.form_host)
+            wf_cmd.setObjectName("prop_wait_frame_command")
+            wf_cmd.setText(step.command)
+            wf_cmd.editingFinished.connect(lambda: self._commit_text("command", wf_cmd.text()))
+            self.widgets["command"] = wf_cmd
+            self._add_row("command", "programs.props.command", wf_cmd, free)
+        if isinstance(step, WaitStep) and step.duration_ms is not None:
+            duration = self._make_spin("prop_duration_ms", step.duration_ms)
+            duration.editingFinished.connect(lambda: self._commit_int("duration_ms", duration))
+            self.widgets["duration_ms"] = duration
+            self._add_row("duration_ms", "programs.props.duration", duration, free)
+
+    def _commit_settle_series(self, index: int) -> None:
+        editor, sid, box = self._editor, self._step_id, self.widgets.get("series")
+        if editor is None or sid is None or not isinstance(box, QComboBox) or self._loading:
+            return
+        raw = box.itemData(index)
+        if isinstance(raw, str) and raw and editor.update_step(sid, value=raw):
+            self._changed()
 
     def _build_record_fields(self, step: RecordStep, free: bool) -> None:
         editor = self._editor

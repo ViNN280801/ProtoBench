@@ -1766,6 +1766,7 @@ unbound_role = "Роль «{role}» не привязана к сеансу."
 session_closed = "Сеанс «{session}», к которому привязана роль «{role}», не активен."
 
 [program.error]
+parallel_role = "Ветви параллельного шага \"{step}\" одновременно используют роль \"{role}\". Разделите роли между параллельными ветвями."
 unsupported_step = "Вид шага «{kind}» не поддерживается исполнителем программы (шаг «{step}»)."
 missing_binding = "Роль «{role}» не привязана к сеансу (шаг «{step}»)."
 missing_timeout = "Для шага «{step}» не задан положительный конечный таймаут."
@@ -1782,6 +1783,8 @@ time_scale = "Масштаб времени {scale} должен быть бол
 limits = "Превышен предел программы «{path}»: допустимо не более {limit}."
 
 [program.warning]
+guard_triggered = "Сработала защита \"{guard}\": действие {action}."
+skew_exceeded = "Рассинхронизация {skew_ms} мс на шаге \"{step}\" превышает предел {limit} мс."
 step_skipped = "Шаг «{step}» пропущен после ошибки «{reason}»."
 
 [program.hold]

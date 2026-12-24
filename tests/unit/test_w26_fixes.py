@@ -26,6 +26,7 @@ from protobench.domain.transport import TxStatus
 from protobench.domain.validation import Level
 from protobench.infrastructure.formats import ExperimentCodec
 from protobench.infrastructure.formats.files import Files
+from protobench.application.program_defaults import add_w27_default_step
 from protobench.presentation.areas.programs import _ADD_KIND_ORDER
 from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
@@ -123,10 +124,17 @@ def test_add_all_runnable_kinds_defaults_pass_preflight_and_save(tmp_path: Path)
         "record",
         "prompt",
         "log",
+        "parallel",
+        "settle",
+        "wait_frame",
     }
     ed = ExperimentEditor(default_experiment(), codec=codec, files=files)
+    w27_kinds = {"parallel", "settle", "wait_frame"}
     for kind in _ADD_KIND_ORDER:
-        sid = ed.add_step(kind, role_id="meter")
+        if kind.value in w27_kinds:
+            sid = add_w27_default_step(ed, kind, role_id="meter")
+        else:
+            sid = ed.add_step(kind, role_id="meter")
         assert sid is not None, kind
         errors = [i for i in ed.static_issues() if i.level is Level.ERROR]
         assert errors == [], (kind, errors)
