@@ -18,6 +18,7 @@ from protobench.application.run_journal import (
     atomic_write_bytes,
     fsync_directory,
 )
+from protobench.application.run_journal_recovery import read_journal
 from protobench.domain.program.journal import (
     JOURNAL_FILENAME,
     JOURNAL_ISSUE_CODES,
@@ -207,11 +208,14 @@ def test_oversize_record_dropped_on_writer_thread_counted_not_crashing(tmp_path:
     clock = MutableClock()
     w = RunJournalWriter.create(tmp_path, header=make_header(), clock=clock, max_line_bytes=4096)
     seq = w.record_event("custom_event", {"big": "x" * 20_000})
-    assert seq > 0
+    assert seq == -1
+    assert w.record_event("custom_event", {"ok": 1}) == 1
     assert w.flush_now(timeout_s=2.0)
     assert w.stats.oversize_dropped == 1
     assert w.stats.error is None
     assert w.finish("completed", timeout_s=3.0)
+    res = read_journal(w.layout.journal)
+    assert [r.seq for r in res.records] == [1, 2]
 
 
 def test_fault_rate_limit_counts_excess_es_a5(tmp_path: Path) -> None:
@@ -295,8 +299,7 @@ def test_all_issue_codes_in_locales_and_translatable(catalogues: dict[str, Catal
         "journal.recovery.manifest_invalid": issue("journal.recovery.manifest_invalid"),
         "journal.error.run_id_invalid": issue("journal.error.run_id_invalid", run_id="../x"),
         "journal.error.path_escape": issue("journal.error.path_escape"),
-        "journal.error.writer_failed": issue("journal.error.writer_failed", reason="ENOSPC"),
-        "journal.error.closed": issue("journal.error.closed"),
+        "journal.error.writer_failed": issue("journal.error.writer_failed", errno=28),
         "journal.retention.unsafe_path": issue("journal.retention.unsafe_path", entry="/tmp/x"),
     }
     assert set(samples) == set(JOURNAL_ISSUE_CODES)

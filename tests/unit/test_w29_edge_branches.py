@@ -777,11 +777,16 @@ def test_reader_manifest_and_parser_edge_cases(
     assert r_o4.stopped_early
 
     # Duplicate header in middle under skip, stop, and damage limit policies.
-    dup = hline + ev1 + hline + ev1 + hline
+    ev2 = encode_record(JournalRecord(2, "event", 2, 3, {}))
+    dup = hline + ev1 + hline + ev2 + hline
     p_dup = tmp_path / "dup.jsonl"
     p_dup.write_bytes(dup)
     r_d1 = read_journal(p_dup, damage_policy="skip", max_corrupt_records=5)
     assert r_d1.corrupt_lines == 2 and r_d1.is_clean_finished is False and len(r_d1.records) == 2
+    p_dup_repeat = tmp_path / "dup_repeat_seq.jsonl"
+    p_dup_repeat.write_bytes(hline + ev1 + ev1)
+    r_dup_seq = read_journal(p_dup_repeat)
+    assert len(r_dup_seq.records) == 1 and r_dup_seq.sequence_valid is False
     r_d2 = read_journal(p_dup, damage_policy="stop", max_corrupt_records=5)
     assert r_d2.stopped_early and r_d2.corrupt_lines == 1
     r_d3 = read_journal(p_dup, damage_policy="skip", max_corrupt_records=0)

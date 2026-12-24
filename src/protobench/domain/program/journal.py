@@ -94,7 +94,6 @@ JOURNAL_ISSUE_CODES: frozenset[str] = frozenset(
         "journal.error.run_id_invalid",
         "journal.error.path_escape",
         "journal.error.writer_failed",
-        "journal.error.closed",
         "journal.retention.unsafe_path",
     }
 )
@@ -222,9 +221,12 @@ def format_csv_number(value: object) -> str:
 
 
 def format_csv_seconds(ns: int | None) -> str:
-    if ns is None:
+    if ns is None or isinstance(ns, bool):
         return ""
-    seconds = round(ns / 1_000_000_000.0, 9)
+    try:
+        seconds = round(ns / 1_000_000_000.0, 9)
+    except OverflowError:
+        return ""
     if seconds == 0.0:
         seconds = 0.0
     return repr(seconds)
@@ -388,7 +390,12 @@ def _unpack_envelope(parsed: Mapping[str, object]) -> tuple[int, str, int, int, 
     if not REQUIRED_RECORD_KEYS.issubset(parsed.keys()):
         raise JournalLineError("shape")
     seq, run_ns, wall_ns = parsed["seq"], parsed["run_ns"], parsed["wall_ns"]
-    if not (_strict_int(seq) and seq >= 0 and _strict_int(run_ns) and _strict_int(wall_ns)):
+    max_i = (1 << 62) - 1
+    if not (_strict_int(seq) and 0 <= seq <= max_i):
+        raise JournalLineError("shape")
+    if not (_strict_int(run_ns) and abs(run_ns) <= max_i):
+        raise JournalLineError("shape")
+    if not (_strict_int(wall_ns) and abs(wall_ns) <= (1 << 63)):
         raise JournalLineError("shape")
     rtype = parsed["type"]
     if not isinstance(rtype, str) or not JOURNAL_TYPE_RE.fullmatch(rtype):
@@ -525,10 +532,18 @@ def _parse_series_list(raw: object) -> tuple[SeriesMeta, ...] | None:
 def _valid_scale(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
-    if not math.isfinite(number) or number <= 0.0:
+    try:
+        number = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
+    if not math.isfinite(number) or number <= 0.0 or number > 1_000_000_000.0:
         return None
     return number
+
+
+def _bounded_int_field(d: Mapping[str, object], key: str, lo: int, hi: int) -> int | None:
+    v = _strict_int_field(d, key)
+    return v if v is not None and lo <= v <= hi else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,8 +589,8 @@ class JournalHeader:
         if not _strict_int(d.get("version")) or d["version"] != JOURNAL_VERSION:
             return None
         run_id = d.get("run_id")
-        t0 = _strict_int_field(d, "t0_mono_ns")
-        wall = _strict_int_field(d, "started_wall_ns")
+        t0 = _bounded_int_field(d, "t0_mono_ns", -(1 << 62), (1 << 62) - 1)
+        wall = _bounded_int_field(d, "started_wall_ns", 0, (1 << 63) - 1)
         exp = _as_map(d.get("experiment"))
         if not isinstance(run_id, str) or not is_valid_run_id(run_id):
             return None
@@ -633,7 +648,7 @@ def _parse_sample_times(raw: object) -> dict[str, int | None] | None:
     for k, v in mapping.items():
         if v is None:
             out[k] = None
-        elif _strict_int(v):
+        elif _strict_int(v) and abs(v) <= (1 << 62):
             out[k] = v
         else:
             return None
@@ -664,11 +679,11 @@ class RowRecord:
         d = _as_map(obj)
         if d is None:
             return None
-        row_id = _strict_int_field(d, "row_id")
-        t_run = _strict_int_field(d, "t_run_ns")
-        t_mono = _strict_int_field(d, "t_mono_ns")
+        row_id = _bounded_int_field(d, "row_id", 1, (1 << 62) - 1)
+        t_run = _bounded_int_field(d, "t_run_ns", -(1 << 62), (1 << 62) - 1)
+        t_mono = _bounded_int_field(d, "t_mono_ns", -(1 << 62), (1 << 62) - 1)
         step_id = d.get("step_id")
-        if row_id is None or row_id < 1 or t_run is None or t_mono is None:
+        if row_id is None or t_run is None or t_mono is None:
             return None
         if not isinstance(step_id, str):
             return None
@@ -704,8 +719,13 @@ def rows_csv_header(series_ids: Sequence[str], include_value_times: bool = True)
 def classify_run_status(
     has_final: bool, has_header: bool, manifest_state: str | None = None
 ) -> RunStatusClass:
-    if has_header and has_final:
+    """CLEAN requires header + journal final AND a consistent clean ``run.json`` state.
+
+    A live ``state="running"`` manifest never yields CLEAN. When ``run.json`` is absent
+    (``manifest_state is None``) the fsynced journal is the source of truth.
+    """
+    if not has_header:
+        return RunStatusClass.UNREADABLE
+    if has_final and manifest_state in ("finished", None):
         return RunStatusClass.CLEAN
-    if has_header:
-        return RunStatusClass.INTERRUPTED
-    return RunStatusClass.UNREADABLE
+    return RunStatusClass.INTERRUPTED

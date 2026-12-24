@@ -16,7 +16,13 @@ Hostile-input bounds (AD/ES robustness and quality gates):
   ``data_root`` so hostile folders can never redirect reads or deletion outside root.
 - ``export_run`` writes ES 6.4 files (``rows.csv``, ``long.csv``, ``run.json``,
   ``experiment.json``) plus ``journal.jsonl`` (verified byte prefix up to
-  ``last_valid_offset``) into a separate export folder using atomic ``os.replace``.
+  ``last_valid_offset``) into a separate export folder using fresh temp files +
+  atomic ``os.replace``. Destination containment refuses live run roots (own or
+  another run's), run-root ancestors, run source-of-truth folders, sibling runs and
+  symlinked export directories or output files; never writes through a symlink.
+- ``RecoveryScanner.scan`` isolates every folder in exception handling so one hostile
+  or concurrently removed folder becomes UNREADABLE (or skipped) and never hides
+  healthy recoverable runs (ES 6.3 lines 601-602, T13).
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -102,6 +109,7 @@ class JournalReadResult:
     torn_tail: bool
     corrupt_lines: int
     stopped_early: bool
+    sequence_valid: bool = True
 
     @property
     def final_record(self) -> JournalRecord | None:
@@ -111,13 +119,16 @@ class JournalReadResult:
 
     @property
     def is_clean_finished(self) -> bool:
-        return self.header is not None and self.final_record is not None
+        return self.header is not None and self.final_record is not None and self.sequence_valid
 
     def rows(self) -> tuple[RowRecord, ...]:
         out: list[RowRecord] = []
         for rec in self.records:
             if rec.type == "row":
-                row = RowRecord.from_data(rec.data)
+                try:
+                    row = RowRecord.from_data(rec.data)
+                except Exception:
+                    continue
                 if row is not None:
                     out.append(row)
         return tuple(out)
@@ -201,6 +212,7 @@ class _JournalParser:
         self.last_seq = -1
         self.header_seen = False
         self.skip_seq_once = False
+        self.sequence_valid = True
 
     def _stop_damage(self, line_no: int) -> bool:
         self.stopped_early = True
@@ -241,7 +253,10 @@ class _JournalParser:
     def on_record(self, rec: JournalRecord, line_no: int, line_offset: int, offset: int) -> bool:
         if not self.header_seen:
             self.header_seen = True
-            h = JournalHeader.from_data(rec.data) if rec.type == "header" else None
+            try:
+                h = JournalHeader.from_data(rec.data) if rec.type == "header" else None
+            except Exception:
+                h = None
             if h is None or rec.seq != 0:
                 self.issues.add("journal.recovery.bad_header")
                 return False
@@ -258,9 +273,17 @@ class _JournalParser:
                 return self._stop_damage(line_no)
             self.skip_seq_once = True
             return False
-        if rec.seq != self.last_seq + 1 and not self.skip_seq_once and self.header is not None:
+        expected = self.last_seq + 1
+        if rec.seq <= self.last_seq:
+            self.sequence_valid = False
             self.issues.add(
-                "journal.recovery.seq_gap", line=line_no, expected=self.last_seq + 1, actual=rec.seq
+                "journal.recovery.seq_gap", line=line_no, expected=expected, actual=rec.seq
+            )
+            return False
+        if rec.seq != expected and not self.skip_seq_once:
+            self.sequence_valid = False
+            self.issues.add(
+                "journal.recovery.seq_gap", line=line_no, expected=expected, actual=rec.seq
             )
         self.last_seq = rec.seq
         self.skip_seq_once = False
@@ -325,23 +348,35 @@ def read_journal(
     line_no = 0
     file_size = 0
 
-    with open(p, "rb") as f:
-        file_size = os.fstat(f.fileno()).st_size
-        while bytes_read < max_read_bytes:
-            remaining_budget = max_read_bytes - bytes_read
-            chunk = f.readline(min(max_line_bytes + 1, remaining_budget))
-            if not chunk:
-                break
-            line_no += 1
-            bytes_read, offset, stop = _handle_chunk(
-                st, f, chunk, line_no, offset, offset, bytes_read, max_read_bytes
-            )
-            if stop:
-                break
-        if bytes_read >= max_read_bytes and not st.stopped_early and not st.torn_tail:
-            if not _peek_eof(f):
-                st.stopped_early = True
-                issues.add("journal.recovery.truncated_file", limit=max_read_bytes, offset=offset)
+    try:
+        with open(p, "rb") as f:
+            file_size = os.fstat(f.fileno()).st_size
+            while bytes_read < max_read_bytes:
+                remaining_budget = max_read_bytes - bytes_read
+                chunk = f.readline(min(max_line_bytes + 1, remaining_budget))
+                if not chunk:
+                    break
+                line_no += 1
+                try:
+                    bytes_read, offset, stop = _handle_chunk(
+                        st, f, chunk, line_no, offset, offset, bytes_read, max_read_bytes
+                    )
+                except Exception:
+                    stop = st.on_bad_line(len(chunk), line_no, offset, False)
+                if stop:
+                    break
+            if bytes_read >= max_read_bytes and not st.stopped_early and not st.torn_tail:
+                if not _peek_eof(f):
+                    st.stopped_early = True
+                    issues.add(
+                        "journal.recovery.truncated_file", limit=max_read_bytes, offset=offset
+                    )
+    except OSError:
+        if st.header is None:
+            issues.add("journal.recovery.bad_header")
+        else:
+            st.stopped_early = True
+            issues.add("journal.recovery.truncated_file", limit=max_read_bytes, offset=offset)
 
     return JournalReadResult(
         path=p,
@@ -354,6 +389,7 @@ def read_journal(
         torn_tail=st.torn_tail,
         corrupt_lines=st.corrupt_lines,
         stopped_early=st.stopped_early,
+        sequence_valid=st.sequence_valid,
     )
 
 
@@ -380,6 +416,50 @@ class RunSummary:
 class RecoveryReport:
     runs: tuple[RunSummary, ...]
     issues: tuple[Issue, ...] = ()
+
+
+def started_from_manifest(manifest: Mapping[str, object] | None) -> int:
+    if manifest is None:
+        return 0
+    m_wall = _strict_int(manifest.get("started_wall_ns"))
+    return m_wall if m_wall is not None and m_wall > 0 else 0
+
+
+def _is_export_manifest(manifest: Mapping[str, object] | None) -> bool:
+    return (
+        manifest is not None
+        and "header" in manifest
+        and "counts" in manifest
+        and "state" not in manifest
+    )
+
+
+def _unreadable_summary(
+    entry: Path,
+    run_id: str,
+    journal_path: Path,
+    manifest: Mapping[str, object] | None,
+    manifest_state: str | None,
+    issues: list[Issue],
+) -> RunSummary:
+    started = started_from_manifest(manifest)
+    return RunSummary(
+        run_id=run_id,
+        folder=entry,
+        status=RunStatusClass.UNREADABLE,
+        header=None,
+        manifest=manifest,
+        manifest_state=manifest_state,
+        records_count=0,
+        last_wall_ns=started,
+        last_run_ns=0,
+        started_wall_ns=started,
+        outcome=None,
+        torn_tail=False,
+        corrupt_lines=0,
+        journal_path=journal_path,
+        issues=tuple(issues),
+    )
 
 
 def _summary_from_folder(
@@ -417,6 +497,8 @@ def _summary_from_folder(
     manifest, manifest_bad = _read_capped_manifest(manifest_path)
     if manifest_bad:
         extra_issues.append(issue("journal.recovery.manifest_invalid", level=Level.WARNING))
+    if _is_export_manifest(manifest):
+        return None, ()
     m_state_raw = manifest.get("state") if manifest is not None else None
     manifest_state = m_state_raw if isinstance(m_state_raw, str) else None
 
@@ -424,64 +506,52 @@ def _summary_from_folder(
         extra_issues.append(
             issue("journal.retention.unsafe_path", level=Level.WARNING, entry=str(journal_path))
         )
-        m_wall = _strict_int(manifest.get("started_wall_ns")) if manifest else None
-        started = m_wall if m_wall is not None else 0
         return (
-            RunSummary(
-                run_id,
-                entry,
-                RunStatusClass.UNREADABLE,
-                None,
-                manifest,
-                manifest_state,
-                0,
-                started,
-                0,
-                started,
-                None,
-                False,
-                0,
-                journal_path,
-                tuple(extra_issues),
+            _unreadable_summary(
+                entry, run_id, journal_path, manifest, manifest_state, extra_issues
             ),
             (),
         )
     if not journal_path.exists():
-        m_wall = _strict_int(manifest.get("started_wall_ns")) if manifest else None
-        started = m_wall if m_wall is not None else 0
         extra_issues.append(issue("journal.recovery.bad_header"))
         return (
-            RunSummary(
-                run_id,
-                entry,
-                RunStatusClass.UNREADABLE,
-                None,
-                manifest,
-                manifest_state,
-                0,
-                started,
-                0,
-                started,
-                None,
-                False,
-                0,
-                journal_path,
-                tuple(extra_issues),
+            _unreadable_summary(
+                entry, run_id, journal_path, manifest, manifest_state, extra_issues
             ),
             (),
         )
 
-    res = read_journal(
-        journal_path,
-        max_line_bytes=max_line_bytes,
-        max_corrupt_records=max_corrupt_records,
-        max_read_bytes=max_read_bytes,
-    )
+    try:
+        res = read_journal(
+            journal_path,
+            max_line_bytes=max_line_bytes,
+            max_corrupt_records=max_corrupt_records,
+            max_read_bytes=max_read_bytes,
+        )
+    except Exception:
+        extra_issues.append(issue("journal.recovery.bad_header", level=Level.WARNING))
+        return (
+            _unreadable_summary(
+                entry, run_id, journal_path, manifest, manifest_state, extra_issues
+            ),
+            (),
+        )
+    return _summary_from_result(
+        entry, run_id, journal_path, manifest, manifest_state, res, extra_issues
+    ), ()
+
+
+def _summary_from_result(
+    entry: Path,
+    run_id: str,
+    journal_path: Path,
+    manifest: Mapping[str, object] | None,
+    manifest_state: str | None,
+    res: JournalReadResult,
+    extra_issues: list[Issue],
+) -> RunSummary:
     header = res.header
-    m_wall = _strict_int(manifest.get("started_wall_ns")) if manifest else None
-    started = (
-        header.started_wall_ns if header is not None else (m_wall if m_wall is not None else 0)
-    )
+    started = header.started_wall_ns if header is not None else started_from_manifest(manifest)
     last_wall = (
         res.records[-1].wall_ns if res.records else (header.started_wall_ns if header else started)
     )
@@ -492,8 +562,7 @@ def _summary_from_folder(
         o = fin.data.get("outcome")
         outcome = o if isinstance(o, str) else None
     all_issues = list(res.issues) + extra_issues
-    mismatch = header is not None and header.run_id != run_id
-    if mismatch:
+    if header is not None and header.run_id != run_id:
         all_issues.append(issue("journal.recovery.bad_header", level=Level.WARNING))
         header_for_status = None
     else:
@@ -501,7 +570,7 @@ def _summary_from_folder(
     status = classify_run_status(
         res.is_clean_finished, header_for_status is not None, manifest_state
     )
-    summary = RunSummary(
+    return RunSummary(
         run_id=run_id,
         folder=entry,
         status=status,
@@ -518,7 +587,6 @@ def _summary_from_folder(
         journal_path=journal_path,
         issues=tuple(all_issues),
     )
-    return summary, ()
 
 
 class RecoveryScanner:
@@ -554,13 +622,17 @@ class RecoveryScanner:
         for entry in entries:
             if entry.name.startswith("."):
                 continue
-            summary, issues = _summary_from_folder(
-                entry,
-                root,
-                max_line_bytes=self.max_line_bytes,
-                max_read_bytes=self.max_read_bytes,
-                max_corrupt_records=self.max_corrupt_records,
-            )
+            try:
+                summary, issues = _summary_from_folder(
+                    entry,
+                    root,
+                    max_line_bytes=self.max_line_bytes,
+                    max_read_bytes=self.max_read_bytes,
+                    max_corrupt_records=self.max_corrupt_records,
+                )
+            except Exception:
+                folder_issues.append(issue("journal.recovery.bad_header", level=Level.WARNING))
+                continue
             if summary is not None:
                 runs.append(summary)
             folder_issues.extend(issues)
@@ -602,6 +674,8 @@ def _atomic_write_csv_chunks(
                 handle.write(chunk.encode("utf-8", errors="replace"))
             handle.flush()
             os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise ValueError("journal.error.path_escape")
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -624,6 +698,8 @@ def _atomic_copy_prefix(src: Path, dst: Path, limit: int, *, platform: str) -> N
                 remaining -= len(data)
             out_handle.flush()
             os.fsync(out_handle.fileno())
+        if dst.is_symlink():
+            raise ValueError("journal.error.path_escape")
         os.replace(tmp, dst)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -655,7 +731,21 @@ def _normalize_recording_row(row: list[str]) -> list[str]:
     return out
 
 
-def _recording_rows_stream(path: Path) -> tuple[Iterator[list[str]], bool]:
+_CSV_FIELD_LIMIT_LOCK = threading.Lock()
+
+
+def _next_csv_row_locked(reader: Iterator[list[str]]) -> list[str] | None:
+    with _CSV_FIELD_LIMIT_LOCK:
+        old_limit = csv.field_size_limit(65536)
+        try:
+            return next(reader, None)
+        finally:
+            csv.field_size_limit(old_limit)
+
+
+def _recording_rows_stream(
+    path: Path, csv_issues: list[Issue] | None = None
+) -> tuple[Iterator[list[str]], bool]:
     """Stream recording.csv rows with cell size cap; returns (rows, header_ok)."""
     if not path.is_file() or path.is_symlink():
         return iter(()), False
@@ -671,21 +761,35 @@ def _recording_rows_stream(path: Path) -> tuple[Iterator[list[str]], bool]:
         return iter(()), False
 
     def _gen() -> Iterator[list[str]]:
-        old_limit = csv.field_size_limit(65536)
+        row_no = 1
         f: TextIO | None = None
         try:
             f = open(path, "r", encoding="utf-8-sig", newline="", errors="replace")
             reader = csv.reader(f, delimiter=found_delim)
             next(reader, None)  # header already verified above
-            for row in reader:
+            while True:
+                try:
+                    row = _next_csv_row_locked(reader)
+                except csv.Error:
+                    row_no += 1
+                    if csv_issues is not None:
+                        csv_issues.append(
+                            issue(
+                                "journal.recovery.corrupt_line",
+                                level=Level.WARNING,
+                                line=row_no,
+                                offset=0,
+                            )
+                        )
+                    return
+                if row is None:
+                    return
+                row_no += 1
                 if len(row) == len(LONG_CSV_HEADER):
                     yield _normalize_recording_row(row)
-        except csv.Error:
-            return
         finally:
             if f is not None:
                 f.close()
-            csv.field_size_limit(old_limit)
 
     return _gen(), True
 
@@ -762,6 +866,116 @@ def _ordered_series_ids(header: JournalHeader, rows: tuple[RowRecord, ...]) -> l
     return out
 
 
+_EXPORT_NAMES = (
+    "rows.csv",
+    "long.csv",
+    MANIFEST_FILENAME,
+    EXPERIMENT_FILENAME,
+    JOURNAL_FILENAME,
+)
+
+
+def _is_run_source_dir(path: Path) -> bool:
+    try:
+        if not path.is_dir() or path.is_symlink() or path.is_junction():
+            return False
+        manifest, _bad = _read_capped_manifest(path / MANIFEST_FILENAME)
+        if _is_export_manifest(manifest):
+            return False
+        return (path / JOURNAL_FILENAME).exists() or (path / MANIFEST_FILENAME).exists()
+    except OSError:
+        return False
+
+
+def _chain_has_symlink(path: Path, stop: Path) -> bool:
+    cur = path
+    while True:
+        if cur == stop:
+            return False
+        if cur.is_symlink():
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+
+
+def _check_default_dest(run_root: Path) -> Path:
+    raw = run_root / EXPORT_DIRNAME
+    if raw.is_symlink() or raw.is_junction():
+        raise ValueError("journal.error.path_escape")
+    dest = raw.resolve()
+    if dest == run_root or not dest.is_relative_to(run_root):
+        raise ValueError("journal.error.path_escape")
+    return dest
+
+
+def _check_sibling_runs(dest: Path, run_root: Path, data_root: Path) -> None:
+    if not data_root.is_dir():
+        return
+    for child in data_root.iterdir():
+        try:
+            c_res = child.resolve()
+        except OSError:
+            continue
+        if c_res == run_root or not _is_run_source_dir(child):
+            continue
+        if dest == c_res or c_res in dest.parents:
+            raise ValueError("journal.error.path_escape")
+
+
+def _check_custom_dest(run_root: Path, data_root: Path, raw_dest: Path) -> Path:
+    if raw_dest.is_symlink() or raw_dest.is_junction():
+        raise ValueError("journal.error.path_escape")
+    raw_abs = raw_dest.absolute()
+    if raw_abs.is_relative_to(run_root):
+        chain_root = run_root
+    elif raw_abs.is_relative_to(data_root):
+        chain_root = data_root
+    else:
+        chain_root = Path(raw_abs.anchor)
+    if _chain_has_symlink(raw_abs, chain_root):
+        raise ValueError("journal.error.path_escape")
+    dest = raw_dest.resolve()
+    if dest == run_root or dest in run_root.parents:
+        raise ValueError("journal.error.path_escape")
+    if _is_run_source_dir(dest):
+        raise ValueError("journal.error.path_escape")
+    for anc in dest.parents:
+        if anc != run_root and _is_run_source_dir(anc):
+            raise ValueError("journal.error.path_escape")
+    _check_sibling_runs(dest, run_root, data_root)
+    if dest.is_relative_to(data_root) and not dest.is_relative_to(run_root):
+        if dest.parent == data_root:
+            raise ValueError("journal.error.path_escape")
+    return dest
+
+
+def _validate_export_dest(run_root: Path, dest_dir: Path | None, data_root: Path | None) -> Path:
+    data_root_res = Path(data_root).resolve() if data_root is not None else run_root.parent
+    if dest_dir is None:
+        dest = _check_default_dest(run_root)
+    else:
+        dest = _check_custom_dest(run_root, data_root_res, Path(dest_dir))
+    dest.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink() or dest.resolve() != dest:
+        raise ValueError("journal.error.path_escape")
+    for name in _EXPORT_NAMES:
+        target = dest / name
+        if target.is_symlink() or target.is_junction() or target.parent.resolve() != dest:
+            raise ValueError("journal.error.path_escape")
+    return dest
+
+
+def _clean_export_tmp_files(dest: Path) -> None:
+    for name in _EXPORT_NAMES:
+        for stale in dest.glob(f".{name}.*.tmp"):
+            try:
+                if not stale.is_symlink() and stale.is_file():
+                    stale.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+
 def export_run(
     run: RunSummary | Path | str,
     *,
@@ -775,7 +989,8 @@ def export_run(
     """Write complete ES 6.4 export bundle for a clean or recovered interrupted run.
 
     Performs file I/O on the caller thread (call from a worker thread in a UI app).
-    Never modifies the live journal or live ``run.json`` manifest.
+    Never modifies the live journal or live ``run.json`` manifest, never follows a
+    symlinked export folder or target file, and refuses another run's root or data root.
     """
     validate_csv_delimiter(delimiter)
     if isinstance(run, RunSummary):
@@ -789,18 +1004,15 @@ def export_run(
     run_root = run_dir.resolve()
     if not run_root.is_dir():
         raise FileNotFoundError(str(run_root))
-    dest = Path(dest_dir).resolve() if dest_dir is not None else run_root / EXPORT_DIRNAME
-    if dest == run_root:
-        raise ValueError("export destination must differ from live run folder")
-    dest.mkdir(parents=True, exist_ok=True)
 
     journal_src = run_root / JOURNAL_FILENAME
-    if journal_src.is_symlink():
+    if journal_src.is_symlink() or not journal_src.is_file():
         raise ValueError("journal.error.path_escape")
     res = read_journal(journal_src)
     header = res.header
     if header is None:
         raise ValueError("journal.recovery.bad_header")
+    dest = _validate_export_dest(run_root, dest_dir, data_root)
     t0 = header.t0_mono_ns
     rows = res.rows()
     series_ids = _ordered_series_ids(header, rows)
@@ -815,7 +1027,8 @@ def export_run(
 
     long_csv_path = dest / "long.csv"
     counter = [0]
-    rec_rows, rec_ok = _recording_rows_stream(run_root / RECORDING_FILENAME)
+    csv_issues: list[Issue] = []
+    rec_rows, rec_ok = _recording_rows_stream(run_root / RECORDING_FILENAME, csv_issues)
     source_rows = rec_rows if rec_ok else _sample_journal_long_rows(res.records, t0)
     _atomic_write_csv_chunks(
         long_csv_path,
@@ -856,6 +1069,7 @@ def export_run(
             "last_committed_run_ns": res.records[-1].run_ns if res.records else 0,
             "torn_tail": res.torn_tail,
             "corrupt_lines": res.corrupt_lines,
+            "recording_truncated": bool(csv_issues),
         },
     }
     run_json_path = dest / MANIFEST_FILENAME
@@ -874,6 +1088,7 @@ def export_run(
     )
     journal_out = dest / JOURNAL_FILENAME
     _atomic_copy_prefix(journal_src, journal_out, res.last_valid_offset, platform=platform)
+    _clean_export_tmp_files(dest)
     return ExportBundle(
         folder=dest,
         rows_csv=rows_csv_path,
@@ -886,5 +1101,5 @@ def export_run(
         journal_record_count=len(res.records),
         clean_finished=res.is_clean_finished,
         dropped_samples=manifest_dropped,
-        issues=res.issues,
+        issues=tuple(list(res.issues) + csv_issues),
     )

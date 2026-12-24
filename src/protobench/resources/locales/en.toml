@@ -1778,8 +1778,7 @@ manifest_invalid = "The run manifest run.json could not be read; the journal its
 [journal.error]
 run_id_invalid = "Run identifier \"{run_id}\" contains forbidden characters or is reserved."
 path_escape = "The run path points outside the data folder."
-writer_failed = "Writing the run journal failed: {reason}."
-closed = "The run journal is already finished or closed."
+writer_failed = "Writing the run journal failed (error code: {errno})."
 
 [journal.retention]
 unsafe_path = "Cleanup skipped an unsafe path or symbolic link: {entry}."

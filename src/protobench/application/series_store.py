@@ -9,13 +9,18 @@ float values, so ``t_mono_ns`` round-trips as exact integer ns for run durations
 Policy decisions (documented in W29 manifest):
 - A47 caps memory per series without a number: default ``200_000`` points per series
   (matching AD 6.7 ring default); oldest whole chunk is dropped on overflow while every
-  accepted point has already been handed to ``sink`` before memory append (no disk loss).
+  accepted point is handed to ``sink`` in strict per-series arrival order (no disk loss).
 - ES 6.1 types: ints/bools become floats; text and non-finite values are rejected as
   samples (counted in ``invalid_dropped``). Non-decreasing ``t_mono_ns`` per series is
   enforced; out-of-order points are refused and counted in ``out_of_order_dropped``.
 - Cursors are monotonic per-series sequence indices (never evicted indices), so
   incremental reads never repeat or skip a point and callers detect eviction through
-  ``SeriesSlice.evicted_before``. Lock hold times cover array work only.
+  ``SeriesSlice.evicted_before``. Lock hold times cover array work only. Lock hierarchy is
+strictly ``_sink_lock`` -> ``_lock``: ``_sink_lock`` serializes per-series ordering of
+memory append and external ``sink.append`` delivery, ``_sink.append`` runs WITHOUT
+``_lock`` held (slow sinks never block plot readers and reentrant ``count``/``slice``/
+``slices`` calls from the sink never deadlock), and ``_lock`` is never held while taking
+``_sink_lock``. Sinks must call only read methods, not reenter ``append`` on other keys.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from array import array
 from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from threading import Lock
+from threading import Lock, RLock
 from typing import Protocol
 
 from protobench.domain.program.journal import (
@@ -36,7 +41,7 @@ from protobench.domain.program.journal import (
 
 
 class SampleSink(Protocol):
-    """Sink handed each accepted point before it enters (or evicts) memory (AD 7.4)."""
+    """Sink handed each accepted point in arrival order without store lock held (AD 7.4)."""
 
     def append(self, key: SeriesKey, t_ns: int, value: float) -> None: ...
 
@@ -171,6 +176,7 @@ class SeriesStore:
         self._chunk_cap = min(chunk_size, max_points_per_series)
         self._sink = sink
         self._lock = Lock()
+        self._sink_lock = RLock()
         self._buffers: dict[SeriesKey, _SeriesBuffer] = {}
         self._evicted_points = 0
         self._out_of_order_dropped = 0
@@ -179,27 +185,27 @@ class SeriesStore:
 
     def append(self, key: SeriesKey, t_ns: int, value: float) -> bool:
         """Append one point; returns False when rejected (non-numeric, NaN, out-of-order)."""
-        with self._lock:
-            if not _valid_key(key):
+        v = to_series_float(value) if _valid_key(key) else None
+        if v is None:
+            with self._lock:
                 self._invalid_dropped += 1
-                return False
-            v = to_series_float(value)
-            if v is None:
-                self._invalid_dropped += 1
-                return False
-            buf = self._buffers.get(key)
-            if buf is not None and t_ns < buf.last_t_ns:
-                self._out_of_order_dropped += 1
-                return False
+            return False
+        with self._sink_lock:
+            with self._lock:
+                buf = self._buffers.get(key)
+                if buf is not None and t_ns < buf.last_t_ns:
+                    self._out_of_order_dropped += 1
+                    return False
+                if buf is None:
+                    buf = _SeriesBuffer(t_ns, self._chunk_cap, self._max_points)
+                    self._buffers[key] = buf
+                self._evicted_points += buf.add(t_ns, v)
             if self._sink is not None:
                 try:
                     self._sink.append(key, t_ns, v)
                 except Exception:
-                    self._sink_errors += 1
-            if buf is None:
-                buf = _SeriesBuffer(t_ns, self._chunk_cap, self._max_points)
-                self._buffers[key] = buf
-            self._evicted_points += buf.add(t_ns, v)
+                    with self._lock:
+                        self._sink_errors += 1
             return True
 
     def _slice_locked(self, key: SeriesKey, cursor: int, limit: int | None) -> SeriesSlice:

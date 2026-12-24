@@ -16,13 +16,21 @@ Layering: Qt-free ``application`` module (stdlib + domain + application only).
   runs ``os.fsync`` at least every ``flush_interval_s`` (default 0.25 s, validated
   <= 1.0 s spec maximum) whenever dirty, and immediately after state/step/fault/cleanup
   boundary records and non-OK transaction outcomes (coalesced per batch).
-- ``finish`` writes an explicit ``final`` record, fsyncs journal, atomically replaces
-  ``run.json`` with ``state="finished"`` and cleanup summary, and fsyncs the directory.
-  ``close`` flushes and closes WITHOUT a final record (simulated abrupt driver close).
+- Caller-thread pre-encoding: ``record_*`` strictly validates JSON finiteness/serializability
+  and pre-encodes the exact line bytes before consuming a ``seq`` or enqueueing. Refused
+  oversize/unserializable/non-finite payloads return ``-1`` with exact counters and consume
+  no sequence number, so accepted seqs are contiguous and ``_queue_bytes`` is exact.
+- ``finish`` writes an explicit ``final`` record, fsyncs journal, then atomically replaces
+  ``run.json`` with ``state="finished"`` and fsyncs the directory; ``_clean_exit`` is set only
+  after both succeed. Scanner marks CLEAN only when journal final and ``run.json`` state
+  agree (a crash between the two leaves ``state="running"`` and classifies INTERRUPTED for
+  safe operator recovery, never false CLEAN). ``close`` flushes and closes WITHOUT a final
+  record (simulated abrupt driver close). GUI/driver ``finish`` default wait is 0.5 s.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -181,20 +189,22 @@ class _Item:
     wall_ns: int
     data: Mapping[str, object]
     droppable: bool
+    line: bytes = b""
 
     def as_record(self) -> JournalRecord:
         return JournalRecord(self.seq, self.type, self.run_ns, self.wall_ns, self.data)
 
 
-def _estimate_cost(data: Mapping[str, object]) -> int:
-    total = 128
-    for k, v in data.items():
-        total += len(k) + 16
-        if isinstance(v, str):
-            total += min(len(v), 65536)
-        else:
-            total += 64
-    return total
+def error_code_text(exc: BaseException) -> str:
+    """Stable machine/log error label without raw OS-locale English text."""
+    if isinstance(exc, OSError) and exc.errno is not None:
+        return f"errno:{exc.errno}"
+    return "journal.error.writer_failed"
+
+
+def error_errno(exc: BaseException) -> int:
+    """Integer errno for ``journal.error.writer_failed`` (0 when unavailable)."""
+    return exc.errno if isinstance(exc, OSError) and exc.errno is not None else 0
 
 
 class RunJournalWriter:
@@ -252,6 +262,7 @@ class RunJournalWriter:
         self._closing = False
         self._finished = False
         self._closed = False
+        self._clean_exit = False
         self._force_flush = False
         self._error: str | None = None
         self._error_handler: Callable[[], None] | None = None
@@ -269,8 +280,9 @@ class RunJournalWriter:
         self._fault_window_start = self._time_mono()
         self._fault_counts: dict[tuple[str, str], int] = {}
 
-        stream = open(self.layout.journal, "xb")  # noqa: SIM115 - closed by writer thread
+        stream: BinaryIO | None = None
         try:
+            stream = open(self.layout.journal, "xb")
             line = encode_record(
                 JournalRecord(
                     0, KnownType.HEADER.value, 0, header.started_wall_ns, header.to_data()
@@ -286,7 +298,20 @@ class RunJournalWriter:
             fsync_directory(run_dir, platform)
             fsync_directory(root, platform)
         except BaseException:
-            stream.close()
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            for partial in (self.layout.journal, self.layout.manifest):
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            try:
+                run_dir.rmdir()
+            except OSError:
+                pass
             raise
         self._stream: BinaryIO = stream
         self._thread = threading.Thread(
@@ -310,6 +335,7 @@ class RunJournalWriter:
         platform: str = sys.platform,
         fault_limit_per_window: int = 64,
         fault_window_s: float = 10.0,
+        time_mono: Callable[[], float] = time.monotonic,
     ) -> Self:
         return cls(
             data_root,
@@ -324,6 +350,7 @@ class RunJournalWriter:
             platform=platform,
             fault_limit_per_window=fault_limit_per_window,
             fault_window_s=fault_window_s,
+            time_mono=time_mono,
         )
 
     def set_error_handler(self, cb: Callable[[], None] | None) -> None:
@@ -332,8 +359,6 @@ class RunJournalWriter:
             self._error_handler = cb
 
     def _running_manifest_bytes(self) -> bytes:
-        import json
-
         payload = {
             "format": JOURNAL_FORMAT,
             "version": JOURNAL_VERSION,
@@ -352,8 +377,6 @@ class RunJournalWriter:
         error_code: str,
         extra: Mapping[str, object],
     ) -> bytes:
-        import json
-
         unsafe = sorted(k for k, v in verdicts.items() if v not in _SAFE_ROLE_VERDICTS)
         payload = {
             "format": JOURNAL_FORMAT,
@@ -392,6 +415,15 @@ class RunJournalWriter:
         self._fault_counts[key] = count + 1
         return False
 
+    def _note_drop_locked(self, is_sample: bool, *, oversize: bool = False) -> int:
+        if oversize:
+            self._oversize_dropped += 1
+        if is_sample:
+            self._dropped_samples += 1
+        else:
+            self._dropped_events += 1
+        return -1
+
     def _enqueue_locked(
         self,
         rtype: str,
@@ -411,24 +443,29 @@ class RunJournalWriter:
             return -1
         if rtype == KnownType.FAULT.value and self._rate_limited_locked(data):
             return -1
-        cost = _estimate_cost(data)
         is_sample = rtype == KnownType.SAMPLE.value
+        seq = self._next_seq
+        mono = self._clock.monotonic_ns() if t_mono_ns is None else t_mono_ns
+        r_ns = mono - self.header.t0_mono_ns if run_ns is None else run_ns
+        wall = self._wall_clock_ns()
+        data_dict = dict(data)
+        try:
+            json.dumps(data_dict, allow_nan=False)
+            line = encode_record(
+                JournalRecord(seq, rtype, r_ns, wall, data_dict), self._max_line_bytes
+            )
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return self._note_drop_locked(is_sample, oversize=True)
+        cost = len(line)
         over_bounds = (
             len(self._queue) >= self._max_pending_records
             or self._queue_bytes + cost > self._max_queue_bytes
             or (is_sample and droppable and self._queued_samples >= self._max_pending_samples)
         )
         if over_bounds and (droppable or len(self._queue) >= self._hard_pending_cap):
-            if is_sample:
-                self._dropped_samples += 1
-            else:
-                self._dropped_events += 1
-            return -1
-        seq = self._next_seq
-        self._next_seq += 1
-        mono = self._clock.monotonic_ns() if t_mono_ns is None else t_mono_ns
-        r_ns = mono - self.header.t0_mono_ns if run_ns is None else run_ns
-        item = _Item(seq, rtype, r_ns, self._wall_clock_ns(), data, droppable)
+            return self._note_drop_locked(is_sample)
+        self._next_seq = seq + 1
+        item = _Item(seq, rtype, r_ns, wall, data_dict, droppable, line)
         self._queue.append(item)
         self._queue_bytes += cost
         if is_sample and droppable:
@@ -552,11 +589,16 @@ class RunJournalWriter:
         step_id: str = "",
         critical: bool = False,
     ) -> int:
+        val = to_series_float(value)
+        if val is None or isinstance(t_ns, bool) or abs(t_ns) > (1 << 62):
+            with self._cond:
+                self._dropped_samples += 1
+            return -1
         data = {
             "source": key[0],
             "series": key[1],
             "t_mono_ns": t_ns,
-            "value": to_series_float(value),
+            "value": val,
             "unit": unit,
             "role": role,
             "session_id": session_id,
@@ -601,44 +643,54 @@ class RunJournalWriter:
     def is_alive(self) -> bool:
         return self._thread.is_alive()
 
+    def _is_writer_thread(self) -> bool:
+        return self._thread.ident is not None and threading.get_ident() == self._thread.ident
+
     def wait_for_durable(self, seq: int, timeout_s: float = 2.0) -> bool:
-        """Wait (without caller file I/O) until writer fsynced up to ``seq``."""
+        """Wait (without caller file I/O) until writer fsynced up to ``seq`` without error."""
+        if seq < 1:
+            return False
+        if self._is_writer_thread():
+            with self._cond:
+                return self._durable_seq >= seq and self._error is None
         with self._cond:
             self._cond.wait_for(
-                lambda: self._durable_seq >= seq or self._closed, timeout=max(0.0, timeout_s)
+                lambda: self._durable_seq >= seq or self._closed or self._error is not None,
+                timeout=max(0.0, timeout_s),
             )
-            return self._durable_seq >= seq
+            return self._durable_seq >= seq and self._error is None
 
     def flush_now(self, timeout_s: float = 2.0) -> bool:
+        if self._is_writer_thread():
+            try:
+                self._stream.flush()
+                os.fsync(self._stream.fileno())
+            except OSError:
+                return False
+            return self._error is None
         with self._cond:
             if self._closed:
-                return self._error is None
+                return self._error is None and self._clean_exit
             target = self._next_seq - 1
             self._force_flush = True
             self._cond.notify_all()
             self._cond.wait_for(
-                lambda: self._durable_seq >= target or self._closed, timeout=max(0.0, timeout_s)
+                lambda: self._durable_seq >= target or self._closed or self._error is not None,
+                timeout=max(0.0, timeout_s),
             )
             return self._durable_seq >= target and self._error is None
 
     def _write_batch(self, batch: list[_Item], stream: BinaryIO) -> tuple[int, _Item | None]:
         buf = bytearray()
-        written = 0
         last_item: _Item | None = None
         for item in batch:
-            try:
-                line = encode_record(item.as_record(), self._max_line_bytes)
-            except (ValueError, TypeError, OverflowError):
-                with self._cond:
-                    self._oversize_dropped += 1
-                continue
+            line = item.line or encode_record(item.as_record(), self._max_line_bytes)
             buf.extend(line)
-            written += 1
             last_item = item
-        if written:
+        if last_item is not None:
             stream.write(bytes(buf))
             stream.flush()  # push Python buffer to OS page cache every batch
-        return written, last_item
+        return len(batch), last_item
 
     def _fsync_batch(self, stream: BinaryIO, last_item: _Item, count_added: int) -> None:
         stream.flush()
@@ -662,12 +714,20 @@ class RunJournalWriter:
                 self._queued_samples -= 1
         return batch
 
+    def _notify_error_handler(self) -> None:
+        with self._cond:
+            handler = self._error_handler
+        if handler is not None:
+            try:
+                handler()
+            except Exception:
+                pass
+
     def _run(self) -> None:
         stream = self._stream
         last_fsync = self._time_mono()
-        dirty = False
-        dirty_items = 0
-        batch_last_item: _Item | None = None
+        unsynced_last: _Item | None = None
+        unsynced_count = 0
         try:
             while True:
                 with self._cond:
@@ -680,25 +740,15 @@ class RunJournalWriter:
                     self._force_flush = False
                     closing_now = self._closing
                 if batch:
-                    batch_last_item = batch[-1]
-                    n, _last_w = self._write_batch(batch, stream)
-                    if n:
-                        dirty = True
-                        dirty_items += n
-                now = self._time_mono()
-                queue_empty = not self._queue
-                due = now - last_fsync >= self._flush_interval
-                if dirty and batch_last_item is not None and (force_now or due or closing_now):
-                    self._fsync_batch(stream, batch_last_item, dirty_items)
-                    dirty = False
-                    dirty_items = 0
+                    _n, unsynced_last = self._write_batch(batch, stream)
+                    unsynced_count += _n
+                due = self._time_mono() - last_fsync >= self._flush_interval
+                if unsynced_last is not None and (force_now or due or closing_now):
+                    self._fsync_batch(stream, unsynced_last, unsynced_count)
+                    unsynced_last = None
+                    unsynced_count = 0
                     last_fsync = self._time_mono()
-                elif batch and not dirty:
-                    with self._cond:
-                        last = batch[-1]
-                        self._durable_seq = max(self._durable_seq, last.seq)
-                        self._cond.notify_all()
-                if closing_now and queue_empty and not dirty:
+                if closing_now and not self._queue and unsynced_last is None:
                     break
             with self._cond:
                 fin = self._finalize
@@ -708,18 +758,14 @@ class RunJournalWriter:
                     self._finished_manifest_bytes(*fin),
                     platform=self._platform,
                 )
-        except (OSError, ValueError) as exc:
             with self._cond:
-                self._error = f"{type(exc).__name__}: {exc}"
-                self._finalize = None
-            handler: Callable[[], None] | None
+                self._clean_exit = True
+        except Exception as exc:
             with self._cond:
-                handler = self._error_handler
-            if handler is not None:
-                try:
-                    handler()
-                except Exception:
-                    pass
+                if self._error is None:
+                    self._error = error_code_text(exc)
+                self._clean_exit = False
+            self._notify_error_handler()
         finally:
             try:
                 stream.close()
@@ -740,26 +786,34 @@ class RunJournalWriter:
         at_ns: int | None = None,
         timeout_s: float = 5.0,
     ) -> bool:
-        """Enqueue final record and complete cleanly; bounded wait on writer thread."""
+        """Enqueue final record and complete cleanly; bounded wait on writer thread.
+
+        Non-JSON-serializable, non-finite or oversize ``extra`` raises ``TypeError`` or
+        ``ValueError`` synchronously on the caller BEFORE any state change or enqueue.
+        """
         vmap = {k: _enum_text(v) for k, v in (verdicts or {}).items()}
+        extra_map = dict(extra or {})
+        data: dict[str, object] = {
+            "outcome": str(outcome),
+            "verdicts": dict(vmap),
+            "unsafe_roles": sorted(k for k, v in vmap.items() if v not in _SAFE_ROLE_VERDICTS),
+            "error_code": str(error_code),
+            "dropped_samples": self._dropped_samples,
+            "rate_limited_faults": self._rate_limited_faults,
+            "extra": extra_map,
+        }
+        json.dumps(data, sort_keys=True, ensure_ascii=True, allow_nan=False)
+        encode_record(
+            JournalRecord(self._next_seq, KnownType.FINAL.value, 0, self._wall_clock_ns(), data),
+            self._max_line_bytes,
+        )
         with self._cond:
             if self._finished:
                 done = self._thread
-                timeout_left = max(0.0, timeout_s)
             else:
                 if self._closing or self._closed or self._error is not None:
                     return False
-                unsafe = sorted(k for k, v in vmap.items() if v not in _SAFE_ROLE_VERDICTS)
-                data: dict[str, object] = {
-                    "outcome": str(outcome),
-                    "verdicts": dict(vmap),
-                    "unsafe_roles": unsafe,
-                    "error_code": error_code,
-                    "dropped_samples": self._dropped_samples,
-                    "rate_limited_faults": self._rate_limited_faults,
-                    "extra": dict(extra or {}),
-                }
-                self._enqueue_locked(
+                seq = self._enqueue_locked(
                     KnownType.FINAL.value,
                     data,
                     None,
@@ -768,15 +822,18 @@ class RunJournalWriter:
                     force=True,
                     bypass_closing=True,
                 )
-                self._finalize = (outcome, vmap, error_code, dict(extra or {}))
+                if seq < 0:
+                    return False
+                self._finalize = (str(outcome), vmap, str(error_code), extra_map)
                 self._finished = True
                 self._closing = True
                 self._force_flush = True
                 self._cond.notify_all()
                 done = self._thread
-                timeout_left = max(0.0, timeout_s)
-        done.join(timeout_left)
-        return not done.is_alive() and self._error is None and self._closed
+        if threading.get_ident() == done.ident:
+            return False
+        done.join(max(0.0, timeout_s))
+        return not done.is_alive() and self._error is None and self._closed and self._clean_exit
 
     def close(self, timeout_s: float = 5.0) -> bool:
         """Flush and close WITHOUT writing a final record (leaves run recoverable)."""
@@ -786,8 +843,10 @@ class RunJournalWriter:
                 self._force_flush = True
                 self._cond.notify_all()
             t = self._thread
+        if threading.get_ident() == t.ident:
+            return self._error is None
         t.join(max(0.0, timeout_s))
-        return not t.is_alive() and self._closed and self._error is None
+        return not t.is_alive() and self._closed and self._error is None and self._clean_exit
 
 
 def format_journal_issue(translator: Translator, problem: Issue) -> str:
@@ -930,10 +989,17 @@ class _JournaledTransactionHandle:
 
     def on_done(self, cb: Callable[[TransactionHandle], None]) -> None:
         with self._reg_lock:
-            self._cbs.append(cb)
-            if self._registered:
-                return
-            self._registered = True
+            if self._completed:
+                already_done = True
+            else:
+                already_done = False
+                self._cbs.append(cb)
+                if self._registered:
+                    return
+                self._registered = True
+        if already_done:
+            cb(self)
+            return
         self._inner.on_done(self._on_inner_done)
 
     def _on_inner_done(self, _done: TransactionHandle) -> None:
@@ -1028,6 +1094,8 @@ class JournaledProgramService:
     ``state`` / ``done`` / ``runner`` / ``preflight_issues``. Runner callbacks run on the
     driving thread; worker transaction completions only enqueue thread-safe records
     into ``RunJournalWriter`` and append samples into thread-safe ``SeriesStore``.
+    ``finish_timeout_s`` (default 0.5 s, QG 7 bounded UI turn) caps how long ``Done``
+    handling can wait for journal final fsync + manifest commit on the driving thread.
     """
 
     def __init__(
@@ -1040,7 +1108,7 @@ class JournaledProgramService:
         sample_sink: SampleSink | None = None,
         listener: Callable[[Action], None] | None = None,
         close_journal_on_done: bool = True,
-        finish_timeout_s: float = 5.0,
+        finish_timeout_s: float = 0.5,
     ) -> None:
         self._clock = clock
         self._journal = journal
@@ -1095,13 +1163,23 @@ class JournaledProgramService:
         bindings: Mapping[str, str] | Iterable[RoleBinding],
         handles: Mapping[str, SessionHandle],
     ) -> None:
+        if self._service.runner is not None and self._service.state is not RunState.FINISHED:
+            raise RuntimeError("a program run is already active")
         bmap = normalize_bindings(bindings)
+        field_map: dict[tuple[str, str], list[ExperimentSeries]] = {}
+        for s in document.series:
+            if s.source is not None and not s.expression:
+                field_map.setdefault((s.source.role, s.source.command), []).append(s)
         with self._lock:
+            prev = (
+                self._series_by_id,
+                self._field_series,
+                self._send_hints,
+                self._sample_times,
+                self._last_runner_seq,
+                self._stop_on_error_sent,
+            )
             self._series_by_id = {s.id: s for s in document.series}
-            field_map: dict[tuple[str, str], list[ExperimentSeries]] = {}
-            for s in document.series:
-                if s.source is not None and not s.expression:
-                    field_map.setdefault((s.source.role, s.source.command), []).append(s)
             self._field_series = field_map
             self._send_hints = {}
             self._sample_times = {}
@@ -1118,8 +1196,18 @@ class JournaledProgramService:
         }
         try:
             self._service.start(document, bmap, wrapped)
-        finally:
-            self._after_driver_turn()
+        except BaseException:
+            with self._lock:
+                (
+                    self._series_by_id,
+                    self._field_series,
+                    self._send_hints,
+                    self._sample_times,
+                    self._last_runner_seq,
+                    self._stop_on_error_sent,
+                ) = prev
+            raise
+        self._after_driver_turn()
 
     def on_event(self, event: RunEvent) -> None:
         self._record_operator_event(event)

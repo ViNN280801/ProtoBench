@@ -35,13 +35,18 @@ import time
 from collections import deque
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import BinaryIO, cast
 from pathlib import Path
 
 from protobench.application.ports import Clock
-from protobench.application.run_journal import fsync_directory
+from protobench.application.run_journal import (
+    error_code_text,
+    error_errno,
+    fsync_directory,
+)
 from protobench.application.run_journal_recovery import RecoveryScanner, RunSummary
 from protobench.domain.program.journal import (
+    MANIFEST_FILENAME,
     DEFAULT_FLUSH_INTERVAL_S,
     DEFAULT_RETENTION_MAX_AGE_S,
     DEFAULT_RETENTION_MAX_BYTES,
@@ -49,6 +54,7 @@ from protobench.domain.program.journal import (
     LONG_CSV_HEADER,
     MAX_FLUSH_INTERVAL_S,
     RAW_CAPTURE_FILENAME,
+    JOURNAL_FORMAT,
     RECORDING_FILENAME,
     RunStatusClass,
     SeriesKey,
@@ -103,6 +109,7 @@ class _SampleItem:
     t_ns: int
     value: float
     ctx: SampleContext
+    line: bytes = b""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +155,28 @@ def _raw_line(item: _RawItem) -> bytes:
     )
 
 
+def _resolve_t0_ns(folder: Path, clock: Clock, explicit: int | None) -> int:
+    if explicit is not None:
+        return explicit
+    manifest = folder / MANIFEST_FILENAME
+    try:
+        if (
+            manifest.is_file()
+            and not manifest.is_symlink()
+            and manifest.stat().st_size <= 4 * 1024 * 1024
+        ):
+            raw_data: object = json.loads(manifest.read_text("utf-8"))
+            if isinstance(raw_data, dict):
+                data = cast("dict[str, object]", raw_data)
+                if data.get("format") == JOURNAL_FORMAT:
+                    t0 = data.get("t0_mono_ns")
+                    if isinstance(t0, int) and not isinstance(t0, bool) and abs(t0) <= (1 << 62):
+                        return t0
+    except (OSError, ValueError, TypeError):
+        pass
+    return clock.monotonic_ns()
+
+
 class RunRecording:
     """Writer-thread streaming recording CSV and per-run raw capture log."""
 
@@ -176,7 +205,7 @@ class RunRecording:
         self.layout_csv = folder / RECORDING_FILENAME
         self.layout_raw = folder / RAW_CAPTURE_FILENAME
         self._clock = clock
-        self._t0_mono_ns = clock.monotonic_ns() if t0_mono_ns is None else t0_mono_ns
+        self._t0_mono_ns = _resolve_t0_ns(folder, clock, t0_mono_ns)
         self._delimiter = delimiter
         self._flush_interval = float(flush_interval_s)
         self._max_pending_samples = max_pending_samples
@@ -193,6 +222,7 @@ class RunRecording:
         self._queued_samples = 0
         self._closing = False
         self._closed = False
+        self._clean_exit = False
         self._force_flush = False
         self._error: str | None = None
         self._samples_enqueued = 0
@@ -206,9 +236,10 @@ class RunRecording:
 
         bom_bytes = b"\xef\xbb\xbf" if bom else b""
         header_bytes = (render_csv_row(LONG_CSV_HEADER, delimiter)).encode("utf-8")
-        csv_stream = open(self.layout_csv, "xb")
-        raw_stream = None
+        csv_stream: BinaryIO | None = None
+        raw_stream: BinaryIO | None = None
         try:
+            csv_stream = open(self.layout_csv, "xb")
             csv_stream.write(bom_bytes + header_bytes)
             csv_stream.flush()
             os.fsync(csv_stream.fileno())
@@ -221,9 +252,21 @@ class RunRecording:
             os.fsync(raw_stream.fileno())
             fsync_directory(folder, platform)
         except BaseException:
-            csv_stream.close()
-            if raw_stream is not None:
-                raw_stream.close()
+            for stream in (csv_stream, raw_stream):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            for path, created in (
+                (self.layout_csv, csv_stream is not None),
+                (self.layout_raw, raw_stream is not None),
+            ):
+                if created:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             raise
         self._csv_stream = csv_stream
         self._raw_stream: BinaryIO = raw_stream
@@ -273,6 +316,20 @@ class RunRecording:
         return self._enqueue_sample(_SampleItem(0, key, t_ns, value, ctx))
 
     def _enqueue_sample(self, item: _SampleItem) -> bool:
+        val = to_series_float(item.value)
+        if val is None or isinstance(item.t_ns, bool) or abs(item.t_ns) > (1 << 62):
+            with self._cond:
+                self._samples_dropped += 1
+            return False
+        norm = _SampleItem(0, item.key, item.t_ns, val, item.ctx)
+        try:
+            line_bytes = _csv_sample_line(norm, self._t0_mono_ns, self._delimiter).encode(
+                "utf-8", errors="replace"
+            )
+        except (TypeError, ValueError, OverflowError):
+            with self._cond:
+                self._samples_dropped += 1
+            return False
         with self._cond:
             if self._closing or self._closed or self._error is not None:
                 return False
@@ -282,7 +339,7 @@ class RunRecording:
                 return False
             seq = self._next_seq
             self._next_seq += 1
-            self._queue.append(_SampleItem(seq, item.key, item.t_ns, item.value, item.ctx))
+            self._queue.append(_SampleItem(seq, item.key, item.t_ns, val, item.ctx, line_bytes))
             self._samples_enqueued += 1
             self._queued_samples += 1
             self._cond.notify_all()
@@ -328,15 +385,31 @@ class RunRecording:
     def thread_id(self) -> int | None:
         return self._thread.ident
 
+    @property
+    def t0_mono_ns(self) -> int:
+        """Monotonic clock anchor used for CSV ``t_s`` (matches journal header when wired)."""
+        return self._t0_mono_ns
+
+    def _is_writer_thread(self) -> bool:
+        return self._thread.ident is not None and threading.get_ident() == self._thread.ident
+
     def flush_now(self, timeout_s: float = 2.0) -> bool:
+        if self._is_writer_thread():
+            try:
+                self._csv_stream.flush()
+                self._raw_stream.flush()
+            except Exception:
+                return False
+            return self._error is None
         with self._cond:
             if self._closed:
-                return self._error is None
+                return self._error is None and self._clean_exit
             target = self._next_seq - 1
             self._force_flush = True
             self._cond.notify_all()
             self._cond.wait_for(
-                lambda: self._durable_seq >= target or self._closed, timeout=max(0.0, timeout_s)
+                lambda: self._durable_seq >= target or self._closed or self._error is not None,
+                timeout=max(0.0, timeout_s),
             )
             return self._durable_seq >= target and self._error is None
 
@@ -356,11 +429,10 @@ class RunRecording:
         nr_written = 0
         for item in batch:
             if isinstance(item, _SampleItem):
-                csv_out.extend(
-                    _csv_sample_line(item, self._t0_mono_ns, self._delimiter).encode(
-                        "utf-8", errors="replace"
-                    )
-                )
+                line_b = item.line or _csv_sample_line(
+                    item, self._t0_mono_ns, self._delimiter
+                ).encode("utf-8", errors="replace")
+                csv_out.extend(line_b)
                 ns_written += 1
             else:
                 raw_out.extend(_raw_line(item))
@@ -416,9 +488,14 @@ class RunRecording:
                     last_fsync = self._time_mono()
                 if closing_now and queue_empty and not dirty:
                     break
-        except OSError as exc:
+        except Exception as exc:
             with self._cond:
-                self._error = f"{type(exc).__name__}: {exc}"
+                if self._error is None:
+                    self._error = error_code_text(exc)
+                self._clean_exit = False
+        else:
+            with self._cond:
+                self._clean_exit = True
         finally:
             for stream in (csv_stream, raw_stream):
                 try:
@@ -437,8 +514,10 @@ class RunRecording:
                 self._force_flush = True
                 self._cond.notify_all()
             t = self._thread
+        if self._is_writer_thread():
+            return self._error is None
         t.join(max(0.0, timeout_s))
-        return not t.is_alive() and self._closed and self._error is None
+        return not t.is_alive() and self._closed and self._error is None and self._clean_exit
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +555,18 @@ def _folder_size(folder: Path) -> int:
         # Bound directory descent through symlinked subdirectories: os.walk followlinks=False
         # does not follow dir symlinks, and retention never removes anything outside target.
     return total
+
+
+_FUTURE_SKEW_NS = 300 * 1_000_000_000
+
+
+def _retention_ref_wall(r: RunSummary, now: int) -> int:
+    """Deterministic retention reference time: far-future started_wall_ns falls back to mtime."""
+    mtime = _mtime_ns(r.folder)
+    started = r.started_wall_ns
+    if started > now + _FUTURE_SKEW_NS:
+        return min(mtime, now) if mtime > 0 else 0
+    return started if started > 0 else mtime
 
 
 def _mtime_ns(path: Path) -> int:
@@ -522,9 +613,7 @@ class _RetentionExecutor:
         try:
             shutil.rmtree(target)
         except OSError as exc:
-            self.issues.append(
-                issue("journal.error.writer_failed", reason=f"{type(exc).__name__}: {exc}")
-            )
+            self.issues.append(issue("journal.error.writer_failed", errno=error_errno(exc)))
             return False
         self.removed.append(run_id)
         self.removed_bytes += size
@@ -554,7 +643,7 @@ def enforce_retention(
     ex.issues.extend(scan.issues[:128])
 
     def ref_wall(r: RunSummary) -> int:
-        return r.started_wall_ns if r.started_wall_ns > 0 else _mtime_ns(r.folder)
+        return _retention_ref_wall(r, now)
 
     eligible = [r for r in scan.runs if r.status is RunStatusClass.CLEAN and r.run_id not in active]
     eligible.sort(key=lambda r: (ref_wall(r), r.run_id))

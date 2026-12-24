@@ -311,7 +311,8 @@ def test_row_from_data_sample_time_keys_and_none() -> None:
 
 def test_classify_status_and_known_types_and_digest_length() -> None:
     assert classify_run_status(True, True, "finished") is RunStatusClass.CLEAN
-    assert classify_run_status(True, True, "running") is RunStatusClass.CLEAN
+    assert classify_run_status(True, True, "running") is RunStatusClass.INTERRUPTED
+    assert classify_run_status(True, True, None) is RunStatusClass.CLEAN
     assert classify_run_status(False, True, "running") is RunStatusClass.INTERRUPTED
     assert classify_run_status(False, True, "finished") is RunStatusClass.INTERRUPTED
     assert classify_run_status(False, False, "running") is RunStatusClass.UNREADABLE
