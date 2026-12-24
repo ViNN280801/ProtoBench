@@ -663,6 +663,10 @@ def test_settle_within_window_coverage_gap_and_exact_completion() -> None:
     assert active_of(r) is not None
     # Sample at t0+750 makes window start t0-250; oldest sample t0 is 250 ms after start (<=300).
     r.on_event(ValueEvent({"r1.read.temp": 20.1}, at_ns=t0 + 750 * NS))
+    assert active_of(r) is not None
+    r.on_event(ValueEvent({"r1.read.temp": 20.1}, at_ns=t0 + 999 * NS))
+    assert active_of(r) is not None
+    r.on_event(ValueEvent({"r1.read.temp": 20.1}, at_ns=t0 + 1000 * NS))
     assert active_of(r) is None
 
 

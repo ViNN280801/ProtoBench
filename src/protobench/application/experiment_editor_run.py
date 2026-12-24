@@ -28,6 +28,7 @@ from protobench.domain.program.runner import (
     Done,
     HoldChoice,
     HoldDecisionEvent,
+    Log,
     PauseCommand,
     Prompt,
     PromptAnswerEvent,
@@ -132,6 +133,7 @@ class _Track:
     last_role: str = ""
     cleanup_active: bool = False
     planned_ns: int | None = None
+    last_log: str = ""
 
 
 class ProgramRunController:
@@ -158,6 +160,8 @@ class ProgramRunController:
         self._track = _Track()
         self._active_handles: dict[str, SessionHandle] = {}
         self._close_requested = False
+        self._warnings: list[Issue] = []
+        self._warning_keys: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
 
     def set_callbacks(
         self,
@@ -214,6 +218,10 @@ class ProgramRunController:
         return dict(runner.variables) if runner is not None else {}
 
     @property
+    def warnings(self) -> tuple[Issue, ...]:
+        return tuple(self._warnings)
+
+    @property
     def last_error(self) -> Issue | None:
         runner = self._service.runner
         return runner.last_error if runner is not None else None
@@ -262,6 +270,8 @@ class ProgramRunController:
         if self._service.state not in (RunState.IDLE, RunState.FINISHED) or not handles:
             return False
         self._close_requested = False
+        self._warnings = []
+        self._warning_keys = set()
         bmap = normalize_bindings(dict(bindings))
         totals: dict[str, int | None] = {}
         leaf_ancestors: dict[str, tuple[str, ...]] = {}
@@ -423,6 +433,8 @@ class ProgramRunController:
         elif kind == "state" and detail in ("hold", "stopping"):
             if track.last_role in track.in_flight:
                 del track.in_flight[track.last_role]
+        elif kind == "log":
+            track.last_log = detail
         elif kind == "done":
             track.prompts.clear()
             track.in_flight.clear()
@@ -463,6 +475,13 @@ class ProgramRunController:
             )
             if self._on_prompt is not None:
                 self._on_prompt(action.prompt_id)
+        elif isinstance(action, Log):
+            iss = action.issue
+            if iss is not None and iss.code.startswith("program.warning."):
+                wkey = (iss.code, tuple(iss.args))
+                if wkey not in self._warning_keys:
+                    self._warning_keys.add(wkey)
+                    self._warnings.append(iss)
         elif isinstance(action, Done):
             track.prompts.clear()
             track.in_flight.clear()

@@ -8,7 +8,7 @@ import weakref
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QThread, QTimer, Signal
 
 from protobench.application.ports import Clock, TimerHandle
 from protobench.application.programs import PerfCounterClock
@@ -76,7 +76,7 @@ class QtTimer(QObject):
     _cancel_requested = Signal(object)
 
     def __init__(self, parent: QObject | None = None, clock: Clock | None = None) -> None:
-        super().__init__(None)
+        super().__init__(QCoreApplication.instance())
         self._parent = parent
         self._clock = clock or PerfCounterClock()
         self._active: set[_QtTimerHandle] = set()

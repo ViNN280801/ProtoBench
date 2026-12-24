@@ -772,6 +772,11 @@ def _branch_direct_send_roles(steps: tuple[Step, ...]) -> set[str]:
         elif isinstance(node, IfStep):
             stack.extend(node.then_steps)
             stack.extend(node.else_steps)
+        elif isinstance(node, ParallelStep):
+            for br in node.branches:
+                br_any: Any = br
+                if isinstance(br_any, Branch):
+                    stack.extend(br_any.steps)
     return roles
 
 
@@ -914,14 +919,19 @@ def _monitor_one_preflight_issue(
     pins: Mapping[str, ProtocolPin],
 ) -> list[Issue]:
     if not isinstance(m_obj, Monitor):
-        return [issue("program.error.unsupported_step", kind="monitor", step="monitor")]
+        return [issue("experiment.step_shape", path="monitor", kind="monitor")]
     m_id = m_obj.id or "monitor"
     send_obj: Any = m_obj.send
     if not isinstance(send_obj, SendSpec):
-        return [issue("program.error.unsupported_step", kind="monitor", step=m_id)]
-    send = send_obj
-    if not send.role or not send.command:
-        return [issue("program.error.unsupported_step", kind="monitor", step=m_id)]
+        return [issue("experiment.step_shape", path=m_id, kind="monitor")]
+    send: Any = send_obj
+    early: list[Issue] = []
+    if not send.role or not isinstance(send.role, str):
+        early.append(issue("program.error.missing_binding", role=str(send.role or ""), step=m_id))
+    if not send.command or not isinstance(send.command, str):
+        early.append(issue("experiment.step_shape", path=m_id, kind="monitor"))
+    if early:
+        return early
     role_ids = {r.id for r in document.roles}
     if send.role not in role_ids or send.role not in bmap:
         return [issue("program.error.missing_binding", role=send.role, step=m_id)]
@@ -945,7 +955,7 @@ def _guard_names_issues(
     bmap: Mapping[str, str],
 ) -> list[Issue]:
     if not names:
-        return [issue("program.error.unsupported_step", kind="guard", step=g_id)]
+        return []
     out: list[Issue] = []
     var_ids = {v.id for v in document.variables}
     series_ids = {s.id for s in document.series}
@@ -1643,9 +1653,13 @@ class ProgramRunner:
             self._start_parallel(step, now, None)
         elif isinstance(step, SettleStep):
             self._active = self._build_settle_active(step, now, None)
+            if self._state is RunState.PAUSED:
+                self._single_inflight = True
             self._drive_one_settle_sample(self._active, None, now)
         elif isinstance(step, WaitFrameStep):
             self._active = self._build_wait_frame_active(step, now)
+            if self._state is RunState.PAUSED:
+                self._single_inflight = True
 
     def _start_leaf_inner(self, step: Step, now: int) -> None:
         if isinstance(step, SetStep):
@@ -1978,7 +1992,7 @@ class ProgramRunner:
             if (
                 active.sample_grid is not None
                 and active.sample_req_id is None
-                and self._state is RunState.RUNNING
+                and (self._state is RunState.RUNNING or self._single_inflight)
             ):
                 values.append(active.sample_grid.tick_ns())
             return min(values) if values else None
@@ -2267,6 +2281,8 @@ class ProgramRunner:
         if self._state in (RunState.STOPPING, RunState.FINISHED) or self._cleanup_started:
             return
         if self._state is RunState.PAUSED:
+            if self._single_inflight and self._active is not None and self._active.kind == "settle":
+                self._check_settles(self._now_ns)
             return
         active = self._active
         if active is not None and active.kind == "wait" and isinstance(active.step, WaitStep):
@@ -2314,6 +2330,13 @@ class ProgramRunner:
 
     def _ev_step_once(self, event: StepOnceCommand) -> None:
         if self._state is not RunState.PAUSED:
+            return
+        if (
+            self._active is not None
+            and self._active.kind == "parallel"
+            and self._parallel is not None
+        ):
+            self._step_active_parallel_paused(self._parallel, self._now_ns)
             return
         self._single_budget = 1
         self._advance(self._now_ns)
@@ -2704,17 +2727,19 @@ class ProgramRunner:
             common_at_ns=common_at,
             parent_scope=parent_scope,
         )
+        paused_launch = self._state is RunState.PAUSED
         if parent_scope is None:
             self._parallel = prun
             self._active = _Active(kind="parallel", step=step, deadline_ns=prun.deadline_ns)
-            if self._state is RunState.PAUSED:
-                self._single_inflight = True
         else:
             parent_scope.parallel = prun
         for sid in self._step_sessions(tuple(s for br in step.branches for s in br.steps)):
             self._monitor_hold_until[sid] = max(self._monitor_hold_until.get(sid, 0), common_at)
         self._journal_entry("parallel_start", step_id=step.id, detail=str(len(step.branches)))
-        self._drive_parallel(prun, now)
+        if paused_launch and parent_scope is None:
+            self._step_active_parallel_paused(prun, now)
+        else:
+            self._drive_parallel(prun, now)
 
     def _parallel_attached(self, prun: _ParallelRun) -> bool:
         if prun.is_main:
@@ -2734,6 +2759,11 @@ class ProgramRunner:
 
     def _is_running(self) -> bool:
         return self._state is RunState.RUNNING
+
+    def _branch_timers_live(self) -> bool:
+        return self._state is RunState.RUNNING or (
+            self._state is RunState.PAUSED and self._single_inflight
+        )
 
     def _drive_parallel_one_branch(self, prun: _ParallelRun, b: _Scope, now: int) -> bool:
         if b.active is not None:
@@ -2760,9 +2790,21 @@ class ProgramRunner:
                 return
         self._check_parallel_terminal(prun, now)
 
+    def _step_active_parallel_paused(self, prun: _ParallelRun, now: int) -> None:
+        for b in prun.branches:
+            if b.done or b.failed or b.cancelling:
+                continue
+            if b.parallel is not None:
+                self._step_active_parallel_paused(b.parallel, now)
+            elif b.active is None:
+                self._scope_advance(b, now, paused_step=True)
+        self._check_parallel_terminal(prun, now)
+
     def _scope_service_send_timeout(
         self, scope: _Scope, active: _Active, prun: _ParallelRun, now: int
     ) -> None:
+        if not self._branch_timers_live():
+            return
         if active.deadline_ns is not None and now >= active.deadline_ns:
             if active.req_id is not None:
                 self._queue.append(Cancel(active.session_id, active.req_id))
@@ -2815,6 +2857,8 @@ class ProgramRunner:
             scope.active = None
             scope.done = True
             return
+        if not self._branch_timers_live():
+            return
         if not (
             isinstance(step, PromptStep)
             and active.deadline_ns is not None
@@ -2840,6 +2884,8 @@ class ProgramRunner:
             scope.active = None
             scope.done = True
             return
+        if not self._branch_timers_live():
+            return
         if active.deadline_ns is not None and now >= active.deadline_ns:
             self._clear_settle_sample(active)
             scope.active = None
@@ -2847,7 +2893,7 @@ class ProgramRunner:
                 scope, step, issue("program.error.step_timeout", step=_step_label(step)), now
             )
             return
-        if self._is_running() and not prun.failing and isinstance(step, SettleStep):
+        if not prun.failing and isinstance(step, SettleStep):
             self._drive_one_settle_sample(active, scope, now)
             self._check_one_settle(active, scope, now)
 
@@ -2867,7 +2913,11 @@ class ProgramRunner:
             if scope.cancelling:
                 scope.active = None
                 scope.done = True
-            elif active.deadline_ns is not None and now >= active.deadline_ns:
+            elif (
+                self._branch_timers_live()
+                and active.deadline_ns is not None
+                and now >= active.deadline_ns
+            ):
                 scope.active = None
                 self._scope_handle_error(
                     scope,
@@ -2937,7 +2987,7 @@ class ProgramRunner:
                     prun.failure = b.failure
                     break
             self._cancel_prun_branches(prun, cancel_inflight=False)
-        if now >= prun.deadline_ns:
+        if self._branch_timers_live() and now >= prun.deadline_ns:
             self._cancel_prun_branches(prun, cancel_inflight=True)
             iss = prun.failure or issue("program.error.step_timeout", step=_step_label(prun.step))
             self._finish_parallel(prun, False, iss, now)
@@ -3174,16 +3224,16 @@ class ProgramRunner:
             frame.prev_index_value = scope.ext.get(spec.index, "")
         scope.stack.append(frame)
 
-    def _scope_advance(self, scope: _Scope, now: int) -> None:
+    def _scope_advance(self, scope: _Scope, now: int, *, paused_step: bool = False) -> None:
         if (
             scope.done
             or scope.failed
             or scope.cancelling
             or self._cleanup_started
-            or not self._is_running()
+            or not (self._is_running() or paused_step)
         ):
             return
-        budget = self._max_leaf_budget
+        budget = 1 if paused_step else self._max_leaf_budget
         while (
             scope.active is None
             and scope.parallel is None
@@ -3191,14 +3241,14 @@ class ProgramRunner:
             and not scope.failed
             and not scope.cancelling
             and budget > 0
-            and self._is_running()
+            and (self._is_running() or paused_step)
         ):
             budget -= 1
             step = self._scope_pull(scope, now)
             if step is None or scope.failed or scope.cancelling:
                 break
             self._scope_start_leaf(scope, step, now)
-            if not self._is_running():
+            if self._cleanup_started or (not self._is_running() and not paused_step):
                 return
         if (
             not scope.done
@@ -3334,7 +3384,11 @@ class ProgramRunner:
         assert active is not None
         step = active.step
         assert isinstance(step, SendStep)
-        if active.deadline_ns is not None and now >= active.deadline_ns:
+        if (
+            self._branch_timers_live()
+            and active.deadline_ns is not None
+            and now >= active.deadline_ns
+        ):
             scope.active = None
             if scope.cancelling or prun.failing:
                 scope.done = True
@@ -3524,11 +3578,12 @@ class ProgramRunner:
 
         main_match = False
         cur_main: _Active | None = self._active
-        if cur_main is not None and self._wf_matches(
-            cur_main, event.session_id, event.command, now
+        if (
+            cur_main is not None
+            and (self._is_running() or self._single_inflight)
+            and self._wf_matches(cur_main, event.session_id, event.command, now)
         ):
             self._active = None
-            self._single_inflight = False
             main_match = True
 
         branch_hits: list[_Scope] = []
@@ -3582,7 +3637,7 @@ class ProgramRunner:
             deadline_ns=now + timeout_ms * NS_PER_MS,
             timeout_ms=timeout_ms,
             window_floor_ns=now - hold_ns,
-            window_origin_ns=now - hold_ns,
+            window_origin_ns=now,
             target_val=target_val,
             sample_grid=sample_grid,
             scope=scope,
@@ -3599,12 +3654,14 @@ class ProgramRunner:
 
     def _drive_settle_samples(self, now: int) -> None:
         if (
-            self._state is not RunState.RUNNING
+            not self._branch_timers_live()
             or self._cleanup_started
             or self._stop_after_active is not None
         ):
             return
         for active, scope in self._iter_active_settles():
+            if scope is not None and not self._is_running():
+                continue
             if active.deadline_ns is not None and now >= active.deadline_ns:
                 continue
             if scope is not None and scope.cancelling:
@@ -3617,7 +3674,7 @@ class ProgramRunner:
             return
         if active.sample_grid is None or active.sample_req_id is not None:
             return
-        if self._state is not RunState.RUNNING:
+        if not self._branch_timers_live():
             return
         plan = active.sample_grid.plan(now)
         if plan.kind is not GridPlanKind.LAUNCH:
@@ -3676,11 +3733,13 @@ class ProgramRunner:
                 return
 
     def _check_settles(self, now: int) -> None:
-        if not self._is_running() or self._cleanup_started:
+        if not self._branch_timers_live() or self._cleanup_started:
             return
         for active, scope in self._iter_active_settles():
-            if not self._is_running() or self._cleanup_started:
+            if not self._branch_timers_live() or self._cleanup_started:
                 return
+            if scope is not None and not self._is_running():
+                continue
             self._check_one_settle(active, scope, now)
 
     def _check_one_settle(self, active: _Active, scope: _Scope | None, now: int) -> None:
@@ -4027,6 +4086,7 @@ class ProgramRunner:
                 "program.warning.guard_triggered",
                 guard=chosen.id,
                 action=chosen.action.value,
+                message=chosen.message,
             )
             self._emit_log(trig_issue, now)
             self._journal_entry("guard", step_id=chosen.id, role="", detail=chosen.action.value)
@@ -4057,7 +4117,7 @@ class ProgramRunner:
             self._check_settles(now)
 
     def _shift_w27_active(self, a: _Active | None, delta: int, now: int) -> None:
-        if a is None or a.kind not in ("send", "wait", "settle", "wait_frame"):
+        if a is None or a.kind not in ("send", "wait", "settle", "wait_frame", "prompt"):
             return
         if a.deadline_ns is not None:
             a.deadline_ns += delta
@@ -4066,6 +4126,8 @@ class ProgramRunner:
         if a.kind == "settle":
             a.window_floor_ns = now
             a.window_origin_ns = now
+            if a.sample_grid is not None:
+                a.sample_grid.reanchor(now)
 
     def _resume_w27_deadlines(self, delta: int, now: int) -> None:
         main_a: _Active | None = self._active
@@ -4079,6 +4141,12 @@ class ProgramRunner:
                     if frame.grid is not None:
                         frame.grid.reanchor(now)
                         frame.wake_ns = None
+        if (
+            self._active is not None
+            and self._active.kind == "parallel"
+            and self._parallel is not None
+        ):
+            self._active.deadline_ns = self._parallel.deadline_ns
         for ms in self._monitors:
             if not ms.spec.during_pause and ms.req_id is None:
                 ms.grid.reanchor(now)
@@ -4146,6 +4214,38 @@ class DryRunDriver:
         self.max_ticks = max_ticks
         self.wall_ns = 0
         self._pending: list[tuple[int, int, SendAt]] = []
+        self._fields_by_cmd: dict[tuple[str, str], dict[str, Value]] = {}
+        runner_any: Any = cast("Any", self.runner)
+        for ser in runner_any._series_by_id.values():
+            if ser.source is not None:
+                bkey = (ser.source.role, ser.source.command)
+                self._fields_by_cmd.setdefault(bkey, {}).setdefault(ser.source.field, 1)
+        self._sim_frames: dict[int, tuple[int, FrameEvent]] = {}
+
+    def _sync_sim_frames(self) -> None:
+        runner_any: Any = cast("Any", self.runner)
+        active_frames: dict[int, _Active] = {}
+        if runner_any._active is not None and runner_any._active.kind == "wait_frame":
+            active_frames[id(runner_any._active)] = runner_any._active
+        for b in runner_any._iter_branch_scopes():
+            if b.active is not None and b.active.kind == "wait_frame":
+                active_frames[id(b.active)] = b.active
+        for k in list(self._sim_frames):
+            if k not in active_frames:
+                del self._sim_frames[k]
+        for k, act in active_frames.items():
+            if k not in self._sim_frames:
+                due = self.clock_ns + max(1, self.latency_ns)
+                if act.deadline_ns is not None:
+                    due = min(due, act.deadline_ns - 1)
+                fe = FrameEvent(
+                    session_id=act.session_id,
+                    command=act.frame_cmd,
+                    values={"ok": 1},
+                    at_ns=due,
+                    role=act.frame_role or "",
+                )
+                self._sim_frames[k] = (max(self.clock_ns, due), fe)
 
     @classmethod
     def run_document(
@@ -4210,9 +4310,13 @@ class DryRunDriver:
             ticks += 1
             if ticks > self.max_ticks:
                 raise RuntimeError("dry run tick limit exceeded")
+            self._sync_sim_frames()
             timer_ns = self.runner.next_timer_ns()
             tx_times = [due for due, _rid, _a in self._pending]
-            candidates = [t for t in ([timer_ns] if timer_ns is not None else []) + tx_times]
+            frame_times = [due for due, _fe in self._sim_frames.values()]
+            candidates = [
+                t for t in ([timer_ns] if timer_ns is not None else []) + tx_times + frame_times
+            ]
             if not candidates:
                 raise RuntimeError("dry run stalled with no timer or pending transaction")
             target = max(self.clock_ns, min(candidates))
@@ -4223,9 +4327,20 @@ class DryRunDriver:
             due = sorted((t, rid, a) for t, rid, a in self._pending if t <= self.clock_ns)
             for due_ns, rid, _act in due:
                 self._pending.remove((due_ns, rid, _act))
+                vals: dict[str, Value] = {"ok": 1}
+                vals.update(self._fields_by_cmd.get((_act.role, _act.command_id), {}))
                 self.runner.on_event(
-                    TxDoneEvent(rid, TxOutcome.ANSWERED, at_ns=due_ns, values={"ok": 1})
+                    TxDoneEvent(rid, TxOutcome.ANSWERED, at_ns=due_ns, values=vals)
                 )
+            due_frames = sorted(
+                (d, k, fe) for k, (d, fe) in list(self._sim_frames.items()) if d <= self.clock_ns
+            )
+            for due_ns, k, fe in due_frames:
+                if k in self._sim_frames:
+                    del self._sim_frames[k]
+                    self.runner.on_event(
+                        FrameEvent(fe.session_id, fe.command, fe.values, at_ns=due_ns, role=fe.role)
+                    )
             if timer_ns is not None and timer_ns <= self.clock_ns and done is None:
                 self.runner.on_event(TimerEvent(self.clock_ns))
             done = self._handle_actions()

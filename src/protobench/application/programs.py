@@ -210,6 +210,37 @@ def _to_outcome(status: TxStatus) -> TxOutcome:
     return TxOutcome.ERROR
 
 
+def _preflight_step_key(path: str) -> str:
+    if "[" in path and "]" in path:
+        inner = path.split("[", 1)[1].split("]", 1)[0]
+        return inner or path
+    return path
+
+
+def _merge_service_preflight_issues(issues: list[Issue]) -> tuple[Issue, ...]:
+    static_expr_codes = {i.code for i in issues if i.code.startswith("expr.error")}
+    seen: set[tuple[object, ...]] = set()
+    out: list[Issue] = []
+    for item in issues:
+        skey = _preflight_step_key(item.path)
+        if item.code == "program.error.expression":
+            reason = str(dict(item.args).get("reason", ""))
+            if reason.startswith("expr.error") and reason in static_expr_codes:
+                continue
+        if item.code == "experiment.value_range":
+            marker: tuple[object, ...] = (
+                item.code,
+                skey,
+                str(dict(item.args).get("field", "")),
+            )
+        else:
+            marker = (item.code, skey, tuple(item.args))
+        if marker not in seen:
+            seen.add(marker)
+            out.append(item)
+    return tuple(out)
+
+
 @runtime_checkable
 class _FrameSubscribable(Protocol):
     def subscribe_frames(self, listener: Callable[[object], None]) -> Callable[[], None]: ...
@@ -288,13 +319,7 @@ class ProgramService:
             ):
                 continue
             issues.append(item)
-        seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
-        combined: list[Issue] = []
-        for item in issues:
-            marker = (item.code, item.args, item.path)
-            if marker not in seen:
-                seen.add(marker)
-                combined.append(item)
+        combined = list(_merge_service_preflight_issues(issues))
         if combined:
             self.preflight_issues = tuple(combined)
             self._release_handles()
@@ -338,13 +363,7 @@ class ProgramService:
             ):
                 continue
             issues.append(item)
-        seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
-        combined: list[Issue] = []
-        for item in issues:
-            marker = (item.code, item.args, item.path)
-            if marker not in seen:
-                seen.add(marker)
-                combined.append(item)
+        combined = list(_merge_service_preflight_issues(issues))
         if combined:
             self.preflight_issues = tuple(combined)
             return False

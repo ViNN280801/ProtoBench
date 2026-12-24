@@ -280,45 +280,33 @@ def test_p2_1_fast_error_still_runs_1_plus_retries() -> None:
     assert _rs(r) is RunState.FINISHED
 
 
-def test_p2_2_monitors_and_guards_refused_with_unsupported_step() -> None:
-    m = Monitor(id="m1")
-    g = Guard(id="g1", when="1 > 0")
-    docs = [
+def test_p2_2_monitors_and_guards_preflight_typed_and_valid() -> None:
+    m_bad_cmd = Monitor(id="m1", send=SendSpec(role="r1", command=""))
+    m_bad_role = Monitor(id="m2", send=SendSpec(role="", command="poll"))
+    bad_docs = [
         ExperimentDocument(
-            id="m",
-            name="m",
+            id="m_cmd",
+            name="m_cmd",
             roles=(Role(id="r1"),),
-            monitors=(m,),
+            monitors=(m_bad_cmd,),
             program=(WaitStep(duration_ms=10),),
         ),
         ExperimentDocument(
-            id="g",
-            name="g",
+            id="m_role",
+            name="m_role",
             roles=(Role(id="r1"),),
-            guards=(g,),
-            program=(WaitStep(duration_ms=10),),
-        ),
-        ExperimentDocument(
-            id="mg",
-            name="mg",
-            roles=(Role(id="r1"),),
-            monitors=(m,),
-            guards=(g,),
+            monitors=(m_bad_role,),
             program=(WaitStep(duration_ms=10),),
         ),
     ]
-    for doc in docs:
+    expected_codes = ("experiment.step_shape", "program.error.missing_binding")
+    for doc, want_code in zip(bad_docs, expected_codes, strict=True):
         issues = preflight(doc, B, PINS)
         codes = [i.code for i in issues]
-        assert "program.error.unsupported_step" in codes
-        for i in issues:
-            if i.code == "program.error.unsupported_step":
-                args = dict(i.args)
-                assert args.get("kind") in ("monitor", "guard") and args.get("step")
+        assert want_code in codes and "program.error.unsupported_step" not in codes
         with pytest.raises(RunnerPreflightError) as ei:
             ProgramRunner.start(doc, PINS, 0, bindings=B)
-        assert "program.error.unsupported_step" in [i.code for i in ei.value.issues]
-
+        assert want_code in [i.code for i in ei.value.issues]
         clock = FakeClock(0)
         timer = FakeTimer(cast("Any", clock))
         h = FakeHandle("s-r1")
@@ -326,6 +314,27 @@ def test_p2_2_monitors_and_guards_refused_with_unsupported_step() -> None:
         with pytest.raises(RunnerPreflightError):
             svc.start(doc, {"r1": "s-r1"}, {"s-r1": h})
         assert h.sent == [] and svc.state is RunState.IDLE
+
+    valid_docs = [
+        ExperimentDocument(
+            id="m_ok",
+            name="m_ok",
+            roles=(Role(id="r1"),),
+            monitors=(Monitor(id="m_ok", send=SendSpec(role="r1", command="poll")),),
+            program=(WaitStep(duration_ms=10),),
+        ),
+        ExperimentDocument(
+            id="g_const",
+            name="g_const",
+            roles=(Role(id="r1"),),
+            guards=(Guard(id="g1", when="1 > 0"), Guard(id="g2", when="True")),
+            program=(WaitStep(duration_ms=10),),
+        ),
+    ]
+    for doc in valid_docs:
+        assert preflight(doc, B, PINS) == ()
+        r = ProgramRunner.start(doc, PINS, 0, bindings=B)
+        assert r.state in (RunState.RUNNING, RunState.PAUSED, RunState.STOPPING, RunState.FINISHED)
 
 
 def _pump_session(

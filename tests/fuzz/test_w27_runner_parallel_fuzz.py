@@ -33,6 +33,7 @@ from protobench.domain.model.experiment import (
     WaitFrameStep,
     WaitStep,
 )
+from protobench.domain.expr import ExprError, parse
 from protobench.domain.program.monitor import settle_window_satisfied
 from protobench.domain.program.runner import (
     Cancel,
@@ -198,8 +199,6 @@ class ParallelRunnerMachine(RuleBasedStateMachine):
         if was_done:
             assert acts == []
         self._absorb(acts)
-        if self.runner.state is RunState.PAUSED:
-            pass
 
     @rule(delta_ms=st.integers(1, 80), finish_count=st.integers(0, 3))
     def tick(self, delta_ms: int, finish_count: int) -> None:
@@ -209,7 +208,7 @@ class ParallelRunnerMachine(RuleBasedStateMachine):
             if rid not in self.pending:
                 continue
             self.pending.pop(rid, None)
-            t_done = self.now + len(str(rid)) * 1000  # distinct timestamps per completion
+            t_done = self.now
             self._event(
                 TxDoneEvent(
                     rid,
@@ -264,12 +263,33 @@ class ParallelRunnerMachine(RuleBasedStateMachine):
         assert self.runner is not None
         assert self.done_count <= 1
         assert self.program_sends_after_hold_batch == 0
+        assert len(self.runner._queue) == 0
         if self.runner.state is RunState.FINISHED:
             assert self.done_count == 1
-            assert self.runner.next_actions() == []
 
 
 TestParallelRunner = ParallelRunnerMachine.TestCase
+
+
+def _clean_settle_guard_doc(tol: float = 0.5) -> ExperimentDocument:
+    return ExperimentDocument(
+        id="clean",
+        name="clean",
+        roles=(Role(id="r1", response_timeout_ms=50),),
+        variables=(Variable(id="x", initial=1.0),),
+        series=(Series(id="sx", source=SeriesSource("r1", "read", "v")),),
+        monitors=(
+            Monitor(
+                id="m1",
+                send=SendSpec(role="r1", command="read", timeout_ms=20),
+                period_ms=100,
+            ),
+        ),
+        guards=(Guard(id="g1", when="x > 0", action=GuardAction.EMERGENCY_STOP),),
+        program=(
+            SettleStep(id="s", value="sx", tolerance=tol, hold_ms=100, timeout_ms=500, target="10"),
+        ),
+    )
 
 
 @given(
@@ -285,22 +305,37 @@ def test_hostile_guard_and_settle_inputs_preflight_returns_issues_only(
         name="h",
         roles=(Role(id="r1", response_timeout_ms=50),),
         variables=(Variable(id="x", initial=1.0),),
+        series=(Series(id="sx", source=SeriesSource("r1", "read", "v")),),
         monitors=(
             Monitor(
                 id="m1",
-                send=SendSpec(role="r1", command="c", timeout_ms=20),
+                send=SendSpec(role="r1", command="read", timeout_ms=20),
                 period_ms=max(1, abs(hold)),
             ),
         ),
         guards=(Guard(id="g1", when=source, action=GuardAction.EMERGENCY_STOP),),
         program=(
             SettleStep(
-                id="s", value="x", tolerance=tol, hold_ms=hold, timeout_ms=100, target=source
+                id="s", value="sx", tolerance=tol, hold_ms=hold, timeout_ms=100, target=source
             ),
         ),
     )
     issues = preflight(doc, B, PINS)
-    assert isinstance(issues, tuple)
+    assert preflight(doc, B, PINS) == issues
+    codes = {i.code for i in issues}
+    assert all(c.startswith(("program.", "experiment.", "expr.")) for c in codes)
+    if tol <= 0.0 or hold <= 0:
+        assert issues and "experiment.value_range" in codes
+    try:
+        parse(source)
+        syntax_ok = True
+    except ExprError:
+        syntax_ok = False
+    if not syntax_ok or not source.strip():
+        assert issues and "program.error.expression" in codes
+    clean = preflight(_clean_settle_guard_doc(), B, PINS)
+    assert clean == ()
+    assert preflight(_clean_settle_guard_doc(tol=0.0), B, PINS) != ()
 
 
 @given(par=_par_strategy())
@@ -367,10 +402,15 @@ def test_parallel_liveness_under_non_starving_schedule(par: ParallelStep) -> Non
 def test_settle_window_math_bounded_never_raises(
     samples: list[tuple[int, float]], hold_ms: int, tol: float
 ) -> None:
-    ordered = sorted((t * NS, v) for t, v in samples)
+    now_ms = 10_000
+    now_ns = now_ms * NS
+    win_lo = now_ns - hold_ms * NS
+    rel = sorted((min(t, hold_ms), v) for t, v in samples)
+    ordered = sorted((win_lo + dt * NS, v) for dt, v in rel)
+    win = [(t, v) for t, v in ordered if win_lo <= t <= now_ns]
     ok = settle_window_satisfied(
         ordered,
-        now_ns=10_000 * NS,
+        now_ns=now_ns,
         hold_ns=hold_ms * NS,
         tolerance=tol,
         target=10.0,
@@ -379,4 +419,35 @@ def test_settle_window_math_bounded_never_raises(
         max_gap_ns=50 * NS,
         floor_ns=0,
     )
-    assert type(ok) is bool
+    if ok:
+        assert len(win) >= 2
+        assert all(abs(v - 10.0) <= tol for _t, v in win)
+        assert win[0][0] - win_lo <= 50 * NS
+        assert now_ns - win[-1][0] <= 50 * NS
+        for i in range(1, len(win)):
+            assert win[i][0] - win[i - 1][0] <= 50 * NS
+    stale = [(win_lo, 10.0), (win_lo + NS, 10.0)]
+    assert not settle_window_satisfied(
+        stale,
+        now_ns=now_ns,
+        hold_ns=1000 * NS,
+        tolerance=tol,
+        target=10.0,
+        mode=SettleMode.WITHIN,
+        min_samples=2,
+        max_gap_ns=100 * NS,
+        floor_ns=0,
+    )
+
+    good = [(now_ns - hold_ms * NS, 10.0), (now_ns, 10.0)]
+    assert settle_window_satisfied(
+        good,
+        now_ns=now_ns,
+        hold_ns=hold_ms * NS,
+        tolerance=tol,
+        target=10.0,
+        mode=SettleMode.WITHIN,
+        min_samples=2,
+        max_gap_ns=hold_ms * NS,
+        floor_ns=0,
+    )

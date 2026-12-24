@@ -4,8 +4,8 @@ Qt-free, clock-free pure functions: sample timestamps and clock readings are int
 nanoseconds on the run clock. Window coverage rules follow ES 4.4 verbatim:
 - ``within``: every sample in ``[t - hold_ms, t]`` satisfies ``abs(value - target) <= tolerance``;
 - ``stable``: ``max - min`` of window samples is ``<= tolerance``;
-- window coverage: oldest sample is not younger than ``t - hold_ms + max_gap_ms``, no two
-  neighbouring samples are further apart than ``max_gap_ms``, and ``min_samples`` count.
+- window coverage: left offset from ``t - hold_ms`` <= ``max_gap_ms``, right edge
+  ``now - last_t <= max_gap_ms``, neighbour gaps <= ``max_gap_ms``, ``min_samples``.
 Samples must satisfy the caller's restart floor ``t >= floor_ns`` (post-restart samples).
 """
 
@@ -71,13 +71,13 @@ def settle_window_satisfied(
     win = sorted((int(t), float(v)) for t, v in samples if win_lo <= int(t) <= now_ns)
     if len(win) < min_samples:
         return False
-    if max_gap_ns is not None:
-        oldest_offset = win[0][0] - win_lo
-        if oldest_offset > max_gap_ns:
+    edge_gap_ns = max_gap_ns if max_gap_ns is not None else max(1, hold_ns // max(1, min_samples))
+    inner_gap_ns = max_gap_ns if max_gap_ns is not None else hold_ns
+    if win[0][0] - win_lo > edge_gap_ns or now_ns - win[-1][0] > edge_gap_ns:
+        return False
+    for i in range(1, len(win)):
+        if win[i][0] - win[i - 1][0] > inner_gap_ns:
             return False
-        for i in range(1, len(win)):
-            if win[i][0] - win[i - 1][0] > max_gap_ns:
-                return False
     values = [v for _t, v in win]
     if mode is SettleMode.WITHIN:
         if target is None or not math.isfinite(target):

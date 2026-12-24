@@ -150,6 +150,7 @@ class _CloseCleanup(QObject):
         self._timer.start(delay_ms)
 
     def run(self) -> None:
+        self._timer.stop()
         if self._controller is not None:
             self._controller.force_release_handles()
             self._controller = None
@@ -556,6 +557,7 @@ class ProgramsArea(QWidget):
         self.status_note.setWordWrap(True)
         self.status_note.setProperty("role", "muted")
         self.status_note.setText("")
+        self._warning_note_active: bool = False
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
@@ -925,7 +927,25 @@ class ProgramsArea(QWidget):
         self.steps_model.set_step_issues({})
         self._sync_banners_visibility()
 
+    def _refresh_run_warnings(self) -> None:
+        ws = self.controller.warnings
+        if not ws:
+            if self._warning_note_active:
+                self._warning_note_active = False
+                self._render_status()
+            return
+        lines: list[str] = []
+        for w in ws[-5:]:
+            text = self._ctx.issue_text(w)
+            extra = str(dict(w.args).get("message", ""))
+            if extra and extra not in text:
+                text = f"{text} - {extra}"
+            lines.append(text)
+        self._warning_note_active = True
+        self.status_note.setText("\n".join(lines))
+
     def _set_status(self, key: str, **args: object) -> None:
+        self._warning_note_active = False
         self._status_pair = (key, dict(args))
         self._render_status()
 
@@ -1179,6 +1199,7 @@ class ProgramsArea(QWidget):
         self._last_state = state
         if state in (RunState.IDLE, RunState.FINISHED):
             self._ui_timer.stop()
+        self._refresh_run_warnings()
         self._refresh_run_ui()
         self._refresh_hold()
         self._refresh_prompt()

@@ -257,7 +257,8 @@ def test_preflight_monitor_and_guard_edge_variants() -> None:
     doc_bad_act = mkdoc((), guards=(g_bad_act,), variables=(Variable(id="x", initial=1.0),))
     assert "experiment.step_shape" in {i.code for i in preflight(doc_bad_act, B, PINS)}
 
-    for expr in ("", "x >", "a.b > 1", "a.b.c.d > 1", "r9.role.field > 1", "pi > 3"):
+    assert preflight(mkdoc((), guards=(Guard(id="gpi", when="pi > 3"),)), B, PINS) == ()
+    for expr in ("", "x >", "a.b > 1", "a.b.c.d > 1", "r9.role.field > 1"):
         g = Guard(id="g", when=expr, action=GuardAction.STOP)
         iss = preflight(mkdoc((), guards=(g,)), B, PINS)
         assert iss, expr
