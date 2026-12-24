@@ -96,21 +96,15 @@ def test_journaled_service_paused_param_delegate_on_w26_document(tmp_path: Path)
         ),
         role_ids=("meter",),
     )
-    doc777 = replace(
-        doc0,
-        program=(
-            replace(
-                doc0.program[0],
-                steps=(
-                    replace(
-                        doc0.program[0].steps[0],
-                        send=replace(doc0.program[0].steps[0].send, params=(("wl", 777),)),
-                    ),
-                    doc0.program[0].steps[1],
-                ),
-            ),
-        ),
+    lp0 = doc0.program[0]
+    assert isinstance(lp0, LoopStep)
+    sw0 = lp0.steps[0]
+    assert isinstance(sw0, SendStep)
+    lp777 = replace(
+        lp0,
+        steps=(replace(sw0, send=replace(sw0.send, params=(("wl", 777),))), *lp0.steps[1:]),
     )
+    doc777 = replace(doc0, program=(lp777, *doc0.program[1:]))
     clock = FakeClock(1_000_000_000)
     timer = FakeTimer(clock)
     handle = FakeHandle("sess1", auto_status=None, finish_on_cancel=True)
@@ -118,11 +112,14 @@ def test_journaled_service_paused_param_delegate_on_w26_document(tmp_path: Path)
     w = RunJournalWriter.create(tmp_path, header=hdr, clock=clock, flush_interval_s=0.05)
     jps = JournaledProgramService(clock, timer, w)
     jps.start(doc0, {"meter": "sess1"}, {"sess1": handle})
-    assert jps.state is RunState.RUNNING and len(handle.sent) == 1
+    s_running: RunState = jps.state
+    assert s_running is RunState.RUNNING and len(handle.sent) == 1
     jps.on_event(PauseCommand(clock.monotonic_ns()))
-    assert jps.state is RunState.PAUSED
+    s_paused: RunState = jps.state
+    assert s_paused is RunState.PAUSED
     assert jps.update_pending_params(doc777)
-    assert jps.service.state is RunState.PAUSED
+    s_paused2: RunState = jps.service.state
+    assert s_paused2 is RunState.PAUSED
     jps.on_event(ResumeCommand(clock.monotonic_ns()))
     for _ in range(20):
         timer.advance_to(clock.now_ns)
@@ -130,11 +127,13 @@ def test_journaled_service_paused_param_delegate_on_w26_document(tmp_path: Path)
             if not tx._done:
                 tx.finish(TxStatus.ANSWERED)
         timer.advance_to(clock.now_ns + 50_000_000)
-        if jps.state is RunState.FINISHED:
+        st_iter: RunState = jps.state
+        if st_iter is RunState.FINISHED:
             break
     wls = [c.params["wl"] for c in handle.sent]
     assert wls[0] == 500 and 777 in wls[1:], wls
-    assert jps.state is RunState.FINISHED and jps.done is not None
+    s_end: RunState = jps.state
+    assert s_end is RunState.FINISHED and jps.done is not None
     assert jps.done.outcome is RunOutcome.COMPLETED
     assert not jps.journal_failed
     assert read_journal(w.layout.journal).final_record is not None
