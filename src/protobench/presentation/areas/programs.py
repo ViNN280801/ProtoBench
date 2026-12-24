@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import shiboken6
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from PySide6.QtCore import QModelIndex, Qt, QTimer, Signal
+from PySide6.QtCore import QModelIndex, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QAction,
     QKeySequence,
     QShortcut,
     QStandardItem,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QLayout,
@@ -59,13 +61,18 @@ from protobench.domain.model.experiment import (
     StepKind,
 )
 from protobench.domain.program.runner import (
+    DryRunDriver,
+    DryRunResult,
     HoldChoice,
     RunOutcome,
     RunState,
+    RunnerPreflightError,
 )
 from protobench.domain.validation import Issue, Level
+from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.program_tab.labels import (
+    KIND_KEYS,
     RUN_STATE_KEYS,
     TFunc,
     format_hms,
@@ -96,9 +103,56 @@ _ADD_KIND_ORDER: tuple[StepKind, ...] = (
     StepKind.WAIT,
     StepKind.LOOP,
     StepKind.IF,
+    StepKind.SET,
+    StepKind.RECORD,
     StepKind.PROMPT,
     StepKind.LOG,
 )
+
+
+class _AreaShutdownGuard(QObject):
+    """Long-lived QObject receiver context for area ``destroyed`` cleanup."""
+
+    def __init__(self, callback: Callable[[], None]) -> None:
+        super().__init__(None)
+        self._callback: Callable[[], None] | None = callback
+
+    def disarm(self) -> None:
+        self._callback = None
+
+    def run(self, *_args: object) -> None:
+        cb = self._callback
+        self._callback = None
+        if cb is not None:
+            cb()
+
+
+class _CloseCleanup(QObject):
+    """Releases run handles and closes the timer port on a QtTimer-owned context."""
+
+    def __init__(
+        self,
+        timer_parent: QObject,
+        controller: ProgramRunController,
+        qt_timer: QtTimer,
+        delay_ms: int = 800,
+    ) -> None:
+        super().__init__(timer_parent)
+        self._controller: ProgramRunController | None = controller
+        self._qt_timer: QtTimer | None = qt_timer
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.run)
+        self._timer.start(delay_ms)
+
+    def run(self) -> None:
+        if self._controller is not None:
+            self._controller.force_release_handles()
+            self._controller = None
+        if self._qt_timer is not None and shiboken6.isValid(self._qt_timer):
+            self._qt_timer.close()
+        self._qt_timer = None
+        self.deleteLater()
 
 
 class ProgramsArea(QWidget):
@@ -136,7 +190,7 @@ class ProgramsArea(QWidget):
         self._clock: Clock = clock or PerfCounterClock()
         self._qt_timer: QtTimer | None = timer if isinstance(timer, QtTimer) else None
         if timer is None:
-            qt_timer = QtTimer(self, self._clock)
+            qt_timer = QtTimer(None, self._clock)
             self._qt_timer = qt_timer
             timer_port: Timer = qt_timer
         else:
@@ -167,6 +221,10 @@ class ProgramsArea(QWidget):
         self._selected_prompt_id: int | None = None
         self._ran_once = False
         self._status_pair: tuple[str, dict[str, object]] | None = None
+        self._problem_info: tuple[Any, ...] | None = None
+        self._last_dry_result: DryRunResult | None = None
+        self._dry_run_completed = False
+        self._close_cleanup: _CloseCleanup | None = None
         self._shut_down = False
         self._connected_stacks: list[QUndoStack] = []
         self._unsub_doc: Callable[[], None] | None = None
@@ -192,11 +250,9 @@ class ProgramsArea(QWidget):
 
         self._unsub_doc = self._editor.document.subscribe(self._on_doc_changed)
         self._unsub_lang = ctx.translator.subscribe(lambda _lang: self.retranslate())
-        self.destroyed.connect(self._on_destroyed)
+        self._shutdown_guard = _AreaShutdownGuard(self.shutdown)
+        self.destroyed.connect(self._shutdown_guard.run)
 
-        group = undo_group if undo_group is not None else self._find_ancestor_undo_group()
-        if group is not None:
-            group.addStack(self.undo_stack)
         self._attach_undo_shortcuts()
         self._connect_history_signals()
         self.hold_panel.retry_button.clicked.connect(self._on_hold_retry)
@@ -251,6 +307,7 @@ class ProgramsArea(QWidget):
         row2.addWidget(self._state, 1)
         self.dry_run = QCheckBox(self)
         self.dry_run.setObjectName("programs_dry_run")
+        self.dry_run.toggled.connect(self._on_dry_toggled)
         self.follow = QCheckBox(self)
         self.follow.setObjectName("programs_follow")
         self.follow.setChecked(True)
@@ -345,6 +402,16 @@ class ProgramsArea(QWidget):
         self.add_step = QToolButton(self)
         self.add_step.setObjectName("programs_add_step")
         self.add_step.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.add_step.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.add_menu = QMenu(self.add_step)
+        self.add_menu.setObjectName("programs_add_step_menu")
+        self.add_kind_actions: dict[StepKind, QAction] = {}
+        for kind in _ADD_KIND_ORDER:
+            action = self.add_menu.addAction("")
+            action.setObjectName(f"programs_add_kind_{kind.value}")
+            action.triggered.connect(lambda checked=False, k=kind: self.add_step_of_kind(k))
+            self.add_kind_actions[kind] = action
+        self.add_step.setMenu(self.add_menu)
         self.add_step.clicked.connect(self._on_add_clicked)
 
         self.remove_step = QToolButton(self)
@@ -395,7 +462,10 @@ class ProgramsArea(QWidget):
         self.steps = QTreeView(self)
         self.steps.setObjectName("programs_steps")
         self.steps.setModel(self.steps_model)
-        self.steps.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.steps.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.SelectedClicked
+        )
         self.steps.setRootIsDecorated(True)
         self.steps.header().setStretchLastSection(True)
         self.steps.selectionModel().currentChanged.connect(self._on_tree_current_changed)
@@ -532,6 +602,12 @@ class ProgramsArea(QWidget):
         return self.history.stack
 
     def adopt_history(self, history: QtHistory) -> None:
+        try:
+            stack_parent = cast("QObject | None", history.stack.parent())
+        except RuntimeError:
+            return
+        if stack_parent is not None and stack_parent is not self:
+            return
         if self.history is not history:
             old_stack = self.history.stack
             self._disconnect_stack_signals()
@@ -619,6 +695,23 @@ class ProgramsArea(QWidget):
         self._session_choices = tuple(choices)
         self._refresh_binding_panel()
 
+    def set_bindings(self, bindings: Mapping[str, str]) -> None:
+        self._bindings = dict(bindings)
+        self._refresh_binding_panel()
+        self._update_buttons()
+
+    def set_command_callbacks(
+        self, command_names: CommandNames | None, command_ids: CommandIds | None
+    ) -> None:
+        self._command_names = command_names
+        self._command_ids = command_ids
+        self.properties_panel.bind(
+            self._editor,
+            self._on_properties_changed,
+            command_names=command_names,
+            command_ids=command_ids,
+        )
+
     def _choices(self) -> tuple[SessionChoice, ...]:
         return (
             tuple(self._session_choices())
@@ -649,6 +742,8 @@ class ProgramsArea(QWidget):
         self.rebind_role(role_id, session_id)
 
     def add_step_of_kind(self, kind: StepKind) -> str | None:
+        if kind not in _ADD_KIND_ORDER or self._shut_down:
+            return None
         role_id = self._editor.model.roles[0].id if self._editor.model.roles else None
         sid = self._editor.add_step(kind, role_id=role_id)
         if sid is not None:
@@ -666,7 +761,7 @@ class ProgramsArea(QWidget):
         return self._editor.move_step(self._selected_step_id, direction)
 
     def undo_edit(self) -> bool:
-        if not self._editor.can_edit_structure():
+        if self._editor.mode is EditMode.LOCKED:
             return False
         ok = self._editor.undo()
         if ok:
@@ -674,7 +769,7 @@ class ProgramsArea(QWidget):
         return ok
 
     def redo_edit(self) -> bool:
-        if not self._editor.can_edit_structure():
+        if self._editor.mode is EditMode.LOCKED:
             return False
         ok = self._editor.redo()
         if ok:
@@ -682,26 +777,50 @@ class ProgramsArea(QWidget):
         return ok
 
     def start_run(self) -> bool:
+        if self._shut_down:
+            return False
         state = self.controller.state
         if state is RunState.PAUSED:
-            return self.controller.resume()
+            if not self.controller.update_pending_params(self._editor.model):
+                self._show_preflight_issues(self.controller.service.preflight_issues)
+                self._refresh_all()
+                return False
+            ok = self.controller.resume()
+            self._clear_problem()
+            self._refresh_all()
+            self.tab_status_changed.emit()
+            return ok
         if state not in (RunState.IDLE, RunState.FINISHED):
             return False
         self.cleanup_panel.acknowledge()
         self._clear_problem()
-        use_dry = self.dry_run.isChecked() and bool(self._dry_handles)
-        handles = self._dry_handles if use_dry else self._handles
-        bindings = (self._dry_bindings or self._bindings) if use_dry else self._bindings
+        if self.dry_run.isChecked():
+            if self._dry_handles:
+                handles = self._dry_handles
+                bindings = self._dry_bindings or self._bindings
+                ok = self.controller.start(self._editor.model, bindings, handles, dry_run=True)
+                if not ok:
+                    self._show_preflight_issues(self.controller.preflight_issues)
+                    self._refresh_all()
+                    return False
+                self._last_dry_result = None
+                self._dry_run_completed = True
+                return self._after_run_started()
+            return self._start_virtual_dry_run()
+        self._last_dry_result = None
+        self._dry_run_completed = False
+        handles = self._handles
         if not handles:
-            self._show_problem(self._ctx.t("programs.file.no_services"))
+            self._show_problem_key("programs.no_handles_reason")
             return False
-        ok = self.controller.start(
-            self._editor.model, bindings, handles, dry_run=self.dry_run.isChecked()
-        )
+        ok = self.controller.start(self._editor.model, self._bindings, handles, dry_run=False)
         if not ok:
             self._show_preflight_issues(self.controller.preflight_issues)
             self._refresh_all()
             return False
+        return self._after_run_started()
+
+    def _after_run_started(self) -> bool:
         self._ran_once = True
         self._prompt_attention = False
         self._hold_since_ns = None
@@ -710,14 +829,45 @@ class ProgramsArea(QWidget):
         self.tab_status_changed.emit()
         return True
 
+    def _start_virtual_dry_run(self) -> bool:
+        model = self._editor.model
+        static_errors = [i for i in self._editor.static_issues() if i.level is Level.ERROR]
+        if static_errors:
+            self._show_preflight_issues(static_errors)
+            self._refresh_all()
+            return False
+        bmap = {role.id: (self._bindings.get(role.id) or role.id) for role in model.roles}
+        try:
+            result = DryRunDriver.run_document(model, bindings=bmap)
+        except RunnerPreflightError as exc:
+            self._show_preflight_issues(tuple(exc.issues))
+            self._refresh_all()
+            return False
+        except RuntimeError as exc:
+            self._show_problem_key("programs.dry_failed", reason=str(exc))
+            return False
+        self._last_dry_result = result
+        self._dry_run_completed = True
+        self._ran_once = True
+        self.cleanup_panel.show_verdicts(result.verdicts)
+        outcome_key = {
+            RunOutcome.COMPLETED: "programs.outcome.completed",
+            RunOutcome.STOPPED: "programs.outcome.stopped",
+            RunOutcome.FAILED: "programs.outcome.failed",
+        }[result.outcome]
+        self._set_status("programs.dry.done", outcome=self._ctx.t(outcome_key))
+        self._refresh_all()
+        self.tab_status_changed.emit()
+        return True
+
     def _show_preflight_issues(self, issues: Sequence[Issue]) -> None:
         errors = [i for i in issues if i.level is Level.ERROR] or list(issues)
         if not errors:
             return
-        t = self._ctx.t
-        head = t("programs.plural.preflight_errors", count=len(errors))
-        lines = [self._ctx.issue_text(i) for i in errors[:8]]
-        self._show_problem("\n".join([head, *lines]))
+        self._problem_info = ("issues", tuple(errors), len(errors))
+        self._render_problem()
+        self.problem_banner.setVisible(True)
+        self._sync_banners_visibility()
         self.steps_model.set_step_issues(self._issues_by_step(errors))
 
     def _issues_by_step(self, issues: Sequence[Issue]) -> dict[str, str]:
@@ -733,11 +883,34 @@ class ProgramsArea(QWidget):
         return out
 
     def _show_problem(self, text: str) -> None:
-        self.problem_label.setText(text)
+        self._problem_info = ("raw", text)
+        self._render_problem()
         self.problem_banner.setVisible(True)
         self._sync_banners_visibility()
 
+    def _show_problem_key(self, key: str, **args: object) -> None:
+        self._problem_info = ("key", key, dict(args))
+        self._render_problem()
+        self.problem_banner.setVisible(True)
+        self._sync_banners_visibility()
+
+    def _render_problem(self) -> None:
+        if self._problem_info is None:
+            self.problem_label.setText("")
+            return
+        kind = self._problem_info[0]
+        if kind == "key":
+            self.problem_label.setText(self._ctx.t(self._problem_info[1], **self._problem_info[2]))
+        elif kind == "issues":
+            _tag, issues, count = self._problem_info
+            head = self._ctx.t("programs.plural.preflight_errors", count=count)
+            lines = [self._ctx.issue_text(i) for i in issues]
+            self.problem_label.setText("\n".join([head, *lines]))
+        else:
+            self.problem_label.setText(str(self._problem_info[1]))
+
     def _clear_problem(self) -> None:
+        self._problem_info = None
         self.problem_label.setText("")
         self.problem_banner.setVisible(False)
         self.steps_model.set_step_issues({})
@@ -785,9 +958,32 @@ class ProgramsArea(QWidget):
             parts.append(self._ctx.issue_text(res.error))
         return "; ".join(parts)
 
+    def confirm_discard_changes(self, parent: QWidget | None = None) -> bool:
+        if not self._editor.document.modified:
+            return True
+        t = self._ctx.t
+        choice = messages.ask(
+            parent if parent is not None else self,
+            t("editor.unsaved"),
+            self._editor.model.name,
+            [
+                (t("editor.discard"), "destructive"),
+                (t("common.cancel"), "reject"),
+                (t("action.file_save"), "accept"),
+            ],
+            default=1,
+        )
+        if choice == 0:
+            return True
+        if choice == 2:
+            return self.save_dialog()
+        return False
+
     def open_from_path(self, path: Path) -> bool:
         if self._codec is None or self._files is None:
-            self._show_problem(self._ctx.t("programs.file.no_services"))
+            self._show_problem_key("programs.file.no_services")
+            return False
+        if not self.confirm_discard_changes():
             return False
         try:
             new_editor = ExperimentEditor.open_file(
@@ -867,31 +1063,52 @@ class ProgramsArea(QWidget):
         if self.controller.prompts or self._prompt_attention:
             parts.append(t("programs.tab.prompt_suffix"))
         state = self.controller.state
+        is_dry = self.controller.dry_run or self._dry_run_completed
         if state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD, RunState.STOPPING):
             parts.append(t("programs.tab.run_suffix"))
-            if self.dry_run.isChecked():
+            if is_dry:
                 parts.append(t("programs.tab.dry_suffix"))
+        elif is_dry and self._last_dry_result is not None and self.dry_run.isChecked():
+            parts.append(t("programs.tab.dry_suffix"))
         return "".join(parts)
 
     def shutdown(self) -> None:
         if self._shut_down:
             return
         self._shut_down = True
+        self._shutdown_guard.disarm()
         self._disconnect_stack_signals()
-        self._ui_timer.stop()
-        if self.controller.state not in (RunState.IDLE, RunState.FINISHED):
-            self.controller.service.close()
+        if shiboken6.isValid(self._ui_timer):
+            self._ui_timer.stop()
         if self._unsub_doc is not None:
             self._unsub_doc()
             self._unsub_doc = None
         if self._unsub_lang is not None:
             self._unsub_lang()
             self._unsub_lang = None
-        if self._qt_timer is not None:
+        self.controller.set_callbacks(None, None)
+        self.controller.close()
+        if self._qt_timer is None:
+            self.controller.force_release_handles()
+            return
+        if not shiboken6.isValid(self._qt_timer):
+            self.controller.force_release_handles()
+            return
+        if self.controller.state in (RunState.IDLE, RunState.FINISHED):
+            self.controller.force_release_handles()
             self._qt_timer.close()
+            return
+        self._close_cleanup = _CloseCleanup(self._qt_timer, self.controller, self._qt_timer)
 
     def _on_destroyed(self, *_args: object) -> None:
         self.shutdown()
+
+    def _on_dry_toggled(self, _checked: bool) -> None:
+        if not self.dry_run.isChecked():
+            self._dry_run_completed = False
+            self._last_dry_result = None
+        self._update_buttons()
+        self.tab_status_changed.emit()
 
     def _not_implemented(self) -> None:
         if self._on_not_implemented is not None:
@@ -1126,6 +1343,13 @@ class ProgramsArea(QWidget):
         t = self._ctx.t
         state = self.controller.state
         state_text = t(RUN_STATE_KEYS[state])
+        if self._last_dry_result is not None and state in (RunState.IDLE, RunState.FINISHED):
+            dry_outcome = {
+                RunOutcome.COMPLETED: "programs.outcome.completed",
+                RunOutcome.STOPPED: "programs.outcome.stopped",
+                RunOutcome.FAILED: "programs.outcome.failed",
+            }[self._last_dry_result.outcome]
+            state_text = t(dry_outcome)
         if state is RunState.FINISHED and self.controller.done is not None:
             outcome_map = {
                 RunOutcome.COMPLETED: "programs.outcome.completed",
@@ -1180,8 +1404,8 @@ class ProgramsArea(QWidget):
         self.remove_step.setEnabled(free and has_sel)
         self.move_up.setEnabled(free and has_sel)
         self.move_down.setEnabled(free and has_sel)
-        self.undo_button.setEnabled(free and self._editor.can_undo())
-        self.redo_button.setEnabled(free and self._editor.can_redo())
+        self.undo_button.setEnabled(self._editor.can_undo())
+        self.redo_button.setEnabled(self._editor.can_redo())
         self.open_button.setEnabled(state in (RunState.IDLE, RunState.FINISHED))
         self.save_button.setEnabled(free)
         self.save_as_button.setEnabled(free)
@@ -1365,6 +1589,7 @@ class ProgramsArea(QWidget):
         self._run_banner_title.setText(t("programs.banner.running_title"))
         self._run_banner_hint.setText(t("programs.banner.running_hint"))
         self._retranslate_problem_close()
+        self._render_problem()
         self.steps_model.set_translator(
             t,
             self._editor.model.fault_policy.on_step_error.value,
@@ -1455,6 +1680,8 @@ class ProgramsArea(QWidget):
             button.setIcon(icons.icon(icon_name))
             button.setToolTip(label)
             button.setAccessibleName(label)
+        for kind, action in self.add_kind_actions.items():
+            action.setText(t(KIND_KEYS[kind]))
         self.steps.setAccessibleName(t("programs.steps"))
         self._empty.setText(t("programs.empty"))
         self.empty_add.setText(t("programs.add_step"))

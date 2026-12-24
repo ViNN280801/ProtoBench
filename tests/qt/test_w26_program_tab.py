@@ -268,7 +268,9 @@ def test_ux62_running_locked_and_pause_params_only(qtbot: QtBot, ctx: UiContext)
     pe.setText("5")
     pe.editingFinished.emit()
     assert area.editor.find_step("s_power").send.params_dict()["on"] == 5  # type: ignore[union-attr]
-    assert area.undo_button.isEnabled() is False  # structural undo locked on pause per UX62
+    assert (
+        area.undo_button.isEnabled() is True
+    )  # paused param edit is undoable; structural stays locked
 
     area.buttons["step"].click()
     assert (
@@ -548,6 +550,7 @@ def test_file_open_save_dialogs_extras_undo_redo_and_preflight_block(
     # Broken file load shows translated error and returns False.
     broken = tmp_path / "broken.json"
     broken.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr("protobench.presentation.areas.programs.messages.ask", lambda *a, **k: 0)
     assert not area.open_from_path(broken)
     assert area.problem_label.text()
 
@@ -641,7 +644,8 @@ def test_main_window_tab_prompt_mark_language_and_undo_adoption(
         window.show()
         session = window.sessions.sessions[0]
         tab = window.tab_for(session)
-        assert tab.programs.history is tab.history  # D13/A56: one session history per tab
+        assert tab.programs.history is not tab.history  # A51: program stack separate from protocol
+        assert tab.programs.undo_stack not in window.undo_group.stacks()
 
         alerts: list[Any] = []
         monkeypatch.setattr(QApplication, "alert", staticmethod(lambda w, *a: alerts.append(w)))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 import tempfile
@@ -363,6 +364,10 @@ def build(app: QApplication, path: Path) -> UiContext:
         return ChannelSession(session_id, make_worker, clock)
 
     from protobench.infrastructure.capture import Writer
+    from protobench.infrastructure.formats import ExperimentCodec
+    from protobench.infrastructure.formats.files import Files
+
+    experiment_files = Files(ExperimentCodec(importlib.import_module), version())
 
     def protocol_files() -> ProtocolFiles:
         from protobench.infrastructure.protocol_editor import EditorFiles
@@ -394,6 +399,8 @@ def build(app: QApplication, path: Path) -> UiContext:
         channel_kinds=channel_kinds,
         tls_passwords=tls_passwords,
         check_tls_files=check_tls_files,
+        experiment_codec_factory=lambda: ExperimentCodec(importlib.import_module),
+        experiment_files=experiment_files,
     )
 
 

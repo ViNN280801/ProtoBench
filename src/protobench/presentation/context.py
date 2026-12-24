@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from protobench.application.protocol_editor import EditorFactory
 from protobench.application.connection_profiles import ProfileFiles
@@ -57,6 +58,8 @@ class UiContext:
     channel_kinds: ChannelKindBook | None = None
     tls_passwords: TlsPasswordBook | None = None
     capture_factory: CaptureFactory | None = None
+    experiment_codec_factory: Callable[[], Any] | None = None
+    experiment_files: Any = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

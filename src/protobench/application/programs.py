@@ -38,7 +38,7 @@ from protobench.application.transport.session import (
 )
 from protobench.domain.expr import Value
 from protobench.domain.formats.project import Projection
-from protobench.domain.model.experiment import ExperimentDocument, RoleBinding
+from protobench.domain.model.experiment import ExperimentDocument, RoleBinding, SendStep
 from protobench.domain.model.experiment_preflight import validate_static
 from protobench.domain.model.protocol import Overrides
 from protobench.domain.model.protocol import Protocol as ProtocolSpec
@@ -208,6 +208,7 @@ class ProgramService:
         self._active_txs: dict[int, tuple[str, TransactionHandle]] = {}
         self._period_timer: TimerHandle | None = None
         self._done_action: Done | None = None
+        self._bmap: dict[str, str] = {}
         self.preflight_issues: tuple[Issue, ...] = ()
         self._released_handle_ids: set[int] = set()
 
@@ -233,6 +234,7 @@ class ProgramService:
         if self._runner is not None and self._runner.state is not RunState.FINISHED:
             raise RuntimeError("a program run is already active")
         bmap = normalize_bindings(bindings)
+        self._bmap = dict(bmap)
         self._handles = dict(handles)
         self._released_handle_ids = set()
         pin_objs = {sid: h.protocol() for sid, h in self._handles.items()}
@@ -276,6 +278,49 @@ class ProgramService:
         except Exception:
             self._release_handles()
             raise
+
+    def update_pending_params(self, document: ExperimentDocument) -> bool:
+        """Apply updated ``Send`` parameter values to pending steps of a paused run.
+
+        Validation runs on the whole candidate document before any runner state is
+        mutated; on failure ``preflight_issues`` carries the errors and run stays paused.
+        """
+        runner = self._runner
+        if runner is None or runner.state is not RunState.PAUSED:
+            return False
+        pins = self._pin_objs
+        pin_models = {sid: pin_from_snapshot(obj) for sid, obj in pins.items()}
+        proto_timeouts: dict[str, int | None] = {}
+        for rid, sid in self._bmap.items():
+            p = pin_models.get(sid)
+            if p is not None:
+                proto_timeouts[rid] = p.default_timeout_ms
+        issues: list[Issue] = list(runner_preflight(document, self._bmap, pin_models))
+        for item in validate_static(document, protocol_timeouts=proto_timeouts):
+            if item.level is not Level.ERROR:
+                continue
+            if (
+                not document.app_version
+                and item.path == "app.version"
+                and dict(item.args).get("kind") == "app_version"
+            ):
+                continue
+            issues.append(item)
+        seen: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
+        combined: list[Issue] = []
+        for item in issues:
+            marker = (item.code, item.args, item.path)
+            if marker not in seen:
+                seen.add(marker)
+                combined.append(item)
+        if combined:
+            self.preflight_issues = tuple(combined)
+            return False
+        specs = {s.id: s.send for s in document.all_steps() if isinstance(s, SendStep)}
+        if specs and not runner.update_pending_params(specs):
+            return False
+        self.preflight_issues = ()
+        return True
 
     def on_event(self, event: RunEvent) -> None:
         """Deliver an operator/run event on the GUI thread (pause, stop, prompt, hold...)."""

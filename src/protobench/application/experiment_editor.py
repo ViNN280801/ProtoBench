@@ -38,6 +38,7 @@ from protobench.domain.model.experiment import (
     ProtocolRef,
     RecordStep,
     Role,
+    Series,
     SendSpec,
     SendStep,
     SetStep,
@@ -91,6 +92,13 @@ class FilesPort(Protocol):
 _ID_RE = re.compile(ID)
 
 
+def _valid_series_ids(value: object) -> bool:
+    if not isinstance(value, tuple) or not value:
+        return False
+    items = cast("tuple[object, ...]", value)
+    return all(isinstance(item, str) and bool(item) for item in items)
+
+
 class PureUndoHistory:
     """Qt-free ``HistoryPort`` with undo/redo for tests, tools and headless sessions."""
 
@@ -130,6 +138,9 @@ class PureUndoHistory:
         self._items[self._index].redo()
         self._index += 1
         return True
+
+    def command_at(self, index: int) -> Edit | None:
+        return self._items[index] if 0 <= index < len(self._items) else None
 
     def can_undo(self) -> bool:
         return self._index > 0
@@ -596,14 +607,42 @@ class ExperimentEditor:
             return None
         sid = self._new_id()
         node = self._default_step(kind, sid, role_id)
+        series = self.model.series
+        variables = self.model.variables
+        if kind is StepKind.RECORD:
+            if series:
+                series_id = series[0].id
+            else:
+                series_id = self._new_series_id()
+                series = series + (Series(id=series_id, expression="0"),)
+            node = replace(cast("RecordStep", node), series=(series_id,))
+        elif kind is StepKind.SET and not variables:
+            var_id = self._new_variable_id()
+            variables = variables + (Variable(id=var_id, type=VariableType.FLOAT, initial=0.0),)
+            node = replace(cast("SetStep", node), variable=var_id)
         position = len(container) if index is None else max(0, min(index, len(container)))
         items = container[:position] + (node,) + container[position:]
         program, ok = _replace_container(self.model.program, parent_id, slot, items)
         if not ok or not self._commit(
-            replace(self.model, program=program), "programs.undo.add_step"
+            replace(self.model, program=program, series=series, variables=variables),
+            "programs.undo.add_step",
         ):
             return None
         return sid
+
+    def _new_series_id(self) -> str:
+        existing = {s.id for s in self.model.series}
+        n = len(existing) + 1
+        while f"series_{n}" in existing:
+            n += 1
+        return f"series_{n}"
+
+    def _new_variable_id(self) -> str:
+        existing = {v.id for v in self.model.variables}
+        n = len(existing) + 1
+        while f"v{n}" in existing:
+            n += 1
+        return f"v{n}"
 
     def remove_step(self, step_id: str) -> bool:
         if not self.can_edit_structure():
@@ -778,6 +817,7 @@ class ExperimentEditor:
         variable: Any = _KEEP,
         value: Any = _KEEP,
         on_error: Any = _KEEP,
+        series: Any = _KEEP,
     ) -> bool:
         raw = {
             key: val
@@ -795,6 +835,7 @@ class ExperimentEditor:
                 ("variable", variable),
                 ("value", value),
                 ("on_error", on_error),
+                ("series", series),
             )
             if val is not _KEEP
         }
@@ -824,6 +865,8 @@ class ExperimentEditor:
                 if not isinstance(val, bool):
                     return False
             elif key == "on_error" and not isinstance(val, OnError):
+                return False
+            elif key == "series" and not _valid_series_ids(val):
                 return False
         return True
 
@@ -972,6 +1015,9 @@ class ExperimentEditor:
         )
 
     def undo(self) -> bool:
+        """Undo one step allowed by ``EditMode`` (LOCKED refuses; PARAMS_ONLY top param only)."""
+        if not self.can_undo():
+            return False
         if hasattr(self._history, "undo"):
             return bool(self._history.undo())
         stack = getattr(self._history, "stack", None)
@@ -981,6 +1027,9 @@ class ExperimentEditor:
         return False
 
     def redo(self) -> bool:
+        """Redo one step allowed by ``EditMode`` (same deterministic rule as ``undo``)."""
+        if not self.can_redo():
+            return False
         if hasattr(self._history, "redo"):
             return bool(self._history.redo())
         stack = getattr(self._history, "stack", None)
@@ -989,17 +1038,45 @@ class ExperimentEditor:
             return True
         return False
 
-    def can_undo(self) -> bool:
-        if hasattr(self._history, "can_undo"):
-            return bool(self._history.can_undo())
+    def _candidate_command(self, redo: bool) -> Any:
         stack = getattr(self._history, "stack", None)
-        return bool(stack is not None and stack.canUndo())
+        if stack is not None:
+            try:
+                index = stack.index() if redo else stack.index() - 1
+                return stack.command(index) if 0 <= index < stack.count() else None
+            except RuntimeError:
+                return None
+        getter = getattr(self._history, "command_at", None)
+        if callable(getter):
+            base_index = self._history.index if redo else self._history.index - 1
+            return getter(base_index)
+        return None
+
+    @staticmethod
+    def _is_param_command(command: Any) -> bool:
+        if command is None:
+            return False
+        edit = getattr(command, "edit", command)
+        return getattr(edit, "label_key", None) == "programs.undo.params"
+
+    def can_undo(self) -> bool:
+        return self._can_step_history(False)
 
     def can_redo(self) -> bool:
-        if hasattr(self._history, "can_redo"):
-            return bool(self._history.can_redo())
+        return self._can_step_history(True)
+
+    def _can_step_history(self, redo: bool) -> bool:
+        if self._mode is EditMode.LOCKED:
+            return False
+        if self._mode is EditMode.PARAMS_ONLY:
+            return self._is_param_command(self._candidate_command(redo))
+        if hasattr(self._history, "can_redo" if redo else "can_undo"):
+            return bool((self._history.can_redo if redo else self._history.can_undo)())
         stack = getattr(self._history, "stack", None)
-        return bool(stack is not None and stack.canRedo())
+        try:
+            return bool(stack is not None and (stack.canRedo() if redo else stack.canUndo()))
+        except RuntimeError:
+            return False
 
     def static_issues(
         self, protocol_timeouts: Mapping[str, int | None] | None = None

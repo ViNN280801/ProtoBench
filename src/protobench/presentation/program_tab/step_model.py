@@ -137,7 +137,7 @@ class StepTreeModel(QAbstractItemModel):
                 node.children.append(branch)
         elif isinstance(step, ParallelStep):
             for b in step.branches:
-                branch = _Node(kind="else_branch", fixed=True, parent=node)
+                branch = _Node(kind="parallel_branch", role_id=b.id, fixed=True, parent=node)
                 branch.children = [self._make_node(s, branch, counter) for s in b.steps]
                 node.children.append(branch)
         return node
@@ -155,7 +155,20 @@ class StepTreeModel(QAbstractItemModel):
         self._loop_counts = loop_counts
         self._cleanup_active = cleanup_active
         for row in range(len(self._root.children)):
-            self.dataChanged.emit(self.index(row, 0), self.index(row, len(STEP_COLUMNS) - 1))
+            top = self.index(row, 0)
+            self.dataChanged.emit(top, self.index(row, len(STEP_COLUMNS) - 1))
+        for node in self._flat:
+            top = self._index_of(node, 0)
+            if top.isValid():
+                self.dataChanged.emit(
+                    top,
+                    self._index_of(node, len(STEP_COLUMNS) - 1),
+                    [
+                        Qt.ItemDataRole.DisplayRole,
+                        Qt.ItemDataRole.FontRole,
+                        Qt.ItemDataRole.BackgroundRole,
+                    ],
+                )
 
     def emit_error_flags_changed(self) -> None:
         for row in range(len(self._root.children)):
@@ -306,6 +319,9 @@ class StepTreeModel(QAbstractItemModel):
             return self._t("programs.cleanup.block")
         if node.kind == "else_branch":
             return self._t("programs.branch.else")
+        if node.kind == "parallel_branch":
+            base = self._t("programs.branch.parallel")
+            return f"{base} {node.role_id}" if node.role_id else base
         if node.step is None:
             return ""
         label = self._t(KIND_KEYS[node.step.kind])
@@ -366,15 +382,19 @@ class StepTreeModel(QAbstractItemModel):
         if node is None or node.fixed or index.column() != 3 or role != Qt.ItemDataRole.EditRole:
             return False
         try:
-            policy = (
-                OnError(value) if isinstance(value, str) else OnError(list(OnError)[int(value)])
-            )
+            if isinstance(value, OnError):
+                policy = value
+            elif isinstance(value, str):
+                policy = OnError(value)
+            else:
+                policy = OnError(list(OnError)[int(value)])
         except (ValueError, KeyError, IndexError, TypeError):
             return False
         step_id = node.step.id if node.step is not None else ""
         if not self._on_edit_error(step_id, policy):
             return False
-        self.dataChanged.emit(self._index_of(node, 3), self._index_of(node, 3))
+        idx3 = self._index_of(node, 3)
+        self.dataChanged.emit(idx3, idx3, [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole])
         return True
 
     def headerData(  # noqa: N802

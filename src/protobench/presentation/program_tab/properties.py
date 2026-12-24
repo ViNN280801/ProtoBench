@@ -27,6 +27,7 @@ from protobench.domain.model.experiment import (
     LoopStep,
     OnError,
     PromptStep,
+    RecordStep,
     SendStep,
     SetStep,
     Step,
@@ -53,6 +54,7 @@ class StepPropertiesPanel(QWidget):
         self._command_names: CommandNames = _empty_names
         self._command_ids: CommandIds = _empty_names
         self._row_labels: dict[str, QLabel] = {}
+        self._unsub_mode: Callable[[], None] | None = None
 
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         outer = QVBoxLayout(self)
@@ -106,7 +108,9 @@ class StepPropertiesPanel(QWidget):
             self._command_names = command_names
         if command_ids is not None:
             self._command_ids = command_ids
-        editor.on_mode_change(lambda _mode: self.refresh())
+        if self._unsub_mode is not None:
+            self._unsub_mode()
+        self._unsub_mode = editor.on_mode_change(lambda _mode: self.refresh())
 
     def retranslate(self, t: TFunc) -> None:
         self._t = t
@@ -254,6 +258,8 @@ class StepPropertiesPanel(QWidget):
             msg.editingFinished.connect(lambda: self._commit_text("message", msg.text()))
             self.widgets["message"] = msg
             self._add_row("message", "programs.props.message", msg, free)
+        if isinstance(step, RecordStep):
+            self._build_record_fields(step, free)
         if isinstance(step, SetStep):
             var_edit = QLineEdit(self.form_host)
             var_edit.setObjectName("prop_variable")
@@ -267,6 +273,24 @@ class StepPropertiesPanel(QWidget):
             val_edit.editingFinished.connect(lambda: self._commit_text("value", val_edit.text()))
             self.widgets["value"] = val_edit
             self._add_row("value", "programs.props.value", val_edit, free)
+
+    def _build_record_fields(self, step: RecordStep, free: bool) -> None:
+        editor = self._editor
+        assert editor is not None
+        series_box = QComboBox(self.form_host)
+        series_box.setObjectName("prop_series")
+        series_ids = [s.id for s in editor.model.series]
+        for sid in step.series:
+            if sid not in series_ids:
+                series_ids.append(sid)
+        for sid in series_ids:
+            series_box.addItem(sid, sid)
+        current_series = step.series[0] if step.series else ""
+        idx_s = next((i for i, sid in enumerate(series_ids) if sid == current_series), 0)
+        series_box.setCurrentIndex(idx_s)
+        series_box.currentIndexChanged.connect(self._commit_series)
+        self.widgets["series"] = series_box
+        self._add_row("series", "programs.props.series", series_box, free)
 
     def _build_send_fields(self, step: SendStep, free: bool, param_ok: bool) -> None:
         editor = self._editor
@@ -425,6 +449,14 @@ class StepPropertiesPanel(QWidget):
         edit = self.param_edits.get(name)
         expr_mode = bool(edit.property("expr_mode")) if edit is not None else False
         if editor.set_send_param(sid, name, value, expression=expr_mode):
+            self._changed()
+
+    def _commit_series(self, index: int) -> None:
+        editor, sid, box = self._editor, self._step_id, self.widgets.get("series")
+        if editor is None or sid is None or not isinstance(box, QComboBox) or self._loading:
+            return
+        raw = box.itemData(index)
+        if isinstance(raw, str) and raw and editor.update_step(sid, series=(raw,)):
             self._changed()
 
     def _program_policy_changed(self, index: int) -> None:

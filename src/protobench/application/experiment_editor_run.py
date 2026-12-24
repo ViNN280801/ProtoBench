@@ -156,6 +156,8 @@ class ProgramRunController:
         self._preflight_issues: tuple[Issue, ...] = ()
         self._dry_run = False
         self._track = _Track()
+        self._active_handles: dict[str, SessionHandle] = {}
+        self._close_requested = False
 
     def set_callbacks(
         self,
@@ -259,6 +261,7 @@ class ProgramRunController:
     ) -> bool:
         if self._service.state not in (RunState.IDLE, RunState.FINISHED) or not handles:
             return False
+        self._close_requested = False
         bmap = normalize_bindings(dict(bindings))
         totals: dict[str, int | None] = {}
         leaf_ancestors: dict[str, tuple[str, ...]] = {}
@@ -292,6 +295,7 @@ class ProgramRunController:
             self._preflight_issues = tuple(exc.issues)
             self._notify()
             return False
+        self._active_handles = dict(handles)
         self._preflight_issues = ()
         self._dry_run = dry_run
         self.after_async()
@@ -335,8 +339,29 @@ class ProgramRunController:
         self._sync_journal()
         self._notify()
 
+    @property
+    def active_handles(self) -> tuple[SessionHandle, ...]:
+        return tuple(self._active_handles.values())
+
+    def update_pending_params(self, document: ExperimentDocument) -> bool:
+        if self._service.state is not RunState.PAUSED:
+            return False
+        ok = self._service.update_pending_params(document)
+        self.after_async()
+        return ok
+
     def close(self) -> None:
+        if self._close_requested:
+            return
+        self._close_requested = True
         self._service.close()
+        self.after_async()
+
+    def force_release_handles(self) -> None:
+        handles = list(self._active_handles.values())
+        self._active_handles.clear()
+        for handle in handles:
+            handle.release()
         self.after_async()
 
     def role_state(self, role_id: str) -> str:

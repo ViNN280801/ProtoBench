@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup, QUndoStack
@@ -22,6 +22,14 @@ from PySide6.QtWidgets import (
 from protobench.presentation.areas.exchange_dock import ExchangeDock
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 
+from protobench.application.experiment_editor import EditMode
+from protobench.application.programs import ChannelSessionHandle
+from protobench.application.transport.session import EventKind
+from protobench.domain.formats.project import Projection
+from protobench.domain.model.protocol import Protocol as ProtocolModel
+from protobench.presentation.areas.programs import ProgramsArea
+from protobench.presentation.program_tab.panels import SessionChoice
+from protobench.presentation.program_tab.properties import CommandIds, CommandNames
 from protobench.application.devices.aliases import AliasEdit as DeviceAliasEdit
 from protobench.application.devices.aliases import AliasError, AliasImport
 from protobench.application.edits import Edit
@@ -133,6 +141,7 @@ class MainWindow(QMainWindow):
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}
+        self._program_unsubs: dict[str, list[Callable[[], None]]] = {}
         self.capture_status = PathLabel("", self)
         self.statusBar().addPermanentWidget(self.capture_status, 1)
         self.capture_status.hide()
@@ -360,6 +369,9 @@ class MainWindow(QMainWindow):
                     return False
             else:
                 return False
+        for tab in tabs:
+            if not tab.programs.confirm_discard_changes(self):
+                return False
         # Saving or discarding the placeholder cannot decide the fate of a
         # separate local draft. On normal exit leave it queued for the next run.
         return restore or all(
@@ -448,6 +460,11 @@ class MainWindow(QMainWindow):
         self.tabs.blockSignals(True)
         for sid in [sid for sid in self._tab_of if sid not in ids]:
             tab = self._tab_of.pop(sid)
+            for unsub in self._program_unsubs.pop(sid, []):
+                try:
+                    unsub()
+                except Exception:
+                    pass
             tab.programs.shutdown()
             tab.shutdown()
             self.undo_group.removeStack(tab.history.stack)
@@ -465,6 +482,7 @@ class MainWindow(QMainWindow):
             self._update_tab_title(session)
         self.tabs.setCurrentIndex(self.sessions.current_index)
         self.tabs.blockSignals(False)
+        self._sync_program_sessions()
         self._on_tab_changed(self.sessions.current_index)
         self._persist_sessions()
 
@@ -482,10 +500,95 @@ class MainWindow(QMainWindow):
         tab.panel.status_requested.connect(self.show_status)
         self._tab_of[session.id] = tab
         self.undo_group.addStack(history.stack)
-        tab.programs.adopt_history(history)
+        if self.ctx.experiment_files is not None and self.ctx.experiment_codec_factory is not None:
+            tab.programs.set_file_services(
+                self.ctx.experiment_codec_factory(), self.ctx.experiment_files
+            )
         tab.programs.tab_status_changed.connect(lambda: self._update_tab_title(session))
+        tab.programs.editor_changed.connect(self._sync_program_sessions)
+        unsubs: list[Callable[[], None]] = []
+        channel = getattr(tab.panel, "channel", None)
+        if channel is not None:
+            unsubs.append(
+                channel.subscribe(frozenset({EventKind.STATE}), self._on_program_channel_event)
+            )
+        self._program_unsubs[session.id] = unsubs
         session.document.subscribe(lambda: self._on_session_changed(session))
         return tab
+
+    def _on_program_channel_event(self, *_args: object) -> None:
+        self._sync_program_sessions()
+
+    def _sync_program_sessions(self) -> None:
+        if self._closing_confirmed:
+            return
+        handles: dict[str, ChannelSessionHandle] = {}
+        choices: list[SessionChoice] = []
+        own_handle: dict[str, str] = {}
+        for session in self.sessions.sessions:
+            tab = self._tab_of.get(session.id)
+            channel = getattr(tab.panel, "channel", None) if tab is not None else None
+            if tab is None or channel is None:
+                continue
+            tree = tab.protocol.draft.tree()
+            try:
+                proto = Projection().project(tree)
+            except Exception:
+                proto = ProtocolModel((), ())
+            handle = ChannelSessionHandle(channel, f"program:{session.id}", proto)
+            handles[handle.session_id] = handle
+            own_handle[session.id] = handle.session_id
+            kind = getattr(tab.panel, "kind", None)
+            kind_text = str(getattr(kind, "value", kind or ""))
+            choices.append(SessionChoice(handle.session_id, session.name, "", kind_text))
+        for sid, session_tab in self._tab_of.items():
+            area = session_tab.programs
+            area.set_handles(handles, self._program_bindings_for(area, sid, handles, own_handle))
+            area.set_session_choices(choices)
+            names_cb, ids_cb = self._command_providers(area, handles)
+            area.set_command_callbacks(names_cb, ids_cb)
+
+    @staticmethod
+    def _program_bindings_for(
+        area: ProgramsArea,
+        session_id: str,
+        handles: dict[str, ChannelSessionHandle],
+        own_handle: dict[str, str],
+    ) -> dict[str, str]:
+        bindings = dict(area.bindings())
+        for role in area.editor.model.roles:
+            current = bindings.get(role.id, "")
+            if current and current in handles:
+                continue
+            if role.id in bindings and not current:
+                continue
+            own = own_handle.get(session_id, "")
+            if own:
+                bindings[role.id] = own
+            else:
+                bindings.pop(role.id, None)
+        return bindings
+
+    @staticmethod
+    def _command_providers(
+        area: ProgramsArea, handles: dict[str, ChannelSessionHandle]
+    ) -> tuple[CommandNames, CommandIds]:
+        def proto_for(role_id: str) -> Any:
+            handle = handles.get(area.bindings().get(role_id, ""))
+            return handle.protocol() if handle is not None else None
+
+        def command_names(role_id: str, command_id: str) -> tuple[str, ...]:
+            proto = proto_for(role_id)
+            for command in getattr(proto, "commands", ()):
+                if command.id == command_id:
+                    return tuple(p.id for p in command.params)
+            return ()
+
+        def command_ids(role_id: str) -> tuple[str, ...]:
+            proto = proto_for(role_id)
+            return tuple(c.id for c in getattr(proto, "commands", ()))
+
+        return command_names, command_ids
 
     def _on_session_changed(self, session: Session) -> None:
         if session.id in self._tab_of:
@@ -729,7 +832,28 @@ class MainWindow(QMainWindow):
     def _redo(self) -> None:
         self._undo_or_redo(True)
 
+    def _focused_programs_area(self) -> ProgramsArea | None:
+        widget = QApplication.focusWidget()
+        while widget is not None:
+            if isinstance(widget, ProgramsArea):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
     def _undo_or_redo(self, redo: bool, *, window_only: bool = False) -> None:
+        if not window_only:
+            area = self._focused_programs_area()
+            if area is not None:
+                if redo:
+                    area.redo_edit()
+                else:
+                    area.undo_edit()
+                return
+            for tab in self._tab_of.values():
+                if tab.programs.editor.mode is EditMode.LOCKED and (
+                    self.tabs.currentWidget() is tab
+                ):
+                    return
         aliases = self.ctx.aliases
         before = aliases.registry if aliases is not None else None
         try:
@@ -773,8 +897,17 @@ class MainWindow(QMainWindow):
         t = self.ctx.t
         undo, redo = self.actions_["edit_undo"], self.actions_["edit_redo"]
         past, future = self._history(False), self._history(True)
-        undo.setEnabled(past.canUndo())
-        redo.setEnabled(future.canRedo())
+        locked_program = any(
+            tab.programs.editor.mode is EditMode.LOCKED and self.tabs.currentWidget() is tab
+            for tab in self._tab_of.values()
+        )
+        area = self._focused_programs_area()
+        if area is not None:
+            undo.setEnabled(area.editor.can_undo())
+            redo.setEnabled(area.editor.can_redo())
+            return
+        undo.setEnabled(past.canUndo() and not locked_program)
+        redo.setEnabled(future.canRedo() and not locked_program)
         undo_text = past.undoText()
         redo_text = future.redoText()
         undo.setText(
@@ -1010,6 +1143,13 @@ class MainWindow(QMainWindow):
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe.clear()
+        for unsubs in self._program_unsubs.values():
+            for unsub in unsubs:
+                try:
+                    unsub()
+                except Exception:
+                    pass
+        self._program_unsubs.clear()
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)

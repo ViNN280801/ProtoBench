@@ -171,17 +171,10 @@ class ExperimentUndoMachine(RuleBasedStateMachine):
         if stack is not None:
             assert stack.count() == len(self.oracle) - 1
             assert stack.index() == self.pos
-            assert (
-                stack.count()
-                == (
-                    count_before
-                    if not committed
-                    else count_before + 1
-                    if self.pos
-                    else stack.count()
-                )
-                or True
-            )
+            if committed:
+                assert stack.count() == self.pos
+            else:
+                assert stack.count() == count_before
 
     def _prog_id(self, n: int) -> str:
         ids = _program_ids(self.editor.model)

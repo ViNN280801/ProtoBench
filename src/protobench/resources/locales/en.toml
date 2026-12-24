@@ -861,7 +861,11 @@ undo.params = "Change step parameters"
 undo.variable = "Edit program variables"
 undo.role = "Edit experiment role"
 undo.policy = "Change program error policy"
-
+no_handles_reason = "Open an instrument session before running the program"
+dry_failed = "Trial run could not complete: {reason}"
+dry.done = "Trial run result: {outcome}"
+branch.parallel = "Branch"
+props.series = "Series"
 [plots]
 add = "Plot"
 add_tip = "Add a plot"

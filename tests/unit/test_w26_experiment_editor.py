@@ -286,12 +286,17 @@ def test_f6_extras_merge_across_reorder_remove_add_undo_and_three_formats(tmp_pa
 
     extra_ids = [s.id for s in ed.model.program]
     assert ed.remove_step("s_log")
-    assert ed.move_step("loop", 0) or True
+    assert not ed.move_step("loop", 0)
+    assert ed.move_step("loop", -1)
+    assert [s.id for s in ed.model.program] == ["loop", "s_on", "cond"]
+    assert ed.move_step("loop", 1)
+    assert [s.id for s in ed.model.program] == ["s_on", "loop", "cond"]
     new_id = ed.add_step(StepKind.SEND, role_id="meter")
     assert new_id is not None
     assert ed.set_on_error("loop", OnError.SKIP)
     assert ed.set_on_error("loop", OnError.INHERIT)
-    assert ed.update_step(extra_ids[0], title="renamed") if ed.find_step(extra_ids[0]) else True
+    assert ed.find_step(extra_ids[0]) is not None
+    assert ed.update_step(extra_ids[0], title="renamed")
 
     # Undo everything: extras come back identically (including cleared then restored on_error).
     while ed.undo():

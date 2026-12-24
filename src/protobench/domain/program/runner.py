@@ -127,7 +127,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from enum import Enum, StrEnum
 from types import MappingProxyType
 from typing import Any, TypeAlias, cast
@@ -939,6 +939,48 @@ class ProgramRunner:
     @property
     def pinned_snapshots(self) -> Mapping[str, ProtocolPin]:
         return self._pins
+
+    def update_pending_params(self, specs_by_step_id: Mapping[str, SendSpec]) -> bool:
+        """Update ``SendSpec`` values of unstarted steps while ``PAUSED`` only.
+
+        Loop-body steps apply to not-yet-executed future iterations; steps at or past the
+        cursor of non-loop frames are pending. Protocol pins, completed steps and the
+        already-built in-flight transaction are never touched.
+        """
+        if self._state is not RunState.PAUSED or not specs_by_step_id:
+            return False
+
+        def update_children(step: Step) -> Step:
+            if isinstance(step, LoopStep):
+                return replace(step, steps=update_list(step.steps, 0))
+            if isinstance(step, IfStep):
+                return replace(
+                    step,
+                    then_steps=update_list(step.then_steps, 0),
+                    else_steps=update_list(step.else_steps, 0),
+                )
+            return step
+
+        def update_list(items: tuple[Step, ...], start: int) -> tuple[Step, ...]:
+            out: list[Step] = []
+            for index, item in enumerate(items):
+                if index < start:
+                    out.append(item)
+                    continue
+                new_item = (
+                    replace(item, send=specs_by_step_id[item.id])
+                    if isinstance(item, SendStep) and item.id in specs_by_step_id
+                    else update_children(item)
+                )
+                out.append(new_item)
+            return tuple(out)
+
+        for frame in self._stack:
+            start = 0 if frame.loop is not None else frame.pos
+            frame.steps = update_list(frame.steps, start)
+            if frame.loop is not None:
+                frame.loop = replace(frame.loop, steps=frame.steps)
+        return True
 
     def next_actions(self) -> list[Action]:
         """Return and clear actions queued since the previous call."""

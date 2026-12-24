@@ -172,8 +172,9 @@ def test_s5_real_tcp_loopback_600_reads_pause_resume_and_cleanup(
         qtbot.wait(80)
         assert device.read_count == paused_reads, "program must not send new commands while paused"
         assert area.editor.mode.value == "params_only"
-        area._select_step("s_read")
-        assert area.properties_panel.param_edits or True
+        area._select_step("s_set_wl")
+        assert set(area.properties_panel.param_edits) == {"wl"}
+        assert area.properties_panel.param_edits["wl"].text() == "540"
 
         # Resume and run to all 600 reads + cleanup.
         area.buttons["run"].click()
@@ -272,7 +273,7 @@ def test_timeout_on_error_hold_retry_and_stop_policies_on_real_tcp_simulator(
         assert area2.controller.done.verdicts.get(ROLE_ID) is CleanupVerdict.DONE
         assert device2.command_log[-1] == "lamp_off" and device2.power_on is False
         assert not area2.cleanup_panel.isHidden()
-        assert ctx.t("programs.outcome.failed") in area2._state.text() or area2._state.text()
+        assert area2._state.text() == ctx.t("programs.outcome.failed")
         area2.shutdown()
     finally:
         rig2.close()
