@@ -347,6 +347,7 @@ class ProgramRunController:
         if self._service.state is not RunState.PAUSED:
             return False
         ok = self._service.update_pending_params(document)
+        self._preflight_issues = tuple(self._service.preflight_issues)
         self.after_async()
         return ok
 

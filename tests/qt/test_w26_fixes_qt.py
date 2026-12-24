@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+from dataclasses import replace as dc_replace
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import QComboBox, QAbstractItemView, QApplication, QFileD
 from protobench.application.experiment_editor import EditMode, ExperimentEditor
 from protobench.application.experiment_editor_run import ProgramRunController
 from protobench.application.programs import PerfCounterClock
-from protobench.domain.model.experiment import LoopStep, OnError, RecordStep, StepKind
+from protobench.domain.model.experiment import LoopStep, OnError, RecordStep, SendStep, StepKind
 from protobench.domain.program.runner import RunState
 from protobench.domain.transport import TxStatus
 from protobench.domain.validation import Level, issue
@@ -29,7 +30,7 @@ from protobench.presentation.main_window import MainWindow
 from protobench.presentation.program_tab import qt_timer as qt_timer_mod
 from protobench.presentation.program_tab.qt_timer import QtTimer
 from protobench.presentation.program_tab.step_model import StepTreeModel
-from unit.test_w25_support import FakeClock, FakeHandle
+from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
 from qt.test_w26_program_tab import s5_like_tree
 
@@ -559,12 +560,14 @@ def test_production_main_window_wiring_and_dry_run_never_uses_real_handles(
         tab = win.tab_for(win.sessions.sessions[0])
         area = tab.programs
         assert area._codec is not None and area._files is not None
-        assert area._handles and area._bindings
-        assert area._choices()
+        # Default unopened channel is closed: excluded from run handles and compatible choices.
+        assert area._handles == {}
+        assert area._choices() == ()
+        assert area._bindings == {}
         combo = area.binding_panel.table.cellWidget(0, 2)
-        assert isinstance(combo, QComboBox) and combo.isEnabled() and combo.count() >= 2
-        own_key = next(iter(area._handles))
-        assert area.bindings()["meter"] == own_key
+        assert isinstance(combo, QComboBox) and not combo.isEnabled()
+        compat_item = area.binding_panel.table.item(0, 5)
+        assert compat_item is not None and compat_item.text() != ui_ctx.t("programs.bind.compat.ok")
 
         p = tmp_path / "prod_open.json"
         _files().save(_codec().validate(s5_like_tree(count=2)), p)
@@ -596,12 +599,190 @@ def test_production_main_window_wiring_and_dry_run_never_uses_real_handles(
         area.dry_run.setChecked(False)
         assert ui_ctx.t("programs.tab.dry_suffix") not in area.tab_suffix()
 
-        # Production start_run with open session handles succeeds and completes cleanly.
-        assert area.start_run()
+        # Closed session run refuses cleanly with accurate binding reason, never enters run/hold.
+        assert not area.start_run()
+        assert area.controller.state is RunState.IDLE
+        assert area.problem_label.text() == ui_ctx.t("programs.no_handles_reason")
         area.shutdown()
     finally:
         win.shutdown()
         win._closing_confirmed = True
         win.close()
         win.deleteLater()
+        _pump(0.05)
+
+
+def test_window_undo_protocol_undoable_while_program_locked_focus_routed(
+    qtbot: Any, ui_ctx: UiContext
+) -> None:
+    from protobench.application.edits import Document, EditCommand
+    from protobench.application.settings.app_keys import CONFIRM_EXIT
+
+    ui_ctx.settings.set(CONFIRM_EXIT, False)
+    win = MainWindow(ui_ctx)
+    qtbot.addWidget(win)
+    try:
+        win.show()
+        win.activateWindow()
+        tab = win.tab_for(win.sessions.sessions[0])
+        d = Document("p0")
+        tab.history.push(EditCommand(d, "p1", "programs.undo.edit_step", {}))
+        tab.work.setCurrentWidget(tab.protocol)
+        tab.protocol.table.setFocus(Qt.FocusReason.OtherFocusReason)
+        QApplication.processEvents()
+        win._refresh_undo()
+        assert win.actions_["edit_undo"].isEnabled()
+        win._undo()
+        assert d.snapshot == "p0"
+        win._redo()
+        assert d.snapshot == "p1"
+
+        area = tab.programs
+        tree = s5_like_tree(count=2)
+        tree["roles"][0]["protocol"] = {"id": "meter_proto"}
+        ed = ExperimentEditor(_codec().validate(tree).experiment)
+        area._install_editor(ed)
+        area.set_handles(
+            {"sess-1": FakeHandle("sess-1", auto_status=None, finish_on_cancel=True)},
+            {"meter": "sess-1"},
+        )
+        assert area.start_run()
+        area._refresh_all()
+        assert area.editor.mode is EditMode.LOCKED
+        program_before = area.editor.model
+
+        # Protocol focus: protocol undo works while program stays LOCKED and unchanged.
+        tab.work.setCurrentWidget(tab.protocol)
+        tab.protocol.table.setFocus(Qt.FocusReason.OtherFocusReason)
+        QApplication.processEvents()
+        win._refresh_undo()
+        assert win._focused_programs_area() is None
+        assert win.actions_["edit_undo"].isEnabled()
+        win._undo()
+        assert d.snapshot == "p0"
+        assert area.editor.model == program_before and area.editor.mode is EditMode.LOCKED
+
+        # Program area focus: window undo routes to locked area and mutates neither stack.
+        tab.work.setCurrentWidget(area)
+        area.steps.setFocus(Qt.FocusReason.OtherFocusReason)
+        QApplication.processEvents()
+        win._refresh_undo()
+        assert win._focused_programs_area() is area
+        assert not win.actions_["edit_undo"].isEnabled()
+        win._undo()
+        win._redo()
+        assert d.snapshot == "p0"
+        assert area.editor.model == program_before
+        area.shutdown()
+    finally:
+        win.shutdown()
+        win._closing_confirmed = True
+        win.close()
+        win.deleteLater()
+        _pump(0.03)
+
+
+def test_controller_update_pending_params_preflight_issues_synced() -> None:
+    clock = FakeClock(1_000_000_000)
+    timer = FakeTimer(clock)
+    tree = s5_like_tree(count=5, period_ms=100)
+    tree["roles"][0]["protocol"] = {"id": "meter_proto"}
+    doc = _codec().validate(tree)
+    ctl = ProgramRunController(clock, timer)
+    handle = FakeHandle("sess-1", auto_status=TxStatus.ANSWERED, finish_on_cancel=True)
+    assert ctl.start(doc.experiment, {"meter": "sess-1"}, {"sess-1": handle})
+    timer.advance_to(clock.now_ns + 1_000_000)
+    assert ctl.pause()
+    timer.advance_to(clock.now_ns + 100_000_000)
+
+    loop = next(s for s in doc.experiment.program if isinstance(s, LoopStep))
+    target = next(s for s in loop.steps if isinstance(s, SendStep))
+    pname = next(iter(dict(target.send.params).keys()))
+    tid = target.id
+    bad_steps = tuple(
+        dc_replace(s, send=dc_replace(s.send, params=(), params_expr=((pname, "1 +"),)))
+        if isinstance(s, SendStep) and s.id == tid
+        else s
+        for s in loop.steps
+    )
+    bad_doc = dc_replace(
+        doc.experiment,
+        program=tuple(
+            dc_replace(loop, steps=bad_steps) if s.id == loop.id else s
+            for s in doc.experiment.program
+        ),
+    )
+    assert not ctl.update_pending_params(bad_doc)
+    assert ctl.preflight_issues and tuple(ctl.preflight_issues) == tuple(
+        ctl.service.preflight_issues
+    )
+    good_steps = tuple(
+        dc_replace(s, send=dc_replace(s.send, params=((pname, 2),), params_expr=()))
+        if isinstance(s, SendStep) and s.id == "s_power"
+        else s
+        for s in loop.steps
+    )
+    good_doc = dc_replace(
+        doc.experiment,
+        program=tuple(
+            dc_replace(loop, steps=good_steps) if s.id == loop.id else s
+            for s in doc.experiment.program
+        ),
+    )
+    assert ctl.update_pending_params(good_doc)
+    assert ctl.preflight_issues == ()
+
+
+def test_closed_channel_excluded_from_handles_choices_until_open(
+    qtbot: Any, ui_ctx: UiContext
+) -> None:
+    from protobench.application.settings.app_keys import CONFIRM_EXIT
+    from integration.w26_s5_fixtures import (
+        RealTcpSessionRig,
+        SpectroSimDevice,
+        load_protocol,
+        s5_experiment_tree,
+    )
+
+    ui_ctx.settings.set(CONFIRM_EXIT, False)
+    win = MainWindow(ui_ctx)
+    qtbot.addWidget(win)
+    area = win.tab_for(win.sessions.sessions[0]).programs
+    rig = None
+    try:
+        assert area._handles == {} and area._choices() == ()
+        assert not area.start_run()
+        assert area.problem_label.text() == ui_ctx.t("programs.no_handles_reason")
+
+        rig = RealTcpSessionRig(SpectroSimDevice(reply_delay_ns=0), load_protocol())
+        rig.open()
+        tab = win.tab_for(win.sessions.sessions[0])
+        tab.panel.channel = rig.session
+        model = _codec().validate(s5_experiment_tree(count=1, period_ms=None)).experiment
+        area._install_editor(ExperimentEditor(model, codec=_codec(), files=_files()))
+        win._sync_program_sessions()
+        assert rig.session.session_id in area._handles
+        assert any(c.session_id == rig.session.session_id for c in area._choices())
+        item = area.binding_panel.table.item(0, 5)
+        assert item is not None and item.text() == ui_ctx.t("programs.bind.compat.ok")
+        assert area.start_run()
+        area.controller.stop(emergency=True)
+        qtbot.waitUntil(lambda: area.controller.state is RunState.FINISHED, timeout=8000)
+
+        # Closing the channel removes it from handles and choices via EventKind.STATE hook.
+        rig.session.close()
+        qtbot.waitUntil(lambda: rig.session.state.value == "closed", timeout=3000)
+        QApplication.processEvents()
+        assert rig.session.session_id not in area._handles
+        assert all(c.session_id != rig.session.session_id for c in area._choices())
+        assert not area.start_run()
+        assert area.problem_label.text() == ui_ctx.t("programs.no_handles_reason")
+        area.shutdown()
+    finally:
+        win.shutdown()
+        win._closing_confirmed = True
+        win.close()
+        win.deleteLater()
+        if rig is not None:
+            rig.close()
         _pump(0.05)
