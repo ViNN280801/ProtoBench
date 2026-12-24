@@ -2331,6 +2331,7 @@ class ProgramRunner:
     def _ev_step_once(self, event: StepOnceCommand) -> None:
         if self._state is not RunState.PAUSED:
             return
+        self._single_budget = 0
         if (
             self._active is not None
             and self._active.kind == "parallel"
@@ -2338,8 +2339,14 @@ class ProgramRunner:
         ):
             self._step_active_parallel_paused(self._parallel, self._now_ns)
             return
+        if self._active is not None:
+            return
+        self._single_inflight = False
         self._single_budget = 1
         self._advance(self._now_ns)
+        self._single_budget = 0
+        if self._active is None:
+            self._single_inflight = False
 
     def _ev_stop(self, event: StopCommand) -> None:
         now = self._now_ns

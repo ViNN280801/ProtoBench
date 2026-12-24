@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from protobench.domain.model.experiment import (
     ExperimentDocument,
     Guard,
     GuardAction,
+    LoopStep,
     Monitor,
     OnError,
     ParallelStep,
@@ -335,6 +337,143 @@ def test_p2_3_single_step_settle_and_wait_frame_timers_and_completion() -> None:
     assert rw2.next_timer_ns() is not None
     rw2.on_event(FrameEvent("s1", "push", {"v": 5}, at_ns=30 * NS, role="r1"))
     assert _active(rw2) is None and _state_of(rw2) is RunState.PAUSED
+
+
+def _prog_sends(actions: list[Any]) -> list[SendAt]:
+    return [a for a in actions if isinstance(a, SendAt) and not a.is_cleanup and not a.is_monitor]
+
+
+def _lp(steps: tuple[Step, ...], count: int, period: int) -> LoopStep:
+    return LoopStep(steps=steps, count=count, period_ms=period)
+
+
+def test_p2_step_once_across_empty_period_loops_plain_timer_sends_nothing() -> None:
+    prog = (
+        _lp((), 0, 10),
+        _lp((), 0, 10),
+        _lp((), 0, 10),
+        _lp((), 2, 10),
+        WaitStep(duration_ms=1, timeout_ms=5),
+        SendStep(send=SendSpec(role="r1", command="c0", timeout_ms=5)),
+        SendStep(send=SendSpec(role="r1", command="c0", timeout_ms=5)),
+    )
+    r = ProgramRunner.start(
+        ExperimentDocument(
+            id="d",
+            name="d",
+            roles=(Role(id="r1", response_timeout_ms=50),),
+            program=prog,
+        ),
+        {"s1": ProtocolPin(default_timeout_ms=50)},
+        0,
+        bindings={"r1": "s1"},
+    )
+    r.next_actions()
+    r.on_event(PauseCommand(at_ns=0))
+    assert _prog_sends(r.next_actions()) == []
+    r.on_event(StepOnceCommand(at_ns=1 * NS))
+    _prog_sends(r.next_actions())
+    r.on_event(StepOnceCommand(at_ns=2 * NS))
+    _prog_sends(r.next_actions())
+    assert _state_of(r) is RunState.PAUSED
+    r.on_event(TimerEvent(at_ns=3 * NS))
+    assert _prog_sends(r.next_actions()) == []
+    assert _state_of(r) is RunState.PAUSED
+    assert r._single_budget == 0 and not r._single_inflight and _active(r) is None
+
+    for step_idx in range(12):
+        if _state_of(r) is not RunState.PAUSED:
+            break
+        r.on_event(StepOnceCommand(at_ns=(4 + step_idx * 2) * NS))
+        r.next_actions()
+        if _state_of(r) is not RunState.PAUSED:
+            break
+        r.on_event(TimerEvent(at_ns=(5 + step_idx * 2) * NS))
+        acts = r.next_actions()
+        if _state_of(r) is RunState.PAUSED:
+            assert _prog_sends(acts) == []
+            assert r._single_budget == 0
+            if _active(r) is None:
+                assert not r._single_inflight
+
+
+def _rand_paused_event(
+    r: ProgramRunner,
+    choice: str,
+    rng: random.Random,
+    pending: set[int],
+    now: int,
+) -> tuple[int, bool, list[Any]]:
+    if choice == "step":
+        now += NS
+        r.on_event(StepOnceCommand(at_ns=now))
+        return now, True, r.next_actions()
+    if choice == "timer":
+        now += rng.choice((0, 1, 2, 20)) * NS
+        r.on_event(TimerEvent(at_ns=now))
+        return now, False, r.next_actions()
+    if choice == "pause":
+        r.on_event(PauseCommand(at_ns=now))
+        return now, False, r.next_actions()
+    if choice == "value" or not pending:
+        r.on_event(ValueEvent({"sv": 1.0}, at_ns=now))
+        return now, False, r.next_actions()
+    rid = sorted(pending)[rng.randrange(len(pending))]
+    pending.discard(rid)
+    r.on_event(TxDoneEvent(rid, TxOutcome.ANSWERED, at_ns=now, values={"v": 1}))
+    return now, False, r.next_actions()
+
+
+def test_p2_step_once_random_sequences_no_sends_on_plain_paused_events() -> None:
+    send_a = SendStep(send=SendSpec(role="r1", command="a", timeout_ms=20))
+    send_b = SendStep(send=SendSpec(role="r1", command="b", timeout_ms=20))
+    send_c = SendStep(send=SendSpec(role="r2", command="c", timeout_ms=20))
+    send_d = SendStep(send=SendSpec(role="r1", command="d", timeout_ms=20))
+    settle = SettleStep(
+        id="st",
+        value="sv",
+        tolerance=1.0,
+        hold_ms=50,
+        timeout_ms=200,
+        target="1",
+        min_samples=2,
+    )
+    base = (
+        LoopStep(steps=(), count=0, period_ms=10),
+        LoopStep(steps=(), count=3, period_ms=10),
+        WaitStep(duration_ms=2, timeout_ms=20),
+        send_a,
+    )
+    looped = (
+        LoopStep(steps=(send_b,), count=2, period_ms=15),
+        send_c,
+    )
+    mixed = (WaitStep(duration_ms=1, timeout_ms=10), settle, send_d)
+    programs = (base, looped, mixed) * 4
+    for seed, prog in enumerate(programs):
+        rng = random.Random(1000 + seed)
+        r = ProgramRunner.start(_doc(prog, series=SER), PINS, 0, bindings=B)
+        pending: set[int] = set()
+        for a in r.next_actions():
+            if isinstance(a, SendAt):
+                pending.add(a.request_id)
+        r.on_event(PauseCommand(at_ns=1 * NS))
+        assert _prog_sends(r.next_actions()) == []
+        now = 1 * NS
+        for _ in range(200):
+            choice = rng.choice(("step", "timer", "timer", "pause", "tx", "value"))
+            now, is_step, acts = _rand_paused_event(r, choice, rng, pending, now)
+            for a in acts:
+                if isinstance(a, SendAt):
+                    pending.add(a.request_id)
+            if _state_of(r) is RunState.PAUSED:
+                assert r._single_budget == 0
+                if not is_step:
+                    assert _prog_sends(acts) == []
+                if _active(r) is None:
+                    assert not r._single_inflight
+            if _state_of(r) is RunState.FINISHED:
+                break
 
 
 # --- P2-4 ---------------------------------------------------------------------
