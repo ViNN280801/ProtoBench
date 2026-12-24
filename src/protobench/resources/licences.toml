@@ -916,3 +916,42 @@ source = "https://www.unicode.org/Public/18.0.0/ucd/"
 used = "character tables compiled into the regex extension"
 text = "regex-unicode-data.txt"
 files = ["_internal/regex/_regex*"]
+
+[[component]]
+id = "pyqtgraph"
+name = "pyqtgraph"
+group = "runtime"
+version = "0.14.0"
+licence = "MIT"
+copyright = "Copyright (c) 2012 University of North Carolina at Chapel Hill, Luke Campagnola"
+source = "https://github.com/pyqtgraph/pyqtgraph"
+used = "live 2D plots, axes, grid, legend and crosshair read-out"
+text = "pyqtgraph-MIT.txt"
+packages = ["pyqtgraph"]
+files = ["_internal/pyqtgraph/*", "_internal/pyqtgraph-*.dist-info/*"]
+
+[[component]]
+id = "numpy"
+name = "NumPy"
+group = "runtime"
+version = "2.5.5"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2005-2025, NumPy Developers (see full bundled third-party notices in numpy-BSD-3-Clause.txt)"
+source = "https://github.com/numpy/numpy"
+used = "numeric arrays and pyqtgraph data buffers"
+text = "numpy-BSD-3-Clause.txt"
+packages = ["numpy"]
+files = ["_internal/numpy/*", "_internal/numpy-*.dist-info/*", "_internal/numpy.libs/*", "_internal/libscipy_openblas*"]
+
+[[component]]
+id = "colorama"
+name = "colorama"
+group = "runtime"
+version = "0.4.6"
+licence = "BSD-3-Clause"
+copyright = "Copyright (c) 2010 Jonathan Hartley"
+source = "https://github.com/tartley/colorama"
+used = "pyqtgraph runtime dependency (console colour handling)"
+text = "colorama-BSD-3-Clause.txt"
+packages = ["colorama"]
+files = ["_internal/colorama/*", "_internal/colorama-*.dist-info/*"]

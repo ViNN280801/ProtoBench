@@ -29,6 +29,8 @@ dependencies = [
     "libusb-package>=1.0.30.1",
     "hidapi>=0.16.0; sys_platform != 'linux'",
     "PyYAML>=6.0.4",
+    "pyqtgraph>=0.14.0,<0.15",
+    "numpy>=2.0",
 ]
 
 [project.scripts]
