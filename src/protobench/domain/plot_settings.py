@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, TypeGuard
@@ -783,3 +783,52 @@ class _Reader:
             smoothing,
             end_label,
         )
+
+
+def _seg_tangent(xs: list[float], ys: list[float], idx: int) -> float:
+    n = len(xs)
+    if n < 2:
+        return 0.0
+    if idx == 0:
+        i0, i1 = 0, 1
+    elif idx == n - 1:
+        i0, i1 = n - 2, n - 1
+    else:
+        i0, i1 = idx - 1, idx + 1
+    dx = xs[i1] - xs[i0]
+    return (ys[i1] - ys[i0]) / dx if dx != 0 else 0.0
+
+
+def smoothed_curve_points(
+    xs: Iterable[float], ys: Iterable[float], subdivisions: int = 4
+) -> tuple[list[float], list[float]]:
+    """Hermite-smoothed (x, y) polyline passing through every original knot (PS 7 smoothing)."""
+    raw_x = list(xs)
+    raw_y = list(ys)
+    n = len(raw_x)
+    if n != len(raw_y) or n < 3:
+        return raw_x, raw_y
+    steps = max(2, min(int(subdivisions), 32))
+    out_x: list[float] = [raw_x[0]]
+    out_y: list[float] = [raw_y[0]]
+    for i in range(n - 1):
+        x0, x1 = raw_x[i], raw_x[i + 1]
+        y0, y1 = raw_y[i], raw_y[i + 1]
+        if x1 <= x0:
+            continue
+        h = x1 - x0
+        m0 = _seg_tangent(raw_x, raw_y, i) * h
+        m1 = _seg_tangent(raw_x, raw_y, i + 1) * h
+        for k in range(1, steps + 1):
+            u = k / steps
+            u2 = u * u
+            u3 = u2 * u
+            yv = (
+                (2 * u3 - 3 * u2 + 1) * y0
+                + (u3 - 2 * u2 + u) * m0
+                + (-2 * u3 + 3 * u2) * y1
+                + (u3 - u2) * m1
+            )
+            out_x.append(x0 + u * h)
+            out_y.append(yv)
+    return out_x, out_y

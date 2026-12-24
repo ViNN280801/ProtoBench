@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import shiboken6
 from PySide6.QtCore import QPointF
-from PySide6.QtWidgets import QApplication, QGroupBox, QMessageBox
+from PySide6.QtWidgets import QApplication, QGroupBox
 from pytestqt.qtbot import QtBot
 
 from protobench.app import build
@@ -85,7 +85,9 @@ def test_ux65_stacked_plots_shared_x_and_add_button(area: tuple[PlotsArea, UiCon
     x1 = c1.vb.viewRange()[0]
     assert math.isclose(x1[0], 12.0, abs_tol=1e-6) and math.isclose(x1[1], 64.0, abs_tol=1e-6)
     assert c0.settings.curves[0].color_slot != c1.settings.curves[0].color_slot
+    before_action = len(w.canvases)
     w.action.click()
+    assert len(w.canvases) == before_action + 1
     assert calls == [1]
 
 
@@ -99,20 +101,18 @@ def test_ux66_default_separate_and_explicit_second_y_with_warning(
     assert canvas.right_view_box is None
 
     warnings: list[str] = []
+    answers = iter([False, True])
 
-    def fake_warning(_parent: Any, title: Any, text: Any, *_a: Any) -> Any:
-        warnings.append(str(title) + "|" + str(text))
-        return QMessageBox.StandardButton.No
+    def fake_confirm() -> bool:
+        warnings.append("confirm")
+        return next(answers)
 
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(fake_warning))
+    monkeypatch.setattr(w, "_confirm_second_y", fake_confirm)
     w.settings_panel.second_y_check.setChecked(True)
-    assert len(warnings) == 1 and warnings[0].strip()
+    assert len(warnings) == 1
     assert bool(canvas.settings.second_y_enabled) is False
     assert not w.settings_panel.second_y_check.isChecked()
 
-    monkeypatch.setattr(
-        QMessageBox, "warning", staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.Yes)
-    )
     w.settings_panel.second_y_check.setChecked(True)
     assert bool(canvas.settings.second_y_enabled) is True
     w.undo_stack.undo()
@@ -135,9 +135,7 @@ def test_ux66_curve_axis_change_to_right_requests_confirmation(
 ) -> None:
     w, _ = area
     canvas = w.add_plot_widget(multi_model(_curve("a", 0, "left")))
-    monkeypatch.setattr(
-        QMessageBox, "warning", staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.Yes)
-    )
+    monkeypatch.setattr(w, "_confirm_second_y", lambda: True)
     panel = w.settings_panel
     panel.curve_axis.setCurrentIndex(panel.curve_axis.findData("right"))
     assert bool(canvas.settings.second_y_enabled) is True

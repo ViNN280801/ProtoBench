@@ -14,7 +14,7 @@ import re
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 from protobench.application.settings.app_keys import (
     PLOT_DEFAULT_SETTINGS,
@@ -26,8 +26,10 @@ from protobench.application.settings.keys import AnyKey, SettingKey
 from protobench.domain.plot_settings import (
     PlotSettings,
     is_dict_any,
+    is_map_any,
     is_list_any,
     is_str,
+    merge_overrides,
     parse_plot_settings,
 )
 from protobench.domain.validation import Issue, issue
@@ -336,3 +338,81 @@ class PlotTemplateStore:
         if not text:
             return TemplateResult(PlotSettings(), (), False)
         return parse_template_bytes(text.encode("utf-8"))
+
+    def mark_last_used(self, name: str) -> bool:
+        """Record last selected named template pointer in the settings facade."""
+        if name not in self.names() or validate_template_name(name):
+            return False
+        try:
+            self._settings.set(PLOT_LAST_TEMPLATE, name)
+            self._settings.sync()
+        except Exception:
+            return False
+        return True
+
+    def resolve(self, settings: PlotSettings) -> tuple[PlotSettings, tuple[Issue, ...]]:
+        """Resolve ``template_ref`` named template plus non-default inline overrides.
+
+        Fields equal to ``PlotSettings()`` defaults are treated as not overridden so the
+        referenced template look is inherited; ``template_ref`` itself is preserved.
+        Missing or corrupt referenced template returns input settings with issues.
+        """
+        ref = settings.template_ref
+        if not ref:
+            return settings, ()
+        base = self.load(ref)
+        if not base.ok:
+            return settings, base.issues
+        overrides = _inline_diff(PlotSettings().to_dict(), settings.to_dict())
+        merged = merge_overrides(base.settings, overrides)
+        if not merged.ok:
+            return settings, merged.issues
+        out = merged.settings
+        if settings.name:
+            out = replace(out, name=settings.name)
+        return replace(out, template_ref=ref), ()
+
+
+def _inline_diff(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in over.items():
+        if key == "template_ref":
+            continue
+        bval: object = base.get(key)
+        if key == "curves" and is_list_any(val):
+            base_list = bval if is_list_any(bval) else []
+            curves = _curves_diff(base_list, val)
+            if curves:
+                out[key] = curves
+        elif isinstance(val, dict) and isinstance(bval, dict):
+            sub = _inline_diff(cast("dict[str, Any]", bval), cast("dict[str, Any]", val))
+            if sub:
+                out[key] = sub
+        elif val != bval:
+            out[key] = val
+    return out
+
+
+def _curves_diff(base_list: list[Any], over_list: list[Any]) -> list[dict[str, Any]]:
+    defaults_by_id: dict[str, dict[str, Any]] = {}
+    for c in base_list:
+        if is_map_any(c):
+            cid_val: object = c.get("id")
+            if isinstance(cid_val, str):
+                defaults_by_id[cid_val] = {str(k): v for k, v in c.items()}
+    changed: list[dict[str, Any]] = []
+    for raw_item in over_list:
+        if not is_map_any(raw_item):
+            continue
+        item: dict[str, Any] = {str(k): v for k, v in raw_item.items()}
+        cid: object = item.get("id")
+        b_curve = defaults_by_id.get(cid) if isinstance(cid, str) else None
+        diff: dict[str, Any]
+        if b_curve is None or not isinstance(cid, str):
+            diff = dict(item)
+        else:
+            diff = _inline_diff(b_curve, item)
+        if diff and isinstance(cid, str):
+            diff["id"] = cid
+            changed.append(diff)
+    return changed

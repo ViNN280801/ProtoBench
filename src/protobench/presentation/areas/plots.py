@@ -11,12 +11,15 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace as dc_replace
 from pathlib import Path
 import weakref
-from typing import Any
+from typing import Any, cast
+import zlib
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QUndoStack
+from PySide6.QtCore import Qt, QTimer, QObject, QEvent
+from PySide6.QtGui import QCloseEvent, QShowEvent, QUndoStack
 import shiboken6
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,13 +32,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from protobench.application.plot_series import PullResult, PlotSeriesController
+from protobench.application.plot_series import (
+    PlotSeriesHub,
+    PullResult,
+)
 from protobench.application.plot_templates import (
     PlotTemplateStore,
     SaveResult,
+    load_template_file,
+    save_template_file,
     template_file_path,
 )
-from protobench.domain.plot_settings import CurveSettings, PlotSettings
+from protobench.domain.plot_settings import PlotSettings
 from protobench.domain.validation import Issue
 from protobench.presentation.context import UiContext
 from protobench.presentation.plots.panel import PlotSettingsPanel
@@ -45,7 +53,12 @@ REFRESH_INTERVAL_MS = 50
 
 
 class PlotsArea(QWidget):
-    """Stacked plots with a shared X axis and a right-side undoable settings panel."""
+    """Stacked plots with a shared X axis and a right-side undoable settings panel.
+
+    Default active plot after ``add_plot_widget`` is the newly added canvas so immediate
+    edits affect the plot just added; clicking or focusing any plot canvas switches the
+    settings panel target to that plot (UX67).
+    """
 
     def __init__(
         self,
@@ -108,7 +121,7 @@ class PlotsArea(QWidget):
         self._hint.setTextFormat(Qt.TextFormat.PlainText)
         self.action = QPushButton(self.card)
         self.action.setObjectName("plots_empty_action")
-        self.action.clicked.connect(self._not_implemented)
+        self.action.clicked.connect(self._on_empty_action)
         inner = QVBoxLayout(self.card)
         inner.addWidget(self._title)
         inner.addWidget(self._hint)
@@ -129,7 +142,13 @@ class PlotsArea(QWidget):
         self._center_stack.addWidget(card_page)
         self._center_stack.addWidget(self.plots_scroll)
 
-        self.series = PlotSeriesController()
+        self._shutdown_done = False
+        self._canvases: list[Any] = []
+        self._active_canvas: Any | None = None
+        self._standalone_settings = PlotSettings()
+        self._pending_last_look: PlotSettings | None = None
+        self.series = PlotSeriesHub()
+        self.series.on_change = self._on_series_data_changed
         self.templates = PlotTemplateStore(ctx.settings)
         self.template_dir: Path = Path(ctx.settings_path).parent / "plot-templates"
         self.last_issues: tuple[Issue, ...] = ()
@@ -137,17 +156,18 @@ class PlotsArea(QWidget):
         self.settings_panel = PlotSettingsPanel(
             ctx, self.commit_settings, self._request_second_y, self
         )
+        self.settings_panel.bind_callbacks(
+            save_template=self._on_panel_save_template,
+            apply_template=self._on_panel_apply_template,
+            save_template_file=self.save_template_to_file_dialog,
+            load_template_file=self.load_template_from_file_dialog,
+        )
         self.settings_panel.setVisible(False)
         self.settings_toggle.toggled.connect(self._on_settings_toggled)
-
-        self._canvases: list[Any] = []
-        self._active_canvas: Any | None = None
-        self._standalone_settings = PlotSettings()
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_INTERVAL_MS)
         self._timer.timeout.connect(self.flush)
         self._dirty = False
-        self._shutdown_done = False
         self._unsub: Callable[[], None] | None = ctx.translator.subscribe(
             _weak_retranslate_listener(self)
         )
@@ -162,6 +182,7 @@ class PlotsArea(QWidget):
 
         self.retranslate()
         self._refresh_template_list()
+        self._load_initial_last_look()
 
     @property
     def canvases(self) -> tuple[Any, ...]:
@@ -178,6 +199,63 @@ class PlotsArea(QWidget):
             return active
         return self._standalone_settings
 
+    def _load_initial_last_look(self) -> None:
+        """Restore last-used look settings data only (never creates pyqtgraph widgets)."""
+        res = self.templates.load_last_look()
+        if res.ok:
+            self._standalone_settings = res.settings
+            self._pending_last_look = res.settings
+            return
+        if res.found and res.issues:
+            self.last_issues = res.issues
+            self.settings_panel.show_issues(res.issues)
+            return
+        named = self.templates.load_last()
+        if named.ok:
+            self._standalone_settings = named.settings
+            self._pending_last_look = named.settings
+
+    def restore_last_look(self) -> bool:
+        """Explicitly apply pending last-used look, creating a canvas if none exists."""
+        if self._shutdown_done or self._pending_last_look is None:
+            return False
+        model = self._pending_last_look
+        self._pending_last_look = None
+        resolved, issues = self.templates.resolve(model)
+        if issues:
+            self.last_issues = issues
+            self.settings_panel.show_issues(issues)
+        return self.apply_template_settings(resolved)
+
+    def _deferred_restore_last_look(self) -> None:
+        if not self._shutdown_done and self._pending_last_look is not None and not self._canvases:
+            self.restore_last_look()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        if self._pending_last_look is not None and not self._canvases and not self._shutdown_done:
+            QTimer.singleShot(0, self._deferred_restore_last_look)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not self._shutdown_done and event.type() in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.FocusIn,
+        ):
+            for canvas in self._canvases:
+                try:
+                    hit = watched is canvas.widget or watched is canvas.widget.viewport()
+                except RuntimeError:
+                    hit = False
+                if hit:
+                    self.set_active_plot(canvas)
+                    break
+        return super().eventFilter(watched, event)
+
+    def _on_empty_action(self) -> None:
+        self.add_default_plot()
+        if self._on_not_implemented is not None:
+            self._on_not_implemented()
+
     def add_default_plot(self) -> Any:
         """Toolbar action: add a plot item with a default live series (no lazy load before)."""
         index = len(self._canvases)
@@ -187,16 +265,24 @@ class PlotsArea(QWidget):
         """Create a pyqtgraph plot canvas now (lazy load happens here, after first paint).
 
         Multiple canvases are stacked vertically and share the first plot's X axis (UX65).
+        Each canvas gets its own ``PlotSeriesController`` (curve ids never collide).
         """
         from protobench.presentation.plots.canvas import PlotCanvas
 
-        model = (
+        self._pending_last_look = None
+        raw_model = (
             settings if settings is not None else self._default_plot_settings(len(self._canvases))
         )
+        model, ref_issues = self.templates.resolve(raw_model)
+        if ref_issues:
+            self.last_issues = ref_issues
+            self.settings_panel.show_issues(ref_issues)
+        controller = self.series.create_controller()
+        controller.configure_from_settings(model)
         canvas = PlotCanvas(
             self._ctx,
             model,
-            self.series,
+            controller,
             parent=self._canvas_host,
             on_auto_scroll_change=self._sync_follow_button,
         )
@@ -205,9 +291,11 @@ class PlotsArea(QWidget):
         self.settings_panel.ensure_built()
         self.canvas_layout.addWidget(canvas.widget)
         canvas.widget.setVisible(True)
+        canvas.widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        canvas.widget.installEventFilter(self)
+        canvas.widget.viewport().installEventFilter(self)
         if len(self._canvases) > 1:
             canvas.vb.setXLink(self._canvases[0].vb)
-        self._sync_series_from_canvases()
         self._center_stack.setCurrentIndex(1)
         self.cursor_toggle.setEnabled(True)
         self.cursor_toggle.setToolTip(self._ctx.t("plots.cursor"))
@@ -217,23 +305,76 @@ class PlotsArea(QWidget):
         if not self._timer.isActive():
             self._timer.start()
         self._dirty = True
+        self.flush()
+        self._save_last_look_safe()
         return canvas
+
+    def remove_plot(self, canvas: Any) -> bool:
+        """Remove a plot canvas, detach its series controller and clean scene items."""
+        if canvas not in self._canvases:
+            return False
+        self._canvases.remove(canvas)
+        self.series.remove_controller(canvas.series)
+        canvas.close_plot()
+        try:
+            canvas.widget.removeEventFilter(self)
+            canvas.widget.viewport().removeEventFilter(self)
+            self.canvas_layout.removeWidget(canvas.widget)
+            canvas.widget.setVisible(False)
+            canvas.widget.deleteLater()
+        except RuntimeError:
+            pass
+        try:
+            canvas.setParent(None)
+        except RuntimeError:
+            pass
+        if self._active_canvas is canvas:
+            self._active_canvas = self._canvases[-1] if self._canvases else None
+        if self._canvases:
+            try:
+                self._canvases[0].vb.setXLink(None)
+                for other in self._canvases[1:]:
+                    other.vb.setXLink(self._canvases[0].vb)
+            except RuntimeError:
+                pass
+        if self._active_canvas is None:
+            self.settings_panel.sync_from_settings(self._standalone_settings)
+            self.cursor_toggle.setEnabled(False)
+            self._center_stack.setCurrentIndex(0)
+        else:
+            self.settings_panel.sync_from_settings(self._active_canvas.settings)
+        self._sync_chrome_from_settings()
+        self._dirty = True
+        self.flush()
+        return True
+
+    def remove_plot_widget(self, canvas: Any) -> bool:
+        """Alias of ``remove_plot`` for widget-oriented callers."""
+        return self.remove_plot(canvas)
 
     def _on_settings_toggled(self, visible: bool) -> None:
         if visible:
             self.settings_panel.ensure_built()
         self.settings_panel.setVisible(visible)
 
-    def commit_settings(self, settings: PlotSettings) -> None:
-        """Apply settings to the active plot and push exactly one undo command (UX67)."""
+    def commit_settings(self, settings: PlotSettings, merge_key: str | None = None) -> None:
+        """Apply settings to the active plot and push undo (spin merges coalesce)."""
         target = self._active_canvas
         before = self.settings
+        if settings == before:
+            return
         label = self._ctx.t("plots.undo_edit")
+        command_id = -1
+        if merge_key is not None:
+            raw = f"{id(target)}|{merge_key}".encode("utf-8")
+            command_id = (zlib.crc32(raw) & 0x7FFFFFFF) or 1
 
         def apply_snap(snap: PlotSettings, tgt: Any | None = target) -> None:
             self._apply_snapshot(tgt, snap)
 
-        self.undo_stack.push(PlotSettingsCommand(label, before, settings, apply_snap))
+        self.undo_stack.push(
+            PlotSettingsCommand(label, before, settings, apply_snap, command_id=command_id)
+        )
 
     def apply_settings_no_undo(self, settings: PlotSettings) -> None:
         """Apply settings to the active plot without recording an undo step (programmatic)."""
@@ -243,10 +384,20 @@ class PlotsArea(QWidget):
         """Apply settings to a chosen (or the active) plot as one undoable edit."""
         target = canvas if canvas is not None else self._active_canvas
         if target is None:
-            self._standalone_settings = settings
-            self.settings_panel.sync_from_settings(settings)
+            before = self._standalone_settings
+            if before == settings:
+                return
+            command = PlotSettingsCommand(
+                self._ctx.t("plots.undo_edit"),
+                before,
+                settings,
+                lambda snap: self._apply_snapshot(None, snap),
+            )
+            self.undo_stack.push(command)
             return
         before = target.settings
+        if before == settings:
+            return
 
         def apply_snap(snap: PlotSettings, tgt: Any = target) -> None:
             self._apply_snapshot(tgt, snap)
@@ -299,51 +450,65 @@ class PlotsArea(QWidget):
         self.set_plot_settings(PlotSettings.from_dict(d), target)
 
     def _confirm_second_y(self) -> bool:
-        answer = QMessageBox.warning(
-            self,
-            self._ctx.t("plots.secondary_y_warning_title"),
-            self._ctx.t("plots.secondary_y_warning_text"),
+        t = self._ctx.t
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            t("plots.secondary_y_warning_title"),
+            t("plots.secondary_y_warning_text"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            self,
         )
-        return answer == QMessageBox.StandardButton.Yes
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        yes_btn = cast("QAbstractButton | None", box.button(QMessageBox.StandardButton.Yes))
+        no_btn = cast("QAbstractButton | None", box.button(QMessageBox.StandardButton.No))
+        assert yes_btn is not None and no_btn is not None
+        yes_btn.setText(t("plots.yes"))
+        no_btn.setText(t("plots.no"))
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setEscapeButton(QMessageBox.StandardButton.No)
+        box.exec()
+        accepted = box.clickedButton() is yes_btn
+        box.deleteLater()
+        return bool(accepted)
+
+    def _on_series_data_changed(self) -> None:
+        if self._shutdown_done:
+            return
+        self._dirty = True
+        if self._canvases and not self._timer.isActive():
+            self._timer.start()
 
     def ingest_series_samples(self, samples: Iterable[tuple[float, Mapping[str, object]]]) -> int:
-        """Feed live ``(t, fields)`` samples into series controllers and schedule repaint."""
+        """Feed live ``(t, fields)`` samples into per-canvas series and schedule repaint."""
+        if self._shutdown_done:
+            return 0
         added = 0
         for t, fields in samples:
             added += self.series.ingest_fields(t, fields)
-        if added:
-            self._dirty = True
-            if self._canvases and not self._timer.isActive():
-                self._timer.start()
         return added
 
     def ingest_values(self, series_id: str, values: Iterable[tuple[float, float]]) -> int:
-        """Feed precomputed ``(t, value)`` points into one series."""
-        added = self.series.ingest_values(series_id, values)
-        if added:
-            self._dirty = True
-            if self._canvases and not self._timer.isActive():
-                self._timer.start()
-        return added
+        """Feed precomputed ``(t, value)`` points into matching series."""
+        if self._shutdown_done:
+            return 0
+        return self.series.ingest_values(series_id, values)
 
     def pull_from_store(
         self, store: Any, key: tuple[str, str], series_id: str, **kwargs: Any
     ) -> PullResult:
+        if self._shutdown_done:
+            return PullResult(0, 0, False)
         result = self.series.pull_from_store(store, key, series_id, **kwargs)
         if result.appended:
-            self._dirty = True
-            if self._canvases and not self._timer.isActive():
-                self._timer.start()
+            self._on_series_data_changed()
         return result
 
     def flush(self) -> None:
         """Repaint dirty canvases from retained series buffers (coalesced timer slot)."""
-        if self._shutdown_done:
+        if self._shutdown_done or not self._dirty:
             return
         self._dirty = False
-        for canvas in self._canvases:
+        for canvas in list(self._canvases):
             canvas.refresh_data()
 
     def pause_auto_scroll(self) -> None:
@@ -370,36 +535,95 @@ class PlotsArea(QWidget):
         path = template_file_path(self.template_dir, name)
         result = self.templates.save_both(model, name, path, overwrite=True)
         self.last_issues = result.issues
-        self.settings_panel.template_name_edit.setText(name)
+        self.settings_panel.show_issues(result.issues)
+        if result.ok:
+            self.settings_panel.template_name_edit.setText(name)
+            self._save_last_look_safe()
         self._refresh_template_list()
         return result
+
+    def save_template_to_file_dialog(self) -> bool:
+        """Open Save As dialog (translated filter) and write current look to chosen JSON."""
+        t = self._ctx.t
+        raw_name = self.settings_panel.template_name_edit.text() or "template"
+        default_path = self.template_dir / f"{raw_name}.json"
+        chosen, _filter = QFileDialog.getSaveFileName(
+            self,
+            t("plots.template_save_file_title"),
+            str(default_path),
+            t("plots.template_file_filter"),
+        )
+        if not chosen:
+            return False
+        target = Path(chosen)
+        if target.suffix.lower() != ".json":
+            target = Path(f"{chosen}.json")
+        return self.save_template_to_file(target)
+
+    def save_template_to_file(self, path: Path | str) -> bool:
+        """Write current settings as canonical JSON template file with typed issues."""
+        result = save_template_file(path, self.settings)
+        self.last_issues = result.issues
+        self.settings_panel.show_issues(result.issues)
+        return result.ok
+
+    def load_template_from_file_dialog(self) -> bool:
+        """Open Open dialog (translated filter) and load chosen JSON template file."""
+        t = self._ctx.t
+        chosen, _filter = QFileDialog.getOpenFileName(
+            self,
+            t("plots.template_load_file_title"),
+            str(self.template_dir),
+            t("plots.template_file_filter"),
+        )
+        if not chosen:
+            return False
+        return self.load_template_file(chosen)
 
     def load_template(self, name: str) -> bool:
         """Restore a named template from settings onto a plot (creating one if needed)."""
         result = self.templates.load(name)
         self.last_issues = result.issues
+        self.settings_panel.show_issues(result.issues)
         if not result.ok:
             return False
+        self.templates.mark_last_used(name)
         return self.apply_template_settings(result.settings)
 
     def load_template_file(self, path: Path | str) -> bool:
-        from protobench.application.plot_templates import load_template_file
-
         result = load_template_file(path)
         self.last_issues = result.issues
+        self.settings_panel.show_issues(result.issues)
         if not result.ok:
             return False
         return self.apply_template_settings(result.settings)
 
     def apply_template_settings(self, model: PlotSettings) -> bool:
-        self._sync_model_series(model)
+        self._pending_last_look = None
+        resolved, ref_issues = self.templates.resolve(model)
+        if ref_issues:
+            self.last_issues = ref_issues
+            self.settings_panel.show_issues(ref_issues)
+            return False
+        model = resolved
         if self._active_canvas is None:
             self.add_plot_widget(model)
         else:
             self.set_plot_settings(model)
         self.settings_panel.template_name_edit.setText(model.name)
         self._refresh_template_list()
+        self._save_last_look_safe()
         return True
+
+    def _on_panel_save_template(self) -> None:
+        self.save_template_as(self.settings_panel.template_name_edit.text())
+
+    def _on_panel_apply_template(self) -> None:
+        panel = self.settings_panel
+        name = panel.template_combo.currentText() or panel.template_name_edit.text()
+        if not name:
+            return
+        self.load_template(name)
 
     def shutdown(self) -> None:
         """Stop timers and undo stack and disconnect live proxies before destruction."""
@@ -411,13 +635,14 @@ class PlotsArea(QWidget):
         self._unsub = None
         if callable(unsub):
             unsub()
-        self.undo_stack.clear()
-        for canvas in self._canvases:
-            canvas.close_plot()
         try:
             self.templates.save_last_look(self.settings)
         except Exception:
             pass
+        self.undo_stack.clear()
+        for canvas in self._canvases:
+            canvas.close_plot()
+        self.series.clear()
 
     def _on_qt_destroyed(self) -> None:
         """C++ object is being destroyed (incl. SessionTab close): pure-Python cleanup only."""
@@ -479,6 +704,7 @@ class PlotsArea(QWidget):
 
         tree = self._standalone_settings.to_dict()
         tree["name"] = ""
+        tree["template_ref"] = ""
         tree["title_text"] = tree["title_text"] or self._ctx.t("plots.default_title")
         tree["x"]["title"] = tree["x"]["title"] or self._ctx.t("plots.axis_time")
         tree["left_y"]["title"] = tree["left_y"]["title"] or self._ctx.t("plots.axis_value")
@@ -510,11 +736,18 @@ class PlotsArea(QWidget):
         res = parse_plot_settings(tree)
         return res.settings if res.ok else PlotSettings()
 
+    def _save_last_look_safe(self) -> None:
+        try:
+            self.templates.save_last_look(self.settings)
+        except Exception:
+            pass
+
     def _apply_snapshot(self, target: Any | None, snap: PlotSettings) -> None:
         if target is None or target not in self._canvases:
             self._standalone_settings = snap
             if self._active_canvas is None:
                 self.settings_panel.sync_from_settings(snap)
+            self._save_last_look_safe()
             return
         target.apply_settings(snap)
         self._sync_series_from_canvases()
@@ -523,20 +756,15 @@ class PlotsArea(QWidget):
             self.settings_panel.sync_from_settings(snap)
             self._sync_chrome_from_settings()
         self.flush()
+        self._save_last_look_safe()
 
     def _sync_model_series(self, model: PlotSettings) -> None:
-        for curve in model.curves:
-            self.series.add_series(curve)
+        if self._active_canvas is not None:
+            self._active_canvas.series.configure_from_settings(model)
 
     def _sync_series_from_canvases(self) -> None:
-        combined: dict[str, CurveSettings] = {}
         for canvas in self._canvases:
-            for c in canvas.settings.curves:
-                combined[c.id] = c
-        if combined:
-            first = self._canvases[0].settings
-            model = dc_replace(first, curves=tuple(combined.values()))
-            self.series.configure_from_settings(model)
+            canvas.series.configure_from_settings(canvas.settings)
 
     def _on_cursor_toolbar_toggled(self, checked: bool) -> None:
         if self._active_canvas is None:

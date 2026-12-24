@@ -1,4 +1,4 @@
-"""Right-side sectioned plot settings panel (UX67): live edits, single undo per commit.
+"""Right-side sectioned plot settings panel (UX67): live edits, undoable commits.
 
 Pure Qt widgets: constructing or toggling this panel never imports pyqtgraph or numpy.
 All text goes through ``ctx.t`` and ``retranslate``; no fixed pixel widths are used.
@@ -7,6 +7,7 @@ All text goes through ``ctx.t`` and ``retranslate``; no fixed pixel widths are u
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 from typing import Any
 
@@ -33,6 +34,7 @@ from protobench.domain.plot_settings import (
     PlotSettingsError,
     display_legend_label,
 )
+from protobench.domain.validation import Issue
 from protobench.presentation.context import UiContext
 
 _FONT_TARGETS = ("title", "axis_title", "ticks", "legend")
@@ -55,7 +57,7 @@ class PlotSettingsPanel(QFrame):
     def __init__(
         self,
         ctx: UiContext,
-        on_commit: Callable[[PlotSettings], None],
+        on_commit: Callable[[PlotSettings, str | None], None],
         on_second_y_requested: Callable[[bool, str | None], None],
         parent: QWidget | None = None,
     ) -> None:
@@ -63,16 +65,37 @@ class PlotSettingsPanel(QFrame):
         self._ctx = ctx
         self._on_commit = on_commit
         self._on_second_y_requested = on_second_y_requested
+        self._cb_save_template: Callable[[], Any] | None = None
+        self._cb_apply_template: Callable[[], Any] | None = None
+        self._cb_save_file: Callable[[], Any] | None = None
+        self._cb_load_file: Callable[[], Any] | None = None
         self._settings = PlotSettings()
         self._loading = False
         self._built = False
         self._template_names: tuple[str, ...] = ()
         self._boxes: list[tuple[QGroupBox, str]] = []
         self._labels: list[tuple[QLabel, str]] = []
+        self._row_labels: dict[QWidget, QLabel] = {}
+        self._spin_keys: dict[QDoubleSpinBox, str] = {}
+        self.last_issues: tuple[Issue, ...] = ()
 
         self.setObjectName("plots_settings")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self._outer = QVBoxLayout(self)
+
+    def bind_callbacks(
+        self,
+        *,
+        save_template: Callable[[], Any] | None = None,
+        apply_template: Callable[[], Any] | None = None,
+        save_template_file: Callable[[], Any] | None = None,
+        load_template_file: Callable[[], Any] | None = None,
+    ) -> None:
+        """Bind template Save/Apply and file dialog button actions."""
+        self._cb_save_template = save_template
+        self._cb_apply_template = apply_template
+        self._cb_save_file = save_template_file
+        self._cb_load_file = load_template_file
 
     def __getattr__(self, name: str) -> Any:
         """Build inner controls lazily when external code accesses a control attribute."""
@@ -94,11 +117,19 @@ class PlotSettingsPanel(QFrame):
         self.y_title = QLineEdit(self)
         self.y_unit = QLineEdit(self)
         self.right_y_title = QLineEdit(self)
+        self.right_y_unit = QLineEdit(self)
         self.x_scale = QComboBox(self)
         self.y_scale = QComboBox(self)
         self.x_range_mode = QComboBox(self)
         self.y_range_mode = QComboBox(self)
         self.second_y_check = QCheckBox(self)
+
+        self.x_min_value = self._spin(-1e12, 1e12, 4)
+        self.x_max_value = self._spin(-1e12, 1e12, 4)
+        self.x_follow_seconds = self._spin(0.05, 86_400_000.0, 2)
+        self.y_min_value = self._spin(-1e12, 1e12, 4)
+        self.y_max_value = self._spin(-1e12, 1e12, 4)
+        self.y_follow_seconds = self._spin(0.05, 86_400_000.0, 2)
 
         self.major_grid = QCheckBox(self)
         self.minor_grid = QCheckBox(self)
@@ -130,11 +161,14 @@ class PlotSettingsPanel(QFrame):
         self.curve_style = QComboBox(self)
         self.curve_width = self._spin(0.1, 20.0, 2)
         self.curve_color_combo = QComboBox(self)
+        self.curve_smoothing = QCheckBox(self)
 
         self.template_name_edit = QLineEdit(self)
         self.template_combo = QComboBox(self)
         self.template_save_button = QPushButton(self)
         self.template_load_button = QPushButton(self)
+        self.template_save_file_button = QPushButton(self)
+        self.template_load_file_button = QPushButton(self)
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -154,6 +188,11 @@ class PlotSettingsPanel(QFrame):
         scroll.setWidget(content)
 
         self._outer.addWidget(scroll, 1)
+        self.issue_label = QLabel(self)
+        self.issue_label.setWordWrap(True)
+        self.issue_label.setProperty("role", "error")
+        self.issue_label.setVisible(False)
+        self._outer.addWidget(self.issue_label)
         self._wire_signals()
         self.retranslate()
         self.sync_from_settings(self._settings)
@@ -163,6 +202,7 @@ class PlotSettingsPanel(QFrame):
         spin = QDoubleSpinBox(self)
         spin.setRange(lo, hi)
         spin.setDecimals(decimals)
+        spin.setKeyboardTracking(False)
         return spin
 
     def _box_into(self, layout: QVBoxLayout, key: str) -> QGroupBox:
@@ -175,7 +215,14 @@ class PlotSettingsPanel(QFrame):
     def _row(self, form: QFormLayout, key: str, widget: QWidget) -> None:
         label = QLabel()
         self._labels.append((label, key))
+        self._row_labels[widget] = label
         form.addRow(label, widget)
+
+    def _set_row_visible(self, widget: QWidget, visible: bool) -> None:
+        widget.setVisible(visible)
+        label = self._row_labels.get(widget)
+        if label is not None:
+            label.setVisible(visible)
 
     def _title_group(self, layout: QVBoxLayout) -> None:
         form = QFormLayout(self._box_into(layout, "plots.sec_title"))
@@ -189,18 +236,25 @@ class PlotSettingsPanel(QFrame):
         self._row(form, "plots.lbl_axis_y", self.y_title)
         self._row(form, "plots.lbl_y_unit", self.y_unit)
         self._row(form, "plots.lbl_right_axis", self.right_y_title)
-        self._row(form, "plots.lbl_axis_scale", self.x_scale)
-        self._row(form, "plots.lbl_axis_scale", self.y_scale)
-        self._row(form, "plots.lbl_range_mode", self.x_range_mode)
-        self._row(form, "plots.lbl_range_mode", self.y_range_mode)
+        self._row(form, "plots.lbl_right_y_unit", self.right_y_unit)
+        self._row(form, "plots.lbl_x_scale", self.x_scale)
+        self._row(form, "plots.lbl_y_scale", self.y_scale)
+        self._row(form, "plots.lbl_x_range_mode", self.x_range_mode)
+        self._row(form, "plots.lbl_y_range_mode", self.y_range_mode)
+        self._row(form, "plots.lbl_x_min", self.x_min_value)
+        self._row(form, "plots.lbl_x_max", self.x_max_value)
+        self._row(form, "plots.lbl_x_follow", self.x_follow_seconds)
+        self._row(form, "plots.lbl_y_min", self.y_min_value)
+        self._row(form, "plots.lbl_y_max", self.y_max_value)
+        self._row(form, "plots.lbl_y_follow", self.y_follow_seconds)
         self._row(form, "plots.lbl_second_y", self.second_y_check)
 
     def _grid_group(self, layout: QVBoxLayout) -> None:
         form = QFormLayout(self._box_into(layout, "plots.sec_grid"))
         self._row(form, "plots.lbl_major_grid", self.major_grid)
         self._row(form, "plots.lbl_minor_grid", self.minor_grid)
-        self._row(form, "plots.lbl_range_mode", self.minor_spacing_mode)
-        self._row(form, "plots.lbl_minor_grid", self.minor_spacing_value)
+        self._row(form, "plots.lbl_minor_spacing_mode", self.minor_spacing_mode)
+        self._row(form, "plots.lbl_minor_spacing_value", self.minor_spacing_value)
 
     def _fonts_group(self, layout: QVBoxLayout) -> None:
         outer = QVBoxLayout(self._box_into(layout, "plots.sec_fonts"))
@@ -216,6 +270,7 @@ class PlotSettingsPanel(QFrame):
             self.font_size_spins[target] = size
             self.font_bold_checks[target] = bold
             self.font_italic_checks[target] = italic
+            self._spin_keys[size] = f"font_size_{target}"
             self._row(form, "plots.lbl_font_family", family)
             self._row(form, "plots.lbl_font_size", size)
             self._row(form, "plots.lbl_bold", bold)
@@ -229,6 +284,7 @@ class PlotSettingsPanel(QFrame):
         self._row(form, "plots.lbl_curve_marker", self.curve_marker)
         self._row(form, "plots.lbl_curve_style", self.curve_style)
         self._row(form, "plots.lbl_curve_width", self.curve_width)
+        self._row(form, "plots.lbl_smoothing", self.curve_smoothing)
         self._row(form, "plots.lbl_curve_axis", self.curve_axis)
         self._row(form, "plots.lbl_curve_visible", self.curve_visible)
         self._row(form, "plots.lbl_curve_end_label", self.curve_end_label)
@@ -255,11 +311,26 @@ class PlotSettingsPanel(QFrame):
     def _template_group(self, layout: QVBoxLayout) -> None:
         form = QFormLayout(self._box_into(layout, "plots.sec_template"))
         self._row(form, "plots.lbl_template", self.template_name_edit)
-        self._row(form, "plots.sec_template", self.template_combo)
+        self._row(form, "plots.lbl_saved_templates", self.template_combo)
         form.addRow(self.template_save_button)
         form.addRow(self.template_load_button)
+        form.addRow(self.template_save_file_button)
+        form.addRow(self.template_load_file_button)
 
     def _wire_signals(self) -> None:
+        self._spin_keys.update(
+            {
+                self.minor_spacing_value: "minor_spacing_value",
+                self.auto_window: "auto_window",
+                self.x_min_value: "x_min_value",
+                self.x_max_value: "x_max_value",
+                self.x_follow_seconds: "x_follow_seconds",
+                self.y_min_value: "y_min_value",
+                self.y_max_value: "y_max_value",
+                self.y_follow_seconds: "y_follow_seconds",
+                self.curve_width: "curve_width",
+            }
+        )
         for edit in (
             self.title_edit,
             self.x_title,
@@ -267,6 +338,7 @@ class PlotSettingsPanel(QFrame):
             self.y_title,
             self.y_unit,
             self.right_y_title,
+            self.right_y_unit,
         ):
             edit.editingFinished.connect(self.commit_now)
         for edit in self.font_family_edits.values():
@@ -284,8 +356,11 @@ class PlotSettingsPanel(QFrame):
             self.cursor_readout,
         ):
             check.toggled.connect(self._on_simple_signal)
-        for spin in (self.minor_spacing_value, self.auto_window, *self.font_size_spins.values()):
-            spin.valueChanged.connect(self._on_simple_signal)
+        for spin, key in self._spin_keys.items():
+            if spin is self.curve_width:
+                spin.valueChanged.connect(self._on_spin_curve_signal)
+            else:
+                spin.valueChanged.connect(partial(self._on_spin_signal, key))
         for combo in (
             self.x_scale,
             self.y_scale,
@@ -298,20 +373,61 @@ class PlotSettingsPanel(QFrame):
             combo.currentIndexChanged.connect(self._on_simple_signal)
         self.second_y_check.toggled.connect(self._on_second_y_toggled)
         self.curve_combo.currentIndexChanged.connect(self._on_curve_selected)
-        for check in (self.curve_visible, self.curve_end_label):
+        for check in (self.curve_visible, self.curve_end_label, self.curve_smoothing):
             check.toggled.connect(self._on_curve_signal)
-        self.curve_width.valueChanged.connect(self._on_curve_signal)
         for combo in (self.curve_axis, self.curve_marker, self.curve_style, self.curve_color_combo):
             combo.currentIndexChanged.connect(self._on_curve_signal)
         self.template_combo.currentTextChanged.connect(self._on_template_selected)
+        self.template_save_button.clicked.connect(self._on_save_template_clicked)
+        self.template_load_button.clicked.connect(self._on_apply_template_clicked)
+        self.template_save_file_button.clicked.connect(self._on_save_file_clicked)
+        self.template_load_file_button.clicked.connect(self._on_load_file_clicked)
 
-    def commit_now(self) -> None:
+    def _on_save_template_clicked(self) -> None:
+        if self._cb_save_template is not None:
+            self._cb_save_template()
+
+    def _on_apply_template_clicked(self) -> None:
+        if self._cb_apply_template is not None:
+            self._cb_apply_template()
+
+    def _on_save_file_clicked(self) -> None:
+        if self._cb_save_file is not None:
+            self._cb_save_file()
+
+    def _on_load_file_clicked(self) -> None:
+        if self._cb_load_file is not None:
+            self._cb_load_file()
+
+    def show_issues(self, issues: tuple[Issue, ...]) -> None:
+        self.last_issues = tuple(issues)
+        if not self._built:
+            return
+        if issues:
+            text = "\n".join(self._ctx.t(i.code, **i.arguments()) for i in issues[:3])
+            self.issue_label.setText(text)
+            self.issue_label.setVisible(True)
+        else:
+            self.issue_label.setText("")
+            self.issue_label.setVisible(False)
+
+    def commit_now(self, merge_key: str | None = None) -> None:
         """Public commit of current panel widget values as at most one undo edit."""
         if not self._built or self._loading:
             return
         d = self._settings.to_dict()
         self._collect_simple(d)
-        self._commit_tree(d)
+        self._commit_tree(d, merge_key)
+
+    def _sync_axis_controls_visibility(self) -> None:
+        x_mode = _combo_data(self.x_range_mode)
+        y_mode = _combo_data(self.y_range_mode)
+        self._set_row_visible(self.x_min_value, x_mode == "fixed")
+        self._set_row_visible(self.x_max_value, x_mode == "fixed")
+        self._set_row_visible(self.x_follow_seconds, x_mode == "follow")
+        self._set_row_visible(self.y_min_value, y_mode == "fixed")
+        self._set_row_visible(self.y_max_value, y_mode == "fixed")
+        self._set_row_visible(self.y_follow_seconds, y_mode == "follow")
 
     def sync_from_settings(self, settings: PlotSettings) -> None:
         """Update widgets from ``settings`` without emitting edit commits."""
@@ -327,10 +443,18 @@ class PlotSettingsPanel(QFrame):
             self.y_title.setText(settings.left_y.title)
             self.y_unit.setText(settings.left_y.unit)
             self.right_y_title.setText(settings.right_y.title)
+            self.right_y_unit.setText(settings.right_y.unit)
             self._select_data(self.x_scale, settings.x.scale)
             self._select_data(self.y_scale, settings.left_y.scale)
             self._select_data(self.x_range_mode, settings.x.range_mode)
             self._select_data(self.y_range_mode, settings.left_y.range_mode)
+            self.x_min_value.setValue(settings.x.min_value)
+            self.x_max_value.setValue(settings.x.max_value)
+            self.x_follow_seconds.setValue(settings.x.follow_seconds)
+            self.y_min_value.setValue(settings.left_y.min_value)
+            self.y_max_value.setValue(settings.left_y.max_value)
+            self.y_follow_seconds.setValue(settings.left_y.follow_seconds)
+            self._sync_axis_controls_visibility()
             self.second_y_check.setChecked(settings.second_y_enabled)
             self.major_grid.setChecked(settings.grid.major.visible)
             self.minor_grid.setChecked(settings.grid.minor.visible)
@@ -447,10 +571,14 @@ class PlotSettingsPanel(QFrame):
         self.template_name_edit.setPlaceholderText(t("plots.template_name_hint"))
         self.template_save_button.setText(t("plots.template_save"))
         self.template_load_button.setText(t("plots.template_load"))
+        self.template_save_file_button.setText(t("plots.template_save_file"))
+        self.template_load_file_button.setText(t("plots.template_load_file"))
         self.second_y_check.setToolTip(t("plots.second_y_button"))
         self.template_load_button.setToolTip(
             "" if self.template_combo.count() else t("plots.no_templates_reason")
         )
+        if self.last_issues:
+            self.show_issues(self.last_issues)
         self.sync_from_settings(self._settings)
 
     def _fill_options(self, combo: QComboBox, options: list[tuple[str, str]]) -> None:
@@ -502,12 +630,14 @@ class PlotSettingsPanel(QFrame):
             self.curve_style,
             self.curve_width,
             self.curve_color_combo,
+            self.curve_smoothing,
         ):
             w.setEnabled(enabled)
         if curve is None:
             return
         self.curve_visible.setChecked(curve.visible)
         self.curve_end_label.setChecked(curve.end_label)
+        self.curve_smoothing.setChecked(curve.smoothing)
         self._select_data(self.curve_axis, curve.axis)
         self._select_data(self.curve_marker, curve.marker)
         self._select_data(self.curve_style, curve.style)
@@ -521,7 +651,19 @@ class PlotSettingsPanel(QFrame):
             combo.setCurrentIndex(idx)
 
     def _on_simple_signal(self, *_args: object) -> None:
+        self._sync_axis_controls_visibility()
         self.commit_now()
+
+    def _on_spin_signal(self, merge_key: str, *_args: object) -> None:
+        if self._loading:
+            return
+        self._sync_axis_controls_visibility()
+        self.commit_now(merge_key=merge_key)
+
+    def _on_spin_curve_signal(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._on_curve_signal(merge_key="curve_width")
 
     def _on_second_y_toggled(self, checked: bool) -> None:
         if self._loading:
@@ -543,7 +685,7 @@ class PlotSettingsPanel(QFrame):
         finally:
             self._loading = False
 
-    def _on_curve_signal(self, *_args: object) -> None:
+    def _on_curve_signal(self, *_args: object, merge_key: str | None = None) -> None:
         if self._loading:
             return
         cid = self._selected_curve_id()
@@ -559,6 +701,7 @@ class PlotSettingsPanel(QFrame):
             if c["id"] == cid:
                 c["visible"] = self.curve_visible.isChecked()
                 c["end_label"] = self.curve_end_label.isChecked()
+                c["smoothing"] = self.curve_smoothing.isChecked()
                 c["axis"] = target_axis
                 c["marker"] = _combo_data(self.curve_marker)
                 c["style"] = _combo_data(self.curve_style)
@@ -569,7 +712,7 @@ class PlotSettingsPanel(QFrame):
                     c["color"] = ""
                     c["color_slot"] = self.curve_color_combo.currentIndex() - 1
                 break
-        self._commit_tree(d)
+        self._commit_tree(d, merge_key)
 
     def _collect_simple(self, d: dict[str, Any]) -> None:
         d["title_text"] = self.title_edit.text()
@@ -578,11 +721,18 @@ class PlotSettingsPanel(QFrame):
         d["x"]["unit"] = self.x_unit.text()
         d["x"]["scale"] = _combo_data(self.x_scale)
         d["x"]["range_mode"] = _combo_data(self.x_range_mode)
+        d["x"]["min_value"] = float(self.x_min_value.value())
+        d["x"]["max_value"] = float(self.x_max_value.value())
+        d["x"]["follow_seconds"] = float(self.x_follow_seconds.value())
         d["left_y"]["title"] = self.y_title.text()
         d["left_y"]["unit"] = self.y_unit.text()
         d["left_y"]["scale"] = _combo_data(self.y_scale)
         d["left_y"]["range_mode"] = _combo_data(self.y_range_mode)
+        d["left_y"]["min_value"] = float(self.y_min_value.value())
+        d["left_y"]["max_value"] = float(self.y_max_value.value())
+        d["left_y"]["follow_seconds"] = float(self.y_follow_seconds.value())
         d["right_y"]["title"] = self.right_y_title.text()
+        d["right_y"]["unit"] = self.right_y_unit.text()
         d["grid"]["major"]["visible"] = self.major_grid.isChecked()
         d["grid"]["minor"]["visible"] = self.minor_grid.isChecked()
         d["grid"]["minor"]["spacing"] = _combo_data(self.minor_spacing_mode)
@@ -604,13 +754,15 @@ class PlotSettingsPanel(QFrame):
         d["cursor_readout"] = self.cursor_readout.isChecked()
         d["export_background"] = _combo_data(self.export_bg)
 
-    def _commit_tree(self, d: dict[str, Any]) -> None:
+    def _commit_tree(self, d: dict[str, Any], merge_key: str | None = None) -> None:
         try:
             new = PlotSettings.from_dict(d)
-        except PlotSettingsError:
+        except PlotSettingsError as exc:
+            self.show_issues(exc.issues)
             return
+        self.show_issues(())
         if new != self._settings:
-            self._on_commit(new)
+            self._on_commit(new, merge_key)
 
     def _on_template_selected(self, text: str) -> None:
         if not self._loading and text and text != self.template_name_edit.text():

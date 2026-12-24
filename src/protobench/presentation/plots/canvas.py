@@ -25,6 +25,7 @@ from protobench.domain.plot_settings import (
     PlotSettings,
     curve_color,
     display_legend_label,
+    smoothed_curve_points,
 )
 from protobench.presentation.context import UiContext
 
@@ -100,8 +101,18 @@ def _make_tick_strings(fmt: str, fallback: Callable[..., Any]) -> Callable[..., 
     return tick_strings
 
 
+def _padded_y_range(values: list[float]) -> tuple[float, float] | None:
+    if not values:
+        return None
+    lo = min(values)
+    hi = max(values)
+    span = hi - lo
+    pad = span * 0.08 if span > 0 else max(abs(lo) * 0.05, 0.05)
+    return lo - pad, hi + pad
+
+
 class PlotCanvas(QObject):
-    """pyqtgraph widget wrapper bound to a shared ``PlotSeriesController``."""
+    """pyqtgraph widget wrapper bound to its own isolated ``PlotSeriesController``."""
 
     def __init__(
         self,
@@ -127,17 +138,20 @@ class PlotCanvas(QObject):
         self.legend: Any = None
         self.curves: dict[str, Any] = {}
         self.end_labels: dict[str, Any] = {}
+        self._curve_render_state: dict[str, tuple[int, bool, str, bool]] = {}
+        self._legend_signature: tuple[Any, ...] | None = None
         self.grid_major_x: Any = self._make_grid_item()
         self.grid_major_y: Any = self._make_grid_item()
         self.grid_minor_x: Any = self._make_grid_item()
         self.grid_minor_y: Any = self._make_grid_item()
         self.cursor_line: Any = pg.InfiniteLine(angle=90, movable=False)
         self.cursor_line.setVisible(False)
-        self.plot_item.addItem(self.cursor_line)
+        self.plot_item.addItem(self.cursor_line, ignoreBounds=True)
         self.cursor_text: Any = pg.TextItem(text="", anchor=(0.0, 1.0))
         self.cursor_text.setVisible(False)
-        self.plot_item.addItem(self.cursor_text)
+        self.plot_item.addItem(self.cursor_text, ignoreBounds=True)
         self._auto_scroll_paused = False
+        self._syncing_linked_x = False
         self._default_wheel_event = self.vb.wheelEvent
         self._tick_fallbacks: dict[str, Callable[..., Any]] = {}
         self._legend_position = settings.legend.position
@@ -145,9 +159,15 @@ class PlotCanvas(QObject):
         self.mouse_proxy: Any = pg.SignalProxy(
             self.widget.scene().sigMouseMoved, rateLimit=60, slot=self._on_proxy_position
         )
+        self.vb.enableAutoRange(x=False, y=False)
         self.vb.sigRangeChanged.connect(self._on_range_changed)
         self.vb.sigRangeChangedManually.connect(self._on_manual_range)
         self.apply_settings(settings)
+
+    @property
+    def series(self) -> PlotSeriesController:
+        """This canvas's isolated series controller."""
+        return self._series
 
     @property
     def auto_scroll_paused(self) -> bool:
@@ -161,7 +181,7 @@ class PlotCanvas(QObject):
         pg: Any = self._pg
         item = pg.PlotDataItem(pen=pg.mkPen("#808080"), connect="pairs")
         item.setZValue(-50)
-        self.plot_item.addItem(item)
+        self.vb.addItem(item, ignoreBounds=True)
         return item
 
     def apply_settings(self, settings: PlotSettings) -> None:
@@ -177,35 +197,93 @@ class PlotCanvas(QObject):
         self.refresh_data()
 
     def refresh_data(self) -> None:
-        """Push retained series samples to pyqtgraph curve items and end labels."""
+        """Push changed series samples once per curve and keep labels/legend cheap."""
+        use_right = self.settings.second_y_enabled
         for curve in self.settings.curves:
             item = self.curves.get(curve.id)
             if item is None:
                 continue
-            xs, ys = self._series.xs_ys(curve.id)
-            item.setData(list(xs), list(ys))
+            state = (
+                self._series.series_revision(curve.id),
+                curve.smoothing,
+                curve.axis,
+                use_right,
+            )
+            if self._curve_render_state.get(curve.id) != state:
+                xs, ys = self._series.xs_ys(curve.id)
+                if curve.smoothing:
+                    sx, sy = smoothed_curve_points(xs, ys)
+                    item.setData(sx, sy)
+                else:
+                    item.setData(list(xs), list(ys))
+                self._curve_render_state[curve.id] = state
+                label_item = self.end_labels.get(curve.id)
+                if label_item is not None and xs:
+                    label_item.setPos(xs[-1], ys[-1])
             label_item = self.end_labels.get(curve.id)
             if label_item is not None:
-                label_text = display_legend_label(curve)
-                label_item.setText(label_text)
-                label_item.setVisible(curve.end_label and curve.visible and bool(xs))
-                if xs:
-                    label_item.setPos(xs[-1], ys[-1])
+                label_item.setText(display_legend_label(curve))
+                has_pts = self._series.last_x(curve.id) is not None
+                label_item.setVisible(curve.end_label and curve.visible and has_pts)
         self._apply_legend(self.settings)
-        if not self._auto_scroll_paused and self.settings.auto_scroll:
-            self._follow_latest()
+        if not self._auto_scroll_paused:
+            if self.settings.auto_scroll or self.settings.x.range_mode == "follow":
+                self._follow_latest()
+            else:
+                self._apply_y_ranges()
         self._update_cursor_overlay_anchor()
 
     def _follow_latest(self) -> None:
-        window = self.settings.auto_scroll_window_s
+        s = self.settings
+        x = s.x
+        window = x.follow_seconds if x.range_mode == "follow" else s.auto_scroll_window_s
         max_t: float | None = None
-        for curve in self.settings.curves:
-            xs, _ = self._series.xs_ys(curve.id)
-            if xs:
-                candidate = xs[-1]
-                max_t = candidate if max_t is None else max(max_t, candidate)
-        if max_t is not None and self.settings.x.range_mode != "fixed":
+        for curve in s.curves:
+            last = self._series.last_x(curve.id)
+            if last is not None:
+                max_t = last if max_t is None else max(max_t, last)
+        if max_t is not None and x.range_mode != "fixed":
             self.vb.setXRange(max_t - window, max_t, padding=0)
+        self._apply_y_ranges()
+
+    def _collect_window_ys(
+        self, curve: CurveSettings, x0: float, x1: float, *, right_axis: bool
+    ) -> list[float]:
+        if (curve.axis == "right") != right_axis or not curve.visible:
+            return []
+        xs, ys = self._series.xs_ys(curve.id)
+        vals = [y for x, y in zip(xs, ys, strict=True) if x0 <= x <= x1 and math.isfinite(y)]
+        if not vals and ys:
+            vals = [y for y in ys if math.isfinite(y)]
+        return vals
+
+    def _axis_auto_y_range(self, right_axis: bool) -> tuple[float, float] | None:
+        (x0, x1) = self.vb.viewRange()[0]
+        vals: list[float] = []
+        for curve in self.settings.curves:
+            vals.extend(self._collect_window_ys(curve, x0, x1, right_axis=right_axis))
+        return _padded_y_range(vals)
+
+    def _apply_y_ranges(self) -> None:
+        s = self.settings
+        ly = s.left_y
+        if ly.range_mode == "fixed":
+            if ly.min_value < ly.max_value:
+                self.vb.setYRange(ly.min_value, ly.max_value, padding=0)
+        else:
+            yr = self._axis_auto_y_range(False)
+            if yr is not None:
+                self.vb.setYRange(yr[0], yr[1], padding=0)
+        ry = s.right_y
+        box = self.right_view_box
+        if box is not None:
+            if ry.range_mode == "fixed":
+                if ry.min_value < ry.max_value:
+                    box.setYRange(ry.min_value, ry.max_value, padding=0)
+            else:
+                ryr = self._axis_auto_y_range(True)
+                if ryr is not None:
+                    box.setYRange(ryr[0], ryr[1], padding=0)
 
     def pause_auto_scroll(self) -> None:
         """Pause following data (user pan/zoom or explicit pause action)."""
@@ -228,10 +306,7 @@ class PlotCanvas(QObject):
             self.cursor_text.setText("")
 
     def handle_cursor_position(self, scene_pos: Any) -> str:
-        """Cursor read-out handler: crosshair at scene position and formatted values text.
-
-        Public so tests can drive exact positions and the SignalProxy drives live mouse moves.
-        """
+        """Cursor read-out handler: crosshair at scene position and formatted values text."""
         if not (self.settings.cursor_readout or self.cursor_line.isVisible()):
             return ""
         point = self.vb.mapSceneToView(scene_pos)
@@ -251,10 +326,6 @@ class PlotCanvas(QObject):
 
     def set_secondary_y_enabled(self, enabled: bool) -> None:
         """Explicitly enable or disable the right-axis ViewBox and remap curves."""
-        if enabled and self.right_view_box is None:
-            self._create_right_box()
-        elif not enabled and self.right_view_box is not None:
-            self._destroy_right_box()
         from dataclasses import replace as dc_replace
 
         self.apply_settings(dc_replace(self.settings, second_y_enabled=enabled))
@@ -264,27 +335,44 @@ class PlotCanvas(QObject):
         box: Any = pg.ViewBox()
         self.right_view_box = box
         self.plot_item.scene().addItem(box)
+        box.setXLink(self.vb)
+        box.enableAutoRange(x=False, y=False)
         axis = self.plot_item.getAxis("right")
         axis.linkToView(box)
-        box.setXLink(self.vb)
         self.plot_item.showAxis("right")
         self.vb.sigResized.connect(self._sync_right_geometry)
         self._right_axis_linked = True
         self._sync_right_geometry()
 
     def _destroy_right_box(self) -> None:
-        if self.right_view_box is not None:
-            for cid in list(self.curves):
-                item = self.curves[cid]
-                if item.getViewBox() is self.right_view_box:
-                    self.right_view_box.removeItem(item)
-                    self.vb.addItem(item)
-            self.right_view_box.setVisible(False)
-            axis = self.plot_item.getAxis("right")
-            axis.unlinkFromView()
-            self.right_view_box = None
-            self._right_axis_linked = False
-            self.plot_item.hideAxis("right")
+        box = self.right_view_box
+        if box is None:
+            return
+        self.right_view_box = None
+        self._right_axis_linked = False
+        try:
+            self.vb.sigResized.disconnect(self._sync_right_geometry)
+        except (TypeError, RuntimeError):
+            pass
+        axis = self.plot_item.getAxis("right")
+        axis.unlinkFromView()
+        self.plot_item.hideAxis("right")
+        for item in (*self.curves.values(), *self.end_labels.values()):
+            if item.parentItem() is box.childGroup or item in box.addedItems:
+                box.removeItem(item)
+        for leftover in list(box.addedItems):
+            box.removeItem(leftover)
+        try:
+            box.setXLink(None)
+        except (TypeError, RuntimeError):
+            pass
+        scene = box.scene()
+        box.close()
+        if scene is not None:
+            scene.removeItem(box)
+        box.setVisible(False)
+        box.setParentItem(None)
+        box.addedItems.clear()
 
     def axis_item(self, side: str) -> Any:
         return self.plot_item.getAxis(side)
@@ -299,11 +387,32 @@ class PlotCanvas(QObject):
             self.mouse_proxy.disconnect()
         except Exception:
             pass
+        for sig in (self.vb.sigRangeChanged, self.vb.sigRangeChangedManually):
+            try:
+                sig.disconnect()
+            except (TypeError, RuntimeError):
+                pass
         self.hide_cursor()
-        grid_items = (self.grid_major_x, self.grid_major_y, self.grid_minor_x, self.grid_minor_y)
-        for item in (*self.curves.values(), *grid_items):
+        try:
+            self.vb.setXLink(None)
+            self.vb.setYLink(None)
+        except (TypeError, RuntimeError):
+            pass
+        self._destroy_right_box()
+        for item in (*self.curves.values(), *self.end_labels.values()):
+            self._remove_graphics_item(item)
+        self.curves.clear()
+        self.end_labels.clear()
+        self._curve_render_state.clear()
+        for item in (self.grid_major_x, self.grid_major_y, self.grid_minor_x, self.grid_minor_y):
             try:
                 item.clear()
+                self.vb.removeItem(item)
+            except Exception:
+                pass
+        for item in (self.cursor_line, self.cursor_text):
+            try:
+                self.plot_item.removeItem(item)
             except Exception:
                 pass
 
@@ -334,8 +443,24 @@ class PlotCanvas(QObject):
             box.linkedViewChanged(self.vb, box.XAxis)
 
     def _on_range_changed(self, *_args: Any) -> None:
+        self._enforce_linked_x_range()
         self._refresh_grid()
         self._update_cursor_overlay_anchor()
+
+    def _enforce_linked_x_range(self) -> None:
+        if self._syncing_linked_x:
+            return
+        linked = self.vb.linkedView(0)
+        if linked is None:
+            return
+        src = linked.viewRange()[0]
+        cur = self.vb.viewRange()[0]
+        if abs(cur[0] - src[0]) > 1e-9 or abs(cur[1] - src[1]) > 1e-9:
+            self._syncing_linked_x = True
+            try:
+                self.vb.setXRange(src[0], src[1], padding=0)
+            finally:
+                self._syncing_linked_x = False
 
     def _on_manual_range(self, *_args: Any) -> None:
         self.pause_auto_scroll()
@@ -396,15 +521,21 @@ class PlotCanvas(QObject):
         ax.tickStrings = types.MethodType(_make_tick_strings(fmt, original), ax)
 
     def _apply_ranges(self, s: PlotSettings) -> None:
-        if s.x.range_mode == "fixed":
+        self.vb.enableAutoRange(x=False, y=False)
+        if self.right_view_box is not None:
+            self.right_view_box.enableAutoRange(x=False, y=False)
+        if s.x.range_mode == "fixed" and s.x.min_value < s.x.max_value:
             self.vb.setXRange(s.x.min_value, s.x.max_value, padding=0)
-        if s.left_y.range_mode == "fixed":
+        if s.left_y.range_mode == "fixed" and s.left_y.min_value < s.left_y.max_value:
             self.vb.setYRange(s.left_y.min_value, s.left_y.max_value, padding=0)
-        if self.right_view_box is not None and s.right_y.range_mode == "fixed":
+        if (
+            self.right_view_box is not None
+            and s.right_y.range_mode == "fixed"
+            and s.right_y.min_value < s.right_y.max_value
+        ):
             self.right_view_box.setYRange(s.right_y.min_value, s.right_y.max_value, padding=0)
 
     def _apply_grid(self, s: PlotSettings) -> None:
-        # Our four grid layers draw major/minor with independent pens; disable pyqtgraph's grid.
         self.plot_item.showGrid(x=False, y=False)
         for item, style in (
             (self.grid_major_x, s.grid.major),
@@ -458,16 +589,35 @@ class PlotCanvas(QObject):
         assert self.right_view_box is not None
         return self.right_view_box
 
+    def _remove_graphics_item(self, item: Any) -> None:
+        if item in self.plot_item.items:
+            self.plot_item.removeItem(item)
+        for vb in (self.vb, self.right_view_box):
+            if vb is not None and (item in vb.addedItems or item.parentItem() is vb.childGroup):
+                vb.removeItem(item)
+        item.setVisible(False)
+
+    def _place_in_vb(self, item: Any, target_vb: Any, *, ignore_bounds: bool) -> bool:
+        attached = item.parentItem() is target_vb.childGroup and (
+            ignore_bounds or item in target_vb.addedItems
+        )
+        if attached:
+            return False
+        for vb in (self.vb, self.right_view_box):
+            if vb is not None and (item in vb.addedItems or item.parentItem() is vb.childGroup):
+                vb.removeItem(item)
+        target_vb.addItem(item, ignoreBounds=ignore_bounds)
+        return True
+
     def _apply_curves(self, s: PlotSettings) -> None:
         wanted = {c.id for c in s.curves}
         for cid in list(self.curves):
             if cid not in wanted:
-                self.plot_item.removeItem(self.curves[cid])
-                del self.curves[cid]
+                self._remove_graphics_item(self.curves.pop(cid))
+                self._curve_render_state.pop(cid, None)
         for cid in list(self.end_labels):
             if cid not in wanted:
-                self.plot_item.removeItem(self.end_labels[cid])
-                del self.end_labels[cid]
+                self._remove_graphics_item(self.end_labels.pop(cid))
         use_right = s.second_y_enabled
         for idx, curve in enumerate(s.curves):
             self._apply_one_curve(curve, idx, use_right)
@@ -475,23 +625,23 @@ class PlotCanvas(QObject):
     def _apply_one_curve(self, curve: CurveSettings, index: int, use_right: bool) -> None:
         pg: Any = self._pg
         item = self.curves.get(curve.id)
-        target_vb = self._target_vb(curve, use_right)
         if item is None:
-            pen = self._curve_pen(curve, index)
-            symbol = curve.marker if curve.marker != "none" else None
             item = pg.PlotDataItem(
-                pen=pen,
-                symbol=symbol,
+                pen=self._curve_pen(curve, index),
+                symbol=curve.marker if curve.marker != "none" else None,
                 symbolSize=curve.marker_size,
                 connect="all",
             )
-            target_vb.addItem(item)
             self.curves[curve.id] = item
+        label = self.end_labels.get(curve.id)
+        if label is None:
             label = pg.TextItem(text="", anchor=(0.0, 0.5))
-            self.plot_item.addItem(label)
             self.end_labels[curve.id] = label
-        elif item.getViewBox() is not target_vb:
-            target_vb.addItem(item)
+        target_vb = self._target_vb(curve, use_right)
+        moved_item = self._place_in_vb(item, target_vb, ignore_bounds=False)
+        moved_label = self._place_in_vb(label, target_vb, ignore_bounds=True)
+        if moved_item or moved_label:
+            self._curve_render_state.pop(curve.id, None)
         pen = self._curve_pen(curve, index)
         item.setPen(pen)
         item.setVisible(curve.visible)
@@ -501,9 +651,8 @@ class PlotCanvas(QObject):
         if symbol is not None:
             item.setSymbolBrush(pg.mkBrush(pen.color()))
             item.setSymbolPen(pg.mkPen(pen.color()))
-        lbl = self.end_labels[curve.id]
-        lbl.setFont(self._qfont(FontStyle(size=self.settings.fonts.legend.size)))
-        lbl.setColor(pen.color())
+        label.setFont(self._qfont(FontStyle(size=self.settings.fonts.legend.size)))
+        label.setColor(pen.color())
 
     def _target_vb(self, curve: CurveSettings, use_right: bool) -> Any:
         if use_right and curve.axis == "right":
@@ -512,9 +661,7 @@ class PlotCanvas(QObject):
 
     def _curve_pen(self, curve: CurveSettings, index: int) -> Any:
         pg: Any = self._pg
-        col = (
-            curve_color(curve, self._is_dark_theme()) if curve.color or index >= 0 else curve.color
-        )
+        col = curve_color(curve, self._is_dark_theme())
         return pg.mkPen(col, width=curve.width, style=_qt_pen_style(curve.style))
 
     def _apply_legend(self, s: PlotSettings) -> None:
@@ -523,6 +670,19 @@ class PlotCanvas(QObject):
             return
         cfg: LegendSettings = s.legend
         leg.setVisible(cfg.visible)
+        sig: tuple[Any, ...] = (
+            cfg,
+            s.fonts.legend,
+            self._is_dark_theme(),
+            tuple(
+                (c.id, display_legend_label(c), self._curve_pen(c, i).color().name())
+                for i, c in enumerate(s.curves)
+                if c.visible and c.id in self.curves
+            ),
+        )
+        if sig == self._legend_signature:
+            return
+        self._legend_signature = sig
         if not cfg.visible:
             return
         pg: Any = self._pg
@@ -530,8 +690,7 @@ class PlotCanvas(QObject):
         for curve in s.curves:
             item = self.curves.get(curve.id)
             if item is not None and curve.visible:
-                label_text = display_legend_label(curve)
-                leg.addItem(item, label_text)
+                leg.addItem(item, display_legend_label(curve))
         leg.setFont(self._qfont(s.fonts.legend))
         leg.setLabelTextColor(pg.mkColor("#ffffff" if self._is_dark_theme() else "#202020"))
         if s.fonts.legend.color:
