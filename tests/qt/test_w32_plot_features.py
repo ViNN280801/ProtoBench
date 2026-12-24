@@ -88,7 +88,7 @@ def test_ux65_stacked_plots_shared_x_and_add_button(area: tuple[PlotsArea, UiCon
     before_action = len(w.canvases)
     w.action.click()
     assert len(w.canvases) == before_action + 1
-    assert calls == [1]
+    assert calls == []
 
 
 def test_ux66_default_separate_and_explicit_second_y_with_warning(

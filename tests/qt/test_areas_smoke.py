@@ -136,8 +136,9 @@ def test_not_implemented_callback(qtbot: QtBot, ctx: UiContext) -> None:
     qtbot.addWidget(plots)
     qtbot.addWidget(silent)
     plots.action.click()
+    assert len(plots.canvases) == 1
     silent.action.click()
-    assert calls == [1]
+    assert calls == []
 
 
 def test_terminal_repeat_toggle_is_one_button_that_releases_itself(

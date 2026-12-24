@@ -600,7 +600,7 @@ def test_p3_distinct_row_labels_and_empty_action_creates_plot(
     calls: list[int] = []
     w._on_not_implemented = lambda: calls.append(1)
     w.action.click()
-    assert len(w.canvases) == 1 and calls == [1]
+    assert len(w.canvases) == 1 and calls == []
     assert w._center_stack.currentIndex() == 1
     # Export remains W34-disabled and never clickable.
     assert not w.export.isEnabled()

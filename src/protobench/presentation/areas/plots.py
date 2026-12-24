@@ -147,6 +147,9 @@ class PlotsArea(QWidget):
         self._active_canvas: Any | None = None
         self._standalone_settings = PlotSettings()
         self._pending_last_look: PlotSettings | None = None
+        self._auto_restore_started = False
+        self._restore_timer: QTimer | None = None
+        self._first_painted_signal: Any | None = None
         self.series = PlotSeriesHub()
         self.series.on_change = self._on_series_data_changed
         self.templates = PlotTemplateStore(ctx.settings)
@@ -231,10 +234,59 @@ class PlotsArea(QWidget):
         if not self._shutdown_done and self._pending_last_look is not None and not self._canvases:
             self.restore_last_look()
 
+    def _cancel_restore_connection(self) -> None:
+        signal, self._first_painted_signal = self._first_painted_signal, None
+        if signal is not None:
+            try:
+                signal.disconnect(self._on_window_first_painted)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _schedule_restore_timer(self) -> None:
+        if self._shutdown_done or self._restore_timer is not None:
+            return
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self._restore_canvas_after_paint)
+        self._restore_timer = timer
+        timer.start(0)
+
+    def _on_window_first_painted(self) -> None:
+        self._cancel_restore_connection()
+        self._schedule_restore_timer()
+
+    def _restore_canvas_after_paint(self) -> None:
+        timer, self._restore_timer = self._restore_timer, None
+        if timer is not None:
+            timer.stop()
+        if not shiboken6.isValid(self):
+            return
+        self._deferred_restore_last_look()
+
+    def _cancel_deferred_restore(self) -> None:
+        self._cancel_restore_connection()
+        timer, self._restore_timer = self._restore_timer, None
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)
-        if self._pending_last_look is not None and not self._canvases and not self._shutdown_done:
-            QTimer.singleShot(0, self._deferred_restore_last_look)
+        if (
+            self._auto_restore_started
+            or self._pending_last_look is None
+            or self._canvases
+            or self._shutdown_done
+        ):
+            return
+        self._auto_restore_started = True
+        win = self.window()
+        signal = getattr(win, "first_painted", None)
+        if signal is not None and not getattr(win, "_painted", False):
+            self._first_painted_signal = signal
+            signal.connect(self._on_window_first_painted)
+        else:
+            self._schedule_restore_timer()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if not self._shutdown_done and event.type() in (
@@ -253,8 +305,6 @@ class PlotsArea(QWidget):
 
     def _on_empty_action(self) -> None:
         self.add_default_plot()
-        if self._on_not_implemented is not None:
-            self._on_not_implemented()
 
     def add_default_plot(self) -> Any:
         """Toolbar action: add a plot item with a default live series (no lazy load before)."""
@@ -630,6 +680,7 @@ class PlotsArea(QWidget):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self._cancel_deferred_restore()
         self._timer.stop()
         unsub = self._unsub
         self._unsub = None
