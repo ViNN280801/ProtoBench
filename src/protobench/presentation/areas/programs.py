@@ -230,6 +230,7 @@ class ProgramsArea(QWidget):
         self._last_dry_result: DryRunResult | None = None
         self._dry_run_completed = False
         self._close_cleanup: _CloseCleanup | None = None
+        self._abandon_box: Any = None
         self._shut_down = False
         self._connected_stacks: list[QUndoStack] = []
         self._unsub_doc: Callable[[], None] | None = None
@@ -263,6 +264,8 @@ class ProgramsArea(QWidget):
         self.hold_panel.retry_button.clicked.connect(self._on_hold_retry)
         self.hold_panel.skip_button.clicked.connect(self._on_hold_skip)
         self.hold_panel.stop_button.clicked.connect(self._on_hold_stop)
+        self.hold_panel.reconnect_button.clicked.connect(self._on_hold_reconnect)
+        self.hold_panel.rebind_button.clicked.connect(self._on_hold_rebind)
         self.steps_model.set_document(self._editor.model)
         self._select_first_step_if_none()
         self.retranslate()
@@ -303,6 +306,12 @@ class ProgramsArea(QWidget):
         self.emergency_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.emergency_button.clicked.connect(self._on_emergency_button)
         row1.addWidget(self.emergency_button)
+        self.abandon_button = QToolButton(self)
+        self.abandon_button.setObjectName("programs_abandon_cleanup")
+        self.abandon_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.abandon_button.setEnabled(False)
+        self.abandon_button.clicked.connect(self._on_abandon_button)
+        row1.addWidget(self.abandon_button)
         row1.addStretch(1)
 
         row2 = QHBoxLayout()
@@ -676,6 +685,111 @@ class ProgramsArea(QWidget):
     def _on_hold_stop(self) -> None:
         self.controller.hold_decision(HoldChoice.STOP)
         self._refresh_all()
+
+    def _hold_role_for_action(self) -> str:
+        held = getattr(self.controller, "held_role_id", "") or ""
+        if held:
+            return str(held)
+        roles = self._editor.model.roles
+        return roles[0].id if roles else ""
+
+    def _on_hold_reconnect(self) -> None:
+        rec = getattr(self.controller, "reconnect_role", None)
+        if callable(rec):
+            rec(self._hold_role_for_action())
+        self._refresh_all()
+
+    def _on_hold_rebind(self) -> None:
+        sid = self.hold_panel.rebind_combo.currentData()
+        if isinstance(sid, str) and sid:
+            self.rebind_in_hold(self._hold_role_for_action(), sid, retry=True)
+
+    def _handle_for_session_id(self, session_id: str) -> SessionHandle | None:
+        direct = self._handles.get(session_id)
+        if direct is not None:
+            return direct
+        for h in self._handles.values():
+            if getattr(h, "session_id", "") == session_id:
+                return h
+        return None
+
+    def rebind_in_hold(self, role_id: str, session_id: str, *, retry: bool = True) -> bool:
+        if self._shut_down:
+            return False
+        handle = self._handle_for_session_id(session_id)
+        if handle is None:
+            self.hold_panel.set_rebind_feedback(
+                "programs.hold.rebind_feedback_err",
+                role=role_id,
+                reason=self._ctx.t("programs.bind.compat.missing"),
+            )
+            return False
+        ok = self.controller.rebind_role(role_id, session_id, handle, retry=retry)
+        if ok:
+            bindings = getattr(self.controller, "bindings", None)
+            self._bindings = (
+                dict(cast("Mapping[str, str]", bindings))
+                if isinstance(bindings, Mapping)
+                else {**self._bindings, role_id: session_id}
+            )
+            self.hold_panel.set_rebind_feedback(
+                "programs.hold.rebind_feedback_ok", role=role_id, session=session_id
+            )
+            self.binding_rebound.emit(role_id, session_id)
+        else:
+            issues = getattr(self.controller, "last_rebind_issues", ())
+            reason = (
+                self._ctx.issue_text(issues[0])
+                if issues
+                else self._ctx.t("programs.bind.compat.missing")
+            )
+            self.hold_panel.set_rebind_feedback(
+                "programs.hold.rebind_feedback_err", role=role_id, reason=reason
+            )
+        self._refresh_all()
+        return ok
+
+    def _on_abandon_button(self) -> None:
+        self.request_abandon_cleanup()
+
+    def request_abandon_cleanup(self) -> Any:
+        if self._shut_down or self.controller.state is not RunState.STOPPING:
+            return None
+        if self._abandon_box is not None and shiboken6.isValid(self._abandon_box):
+            self._abandon_box.close()
+            self._abandon_box.deleteLater()
+        t = self._ctx.t
+        box, buttons = messages.build_box(
+            self,
+            t("programs.cleanup.abandon_title"),
+            t("programs.cleanup.abandon_text"),
+            [
+                (t("programs.cleanup.abandon_confirm"), "destructive"),
+                (t("common.cancel"), "reject"),
+            ],
+            default=1,
+        )
+        box.setObjectName("programs_abandon_confirm_box")
+        box.setWindowModality(Qt.WindowModality.NonModal)
+        buttons[0].setObjectName("programs_abandon_confirm_yes")
+        buttons[1].setObjectName("programs_abandon_confirm_no")
+        buttons[0].setAccessibleName(t("programs.cleanup.abandon_confirm"))
+        buttons[1].setAccessibleName(t("common.cancel"))
+        self._abandon_box = box
+        buttons[0].clicked.connect(lambda: self._finish_abandon_box(box, True))
+        buttons[1].clicked.connect(lambda: self._finish_abandon_box(box, False))
+        box.show()
+        return box
+
+    def _finish_abandon_box(self, box: Any, confirmed: bool) -> None:
+        if self._abandon_box is box:
+            self._abandon_box = None
+        if shiboken6.isValid(box):
+            box.close()
+            box.deleteLater()
+        if confirmed and not self._shut_down:
+            self.controller.abandon_cleanup()
+            self._refresh_all()
 
     @property
     def editor(self) -> ExperimentEditor:
@@ -1109,6 +1223,10 @@ class ProgramsArea(QWidget):
         self._disconnect_stack_signals()
         if shiboken6.isValid(self._ui_timer):
             self._ui_timer.stop()
+        if self._abandon_box is not None and shiboken6.isValid(self._abandon_box):
+            self._abandon_box.close()
+            self._abandon_box.deleteLater()
+        self._abandon_box = None
         if self._unsub_doc is not None:
             self._unsub_doc()
             self._unsub_doc = None
@@ -1194,7 +1312,12 @@ class ProgramsArea(QWidget):
             verdicts = (
                 self.controller.done.verdicts if self.controller.done else self.controller.verdicts
             )
-            self.cleanup_panel.show_verdicts(verdicts)
+            self.cleanup_panel.show_verdicts(
+                verdicts, getattr(self.controller, "unconfirmed", None)
+            )
+        elif state is RunState.STOPPING and self._ran_once:
+            stage, total = getattr(self.controller, "cleanup_stage_info", (0, 0))
+            self.cleanup_panel.show_progress(stage, total, self.controller.verdicts)
         changed = state is not self._last_state
         self._last_state = state
         if state in (RunState.IDLE, RunState.FINISHED):
@@ -1424,6 +1547,7 @@ class ProgramsArea(QWidget):
         self.buttons["pause"].setEnabled(state is RunState.RUNNING)
         self.buttons["step"].setEnabled(state is RunState.PAUSED)
         self.buttons["stop"].setEnabled(state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD))
+        self.abandon_button.setEnabled(state is RunState.STOPPING)
         self.emergency_button.setEnabled(
             state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD, RunState.STOPPING)
         )
@@ -1521,9 +1645,14 @@ class ProgramsArea(QWidget):
         reason = (
             self._ctx.issue_text(err) if err is not None else self._ctx.t("programs.state.hold")
         )
-        role = next(iter(self.controller.in_flight), "") or (
-            self._editor.model.roles[0].id if self._editor.model.roles else ""
+        held_role = getattr(self.controller, "held_role_id", "") or ""
+        role = (
+            held_role
+            or next(iter(self.controller.in_flight), "")
+            or (self._editor.model.roles[0].id if self._editor.model.roles else "")
         )
+        step_label = getattr(self.controller, "held_step_id", "") or self.controller.current_step_id
+        self.hold_panel.set_rebind_choices(self._choices())
         rem_s: float | None = None
         policy = self._editor.model.fault_policy
         if (
@@ -1533,7 +1662,7 @@ class ProgramsArea(QWidget):
         ):
             elapsed_s = (self._clock.monotonic_ns() - self._hold_since_ns) / 1_000_000_000
             rem_s = max(0.0, policy.hold_timeout_ms / 1000.0 - elapsed_s)
-        self.hold_panel.update_hold(role, self.controller.current_step_id, reason, rem_s)
+        self.hold_panel.update_hold(role, step_label, reason, rem_s)
         self._sync_banners_visibility()
 
     def _refresh_binding_panel(self) -> None:
@@ -1669,6 +1798,10 @@ class ProgramsArea(QWidget):
         self.emergency_button.setIcon(icons.icon("stop"))
         self.emergency_button.setToolTip(t("programs.emergency"))
         self.emergency_button.setAccessibleName(t("programs.emergency"))
+        self.abandon_button.setText(t("programs.cleanup.abandon"))
+        self.abandon_button.setIcon(icons.icon("stop"))
+        self.abandon_button.setToolTip(t("programs.cleanup.abandon"))
+        self.abandon_button.setAccessibleName(t("programs.cleanup.abandon"))
         self.dry_run.setText(t("programs.dry_run"))
         self.dry_run.setToolTip(t("programs.dry_run"))
         self.dry_run.setAccessibleName(t("programs.dry_run"))

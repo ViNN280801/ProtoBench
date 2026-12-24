@@ -38,7 +38,20 @@ W25 step scope and wave boundary (wave table rows W25 vs W27/W28):
   (drift-free ``PeriodGrid`` polls until cleanup start, ``during_pause``, ``max_misses``
   role fault) and guards (W21 ``expr`` conditions evaluated on input change with
   ``pause`` / ``stop`` / ``emergency_stop`` actions and monitor staleness faults).
-- Remaining W28 scope (disconnect auto-reconnect policy details) uses W25 fault policy.
+- W28 scope: ``SessionStateEvent`` (role disconnect/reconnect state from session events:
+  ``reconnecting``/``failed``/``stuck``/``closed`` enter Hold or Stop per
+  ``FaultPolicy.on_disconnect``; auto-reconnect is given ``reconnect_wait_ms`` budget
+  tracked in ``reconnect_deadlines_ns`` and logged once on expiry via
+  ``program.hold.reconnect_expired`` while ``hold_timeout_ms`` bounds the total Hold;
+  when session opens again in Hold ``program.hold.reconnected`` offers retry and
+  ``HoldChoice.RETRY`` remains the operator decision). ``RebindRoleEvent`` (E23, Hold
+  only, compatibility-gated by caller and ``compatible`` flag): switches role
+  binding and pin and role monitor sessions, journals ``rebind`` with
+  ``old->new`` session ids and emits ``Log`` issue ``program.hold.rebound`` naming
+  both sessions; refusal stays in Hold and logs ``program.hold.rebind_refused``.
+  ``TxDoneEvent.error == "disconnected"`` (D16) never auto-retries the failed
+  in-flight transaction and routes to ``on_disconnect`` policy. Re-entering Hold
+  while already in Hold preserves original held step and hold deadline.
 
 Action protocol (``next_actions()`` returns and clears newly queued actions):
 - ``SendAt``: ``request_id`` correlates ``TxDoneEvent.request_id``; ``session_id``,
@@ -59,6 +72,11 @@ Action protocol (``next_actions()`` returns and clears newly queued actions):
 - ``Cancel(session_id, request_id=None)``: cancel one run transaction (``request_id``
   set) or all pending run transactions on a session (``None``; sent once before cleanup
   per ES 8.3 / D4).
+- ``ReconnectSession(session_id, role)``: one cleanup reconnect attempt for a
+  disconnected role's session within its cleanup block deadline (ES 8.3); while the
+  session remains disconnected cleanup emits no ``SendAt`` for it and a block whose
+  reconnect does not succeed by its deadline (or on failed reconnect attempt) is
+  reported ``CleanupVerdict.NOT_REACHABLE``.
 - ``Done(outcome, at_ns, verdicts, error)``: terminal action emitted once; ``outcome``
   is ``completed`` / ``stopped`` / ``failed`` (ES 7) and ``verdicts`` maps role id to
   ``done`` / ``failed`` / ``not reachable`` / ``not needed`` cleanup verdicts. After
@@ -80,7 +98,8 @@ Events (``on_event(event)``):
   compound loop/if traversal to that leaf, then stops at the next step boundary still
   paused), ``HoldCommand`` (manual operator hold), ``HoldDecisionEvent(choice)`` in Hold
   (``RETRY`` re-runs failed leaf step or resumes, ``SKIP`` advances past failed step,
-  ``STOP`` stops with cleanup), ``PromptAnswerEvent``.
+  ``STOP`` stops with cleanup), ``PromptAnswerEvent``, ``SessionStateEvent`` and
+  ``RebindRoleEvent``.
 
 Pause/single-step/Hold/error/cleanup semantics:
 - Hold (ES 8.1): no new program steps start; active healthy in-flight exchange (when
@@ -186,6 +205,7 @@ from protobench.domain.model.experiment import (
     VariableType,
     WaitFrameStep,
     WaitStep,
+    iter_steps,
     resolve_timeout_ms,
 )
 from protobench.domain.model.protocol import Protocol as ProtocolSpec
@@ -374,6 +394,12 @@ class Cancel:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconnectSession:
+    session_id: str
+    role: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Done:
     outcome: RunOutcome
     at_ns: int
@@ -381,7 +407,7 @@ class Done:
     error: Issue | None = None
 
 
-Action: TypeAlias = SendAt | WaitUntil | Prompt | Log | Record | Cancel | Done
+Action: TypeAlias = SendAt | WaitUntil | Prompt | Log | Record | Cancel | ReconnectSession | Done
 
 
 # --- Events -----------------------------------------------------------------
@@ -464,6 +490,24 @@ class AbandonCleanupEvent:
     at_ns: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class SessionStateEvent:
+    session_id: str
+    state: str
+    at_ns: int = 0
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RebindRoleEvent:
+    role_id: str
+    session_id: str
+    at_ns: int = 0
+    pin: ProtocolPin = field(default_factory=ProtocolPin)
+    compatible: bool = True
+    reason: str = ""
+
+
 RunEvent: TypeAlias = (
     TimerEvent
     | TxDoneEvent
@@ -477,6 +521,8 @@ RunEvent: TypeAlias = (
     | HoldDecisionEvent
     | PromptAnswerEvent
     | AbandonCleanupEvent
+    | SessionStateEvent
+    | RebindRoleEvent
 )
 
 
@@ -562,6 +608,19 @@ def _pin_for_session(session_id: str | None, pins: Mapping[str, ProtocolPin]) ->
     if session_id is not None and session_id in pins:
         return pins[session_id]
     return ProtocolPin()
+
+
+def _first_step_role(step: Step | None) -> str:
+    if step is None:
+        return ""
+    for node in iter_steps((step,)):
+        if isinstance(node, SendStep) and node.send.role:
+            return node.send.role
+        if isinstance(node, SettleStep) and isinstance(node.sample, SendSpec):
+            return node.sample.role
+        if isinstance(node, WaitFrameStep) and node.target()[0]:
+            return node.target()[0]
+    return ""
 
 
 def _step_label(step: object) -> str:
@@ -1197,6 +1256,7 @@ class _CleanupRun:
     failed: bool = False
     req_id: int | None = None
     wait_end_ns: int | None = None
+    reconnect_attempts: int = 0
 
 
 @dataclass(slots=True)
@@ -1296,6 +1356,11 @@ class ProgramRunner:
         self._guard_warned: set[str] = set()
         self._skew_ns_by_step: dict[str, int] = {}
         self._parallel_lead_ns = int(DEFAULT_PARALLEL_LEAD_MS * NS_PER_MS)
+        self._hold_role_id = ""
+        self._disconnected_sessions: set[str] = set()
+        self._reconnect_deadlines: dict[str, int] = {}
+        self._reconnect_expired_logged: set[str] = set()
+        self._unconfirmed: dict[str, tuple[str, ...]] = {}
 
     # -- Construction / start (AD 7.2) ---------------------------------------
 
@@ -1396,6 +1461,48 @@ class ProgramRunner:
         return MappingProxyType(dict(self._verdicts))
 
     @property
+    def document(self) -> ExperimentDocument:
+        return self._doc
+
+    @property
+    def bindings(self) -> Mapping[str, str]:
+        return MappingProxyType(dict(self._bmap))
+
+    @property
+    def held_role_id(self) -> str:
+        return self._hold_role_id
+
+    @property
+    def held_step_id(self) -> str:
+        return self._held_step.id if self._held_step is not None else ""
+
+    @property
+    def hold_deadline_ns(self) -> int | None:
+        return self._hold_deadline_ns
+
+    @property
+    def stop_pending(self) -> bool:
+        return self._stop_after_active is not None or self._state is RunState.STOPPING
+
+    @property
+    def disconnected_sessions(self) -> frozenset[str]:
+        return frozenset(self._disconnected_sessions)
+
+    @property
+    def reconnect_deadlines_ns(self) -> Mapping[str, int]:
+        return MappingProxyType(dict(self._reconnect_deadlines))
+
+    @property
+    def unconfirmed(self) -> Mapping[str, tuple[str, ...]]:
+        return MappingProxyType(dict(self._unconfirmed))
+
+    @property
+    def cleanup_stage_info(self) -> tuple[int, int]:
+        total = len(self._cleanup_stages)
+        cur = min(self._cleanup_stage_idx + 1, total) if total else 0
+        return (cur, total)
+
+    @property
     def pinned_snapshots(self) -> Mapping[str, ProtocolPin]:
         return self._pins
 
@@ -1468,6 +1575,9 @@ class ProgramRunner:
         if self._state is RunState.HOLD:
             if self._hold_deadline_ns is not None:
                 candidates.append(self._hold_deadline_ns)
+            for sid, dl in self._reconnect_deadlines.items():
+                if sid in self._disconnected_sessions and sid not in self._reconnect_expired_logged:
+                    candidates.append(dl)
         else:
             active_timer = self._active_timer_ns()
             if active_timer is not None:
@@ -1503,6 +1613,8 @@ class ProgramRunner:
             HoldDecisionEvent: self._ev_hold_decision,
             PromptAnswerEvent: self._ev_prompt_answer,
             AbandonCleanupEvent: self._ev_abandon_cleanup,
+            SessionStateEvent: self._ev_session_state,
+            RebindRoleEvent: self._ev_rebind_role,
         }
         handler = handlers.get(type(event))
         if handler is not None:
@@ -2056,20 +2168,29 @@ class ProgramRunner:
         now: int,
         *,
         keep_active: bool = False,
+        role_id: str = "",
     ) -> None:
+        already_hold = self._state is RunState.HOLD
         if not keep_active:
             self._active = None
             self._single_inflight = False
-        self._hold_prev_state = self._state if self._state is RunState.PAUSED else RunState.RUNNING
+        if not already_hold:
+            self._hold_prev_state = (
+                self._state if self._state is RunState.PAUSED else RunState.RUNNING
+            )
         self._state = RunState.HOLD
         self._hold_error = failure
-        self._held_step = retry_step
+        if not already_hold or self._held_step is None:
+            self._held_step = retry_step
+        self._hold_role_id = role_id or self._hold_role_id or _first_step_role(self._held_step)
         timeout_ms = self._doc.fault_policy.hold_timeout_ms
-        if self._doc.fault_policy.on_hold_timeout is FaultAction.STOP and timeout_ms > 0:
-            self._hold_deadline_ns = now + timeout_ms * NS_PER_MS
-        else:
-            self._hold_deadline_ns = None
-        label = _step_label(retry_step) if retry_step is not None else _failure_step_arg(failure)
+        if not already_hold:
+            if self._doc.fault_policy.on_hold_timeout is FaultAction.STOP and timeout_ms > 0:
+                self._hold_deadline_ns = now + timeout_ms * NS_PER_MS
+            else:
+                self._hold_deadline_ns = None
+        eff_step = self._held_step if self._held_step is not None else retry_step
+        label = _step_label(eff_step) if eff_step is not None else _failure_step_arg(failure)
         self._emit_log(issue("program.hold.entered", step=label, reason=failure.code), now)
         self._journal_entry("state", detail=self._state.value)
 
@@ -2245,6 +2366,9 @@ class ProgramRunner:
             return
         step = active.step
         assert isinstance(step, SendStep)
+        if event.error == "disconnected":
+            self._on_disconnected_main_tx(active.session_id, step, now)
+            return
         if active.deadline_ns is not None and now >= active.deadline_ns:
             self._active = None
             self._single_inflight = False
@@ -2272,6 +2396,11 @@ class ProgramRunner:
                 return
             self._complete_active(now)
             return
+        self._failed_send_tail(active, step, event, now)
+
+    def _failed_send_tail(
+        self, active: _Active, step: SendStep, event: TxDoneEvent, now: int
+    ) -> None:
         if self._can_retry_send(active, now):
             self._emit_send_retry(active, now)
             return
@@ -2428,6 +2557,7 @@ class ProgramRunner:
         self._hold_deadline_ns = None
         self._held_step = None
         self._hold_error = None
+        self._hold_role_id = ""
         self._state = next_state
         self._journal_entry("state", detail=self._state.value)
         if retry is not None:
@@ -2476,6 +2606,172 @@ class ProgramRunner:
                 issue("program.error.step_timeout", step=_step_label(step)),
             )
 
+    def _role_id_for_session(self, session_id: str) -> str:
+        for rid, sid in self._bmap.items():
+            if sid == session_id:
+                return rid
+        return ""
+
+    def _step_for_session(self, session_id: str) -> Step | None:
+        active = self._active
+        if active is not None and active.kind in ("send", "settle"):
+            if active.session_id == session_id:
+                return active.step
+            if isinstance(active.step, SettleStep) and isinstance(active.step.sample, SendSpec):
+                if self._bmap.get(active.step.sample.role) == session_id:
+                    return active.step
+        for prun in self._iter_paruns():
+            for b in prun.branches:
+                ba = b.active
+                if ba is not None and ba.session_id == session_id and ba.kind in ("send", "settle"):
+                    return prun.step
+        return None
+
+    def _on_disconnected_main_tx(self, session_id: str, step: Step, now: int) -> None:
+        self._disconnected_sessions.add(session_id)
+        self._active = None
+        self._single_inflight = False
+        if self._stop_after_active is not None:
+            outcome = self._stop_after_active
+            self._stop_after_active = None
+            self._begin_cleanup(now, outcome)
+            return
+        self._handle_disconnect_error(step, session_id, now)
+
+    def _handle_disconnect_error(self, step: Step, session_id: str, now: int) -> None:
+        failure = issue("program.error.tx_failed", step=_step_label(step), status="disconnected")
+        self._last_error = failure
+        if self._doc.fault_policy.on_disconnect is FaultAction.STOP:
+            self._begin_stop(now, RunOutcome.FAILED, True, failure)
+        else:
+            role_id = (
+                step.send.role
+                if isinstance(step, SendStep)
+                else self._role_id_for_session(session_id)
+            )
+            self._enter_hold(failure, self._failed_leaf_for_hold(step), now, role_id=role_id)
+
+    def _check_reconnect_deadlines(self, now: int) -> None:
+        if not self._reconnect_deadlines:
+            return
+        for sid, dl in list(self._reconnect_deadlines.items()):
+            if (
+                now >= dl
+                and sid in self._disconnected_sessions
+                and sid not in self._reconnect_expired_logged
+            ):
+                self._reconnect_expired_logged.add(sid)
+                self._journal_entry("reconnect_timeout", detail=sid)
+                self._emit_log(issue("program.hold.reconnect_expired", session=sid), now)
+
+    def _ev_session_state(self, event: SessionStateEvent) -> None:
+        now = self._now_ns
+        sid = event.session_id
+        if not sid or sid not in self._bmap.values():
+            return
+        if event.state == "open":
+            self._on_session_open(sid, now)
+        elif event.state in ("reconnecting", "failed", "stuck", "closed"):
+            self._on_session_down(sid, event.state, now)
+
+    def _on_session_open(self, sid: str, now: int) -> None:
+        was_down = sid in self._disconnected_sessions
+        self._disconnected_sessions.discard(sid)
+        self._reconnect_deadlines.pop(sid, None)
+        self._reconnect_expired_logged.discard(sid)
+        self._journal_entry("session_state", detail=f"{sid}:open")
+        if was_down and self._state is RunState.HOLD:
+            self._emit_log(issue("program.hold.reconnected", session=sid), now)
+            self._journal_entry("session_reconnected", detail=sid)
+        if self._state is RunState.STOPPING:
+            self._advance_cleanup(now)
+
+    def _on_session_down(self, sid: str, state: str, now: int) -> None:
+        self._disconnected_sessions.add(sid)
+        for ms in self._monitors:
+            if ms.session_id == sid and ms.req_id is not None:
+                self._monitor_req_ids.pop(ms.req_id, None)
+                ms.req_id = None
+                ms.deadline_ns = None
+        if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
+            if state != "reconnecting":
+                for cr in self._current_stage():
+                    if cr.session_id == sid and not cr.done and cr.reconnect_attempts >= 1:
+                        self._finish_cleanup_block(cr, True, now, unreachable=True)
+                self._advance_cleanup(now)
+            return
+        if self._doc.fault_policy.reconnect_wait_ms > 0 and sid not in self._reconnect_deadlines:
+            self._reconnect_deadlines[sid] = (
+                now + self._doc.fault_policy.reconnect_wait_ms * NS_PER_MS
+            )
+        self._journal_entry("session_state", detail=f"{sid}:{state}")
+        if self._state is RunState.HOLD:
+            return
+        retry_step = self._held_step if self._held_step is not None else self._step_for_session(sid)
+        role_id = self._role_id_for_session(sid)
+        failure = issue(
+            "program.error.tx_failed",
+            step=_step_label(retry_step) if retry_step is not None else (role_id or sid),
+            status=state,
+        )
+        if self._doc.fault_policy.on_disconnect is FaultAction.STOP:
+            self._last_error = failure
+            self._begin_stop(now, RunOutcome.FAILED, True, failure)
+        else:
+            self._enter_hold(failure, retry_step, now, role_id=role_id)
+
+    def _ev_rebind_role(self, event: RebindRoleEvent) -> None:
+        now = self._now_ns
+        role = self._doc.role(event.role_id)
+        if (
+            self._state is not RunState.HOLD
+            or role is None
+            or not event.session_id
+            or not event.compatible
+        ):
+            reason = event.reason or (
+                "incompatible" if not event.compatible else "not_hold_or_role"
+            )
+            self._journal_entry("rebind_refused", role=event.role_id, detail=reason)
+            self._emit_log(
+                issue("program.hold.rebind_refused", role=event.role_id, reason=reason),
+                now,
+            )
+            return
+        old_sid = self._bmap.get(event.role_id, "")
+        new_sid = event.session_id
+        pin = event.pin
+        if not pin.digest and not pin.default_timeout_ms and old_sid in self._pins:
+            pin = self._pins[old_sid]
+        self._bmap[event.role_id] = new_sid
+        pins = dict(self._pins)
+        pins[new_sid] = pin
+        self._pins = MappingProxyType(pins)
+        self._disconnected_sessions.discard(new_sid)
+        self._reconnect_deadlines.pop(old_sid, None)
+        self._reconnect_deadlines.pop(new_sid, None)
+        self._reconnect_expired_logged.discard(new_sid)
+        for ms in self._monitors:
+            if ms.spec.send.role == event.role_id:
+                if ms.req_id is not None:
+                    self._monitor_req_ids.pop(ms.req_id, None)
+                ms.session_id = new_sid
+                ms.req_id = None
+                ms.deadline_ns = None
+                ms.misses = 0
+                ms.grid.reanchor(now)
+                ms.last_sample_ns = now
+        self._journal_entry("rebind", role=event.role_id, detail=f"{old_sid}->{new_sid}")
+        self._emit_log(
+            issue(
+                "program.hold.rebound",
+                role=event.role_id,
+                old_session=old_sid,
+                new_session=new_sid,
+            ),
+            now,
+        )
+
     # -- Stop and cleanup (A45, E24, E25, ES 8.2, ES 8.3) ------------------------
 
     def _begin_stop(
@@ -2499,6 +2795,9 @@ class ProgramRunner:
         if self._cleanup_started or self._state is RunState.FINISHED:
             return
         self._cleanup_started = True
+        self._hold_deadline_ns = None
+        self._hold_role_id = ""
+        self._reconnect_deadlines.clear()
         self._parallel = None
         self._sample_req_owner.clear()
         self._monitor_req_ids.clear()
@@ -2541,7 +2840,15 @@ class ProgramRunner:
             for cr in stage:
                 if not cr.done:
                     cr.deadline_ns = now + cr.block.deadline_ms * NS_PER_MS
-                    self._cleanup_advance(cr, now)
+                    if cr.session_id in self._disconnected_sessions:
+                        if cr.reconnect_attempts == 0:
+                            cr.reconnect_attempts += 1
+                            self._queue.append(ReconnectSession(cr.session_id, cr.role.id))
+                            self._journal_entry(
+                                "cleanup_reconnect", role=cr.role.id, detail=cr.session_id
+                            )
+                    else:
+                        self._cleanup_advance(cr, now)
             if all(cr.done for cr in stage):
                 self._cleanup_stage_idx += 1
                 continue
@@ -2559,6 +2866,8 @@ class ProgramRunner:
         return min(values) if values else None
 
     def _cleanup_advance(self, cr: _CleanupRun, now: int) -> None:
+        if cr.session_id in self._disconnected_sessions:
+            return
         steps = cr.block.steps
         guard = 0
         while not cr.done and cr.req_id is None and cr.wait_end_ns is None:
@@ -2608,7 +2917,9 @@ class ProgramRunner:
                     "cleanup_log", step_id=step.id, role=cr.role.id, detail=step.message
                 )
 
-    def _finish_cleanup_block(self, cr: _CleanupRun, failed: bool, now: int) -> None:
+    def _finish_cleanup_block(
+        self, cr: _CleanupRun, failed: bool, now: int, *, unreachable: bool = False
+    ) -> None:
         if cr.done:
             return
         cr.done = True
@@ -2616,8 +2927,23 @@ class ProgramRunner:
             cr.failed = True
             if cr.req_id is not None:
                 self._queue.append(Cancel(cr.session_id, cr.req_id))
-            self._verdicts[cr.role.id] = CleanupVerdict.FAILED
-            self._emit_log(issue("program.cleanup.failed", role=cr.role.id), now)
+            self._verdicts[cr.role.id] = (
+                CleanupVerdict.NOT_REACHABLE if unreachable else CleanupVerdict.FAILED
+            )
+            start = max(0, cr.pos - 1)
+            unconfirmed = tuple(
+                st.send.command
+                for st in cr.block.steps[start:]
+                if isinstance(st, SendStep) and st.enabled
+            )
+            self._unconfirmed[cr.role.id] = unconfirmed
+            self._journal_entry(
+                "cleanup_unconfirmed",
+                role=cr.role.id,
+                detail=",".join(unconfirmed) or "none",
+            )
+            code = "program.cleanup.unreachable" if unreachable else "program.cleanup.failed"
+            self._emit_log(issue(code, role=cr.role.id), now)
         else:
             self._verdicts[cr.role.id] = CleanupVerdict.DONE
         cr.req_id = None
@@ -2634,8 +2960,9 @@ class ProgramRunner:
             if cr.wait_end_ns is not None and now >= cr.wait_end_ns:
                 cr.wait_end_ns = None
             if now >= cr.deadline_ns:
-                self._finish_cleanup_block(cr, True, now)
-            else:
+                unreachable = cr.session_id in self._disconnected_sessions
+                self._finish_cleanup_block(cr, True, now, unreachable=unreachable)
+            elif cr.session_id not in self._disconnected_sessions:
                 self._cleanup_advance(cr, now)
         if all(cr.done for cr in stage):
             self._cleanup_stage_idx += 1
@@ -2661,6 +2988,11 @@ class ProgramRunner:
             for cr in runs:
                 if cr.role.id not in self._verdicts:
                     self._verdicts[cr.role.id] = CleanupVerdict.FAILED
+                    self._unconfirmed[cr.role.id] = tuple(
+                        st.send.command
+                        for st in cr.block.steps
+                        if isinstance(st, SendStep) and st.enabled
+                    )
         self._finish_run(now)
 
     def _finish_run(self, now: int) -> None:
@@ -3448,6 +3780,14 @@ class ProgramRunner:
             scope.active = None
             scope.done = True
             return True
+        if event.error == "disconnected":
+            self._disconnected_sessions.add(active.session_id)
+            scope.active = None
+            scope.failed = True
+            scope.failure = issue(
+                "program.error.tx_failed", step=_step_label(step), status="disconnected"
+            )
+            return True
         if (
             active.attempt < active.retries
             and self._state is RunState.RUNNING
@@ -3935,6 +4275,8 @@ class ProgramRunner:
                 continue
             if self._state is RunState.PAUSED and not ms.spec.during_pause:
                 continue
+            if ms.session_id in self._disconnected_sessions:
+                continue
             if self._session_monitor_busy(ms.session_id, ms):
                 continue
             due = ms.grid.tick_ns()
@@ -3954,6 +4296,8 @@ class ProgramRunner:
         if self._stop_after_active is not None or self._cleanup_started:
             return False
         if self._state is RunState.PAUSED and not ms.spec.during_pause:
+            return False
+        if ms.session_id in self._disconnected_sessions:
             return False
         if self._monitor_hold_until.get(ms.session_id, 0) > now:
             return False
@@ -4135,6 +4479,7 @@ class ProgramRunner:
     def _drive_all(self, now: int) -> None:
         if self._is_terminal_or_cleaning():
             return
+        self._check_reconnect_deadlines(now)
         self._check_guards(now)
         if self._is_stopped_or_cleaning():
             return

@@ -175,6 +175,8 @@ class HoldPanel(QFrame):
         self._t: TFunc = blank_t
         self._ctx_text = ""
         self._reason = ""
+        self._choice_sig: tuple[tuple[str, str], ...] = ()
+        self._feedback: tuple[str, dict[str, object]] | None = None
 
         layout = QVBoxLayout(self)
         self.title_label = QLabel(self)
@@ -194,17 +196,37 @@ class HoldPanel(QFrame):
         self.retry_button.setObjectName("programs_hold_retry")
         self.skip_button = QPushButton(self)
         self.skip_button.setObjectName("programs_hold_skip")
+        self.reconnect_button = QPushButton(self)
+        self.reconnect_button.setObjectName("programs_hold_reconnect")
         self.stop_button = QPushButton(self)
         self.stop_button.setObjectName("programs_hold_stop")
-        for b in (self.retry_button, self.skip_button, self.stop_button):
+        for b in (
+            self.retry_button,
+            self.skip_button,
+            self.reconnect_button,
+            self.stop_button,
+        ):
             buttons.addWidget(b)
         buttons.addStretch(1)
+
+        rebind_row = QHBoxLayout()
+        self.rebind_combo = QComboBox(self)
+        self.rebind_combo.setObjectName("programs_hold_rebind_combo")
+        self.rebind_button = QPushButton(self)
+        self.rebind_button.setObjectName("programs_hold_rebind")
+        rebind_row.addWidget(self.rebind_combo, 1)
+        rebind_row.addWidget(self.rebind_button)
+        self.rebind_feedback_label = QLabel(self)
+        self.rebind_feedback_label.setObjectName("programs_hold_rebind_feedback")
+        self.rebind_feedback_label.setWordWrap(True)
 
         layout.addWidget(self.title_label)
         layout.addWidget(self.context_label)
         layout.addWidget(self.reason_label)
         layout.addWidget(self.timeout_label)
         layout.addLayout(buttons)
+        layout.addLayout(rebind_row)
+        layout.addWidget(self.rebind_feedback_label)
         self.setVisible(False)
 
     def retranslate(self, t: TFunc) -> None:
@@ -213,8 +235,47 @@ class HoldPanel(QFrame):
         self.retry_button.setText(t("programs.hold.retry"))
         self.skip_button.setText(t("programs.hold.skip"))
         self.stop_button.setText(t("programs.hold.stop"))
+        self.reconnect_button.setText(t("programs.hold.reconnect"))
+        self.reconnect_button.setAccessibleName(t("programs.hold.reconnect"))
+        self.retry_button.setAccessibleName(t("programs.hold.retry"))
+        self.skip_button.setAccessibleName(t("programs.hold.skip"))
+        self.stop_button.setAccessibleName(t("programs.hold.stop"))
+        self.rebind_button.setText(t("programs.hold.rebind_retry"))
+        self.rebind_button.setAccessibleName(t("programs.hold.rebind_retry"))
+        self.rebind_combo.setAccessibleName(t("programs.bind.column.session"))
+        self.rebind_combo.setToolTip(t("programs.hold.rebind_retry"))
+        if self.rebind_combo.count():
+            self.rebind_combo.setItemText(0, t("programs.hold.choose_session"))
+        if self._feedback is not None:
+            key, args = self._feedback
+            self.rebind_feedback_label.setText(t(key, **args))
         self.reason_label.setText(t("programs.hold.reason", reason=self._reason))
         self.context_label.setText(self._ctx_text or t("programs.hold.title"))
+
+    def set_rebind_choices(
+        self, choices: Sequence[SessionChoice], current_session: str = ""
+    ) -> None:
+        sig = tuple((ch.session_id, ch.title) for ch in choices)
+        if sig == self._choice_sig and self.rebind_combo.count() > 0:
+            return
+        prev = self.rebind_combo.currentData() or current_session
+        self.rebind_combo.blockSignals(True)
+        try:
+            self.rebind_combo.clear()
+            self.rebind_combo.addItem(self._t("programs.hold.choose_session"), "")
+            selected = 0
+            for ch in choices:
+                self.rebind_combo.addItem(ch.title or ch.session_id, ch.session_id)
+                if ch.session_id == prev:
+                    selected = self.rebind_combo.count() - 1
+            self.rebind_combo.setCurrentIndex(selected)
+        finally:
+            self.rebind_combo.blockSignals(False)
+        self._choice_sig = sig
+
+    def set_rebind_feedback(self, key: str, **args: object) -> None:
+        self._feedback = (key, dict(args))
+        self.rebind_feedback_label.setText(self._t(key, **args))
 
     def update_hold(
         self, role: str, step_label: str, reason: str, remaining_s: float | None
@@ -244,6 +305,8 @@ class CleanupPanel(QFrame):
         self._t: TFunc = blank_t
         self.verdicts: dict[str, CleanupVerdict] = {}
         self.acknowledged = True
+        self._progress: tuple[int, int] | None = None
+        self._unconfirmed: dict[str, tuple[str, ...]] = {}
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -260,6 +323,11 @@ class CleanupPanel(QFrame):
         self.body_label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addLayout(top)
         layout.addWidget(self.body_label)
+        self.progress_label = QLabel(self)
+        self.progress_label.setObjectName("programs_cleanup_stage_progress")
+        self.progress_label.setWordWrap(True)
+        self.progress_label.setVisible(False)
+        layout.addWidget(self.progress_label)
         self.ack_button.clicked.connect(self.acknowledge)
         self.setVisible(False)
 
@@ -273,9 +341,43 @@ class CleanupPanel(QFrame):
         self.title_label.setText(t("programs.cleanup.title"))
         self.ack_button.setText(t("programs.cleanup.ack"))
         self.ack_button.setAccessibleName(t("programs.cleanup.ack"))
+        if self._progress is not None:
+            stage, total = self._progress
+            self.progress_label.setText(
+                t("programs.cleanup.stage_progress", stage=stage, total=total)
+            )
+            self.progress_label.setAccessibleName(
+                t("programs.cleanup.stage_progress", stage=stage, total=total)
+            )
         self._render()
 
-    def show_verdicts(self, verdicts: Mapping[str, CleanupVerdict]) -> None:
+    def show_progress(
+        self,
+        stage: int,
+        total: int,
+        verdicts: Mapping[str, CleanupVerdict] | None = None,
+    ) -> None:
+        self._progress = (stage, total)
+        if verdicts is not None:
+            self.verdicts = dict(verdicts)
+        self.progress_label.setText(
+            self._t("programs.cleanup.stage_progress", stage=stage, total=total)
+        )
+        self.progress_label.setAccessibleName(
+            self._t("programs.cleanup.stage_progress", stage=stage, total=total)
+        )
+        self.progress_label.setVisible(True)
+        self._render()
+        self.setVisible(True)
+
+    def show_verdicts(
+        self,
+        verdicts: Mapping[str, CleanupVerdict],
+        unconfirmed: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
+        self._progress = None
+        self.progress_label.setVisible(False)
+        self._unconfirmed = {k: tuple(v) for k, v in (unconfirmed or {}).items() if v}
         self.verdicts = dict(verdicts)
         self.acknowledged = False
         self._render()
@@ -297,4 +399,9 @@ class CleanupPanel(QFrame):
             t("programs.cleanup.line", role=rid, verdict=verdict_text(v, t))
             for rid, v in sorted(self.verdicts.items())
         ]
-        self.body_label.setText("\n".join([summary, *lines]))
+        extra = [
+            t("programs.cleanup.unconfirmed_line", role=rid, commands=", ".join(cmds))
+            for rid, cmds in sorted(self._unconfirmed.items())
+            if cmds
+        ]
+        self.body_label.setText("\n".join([summary, *lines, *extra]))

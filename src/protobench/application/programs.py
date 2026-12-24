@@ -13,6 +13,20 @@ Qt-free application service:
   passes that exact pinned object on every ``send`` of the run.
 - Hands timed sends to ``SessionHandle.send(..., at_ns=action.at_ns)`` so the send
   instant is honoured by the session worker (AD 7.2, A72), never by GUI sleeping.
+- W28 additions: calls ``begin_run`` on bound handles at start (enabling P10 forced
+  reconnect on ``ChannelSessionHandle`` for the run and restoring profile policy on
+  ``release``); subscribes session ``StateChanged``/``SessionClosed`` and marshals
+  them onto the GUI timer queue as ``SessionStateEvent``; forwards transaction
+  ``error`` text (D16 ``disconnected``) in ``TxDoneEvent``; handles
+  ``ReconnectSession`` cleanup action. ``send_manual`` (E6/D5) is allowed only in
+  ``PAUSED``/``HOLD`` and uses the run's existing lease and session FIFO queue
+  (one outstanding request per session, shared with monitor polls); manual sends
+  are cancelled with session cleanup and logged via ``program.hold.manual_send``.
+  ``rebind_role`` (E23) runs ``experiment_preflight.check_compatibility`` against
+  the candidate handle protocol in Hold, refuses on ERROR issues without sending
+  on the candidate session, and on success switches runner/service pins and
+  bindings, re-leases the new handle, retires an unused old handle and optionally
+  issues ``HoldChoice.RETRY``.
 """
 
 from __future__ import annotations
@@ -34,6 +48,7 @@ from protobench.application.transport.lease import Lease
 from protobench.application.transport.session import (
     ChannelSession,
     EventKind,
+    SessionStateError,
 )
 from protobench.application.transport.session import (
     Transaction as ChannelTx,
@@ -41,7 +56,7 @@ from protobench.application.transport.session import (
 from protobench.domain.expr import Value
 from protobench.domain.formats.project import Projection
 from protobench.domain.model.experiment import ExperimentDocument, RoleBinding, SendStep
-from protobench.domain.model.experiment_preflight import validate_static
+from protobench.domain.model.experiment_preflight import check_compatibility, validate_static
 from protobench.domain.model.protocol import Overrides
 from protobench.domain.model.protocol import Protocol as ProtocolSpec
 from protobench.domain.program.runner import (
@@ -49,11 +64,18 @@ from protobench.domain.program.runner import (
     Cancel,
     Done,
     FrameEvent,
+    HoldChoice,
+    HoldDecisionEvent,
+    Log,
     ProgramRunner,
+    ProtocolPin,
+    RebindRoleEvent,
+    ReconnectSession,
     RunEvent,
     RunnerPreflightError,
     RunState,
     SendAt,
+    SessionStateEvent,
     TimerEvent,
     TxDoneEvent,
     TxOutcome,
@@ -63,8 +85,14 @@ from protobench.domain.program.runner import (
 from protobench.domain.program.runner import (
     preflight as runner_preflight,
 )
-from protobench.domain.transport import Frame, TxStatus
-from protobench.domain.validation import Issue, Level
+from protobench.domain.transport import (
+    ChannelState,
+    Frame,
+    SessionClosed,
+    StateChanged,
+    TxStatus,
+)
+from protobench.domain.validation import Issue, Level, issue
 
 
 class PerfCounterClock:
@@ -122,6 +150,11 @@ class _ChannelTxHandle:
 
     def cancel(self) -> None:
         self._tx.cancel()
+
+    @property
+    def error(self) -> str:
+        err = self._tx.error
+        return "" if err is None else str(getattr(err, "value", err))
 
 
 class ChannelSessionHandle:
@@ -191,6 +224,57 @@ class ChannelSessionHandle:
             return lambda: None
         return cast("Callable[[], None]", sub(frozenset({EventKind.FRAME}), listener))
 
+    def begin_run(self) -> None:
+        self._lease_for_run()
+
+    def reconnect(self) -> bool:
+        st = self._session.state
+        if st is ChannelState.RECONNECTING:
+            return True
+        try:
+            if st in (ChannelState.CLOSED, ChannelState.FAILED):
+                self._session.open()
+            else:
+                self._session.reconnect()
+            return True
+        except SessionStateError:
+            return False
+
+    def send_manual(
+        self,
+        command_id: str,
+        params: Mapping[str, Value],
+        *,
+        timeout_ms: int | None = None,
+        expect_response: bool = True,
+        override: Overrides | None = None,
+        snapshot: object | None = None,
+    ) -> TransactionHandle:
+        return self.send(
+            command_id,
+            params,
+            at_ns=None,
+            timeout_ms=timeout_ms,
+            expect_response=expect_response,
+            override=override,
+            snapshot=snapshot,
+        )
+
+    def subscribe_state(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        def _forward(ev: object) -> None:
+            if isinstance(ev, StateChanged):
+                listener(ev.state.value)
+            elif isinstance(ev, SessionClosed):
+                listener(ChannelState.CLOSED.value)
+
+        sub = getattr(self._session, "subscribe", None)
+        if not callable(sub):
+            return lambda: None
+        return cast(
+            "Callable[[], None]",
+            sub(frozenset({EventKind.STATE, EventKind.CLOSED}), _forward),
+        )
+
     def release(self) -> None:
         lease, self._lease = self._lease, None
         if self._exp_flag_set:
@@ -246,6 +330,11 @@ class _FrameSubscribable(Protocol):
     def subscribe_frames(self, listener: Callable[[object], None]) -> Callable[[], None]: ...
 
 
+@runtime_checkable
+class _StateSubscribable(Protocol):
+    def subscribe_state(self, listener: Callable[[str], None]) -> Callable[[], None]: ...
+
+
 class ProgramService:
     """Drives one run on the GUI thread through ``Clock``/``Timer``/``SessionHandle``."""
 
@@ -271,6 +360,12 @@ class ProgramService:
         self._unsubscribes: list[Callable[[], None]] = []
         self.preflight_issues: tuple[Issue, ...] = ()
         self._released_handle_ids: set[int] = set()
+        self._state_inbox: SimpleQueue[tuple[str, str]] = SimpleQueue()
+        self._manual_txs: dict[int, tuple[str, TransactionHandle]] = {}
+        self._manual_log: list[tuple[str, str, str]] = []
+        self._retired_handles: list[SessionHandle] = []
+        self._document: ExperimentDocument | None = None
+        self.last_rebind_issues: tuple[Issue, ...] = ()
 
     @property
     def runner(self) -> ProgramRunner | None:
@@ -296,7 +391,11 @@ class ProgramService:
         bmap = normalize_bindings(bindings)
         self._bmap = dict(bmap)
         self._handles = self._normalize_handles(handles, bmap)
+        self._document = document
+        self.last_rebind_issues = ()
+        self._manual_txs.clear()
         self._released_handle_ids = set()
+        self._drain_state_queue_only()
         self._drain_frame_queue_only()
         self._clear_unsubscribes()
         pin_objs = {sid: h.protocol() for sid, h in self._handles.items()}
@@ -325,6 +424,7 @@ class ProgramService:
             self._release_handles()
             raise RunnerPreflightError(tuple(combined))
         try:
+            self._prepare_bound_handles_for_run(bmap)
             runner = ProgramRunner.start(document, pins, now, bindings=bmap)
             self._pin_objs = pin_objs
             self._runner = runner
@@ -421,7 +521,19 @@ class ProgramService:
         for key, handle in handles.items():
             if key in bmap.values():
                 out.setdefault(key, handle)
+            out.setdefault(handle.session_id, handle)
         return out
+
+    def _prepare_bound_handles_for_run(self, bmap: Mapping[str, str]) -> None:
+        seen: set[int] = set()
+        for sid in bmap.values():
+            handle = self._handles.get(sid)
+            if handle is None or id(handle) in seen:
+                continue
+            seen.add(id(handle))
+            begin = getattr(handle, "begin_run", None)
+            if callable(begin):
+                begin()
 
     def _clear_unsubscribes(self) -> None:
         subs, self._unsubscribes = self._unsubscribes, []
@@ -443,6 +555,14 @@ class ProgramService:
                     self._on_raw_frame(_sid, ev)
 
                 self._unsubscribes.append(handle.subscribe_frames(_on_frame))
+            if isinstance(handle, _StateSubscribable):
+                sid = handle.session_id
+
+                def _on_state(state: str, _sid: str = sid) -> None:
+                    self._state_inbox.put((_sid, state))
+                    self._timer.call_at(self._clock.monotonic_ns(), self._on_drain_timer)
+
+                self._unsubscribes.append(handle.subscribe_state(_on_state))
 
     def _on_raw_frame(self, session_id: str, ev: object) -> None:
         """Session ``Frame`` listener (may be called from session drain thread): enqueue only."""
@@ -494,6 +614,192 @@ class ProgramService:
             except Empty:
                 return
 
+    def _drain_state_queue_only(self) -> None:
+        while True:
+            try:
+                self._state_inbox.get_nowait()
+            except Empty:
+                return
+
+    def _drain_states_into_runner(self, runner: ProgramRunner) -> None:
+        while True:
+            try:
+                sid, state = self._state_inbox.get_nowait()
+            except Empty:
+                break
+            if runner.state is RunState.FINISHED:
+                continue
+            runner.on_event(SessionStateEvent(sid, state, at_ns=self._clock.monotonic_ns()))
+
+    def pump(self) -> None:
+        self._drain_inbox_events()
+        if self._runner is not None:
+            self._flush()
+
+    def can_send_manual(self, role_id: str) -> bool:
+        runner = self._runner
+        if runner is None or runner.state not in (RunState.PAUSED, RunState.HOLD):
+            return False
+        return role_id in self._bmap or role_id in self._handles
+
+    def send_manual(
+        self,
+        role_id: str,
+        command_id: str,
+        params: Mapping[str, Value] | None = None,
+        *,
+        timeout_ms: int | None = None,
+        expect_response: bool = True,
+    ) -> TransactionHandle:
+        if not self.can_send_manual(role_id):
+            raise SessionStateError("channel.error.session_busy")
+        sid = self._bmap.get(role_id, role_id)
+        handle = self._handles.get(sid)
+        if handle is None:
+            raise SessionStateError("channel.error.not_open")
+        proto = self._pin_objs.get(sid) or handle.protocol()
+        snapshot = proto if isinstance(proto, ProtocolSpec) else handle.protocol()
+        if isinstance(handle, ChannelSessionHandle):
+            tx = handle.send_manual(
+                command_id,
+                params or {},
+                timeout_ms=timeout_ms,
+                expect_response=expect_response,
+                snapshot=snapshot,
+            )
+        else:
+            tx = handle.send(
+                command_id,
+                params or {},
+                at_ns=None,
+                timeout_ms=timeout_ms,
+                expect_response=expect_response,
+                snapshot=snapshot,
+            )
+        self._manual_txs[id(tx)] = (sid, tx)
+
+        def _done(_t: TransactionHandle) -> None:
+            self._manual_txs.pop(id(tx), None)
+
+        tx.on_done(_done)
+        self._manual_log.append((role_id, sid, command_id))
+        if self._listener is not None:
+            now = self._clock.monotonic_ns()
+            iss = issue(
+                "program.hold.manual_send",
+                role=role_id,
+                session=sid,
+                command=command_id,
+            )
+            self._listener(Log(message=iss.code, at_ns=now, issue=iss))
+        return tx
+
+    def handle_for_session(self, session_id: str) -> SessionHandle | None:
+        return self._handles.get(session_id)
+
+    def reconnect_session_for_role(self, role_id: str) -> bool:
+        runner = self._runner
+        if runner is None or runner.state is RunState.FINISHED:
+            return False
+        sid = self._bmap.get(role_id, role_id)
+        handle = self._handles.get(sid)
+        if handle is None:
+            return False
+        rec = getattr(handle, "reconnect", None)
+        if not callable(rec):
+            return False
+        if not rec():
+            return False
+        self.pump()
+        return True
+
+    def rebind_role(
+        self,
+        role_id: str,
+        new_session_id: str,
+        handle: SessionHandle,
+        *,
+        retry: bool = False,
+    ) -> tuple[bool, list[Issue]]:
+        runner = self._require_runner()
+        doc = self._document
+        now = self._clock.monotonic_ns()
+        if (
+            doc is None
+            or runner.state is not RunState.HOLD
+            or not new_session_id
+            or doc.role(role_id) is None
+        ):
+            iss = issue("program.hold.rebind_refused", role=role_id, reason="not_hold_or_role")
+            self.last_rebind_issues = (iss,)
+            if runner.state is RunState.HOLD:
+                self.on_event(
+                    RebindRoleEvent(
+                        role_id,
+                        new_session_id,
+                        now,
+                        compatible=False,
+                        reason="not_hold_or_role",
+                    )
+                )
+            return False, [iss]
+        registered = self._handles.get(new_session_id)
+        if (
+            registered is not None
+            and registered is not handle
+            and registered.session_id == handle.session_id
+        ):
+            handle = registered
+        proto_obj = handle.protocol()
+        compat = check_compatibility(
+            doc,
+            {role_id: proto_obj if isinstance(proto_obj, ProtocolSpec) else None},
+        )
+        errors = [c for c in compat if c.level is Level.ERROR]
+        if errors:
+            reason = ";".join(sorted({c.code for c in errors}))
+            self.last_rebind_issues = tuple(errors)
+            self.on_event(
+                RebindRoleEvent(
+                    role_id,
+                    new_session_id,
+                    now,
+                    compatible=False,
+                    reason=reason,
+                )
+            )
+            return False, errors
+        pin: ProtocolPin = pin_from_snapshot(proto_obj)
+        try:
+            begin = getattr(handle, "begin_run", None)
+            if callable(begin):
+                begin()
+        except Exception as exc:
+            reason = type(exc).__name__
+            iss = issue("program.hold.rebind_refused", role=role_id, reason=reason)
+            self.last_rebind_issues = (iss,)
+            self.on_event(
+                RebindRoleEvent(role_id, new_session_id, now, compatible=False, reason=reason)
+            )
+            return False, [iss]
+        old_sid = self._bmap.get(role_id, "")
+        self._bmap[role_id] = new_session_id
+        self._pin_objs[new_session_id] = proto_obj
+        self._handles[new_session_id] = handle
+        self.last_rebind_issues = ()
+        self.on_event(RebindRoleEvent(role_id, new_session_id, now, pin=pin, compatible=True))
+        self._subscribe_frames()
+        if old_sid and old_sid != new_session_id and old_sid not in self._bmap.values():
+            old_handle = self._handles.pop(old_sid, None)
+            if old_handle is not None and old_handle is not handle:
+                with suppress(Exception):
+                    old_handle.release()
+                self._retired_handles.append(old_handle)
+                self._pin_objs.pop(old_sid, None)
+        if retry and self.state is RunState.HOLD:
+            self.on_event(HoldDecisionEvent(HoldChoice.RETRY, self._clock.monotonic_ns()))
+        return True, compat
+
     def _drain_frames_into_runner(self, runner: ProgramRunner) -> None:
         while True:
             try:
@@ -537,9 +843,7 @@ class ProgramService:
             self._flush()
 
     def _on_drain_timer(self) -> None:
-        self._drain_inbox_events()
-        if self._runner is not None:
-            self._flush()
+        self.pump()
 
     def _drain_inbox_events(self) -> None:
         runner = self._runner
@@ -559,12 +863,20 @@ class ProgramService:
                     _to_outcome(tx.status),
                     at_ns=self._clock.monotonic_ns(),
                     values=dict(tx.values),
-                    error="",
+                    error=self._tx_error(tx),
                     sent_at_ns=self._stamp_of(tx, "sent_at_ns"),
                     received_at_ns=self._stamp_of(tx, "received_at_ns"),
                 )
             )
+        self._drain_states_into_runner(runner)
         self._drain_frames_into_runner(runner)
+
+    @staticmethod
+    def _tx_error(tx: TransactionHandle) -> str:
+        raw = getattr(tx, "error", "")
+        if callable(raw):
+            raw = raw()
+        return str(raw) if raw else ""
 
     @staticmethod
     def _stamp_of(tx: TransactionHandle, name: str) -> int | None:
@@ -606,11 +918,20 @@ class ProgramService:
             self._execute_send(action, deferred)
         elif isinstance(action, Cancel):
             self._execute_cancel(action)
+        elif isinstance(action, ReconnectSession):
+            handle = self._handles.get(action.session_id)
+            rec = getattr(handle, "reconnect", None)
+            if callable(rec):
+                with suppress(Exception):
+                    rec()
         elif isinstance(action, Done):
             self._done_action = action
             for _sid, tx in list(self._active_txs.values()):
                 tx.cancel()
             self._active_txs.clear()
+            for _sid, mtx in list(self._manual_txs.values()):
+                mtx.cancel()
+            self._manual_txs.clear()
             self._cancel_period_timer()
             self._release_handles()
 
@@ -621,6 +942,10 @@ class ProgramService:
             if action.request_id is None or action.request_id == request_id:
                 self._active_txs.pop(request_id, None)
                 tx.cancel()
+        for key, (sid, mtx) in list(self._manual_txs.items()):
+            if sid == action.session_id and (action.request_id is None or action.request_id == key):
+                self._manual_txs.pop(key, None)
+                mtx.cancel()
 
     def _make_done_cb(
         self, request_id: int, tx: TransactionHandle

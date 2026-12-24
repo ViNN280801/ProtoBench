@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle
+from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle, TransactionHandle
 from protobench.application.programs import ProgramService
 from protobench.domain.expr import Value
 from protobench.domain.model.experiment import (
@@ -23,6 +23,7 @@ from protobench.domain.model.experiment import (
     Step,
 )
 from protobench.domain.program.runner import (
+    AbandonCleanupEvent,
     Action,
     CleanupVerdict,
     Done,
@@ -232,6 +233,50 @@ class ProgramRunController:
         return dict(runner.verdicts) if runner is not None else {}
 
     @property
+    def unconfirmed(self) -> Mapping[str, tuple[str, ...]]:
+        runner = self._service.runner
+        return dict(runner.unconfirmed) if runner is not None else {}
+
+    @property
+    def held_role_id(self) -> str:
+        runner = self._service.runner
+        return runner.held_role_id if runner is not None else ""
+
+    @property
+    def held_step_id(self) -> str:
+        runner = self._service.runner
+        return runner.held_step_id if runner is not None else ""
+
+    @property
+    def hold_deadline_ns(self) -> int | None:
+        runner = self._service.runner
+        return runner.hold_deadline_ns if runner is not None else None
+
+    @property
+    def disconnected_sessions(self) -> frozenset[str]:
+        runner = self._service.runner
+        return runner.disconnected_sessions if runner is not None else frozenset()
+
+    @property
+    def stop_pending(self) -> bool:
+        runner = self._service.runner
+        return runner.stop_pending if runner is not None else False
+
+    @property
+    def cleanup_stage_info(self) -> tuple[int, int]:
+        runner = self._service.runner
+        return runner.cleanup_stage_info if runner is not None else (0, 0)
+
+    @property
+    def bindings(self) -> dict[str, str]:
+        runner = self._service.runner
+        return dict(runner.bindings) if runner is not None else {}
+
+    @property
+    def last_rebind_issues(self) -> tuple[Issue, ...]:
+        return tuple(self._service.last_rebind_issues)
+
+    @property
     def elapsed_ns(self) -> int:
         if not self._track.started_ns:
             return 0
@@ -330,6 +375,74 @@ class ProgramRunController:
         if self.state not in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD):
             return False
         return self._send_event(StopCommand(self._clock.monotonic_ns(), emergency=emergency))
+
+    def rebind_role(
+        self,
+        role_id: str,
+        session_id: str,
+        handle: SessionHandle | None = None,
+        *,
+        retry: bool = False,
+    ) -> bool:
+        target = handle or self._handle_for_session(session_id)
+        if target is None:
+            return False
+        ok, _issues = self._service.rebind_role(role_id, session_id, target, retry=retry)
+        if ok:
+            self._active_handles[session_id] = target
+        self.after_async()
+        return ok
+
+    def _handle_for_session(self, session_id: str) -> SessionHandle | None:
+        direct = self._active_handles.get(session_id)
+        if direct is not None:
+            return direct
+        for h in self._active_handles.values():
+            if h.session_id == session_id:
+                return h
+        return None
+
+    def reconnect_role(self, role_id: str = "") -> bool:
+        runner = self._service.runner
+        role = role_id or self.held_role_id
+        if not role and runner is not None:
+            for sid in sorted(self.disconnected_sessions):
+                for rid, bsid in runner.bindings.items():
+                    if bsid == sid:
+                        role = rid
+                        break
+                if role:
+                    break
+        if not role:
+            return False
+        ok = self._service.reconnect_session_for_role(role)
+        self.after_async()
+        return ok
+
+    def abandon_cleanup(self) -> bool:
+        if self.state is not RunState.STOPPING:
+            return False
+        return self._send_event(AbandonCleanupEvent(self._clock.monotonic_ns()))
+
+    def can_send_manual(self, role_id: str) -> bool:
+        return self._service.can_send_manual(role_id)
+
+    def send_manual(
+        self,
+        role_id: str,
+        command_id: str,
+        params: Mapping[str, Value] | None = None,
+        *,
+        timeout_ms: int | None = None,
+        expect_response: bool = True,
+    ) -> TransactionHandle:
+        return self._service.send_manual(
+            role_id,
+            command_id,
+            params,
+            timeout_ms=timeout_ms,
+            expect_response=expect_response,
+        )
 
     def hold_decision(self, choice: HoldChoice) -> bool:
         if self.state is not RunState.HOLD:
