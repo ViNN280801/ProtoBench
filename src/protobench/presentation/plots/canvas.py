@@ -9,14 +9,20 @@ from __future__ import annotations
 
 import math
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from typing import Any
 
 from PySide6.QtCore import Qt, QObject
 from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QLabel
 
 from protobench import lazy
-from protobench.application.plot_series import PlotSeriesController
+from protobench.application.plot_series import (
+    LivePlotAlignment,
+    PlotSeriesController,
+    compute_plot_alignment,
+    materialize_sample_map,
+)
 from protobench.domain.plot_settings import (
     CurveSettings,
     FontStyle,
@@ -27,6 +33,7 @@ from protobench.domain.plot_settings import (
     display_legend_label,
     smoothed_curve_points,
 )
+from protobench.domain.alignment import Sample
 from protobench.presentation.context import UiContext
 
 GRID_MAX_LINES = 200
@@ -138,7 +145,16 @@ class PlotCanvas(QObject):
         self.legend: Any = None
         self.curves: dict[str, Any] = {}
         self.end_labels: dict[str, Any] = {}
-        self._curve_render_state: dict[str, tuple[int, bool, str, bool]] = {}
+        self._curve_render_state: dict[str, tuple[Any, ...]] = {}
+        self._external_samples: dict[Hashable, tuple[Sample, ...]] = {}
+        self._external_mode = False
+        self._live_mode = False
+        self._external_revision = 0
+        self._live_alignment: LivePlotAlignment | None = None
+        self._view_cache_key: tuple[Any, ...] | None = None
+        self._view_cache: Any = None
+        self._skew_points_rendered: tuple[tuple[float, float], ...] = ()
+        self.dropped_count = 0
         self._legend_signature: tuple[Any, ...] | None = None
         self.grid_major_x: Any = self._make_grid_item()
         self.grid_major_y: Any = self._make_grid_item()
@@ -156,6 +172,22 @@ class PlotCanvas(QObject):
         self._tick_fallbacks: dict[str, Callable[..., Any]] = {}
         self._legend_position = settings.legend.position
         self.legend = self.plot_item.addLegend()
+        self.skew_markers: Any = pg.ScatterPlotItem(
+            size=9.0,
+            symbol="o",
+            pen=pg.mkPen("#d28e05"),
+            brush=pg.mkBrush("#d28e05"),
+        )
+        self.skew_markers.setZValue(40)
+        self.vb.addItem(self.skew_markers, ignoreBounds=True)
+        self.skew_markers.setVisible(False)
+        self.dropped_label = QLabel(self.widget)
+        self.dropped_label.setObjectName("plots_dropped_count")
+        self.dropped_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.dropped_label.setVisible(False)
+        self._unsub_translator: Callable[[], None] | None = ctx.translator.subscribe(
+            self._on_translator_changed
+        )
         self.mouse_proxy: Any = pg.SignalProxy(
             self.widget.scene().sigMouseMoved, rateLimit=60, slot=self._on_proxy_position
         )
@@ -168,6 +200,145 @@ class PlotCanvas(QObject):
     def series(self) -> PlotSeriesController:
         """This canvas's isolated series controller."""
         return self._series
+
+    @property
+    def skew_marker_count(self) -> int:
+        return len(self._skew_points_rendered)
+
+    @property
+    def skew_marker_points(self) -> tuple[tuple[float, float], ...]:
+        return self._skew_points_rendered
+
+    def set_series_data(
+        self,
+        data: Mapping[Hashable, Iterable[object]],
+        *,
+        replace: bool = True,
+    ) -> int:
+        """Set full-resolution source samples (t in ms on Sample) and draw aligned view."""
+        incoming = materialize_sample_map(data)
+        if replace:
+            self._external_samples.clear()
+        self._external_samples.update(incoming)
+        self._live_alignment = None
+        self._live_mode = False
+        self._external_mode = True
+        self._view_cache_key = None
+        self._external_revision += 1
+        self.refresh_data()
+        return sum(len(v) for v in incoming.values())
+
+    def load_from_store(
+        self,
+        store: Any,
+        keys: Iterable[tuple[str, str]],
+        *,
+        origin_ns: float | None = None,
+    ) -> None:
+        """Load full stored ``SeriesStore`` buffers (never decimated view) and align."""
+        from protobench.application.alignment import samples_from_series_store
+
+        data: dict[Hashable, list[Sample]] = {}
+        for key in keys:
+            samples = samples_from_series_store(store, key, origin_ns=origin_ns)
+            data[key] = list(samples)
+            data[key[1]] = list(samples)
+        self.set_series_data(data)
+
+    def append_aligned_samples(
+        self,
+        *,
+        x: Mapping[Hashable, Iterable[object]] | None = None,
+        y: Mapping[Hashable, Iterable[object]] | None = None,
+        finalize: bool = False,
+    ) -> int:
+        """Push live chunks through the incremental aligner without moving old points."""
+        if self._live_alignment is None:
+            self._live_alignment = LivePlotAlignment(self.settings)
+            self._external_mode = True
+            self._live_mode = True
+        added = self._live_alignment.push(x=x, y=y)
+        if finalize:
+            self._live_alignment.finalize()
+        self._external_revision += 1
+        self._view_cache_key = None
+        self.refresh_data()
+        return added
+
+    def finalize_live_alignment(self) -> None:
+        if self._live_alignment is not None:
+            self._live_alignment.finalize()
+            self._external_revision += 1
+            self._view_cache_key = None
+            self.refresh_data()
+
+    def clear_series_data(self) -> None:
+        self._external_samples.clear()
+        self._external_mode = False
+        self._live_mode = False
+        self._live_alignment = None
+        self._view_cache_key = None
+        self._external_revision += 1
+        self.refresh_data()
+
+    def _on_translator_changed(self, _lang: str) -> None:
+        self._refresh_alignment_overlays(force=True)
+
+    def _alignment_view(self) -> Any:
+        key = (self._external_revision, self.settings)
+        if self._view_cache_key != key or self._view_cache is None:
+            self._view_cache = compute_plot_alignment(self.settings, self._external_samples)
+            self._view_cache_key = key
+        return self._view_cache
+
+    def _curve_points(self, curve: CurveSettings) -> tuple[tuple[float, ...], tuple[float, ...]]:
+        if self._live_mode and self._live_alignment is not None:
+            return self._live_alignment.points(curve.id)
+        if self._external_mode:
+            view = self._alignment_view()
+            item = view.curves.get(curve.id)
+            if item is not None:
+                return item.xs, item.ys
+        return self._series.xs_ys(curve.id)
+
+    def _collect_skew_points(self) -> tuple[tuple[float, float], ...]:
+        if not self.settings.show_skew_markers:
+            return ()
+        out: list[tuple[float, float]] = []
+        if self._live_mode and self._live_alignment is not None:
+            for curve in self.settings.curves:
+                if curve.visible:
+                    out.extend(self._live_alignment.skew_points(curve.id))
+            return tuple(out)
+        if self._external_mode:
+            view = self._alignment_view()
+            for curve in self.settings.curves:
+                if curve.visible and curve.id in view.curves:
+                    out.extend(view.curves[curve.id].skew_points)
+        return tuple(out)
+
+    def _refresh_alignment_overlays(self, *, force: bool = False) -> None:
+        skew = self._collect_skew_points()
+        if force or skew != self._skew_points_rendered:
+            self._skew_points_rendered = skew
+            self.skew_markers.setData([x for x, _y in skew], [y for _x, y in skew])
+        self.skew_markers.setVisible(bool(skew) and self.settings.show_skew_markers)
+        if self._live_mode and self._live_alignment is not None:
+            drops = self._live_alignment.dropped_count()
+        elif self._external_mode:
+            drops = int(self._alignment_view().dropped_count)
+        else:
+            drops = 0
+        self.dropped_count = drops
+        text = self._ctx.t("plots.dropped_count", count=drops)
+        if force or self.dropped_label.text() != text:
+            self.dropped_label.setText(text)
+            self.dropped_label.setAccessibleName(text)
+        show_label = self.settings.show_dropped_count and drops > 0
+        self.dropped_label.setVisible(show_label)
+        if show_label:
+            self.dropped_label.adjustSize()
+            self.dropped_label.move(12, 40)
 
     @property
     def auto_scroll_paused(self) -> bool:
@@ -199,18 +370,22 @@ class PlotCanvas(QObject):
     def refresh_data(self) -> None:
         """Push changed series samples once per curve and keep labels/legend cheap."""
         use_right = self.settings.second_y_enabled
+        live_rev = self._live_alignment.revision if self._live_alignment is not None else 0
         for curve in self.settings.curves:
             item = self.curves.get(curve.id)
             if item is None:
                 continue
             state = (
                 self._series.series_revision(curve.id),
+                self._external_revision,
+                live_rev,
                 curve.smoothing,
                 curve.axis,
                 use_right,
+                self.settings,
             )
+            xs, ys = self._curve_points(curve)
             if self._curve_render_state.get(curve.id) != state:
-                xs, ys = self._series.xs_ys(curve.id)
                 if curve.smoothing:
                     sx, sy = smoothed_curve_points(xs, ys)
                     item.setData(sx, sy)
@@ -223,7 +398,7 @@ class PlotCanvas(QObject):
             label_item = self.end_labels.get(curve.id)
             if label_item is not None:
                 label_item.setText(display_legend_label(curve))
-                has_pts = self._series.last_x(curve.id) is not None
+                has_pts = bool(xs)
                 label_item.setVisible(curve.end_label and curve.visible and has_pts)
         self._apply_legend(self.settings)
         if not self._auto_scroll_paused:
@@ -231,6 +406,7 @@ class PlotCanvas(QObject):
                 self._follow_latest()
             else:
                 self._apply_y_ranges()
+        self._refresh_alignment_overlays()
         self._update_cursor_overlay_anchor()
 
     def _follow_latest(self) -> None:
@@ -239,7 +415,8 @@ class PlotCanvas(QObject):
         window = x.follow_seconds if x.range_mode == "follow" else s.auto_scroll_window_s
         max_t: float | None = None
         for curve in s.curves:
-            last = self._series.last_x(curve.id)
+            xs_c, _ys_c = self._curve_points(curve)
+            last = xs_c[-1] if xs_c else None
             if last is not None:
                 max_t = last if max_t is None else max(max_t, last)
         if max_t is not None and x.range_mode != "fixed":
@@ -251,7 +428,7 @@ class PlotCanvas(QObject):
     ) -> list[float]:
         if (curve.axis == "right") != right_axis or not curve.visible:
             return []
-        xs, ys = self._series.xs_ys(curve.id)
+        xs, ys = self._curve_points(curve)
         vals = [y for x, y in zip(xs, ys, strict=True) if x0 <= x <= x1 and math.isfinite(y)]
         if not vals and ys:
             vals = [y for y in ys if math.isfinite(y)]
@@ -383,6 +560,15 @@ class PlotCanvas(QObject):
 
     def close_plot(self) -> None:
         """Disconnect signals and proxies before the canvas is destroyed."""
+        unsub, self._unsub_translator = self._unsub_translator, None
+        if unsub is not None:
+            try:
+                unsub()
+            except Exception:
+                pass
+        self.skew_markers.setVisible(False)
+        self.dropped_label.setVisible(False)
+        self._remove_graphics_item(self.skew_markers)
         try:
             self.mouse_proxy.disconnect()
         except Exception:
@@ -424,7 +610,7 @@ class PlotCanvas(QObject):
         best_y = fallback
         best_dist: float | None = None
         for curve in self.settings.curves:
-            xs, ys = self._series.xs_ys(curve.id)
+            xs, ys = self._curve_points(curve)
             for x, y in zip(xs, ys, strict=True):
                 dist = abs(x - x_val)
                 if best_dist is None or dist < best_dist:

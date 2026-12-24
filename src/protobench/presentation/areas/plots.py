@@ -7,7 +7,7 @@ action) after first paint. Persistence goes exclusively through ``ctx.settings``
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import replace as dc_replace
 from pathlib import Path
 import weakref
@@ -35,7 +35,9 @@ from PySide6.QtWidgets import (
 from protobench.application.plot_series import (
     PlotSeriesHub,
     PullResult,
+    role_series_from_document,
 )
+from protobench.domain.plot_settings import CurveSettings, PlotSettings
 from protobench.application.plot_templates import (
     PlotTemplateStore,
     SaveResult,
@@ -43,7 +45,6 @@ from protobench.application.plot_templates import (
     save_template_file,
     template_file_path,
 )
-from protobench.domain.plot_settings import PlotSettings
 from protobench.domain.validation import Issue
 from protobench.presentation.context import UiContext
 from protobench.presentation.plots.panel import PlotSettingsPanel
@@ -536,6 +537,73 @@ class PlotsArea(QWidget):
         for t, fields in samples:
             added += self.series.ingest_fields(t, fields)
         return added
+
+    def set_role_choices(
+        self,
+        roles: Iterable[tuple[str, str]],
+        series_by_role: Mapping[str, Iterable[tuple[str, str]]],
+    ) -> None:
+        """Set role and per-role series choices for the settings panel chooser."""
+        self.settings_panel.set_role_choices(roles, series_by_role)
+
+    def set_role_series_from_document(self, doc: Any) -> None:
+        """Populate the role/series chooser from an experiment document (ES 6.5)."""
+        roles, series_map = role_series_from_document(doc)
+        self.set_role_choices(roles, series_map)
+
+    def add_aligned_plot(
+        self, settings: PlotSettings, data: Mapping[Hashable, Iterable[object]]
+    ) -> Any:
+        """Create a plot canvas (explicit action) and feed full source samples for alignment."""
+        canvas = self.add_plot_widget(settings)
+        canvas.set_series_data(data)
+        return canvas
+
+    def render_run_overlay(
+        self,
+        y_series: str,
+        runs: Mapping[str, Mapping[str, Iterable[object]]],
+        *,
+        x_series: str = "",
+        method: str = "auto",
+        same_record_step: bool = False,
+        title: str = "",
+    ) -> Any:
+        """Overlay one series across distinct run ids without mixing buffers (D17).
+
+        Each curve gets ``source = run_id`` (W29 ``SeriesKey`` 2-tuple first element) and a
+        localized legend label carrying the run id. For an X-Y overlay (``x_series`` set)
+        each run's X series is aligned to that same run's Y base series only.
+        """
+        curves: list[CurveSettings] = []
+        flat: dict[Hashable, Iterable[object]] = {}
+        for idx, (run_id, fields) in enumerate(runs.items()):
+            label = self._ctx.t("plots.overlay_label", title=y_series, run=run_id)
+            curves.append(
+                CurveSettings(
+                    id=f"overlay_{idx}",
+                    title=y_series,
+                    legend_text=label,
+                    field=y_series,
+                    source=run_id,
+                    color_slot=idx % 8,
+                    marker="o",
+                    end_label=False,
+                )
+            )
+            for fname, samples in fields.items():
+                flat[(run_id, fname)] = samples
+        model = PlotSettings(
+            title_text=title or self._ctx.t("plots.default_title"),
+            x_mode="series" if x_series else "time",
+            x_series=x_series,
+            alignment_method=method,
+            same_record_step=same_record_step,
+            auto_scroll=False,
+            auto_scroll_window_s=30.0,
+            curves=tuple(curves),
+        )
+        return self.add_aligned_plot(model, flat)
 
     def ingest_values(self, series_id: str, values: Iterable[tuple[float, float]]) -> int:
         """Feed precomputed ``(t, value)`` points into matching series."""

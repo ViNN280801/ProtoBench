@@ -11,7 +11,7 @@ import math
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from protobench.application.series_store import SeriesSlice
 from protobench.domain.expr import Environment, Expression, FixedClock, Mode, evaluate
@@ -483,3 +483,356 @@ def _finite_number(value: object) -> bool:
         and not isinstance(value, bool)
         and math.isfinite(float(value))
     )
+
+
+# --- W33 aligned plot views (ES 5.5, ES 6.5, D12, D17) ---
+
+from collections.abc import Hashable  # noqa: E402
+
+from protobench.application.alignment import (  # noqa: E402
+    IncrementalAligner,
+    align as align_series,
+    as_sample,
+)
+from protobench.application.derived_series import (  # noqa: E402
+    DerivedSeriesConfig,
+    compute_derived_series,
+)
+from protobench.domain.alignment import (  # noqa: E402
+    AlignmentConfig,
+    AlignmentConfigError,
+    Sample,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CurveAlignmentView:
+    curve_id: str
+    xs: tuple[float, ...]
+    ys: tuple[float, ...]
+    dropped_count: int
+    skew_points: tuple[tuple[float, float], ...]
+    issues: tuple[Issue, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PlotAlignmentView:
+    curves: Mapping[str, CurveAlignmentView]
+    dropped_count: int
+    skew_point_count: int
+    issues: tuple[Issue, ...] = ()
+
+
+def alignment_config_from_settings(settings: PlotSettings) -> AlignmentConfig:
+    return AlignmentConfig(
+        method=settings.alignment_method,
+        max_gap_ms=settings.max_gap_ms,
+        max_row_skew_ms=settings.max_row_skew_ms,
+        nominal_period_x_ms=settings.nominal_period_x_ms,
+        nominal_period_y_ms=settings.nominal_period_y_ms,
+        same_record_step=settings.same_record_step,
+    )
+
+
+def _lookup_samples(
+    source: str, name: str, data: Mapping[Hashable, tuple[Sample, ...]]
+) -> tuple[Sample, ...]:
+    candidates: list[Hashable] = []
+    if source and name:
+        candidates.append((source, name))
+    if name:
+        candidates.append(name)
+        if source:
+            candidates.append(f"{source}:{name}")
+    for key in candidates:
+        found = data.get(key)
+        if found:
+            return found
+    return ()
+
+
+def _curve_y_samples(
+    curve: CurveSettings, data: Mapping[Hashable, tuple[Sample, ...]]
+) -> tuple[Sample, ...]:
+    primary = curve.field or curve.id
+    found = _lookup_samples(curve.source, primary, data)
+    if found:
+        return found
+    if curve.id != primary:
+        return _lookup_samples(curve.source, curve.id, data)
+    return ()
+
+
+def _pair_of(value: object) -> tuple[object, object] | None:
+    if isinstance(value, tuple):
+        items = cast("tuple[object, ...]", value)
+        if len(items) == 2:
+            return items[0], items[1]
+    return None
+
+
+def materialize_sample_map(
+    raw: Mapping[Hashable, Iterable[object]],
+) -> dict[Hashable, tuple[Sample, ...]]:
+    return {k: tuple(as_sample(v) for v in vals) for k, vals in raw.items()}
+
+
+def _derived_inputs(
+    settings: PlotSettings, data: Mapping[Hashable, tuple[Sample, ...]]
+) -> dict[str, tuple[Sample, ...]]:
+    out: dict[str, tuple[Sample, ...]] = {}
+    if settings.derived_series:
+        for key, vals in data.items():
+            if isinstance(key, str) and key not in out:
+                out[key] = vals
+        for curve in settings.curves:
+            name = curve.field or curve.id
+            if name not in out:
+                ys = _curve_y_samples(curve, data)
+                if ys:
+                    out[name] = ys
+    return out
+
+
+def _derived_spec_map(
+    spec: Any, inputs: dict[str, tuple[Sample, ...]]
+) -> tuple[tuple[Sample, ...], int, tuple[Issue, ...]]:
+    res = compute_derived_series(
+        DerivedSeriesConfig(
+            id=spec.id,
+            expression=spec.expression,
+            title=spec.title,
+            unit=spec.unit,
+            role=spec.role,
+            role_title=spec.role_title,
+            base=spec.base,
+            method=spec.method,
+            max_gap_ms=spec.max_gap_ms,
+        ),
+        inputs,
+        base_name=spec.base or None,
+    )
+    return res.samples, res.dropped_count, res.issues
+
+
+def compute_plot_alignment(
+    settings: PlotSettings,
+    raw_samples: Mapping[Hashable, Iterable[object]],
+) -> PlotAlignmentView:
+    """Compute displayed curve points, dropped counts and skew marker positions.
+
+    Time plots produce ``(u_s, y)`` points from base samples (``u`` converted from ms to s).
+    X-Y plots (``x_mode == 'series'``) bring the X series to each base Y series' times and
+    produce ``(x_out[j], y_j)`` pairs per ES 5.5 lines 527-529. Overlay curves with distinct
+    ``curve.source`` (``run_id``) read only ``(run_id, field)`` buffers before shared keys.
+    """
+    data = materialize_sample_map(raw_samples)
+    inputs = _derived_inputs(settings, data)
+    derived_samples: dict[str, tuple[Sample, ...]] = {}
+    derived_drops: dict[str, int] = {}
+    derived_issues: dict[str, tuple[Issue, ...]] = {}
+    for spec in settings.derived_series:
+        samples, drops, issues = _derived_spec_map(spec, inputs)
+        derived_samples[spec.id] = samples
+        derived_drops[spec.id] = drops
+        derived_issues[spec.id] = issues
+        data[spec.id] = samples
+
+    cfg = alignment_config_from_settings(settings)
+    views: dict[str, CurveAlignmentView] = {}
+    total_dropped = 0
+    all_skew: list[tuple[float, float]] = []
+    issues_all: list[Issue] = []
+    for curve in settings.curves:
+        if curve.field in derived_samples:
+            ys_samples = derived_samples.get(curve.field, ())
+            extra_drops = derived_drops.get(curve.field, 0)
+            curve_issues = derived_issues.get(curve.field, ())
+        else:
+            ys_samples = _curve_y_samples(curve, data)
+            extra_drops = 0
+            curve_issues = ()
+        if settings.x_mode == "series" and settings.x_series:
+            x_samples = _lookup_samples(curve.source, settings.x_series, data)
+            try:
+                res = align_series(x_samples, ys_samples, cfg)
+            except AlignmentConfigError as exc:
+                views[curve.id] = CurveAlignmentView(
+                    curve.id, (), (), len(ys_samples), (), exc.issues
+                )
+                total_dropped += len(ys_samples)
+                issues_all.extend(exc.issues)
+                continue
+            xs = tuple(p.x for p in res.points)
+            ys = tuple(p.y for p in res.points)
+            drops = res.dropped_count + extra_drops
+            skew_pts = (
+                tuple((p.x, p.y) for p in res.points if p.skewed)
+                if settings.show_skew_markers
+                else ()
+            )
+        else:
+            xs = tuple(s.t / 1000.0 for s in ys_samples if math.isfinite(s.t))
+            ys = tuple(s.value for s in ys_samples if math.isfinite(s.t))
+            drops = extra_drops
+            skew_pts = ()
+        views[curve.id] = CurveAlignmentView(curve.id, xs, ys, drops, skew_pts, curve_issues)
+        total_dropped += drops
+        all_skew.extend(skew_pts)
+        issues_all.extend(curve_issues)
+    return PlotAlignmentView(views, total_dropped, len(all_skew), tuple(issues_all))
+
+
+def role_series_from_document(
+    doc: Any,
+) -> tuple[tuple[tuple[str, str], ...], dict[str, tuple[tuple[str, str], ...]]]:
+    """Extract ``(role_id, role_title)`` choices and per-role ``(series_id, title)`` choices."""
+    roles: list[tuple[str, str]] = []
+    series_map: dict[str, list[tuple[str, str]]] = {}
+    for role in doc.roles:
+        roles.append((role.id, role.title or role.id))
+        series_map.setdefault(role.id, [])
+    for s in doc.series:
+        role_id = s.source.role if s.source is not None else ""
+        if role_id in series_map:
+            series_map[role_id].append((s.id, s.title or s.id))
+    return tuple(roles), {k: tuple(v) for k, v in series_map.items()}
+
+
+class LivePlotAlignment:
+    """Incremental live alignment buffers per curve over an ``IncrementalAligner`` set.
+
+    Only finalized aligned points are appended; earlier output points are never moved.
+    For time plots new base samples are appended directly in time order.
+    """
+
+    def __init__(self, settings: PlotSettings) -> None:
+        self._settings = settings
+        self._cfg = alignment_config_from_settings(settings)
+        self._x_keys: dict[str, Hashable] = {}
+        self._y_keys: dict[str, Hashable] = {}
+        self._aligners: dict[str, IncrementalAligner] = {}
+        self._points: dict[str, list[tuple[float, float]]] = {}
+        self._skews: dict[str, list[tuple[float, float]]] = {}
+        self._drops: dict[str, int] = {}
+        self._finalized = False
+        self.revision = 0
+        self._rebuild()
+
+    def _rebuild(self) -> None:
+        s = self._settings
+        for curve in s.curves:
+            y_key: Hashable = (
+                (curve.source, curve.field or curve.id)
+                if curve.source
+                else (curve.field or curve.id)
+            )
+            self._y_keys[curve.id] = y_key
+            self._points.setdefault(curve.id, [])
+            self._skews.setdefault(curve.id, [])
+            self._drops.setdefault(curve.id, 0)
+            if s.x_mode == "series" and s.x_series:
+                self._x_keys[curve.id] = (curve.source, s.x_series) if curve.source else s.x_series
+                self._aligners[curve.id] = IncrementalAligner(self._cfg)
+            else:
+                self._aligners.pop(curve.id, None)
+
+    def update_settings(self, settings: PlotSettings) -> None:
+        if settings != self._settings:
+            self._settings = settings
+            self._cfg = alignment_config_from_settings(settings)
+            self._aligners.clear()
+            self._points.clear()
+            self._skews.clear()
+            self._drops.clear()
+            self._finalized = False
+            self._rebuild()
+            self.revision += 1
+
+    def _matches(self, source: Hashable, key: Hashable) -> bool:
+        if source == key:
+            return True
+        ps = _pair_of(source)
+        pk = _pair_of(key)
+        if isinstance(source, str) and pk is not None:
+            return bool(source == pk[1])
+        if ps is not None and isinstance(key, str):
+            return bool(ps[1] == key)
+        return False
+
+    def push(
+        self,
+        *,
+        x: Mapping[Hashable, Iterable[object]] | None = None,
+        y: Mapping[Hashable, Iterable[object]] | None = None,
+    ) -> int:
+        if self._finalized:
+            return 0
+        added = 0
+        x_map = materialize_sample_map(x or {})
+        y_map = materialize_sample_map(y or {})
+        for curve in self._settings.curves:
+            added += self._push_curve(curve.id, x_map, y_map)
+        if added or x_map or y_map:
+            self.revision += 1
+        return added
+
+    def _push_curve(
+        self,
+        cid: str,
+        x_map: Mapping[Hashable, tuple[Sample, ...]],
+        y_map: Mapping[Hashable, tuple[Sample, ...]],
+    ) -> int:
+        aligner = self._aligners.get(cid)
+        x_items: list[Sample] = []
+        for src, chunk in x_map.items():
+            if aligner is not None and self._matches(src, self._x_keys.get(cid, "")):
+                x_items.extend(chunk)
+        y_items: list[Sample] = []
+        for src, chunk in y_map.items():
+            if self._matches(src, self._y_keys.get(cid, "")) or src == cid:
+                y_items.extend(chunk)
+        if aligner is not None:
+            before = aligner.output_count
+            aligner.push(x=x_items, y=y_items)
+            self._append_emitted(cid, aligner.points[before:], aligner.dropped_count)
+        elif y_items:
+            for s in y_items:
+                self._points[cid].append((s.t / 1000.0, s.value))
+        return len(y_items)
+
+    def _append_emitted(self, cid: str, points: tuple[Any, ...], dropped: int) -> None:
+        for p in points:
+            self._points[cid].append(p.xy)
+            if p.skewed and self._settings.show_skew_markers:
+                self._skews[cid].append(p.xy)
+        self._drops[cid] = dropped
+
+    def finalize(self) -> None:
+        if self._finalized:
+            return
+        for curve in self._settings.curves:
+            aligner = self._aligners.get(curve.id)
+            if aligner is None:
+                continue
+            before = aligner.output_count
+            aligner.finalize()
+            for p in aligner.points[before:]:
+                self._points[curve.id].append(p.xy)
+                if p.skewed and self._settings.show_skew_markers:
+                    self._skews[curve.id].append(p.xy)
+            self._drops[curve.id] = aligner.dropped_count
+        self._finalized = True
+        self.revision += 1
+
+    def points(self, curve_id: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
+        pts = tuple(self._points.get(curve_id, ()))
+        return tuple(x for x, _y in pts), tuple(y for _x, y in pts)
+
+    def skew_points(self, curve_id: str) -> tuple[tuple[float, float], ...]:
+        return tuple(self._skews.get(curve_id, ()))
+
+    def dropped_count(self, curve_id: str | None = None) -> int:
+        if curve_id is not None:
+            return self._drops.get(curve_id, 0)
+        return sum(self._drops.values())

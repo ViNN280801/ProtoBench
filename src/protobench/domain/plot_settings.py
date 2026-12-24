@@ -14,6 +14,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, TypeGuard
 
+from protobench.domain.alignment import ALIGNMENT_METHOD_CHOICES
 from protobench.domain.plot_sources import parse_series_expression
 from protobench.domain.validation import Issue, issue
 
@@ -50,6 +51,7 @@ GRID_SPACING_MODES = ("auto", "fixed")
 TICK_FORMATS = ("auto", "decimal", "scientific")
 X_MODES = ("time", "absolute", "series")
 SOURCE_KINDS = ("field", "expression")
+DERIVED_METHODS = ALIGNMENT_METHOD_CHOICES
 AXIS_SIDES = ("left", "right")
 EXPORT_BACKGROUNDS = ("print", "screen")
 FONT_WEIGHTS = ("normal", "medium", "bold")
@@ -190,6 +192,7 @@ class CurveSettings:
     visible: bool = True
     smoothing: bool = False
     end_label: bool = True
+    source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -213,6 +216,7 @@ class CurveSettings:
             "visible": self.visible,
             "smoothing": self.smoothing,
             "end_label": self.end_label,
+            "source": self.source,
         }
 
 
@@ -242,6 +246,17 @@ class PlotSettings:
     x_series: str = ""
     template_ref: str = ""
     curves: tuple[CurveSettings, ...] = ()
+    alignment_method: str = "auto"
+    max_gap_ms: float | None = None
+    max_row_skew_ms: float | None = None
+    nominal_period_x_ms: float | None = None
+    nominal_period_y_ms: float | None = None
+    show_skew_markers: bool = True
+    show_dropped_count: bool = True
+    derived_series: tuple[DerivedSeriesSpec, ...] = ()
+    overlay_run_ids: tuple[str, ...] = ()
+    role: str = ""
+    same_record_step: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -269,6 +284,17 @@ class PlotSettings:
             "x_series": self.x_series,
             "template_ref": self.template_ref,
             "curves": [c.to_dict() for c in self.curves],
+            "alignment_method": self.alignment_method,
+            "max_gap_ms": self.max_gap_ms,
+            "max_row_skew_ms": self.max_row_skew_ms,
+            "nominal_period_x_ms": self.nominal_period_x_ms,
+            "nominal_period_y_ms": self.nominal_period_y_ms,
+            "show_skew_markers": self.show_skew_markers,
+            "show_dropped_count": self.show_dropped_count,
+            "derived_series": [d.to_dict() for d in self.derived_series],
+            "overlay_run_ids": list(self.overlay_run_ids),
+            "role": self.role,
+            "same_record_step": self.same_record_step,
         }
 
     @classmethod
@@ -281,6 +307,56 @@ class PlotSettings:
     @classmethod
     def from_tree(cls, data: object) -> PlotSettings:
         return cls.from_dict(data)
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedSeriesSpec:
+    """Serializable config of a derived series computed on read (ES 5.5, ES 6.1)."""
+
+    id: str
+    expression: str
+    title: str = ""
+    unit: str = ""
+    role: str = ""
+    role_title: str = ""
+    base: str = ""
+    method: str = "auto"
+    max_gap_ms: float | None = None
+    axis: str = "left"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "expression": self.expression,
+            "title": self.title,
+            "unit": self.unit,
+            "role": self.role,
+            "role_title": self.role_title,
+            "base": self.base,
+            "method": self.method,
+            "max_gap_ms": self.max_gap_ms,
+            "axis": self.axis,
+        }
+
+
+_NEW_ROOT_OPTIONAL_KEYS = (
+    "alignment_method",
+    "max_gap_ms",
+    "max_row_skew_ms",
+    "nominal_period_x_ms",
+    "nominal_period_y_ms",
+    "show_skew_markers",
+    "show_dropped_count",
+    "derived_series",
+    "overlay_run_ids",
+    "role",
+    "same_record_step",
+)
+
+
+def _default_root_optional() -> dict[str, Any]:
+    full = PlotSettings().to_dict()
+    return {k: deepcopy(full[k]) for k in _NEW_ROOT_OPTIONAL_KEYS}
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,23 +538,32 @@ class _Reader:
     def fail(self, code: str, path: str = "") -> None:
         self.issues.append(issue(code, path=path))
 
-    def exact(self, data: object, keys: tuple[str, ...], path: str) -> dict[str, Any] | None:
+    def exact(
+        self,
+        data: object,
+        keys: tuple[str, ...],
+        path: str,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         if not is_map_any(data):
             self.fail("plots.err.bad_type", path)
             return None
         mapping = data
+        defaults_map: Mapping[str, Any] = defaults or {}
         ok = True
         for k in mapping:
             if not isinstance(k, str) or k not in keys:
                 self.fail("plots.err.unknown_key", f"{path}.{k}" if path else str(k))
                 ok = False
         for k in keys:
-            if k not in mapping:
+            if k not in mapping and k not in defaults_map:
                 self.fail("plots.err.missing_key", f"{path}.{k}" if path else k)
                 ok = False
         if not ok:
             return None
-        out: dict[str, Any] = {k: mapping[k] for k in keys}
+        out: dict[str, Any] = {
+            k: mapping[k] if k in mapping else deepcopy(defaults_map[k]) for k in keys
+        }
         return out
 
     def boolean(self, d: dict[str, Any], k: str, path: str) -> bool:
@@ -538,6 +623,28 @@ class _Reader:
             return 0
         return v
 
+    def opt_number(
+        self, d: dict[str, Any], k: str, path: str, lo: float, hi: float
+    ) -> float | None:
+        if d.get(k) is None:
+            return None
+        return self.number(d, k, path, lo, hi)
+
+    def str_tuple(
+        self, d: dict[str, Any], k: str, path: str, max_items: int = 64
+    ) -> tuple[str, ...]:
+        v = d.get(k)
+        if not is_list_any(v) or len(v) > max_items:
+            self.fail("plots.err.bad_type", f"{path}.{k}" if path else k)
+            return ()
+        out: list[str] = []
+        for item in v:
+            if not isinstance(item, str) or len(item) > 128 or any(ord(c) < 32 for c in item):
+                self.fail("plots.err.bad_value", f"{path}.{k}" if path else k)
+                continue
+            out.append(item)
+        return tuple(out)
+
     def choice(self, d: dict[str, Any], k: str, path: str, choices: tuple[str, ...]) -> str:
         v = d.get(k)
         if not isinstance(v, str):
@@ -550,7 +657,7 @@ class _Reader:
 
     def root(self, data: object) -> PlotSettings | None:
         keys = tuple(PlotSettings().to_dict().keys())
-        d = self.exact(data, keys, "")
+        d = self.exact(data, keys, "", _default_root_optional())
         if d is None:
             return None
         schema = self.text(d, "schema", "", 128)
@@ -578,6 +685,17 @@ class _Reader:
         x_mode = self.choice(d, "x_mode", "", X_MODES)
         x_series = self.text(d, "x_series", "", 128)
         template_ref = self.text(d, "template_ref", "", 1024)
+        alignment_method = self.choice(d, "alignment_method", "", DERIVED_METHODS)
+        max_gap_ms = self.opt_number(d, "max_gap_ms", "", 0.0, 1e300)
+        max_row_skew_ms = self.opt_number(d, "max_row_skew_ms", "", 0.0, 1e300)
+        nominal_period_x_ms = self.opt_number(d, "nominal_period_x_ms", "", 1e-12, 1e300)
+        nominal_period_y_ms = self.opt_number(d, "nominal_period_y_ms", "", 1e-12, 1e300)
+        show_skew_markers = self.boolean(d, "show_skew_markers", "")
+        show_dropped_count = self.boolean(d, "show_dropped_count", "")
+        role = self.text(d, "role", "", 128)
+        same_record_step = self.boolean(d, "same_record_step", "")
+        overlay_run_ids = self.str_tuple(d, "overlay_run_ids", "")
+        derived_series = self.derived_specs(d.get("derived_series"))
         raw_curves = d.get("curves")
         curves: list[CurveSettings] = []
         if not is_list_any(raw_curves):
@@ -622,6 +740,17 @@ class _Reader:
             x_series=x_series,
             template_ref=template_ref,
             curves=tuple(curves),
+            alignment_method=alignment_method,
+            max_gap_ms=max_gap_ms,
+            max_row_skew_ms=max_row_skew_ms,
+            nominal_period_x_ms=nominal_period_x_ms,
+            nominal_period_y_ms=nominal_period_y_ms,
+            show_skew_markers=show_skew_markers,
+            show_dropped_count=show_dropped_count,
+            derived_series=derived_series,
+            overlay_run_ids=overlay_run_ids,
+            role=role,
+            same_record_step=same_record_step,
         )
 
     @staticmethod
@@ -723,9 +852,59 @@ class _Reader:
             background_color=self.color(d, "background_color", "legend"),
         )
 
+    def derived_specs(self, raw: object) -> tuple[DerivedSeriesSpec, ...]:
+        if not is_list_any(raw):
+            self.fail("plots.err.bad_type", "derived_series")
+            return ()
+        if len(raw) > MAX_CURVES:
+            self.fail("plots.err.bad_value", "derived_series")
+            return ()
+        specs: list[DerivedSeriesSpec] = []
+        seen: set[str] = set()
+        for idx, item in enumerate(raw):
+            sp = self.derived_spec(item, f"derived_series[{idx}]")
+            if sp is not None:
+                if sp.id in seen:
+                    self.fail("plots.err.bad_value", f"derived_series[{idx}].id")
+                seen.add(sp.id)
+                specs.append(sp)
+        return tuple(specs)
+
+    def derived_spec(self, data: object, path: str) -> DerivedSeriesSpec | None:
+        keys = tuple(DerivedSeriesSpec("x", "x").to_dict().keys())
+        defaults = {
+            k: v
+            for k, v in DerivedSeriesSpec("x", "x").to_dict().items()
+            if k not in ("id", "expression")
+        }
+        d = self.exact(data, keys, path, defaults)
+        if d is None:
+            return None
+        before = len(self.issues)
+        did = self.text(d, "id", path, 128, nonempty=True)
+        expr_raw = self.text(d, "expression", path, 4096, nonempty=True)
+        body = expr_raw
+        if expr_raw:
+            body, errs = parse_series_expression(expr_raw)
+            if errs:
+                self.fail("plots.err.expression", f"{path}.expression")
+        title = self.text(d, "title", path, 256)
+        unit = self.text(d, "unit", path, 32)
+        role = self.text(d, "role", path, 128)
+        role_title = self.text(d, "role_title", path, 256)
+        base = self.text(d, "base", path, 128)
+        method = self.choice(d, "method", path, DERIVED_METHODS)
+        max_gap_ms = self.opt_number(d, "max_gap_ms", path, 0.0, 1e300)
+        axis = self.choice(d, "axis", path, AXIS_SIDES)
+        if len(self.issues) != before:
+            return None
+        return DerivedSeriesSpec(
+            did, body, title, unit, role, role_title, base, method, max_gap_ms, axis
+        )
+
     def curve(self, data: object, path: str) -> CurveSettings | None:
         keys = tuple(CurveSettings().to_dict().keys())
-        d = self.exact(data, keys, path)
+        d = self.exact(data, keys, path, {"source": ""})
         if d is None:
             return None
         before = len(self.issues)
@@ -749,6 +928,7 @@ class _Reader:
         visible = self.boolean(d, "visible", path)
         smoothing = self.boolean(d, "smoothing", path)
         end_label = self.boolean(d, "end_label", path)
+        source = self.text(d, "source", path, 256)
         expression = raw_expr
         if source_kind == "field" and not field_name:
             self.fail("plots.err.bad_value", f"{path}.field")
@@ -782,6 +962,7 @@ class _Reader:
             visible,
             smoothing,
             end_label,
+            source,
         )
 
 
