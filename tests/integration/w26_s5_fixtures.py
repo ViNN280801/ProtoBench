@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
+import shiboken6
 from PySide6.QtCore import QObject
 
 from protobench.application.frame_engine import build_frame
@@ -444,7 +445,7 @@ class RealTcpSessionRig:
             if self.session.state.value in ("closed", "failed"):
                 break
             time.sleep(0.01)
-        self.pump.deleteLater()
+        shiboken6.delete(self.pump)
         self._loop.__exit__(None, None, None)
         self._server_cm.__exit__(None, None, None)
 
