@@ -18,6 +18,15 @@ experiment programs. Live plots are planned.
 
 ### Added
 
+- Structured program execution: parallel branches with join and cancellation, common send
+  instant and skew checks, settle conditions with sample freshness, `wait_frame` frame
+  subscriptions, drift-free monitors and guard actions; roles sharing one session without
+  overlapping exchanges; safe dry runs and parameter edits while paused applied on resume.
+- Live plot core with lazily loaded pyqtgraph: series from fields and safe expressions
+  (including `-log10` formulas), stacked plots with shared X axis, optional second Y axis
+  with warning, grid, fonts, legend, colour palette, markers and end labels, zoom, pan,
+  cursor read-out, auto-scroll pause, plot templates saved to settings or JSON files,
+  last-look restore after first paint and one-step undo in the settings panel.
 - Experiment tab for one-role programs with session binding table, step tree editor and
   properties, live run view with pause, single-step, Hold and operator prompts, fixed
   cleanup block and cleanup results, local undo scoped by run mode, and settings
