@@ -763,11 +763,13 @@ def test_p3_3_max_queue_bytes_exact_for_nested_lists_and_time_mono(tmp_path: Pat
     try:
         assert w._time_mono() == 100.0
         # Each item serializes to roughly 28 KB, so at most 1 fits in 50 KB budget.
-        results = [
-            w.record_event("event", {"arr": [1234567] * 4000}, critical=False) for _ in range(3)
-        ]
+        with w._cond:
+            results = [
+                w.record_event("event", {"arr": [1234567] * 4000}, critical=False) for _ in range(3)
+            ]
+            queued_bytes = w._queue_bytes
         assert results[0] > 0 and results[1] == -1 and results[2] == -1
-        assert 0 < w._queue_bytes <= 50_000
+        assert 0 < queued_bytes <= 50_000
         assert w.stats.dropped_events >= 2
         # Drain and confirm admitted serialized lines sum within budget.
         assert w.flush_now(timeout_s=3.0)
@@ -1187,3 +1189,161 @@ def test_extra_recording_flush_and_fallback_branches(
     monkeypatch.setattr(recmod, "_csv_sample_line", boom_line)
     assert rec.record_sample(("r", "s"), 20, 2.0) is False
     assert rec.close(timeout_s=2.0)
+
+
+# --- Recheck residual P3-1 and P3-2 tests ----------------------------------------
+
+
+def test_p3_axis_alignment_runner_and_journal_header_same_origin(tmp_path: Path) -> None:
+    clock = MutableClock(1_000_000_000)
+    header = JournalHeader(
+        run_id="run-axis-align",
+        t0_mono_ns=clock.monotonic_ns(),
+        started_wall_ns=1_700_000_000_000_000_000,
+        experiment_snapshot={"id": "exp-axis"},
+        experiment_digest="b" * 64,
+        bindings={},
+    )
+    j = RunJournalWriter.create(tmp_path, header=header, clock=clock, flush_interval_s=0.05)
+
+    class AdvTimer:
+        def __init__(self) -> None:
+            self.items: list[tuple[int, int, Callable[[], None], Any]] = []
+            self.seq = 0
+
+        def call_at(self, t_ns: int, cb: Callable[[], None]) -> Any:
+            self.seq += 1
+            handle = type(
+                "TH", (), {"cancelled": False, "cancel": lambda s: setattr(s, "cancelled", True)}
+            )()
+            self.items.append((t_ns, self.seq, cb, handle))
+            return handle
+
+        def advance_to(self, t_ns: int) -> None:
+            clock.ns = t_ns
+            for _ in range(1000):
+                due = [e for e in self.items if not e[3].cancelled and e[0] <= clock.ns]
+                if not due:
+                    return
+                e = min(due, key=lambda x: (x[0], x[1]))
+                self.items.remove(e)
+                e[3].cancelled = True
+                e[2]()
+            raise AssertionError("timer loop did not converge")
+
+    timer = AdvTimer()
+
+    class TxHandle:
+        tx_id = 1
+        status = TxStatus.QUEUED
+        values: Mapping[str, Value] = {}
+
+        def on_done(self, cb: Callable[[TransactionHandle], None]) -> None:
+            self.cb = cb
+
+        def cancel(self) -> None:
+            pass
+
+    class AxisSessionHandle:
+        session_id = "s1"
+
+        def protocol(self) -> object:
+            from types import SimpleNamespace
+
+            return SimpleNamespace(version=1, digest="d" * 16, default_timeout_ms=200)
+
+        def send(self, *a: Any, **kw: Any) -> TxHandle:
+            self.last_tx = TxHandle()
+            return self.last_tx
+
+        def release(self) -> None:
+            pass
+
+    jps = JournaledProgramService(clock, timer, j)
+    # Setup work advances monotonic clock 50 ms after header t0 anchor before runner start.
+    setup_offset_ns = 50_000_000
+    clock.ns += setup_offset_ns
+    jps.start(_active_doc(), {"r1": "s1"}, {"s1": AxisSessionHandle()})
+    timer.advance_to(clock.monotonic_ns() + 20_000_000)
+    assert j.flush_now(timeout_s=2.0)
+    res = read_journal(j.layout.journal)
+    runner_recs = [r for r in res.records if "runner_seq" in r.data]
+    assert runner_recs
+    runner_t0 = header.t0_mono_ns + setup_offset_ns
+    # Reconstruct expected from runner journal entries directly.
+    runner = jps.runner
+    assert runner is not None
+    entries = {e.seq: e for e in runner.journal}
+    for rec in runner_recs:
+        rseq = rec.data["runner_seq"]
+        assert isinstance(rseq, int)
+        entry = entries[rseq]
+        expected = (runner_t0 - header.t0_mono_ns) + entry.run_ns
+        assert rec.run_ns == expected, (rec.type, rec.run_ns, expected)
+    # With initial state at runner-relative 0, aligned run_ns is exactly setup_offset_ns.
+    first_state = next(r for r in runner_recs if r.data.get("runner_kind") == "state")
+    assert first_state.run_ns == setup_offset_ns
+    t_now = clock.monotonic_ns()
+    row_seq = j.record_row(values={"x": 1.0}, t_mono_ns=t_now, row_id=1)
+    assert row_seq > 0 and j.flush_now(timeout_s=2.0)
+    res2 = read_journal(j.layout.journal)
+    row_rec = next(r for r in res2.records if r.seq == row_seq)
+    assert row_rec.run_ns == t_now - header.t0_mono_ns
+    j.close(timeout_s=2.0)
+
+
+def test_p3_2_symlinked_ancestors_allowed_but_run_targets_still_safe(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real_parent"
+    real_parent.mkdir()
+    link_parent = tmp_path / "link_parent"
+    link_parent.symlink_to(real_parent, target_is_directory=True)
+
+    # data_root path passed through a symlinked ancestor (like macOS /tmp -> /private/tmp).
+    data_root_via_link = link_parent / "runs_data"
+    a = make_run(data_root_via_link, "run-sym-anc-a", rows=2, clean=True)
+    b = make_run(data_root_via_link, "run-sym-anc-b", rows=3, clean=False)
+
+    # Default <run>/export works when data_root is passed via symlinked ancestor path.
+    b_def1 = export_run("run-sym-anc-a", data_root=data_root_via_link)
+    assert b_def1.row_count == 2 and b_def1.rows_csv.is_file()
+    b_def2 = export_run(Path(data_root_via_link) / "run-sym-anc-a", data_root=data_root_via_link)
+    assert b_def2.row_count == 2
+
+    # Custom external dest_dir under symlinked ancestor is resolved and written inside real dir.
+    custom_via_link = link_parent / "custom_exports" / "out1"
+    b_ext = export_run(a.run_dir, dest_dir=custom_via_link)
+    assert b_ext.row_count == 2 and b_ext.rows_csv.is_file()
+    assert b_ext.folder == (real_parent / "custom_exports" / "out1").resolve()
+    assert b_ext.rows_csv.read_bytes() == b_def1.rows_csv.read_bytes()
+
+    # Pre-symlinked individual target file in external dest is still refused and victim intact.
+    victim = tmp_path / "victim_keep.csv"
+    victim.write_text("DO NOT TOUCH", encoding="utf-8")
+    ext_dir2_real = real_parent / "custom_exports" / "out2"
+    ext_dir2_real.mkdir(parents=True)
+    (ext_dir2_real / "rows.csv").symlink_to(victim)
+    with pytest.raises(ValueError):
+        export_run(a.run_dir, dest_dir=link_parent / "custom_exports" / "out2")
+    assert victim.read_text(encoding="utf-8") == "DO NOT TOUCH"
+
+    # All round-1 F1 escapes remain refused (with data_root passed via symlink path too).
+    for bad in (
+        b.run_dir,
+        b.run_dir / "nested",
+        data_root_via_link,
+        a.run_dir,
+        data_root_via_link.parent,
+    ):
+        with pytest.raises(ValueError):
+            export_run(a.run_dir, data_root=data_root_via_link, dest_dir=bad)
+    # <run>/export symlink to external victim dir still refused.
+    victim_ext = tmp_path / "victim_export_ext"
+    victim_ext.mkdir()
+    export_link = a.run_dir / "export"
+    for child in export_link.iterdir():
+        child.unlink()
+    export_link.rmdir()
+    export_link.symlink_to(victim_ext, target_is_directory=True)
+    with pytest.raises(ValueError):
+        export_run(a.run_dir, data_root=data_root_via_link)
+    assert list(victim_ext.iterdir()) == []

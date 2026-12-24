@@ -928,15 +928,13 @@ def _check_custom_dest(run_root: Path, data_root: Path, raw_dest: Path) -> Path:
         raise ValueError("journal.error.path_escape")
     raw_abs = raw_dest.absolute()
     if raw_abs.is_relative_to(run_root):
-        chain_root = run_root
+        if _chain_has_symlink(raw_abs, run_root):
+            raise ValueError("journal.error.path_escape")
     elif raw_abs.is_relative_to(data_root):
-        chain_root = data_root
-    else:
-        chain_root = Path(raw_abs.anchor)
-    if _chain_has_symlink(raw_abs, chain_root):
-        raise ValueError("journal.error.path_escape")
+        if _chain_has_symlink(raw_abs, data_root):
+            raise ValueError("journal.error.path_escape")
     dest = raw_dest.resolve()
-    if dest == run_root or dest in run_root.parents:
+    if dest == run_root or dest == data_root or dest in run_root.parents:
         raise ValueError("journal.error.path_escape")
     if _is_run_source_dir(dest):
         raise ValueError("journal.error.path_escape")
@@ -952,6 +950,8 @@ def _check_custom_dest(run_root: Path, data_root: Path, raw_dest: Path) -> Path:
 
 def _validate_export_dest(run_root: Path, dest_dir: Path | None, data_root: Path | None) -> Path:
     data_root_res = Path(data_root).resolve() if data_root is not None else run_root.parent
+    if data_root is not None and not run_root.is_relative_to(data_root_res):
+        raise ValueError("journal.error.path_escape")
     if dest_dir is None:
         dest = _check_default_dest(run_root)
     else:

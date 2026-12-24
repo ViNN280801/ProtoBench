@@ -1243,6 +1243,14 @@ class JournaledProgramService:
         if runner is None:
             return
         entries = runner.journal
+        header_t0 = self._journal.header.t0_mono_ns
+        runner_t0_raw: object = getattr(runner, "_t0_ns", header_t0)
+        runner_t0 = (
+            runner_t0_raw
+            if isinstance(runner_t0_raw, int) and not isinstance(runner_t0_raw, bool)
+            else header_t0
+        )
+        origin_shift = runner_t0 - header_t0
         for entry in entries:
             if entry.seq <= self._last_runner_seq:
                 continue
@@ -1250,6 +1258,7 @@ class JournaledProgramService:
             kind = entry.kind
             if kind in _RUNNER_SKIP_KINDS:
                 continue
+            r_ns = entry.run_ns + origin_shift
             data = {
                 "runner_kind": kind,
                 "detail": entry.detail,
@@ -1258,21 +1267,19 @@ class JournaledProgramService:
                 "runner_seq": entry.seq,
             }
             if kind == "state":
-                self._journal.record_event(
-                    "state", {**data, "state": entry.detail}, run_ns=entry.run_ns
-                )
+                self._journal.record_event("state", {**data, "state": entry.detail}, run_ns=r_ns)
             elif kind == "step":
-                self._journal.record_event("step", data, run_ns=entry.run_ns)
+                self._journal.record_event("step", data, run_ns=r_ns)
             elif kind == "overrun":
-                self._journal.record_event("overrun", data, run_ns=entry.run_ns)
+                self._journal.record_event("overrun", data, run_ns=r_ns)
             elif kind == "skew":
-                self._journal.record_event("skew", data, run_ns=entry.run_ns)
+                self._journal.record_event("skew", data, run_ns=r_ns)
             elif kind in ("answer", "prompt"):
-                self._journal.record_event("operator", data, run_ns=entry.run_ns)
+                self._journal.record_event("operator", data, run_ns=r_ns)
             elif kind.startswith("cleanup") or "clean" in kind:
-                self._journal.record_event("cleanup", data, run_ns=entry.run_ns)
+                self._journal.record_event("cleanup", data, run_ns=r_ns)
             else:
-                self._journal.record_event("event", data, run_ns=entry.run_ns)
+                self._journal.record_event("event", data, run_ns=r_ns)
 
     def _pop_send_hint(self, session_id: str, command_id: str, at_ns: int | None) -> _SendHint:
         with self._lock:
