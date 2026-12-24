@@ -19,6 +19,7 @@ import contextlib
 import fnmatch
 import hashlib
 import importlib
+import importlib.util
 import io
 import os
 import platform
@@ -103,10 +104,12 @@ HIDDEN_IMPORTS = (
     "usb",
     "usb.backend.libusb1",
     "libusb_package",
+    "pyqtgraph",
+    "numpy",
 )
 HIDDEN_IMPORTS_NOT_LINUX = ("hid",)
-NOT_SHIPPED_YET = ("pyqtgraph", "numpy")
-"""Lazy modules of later milestones: not dependencies yet, so no build carries them."""
+NOT_SHIPPED_YET: tuple[str, ...] = ()
+"""No lazy modules remain unshipped; pyqtgraph and numpy ship from W32."""
 DROPPED_PLUGINS = ("PySide6/Qt/plugins/platformthemes/libqgtk3.so",)
 """Plugins removed from a Linux build (paths inside ``_internal``)."""
 HOST_LIBRARIES = (
@@ -181,9 +184,37 @@ def exe_name() -> str:
 
 def hidden_imports(platform: str) -> tuple[str, ...]:
     """The hidden imports of a build on ``platform`` (a ``sys.platform`` value)."""
-    if platform.startswith("linux"):
-        return HIDDEN_IMPORTS
-    return (*HIDDEN_IMPORTS, *HIDDEN_IMPORTS_NOT_LINUX)
+    base = (
+        HIDDEN_IMPORTS
+        if platform.startswith("linux")
+        else (*HIDDEN_IMPORTS, *HIDDEN_IMPORTS_NOT_LINUX)
+    )
+    return tuple(dict.fromkeys((*base, *_pyqtgraph_submodule_imports())))
+
+
+def _pyqtgraph_submodule_imports() -> tuple[str, ...]:
+    """Pure filesystem list of pyqtgraph module names for --hidden-import (no subprocess).
+
+    PyInstaller's ``collect_submodules`` runs a Python subprocess, which breaks unit tests
+    that monkeypatch ``subprocess.run`` and is slower than walking package ``.py`` files.
+    Optional ``examples`` (create QApplication) and ``opengl`` (needs PyOpenGL) are skipped.
+    """
+    spec = importlib.util.find_spec("pyqtgraph")
+    if spec is None or not spec.submodule_search_locations:
+        return ()
+    root = Path(next(iter(spec.submodule_search_locations)))
+    names: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        parts = list(path.relative_to(root).parts)
+        if parts and parts[0] in ("examples", "opengl"):
+            continue
+        if parts[-1] == "__init__.py":
+            parts = parts[:-1]
+        else:
+            parts[-1] = parts[-1][:-3]
+        if parts:
+            names.append(".".join(("pyqtgraph", *parts)))
+    return tuple(names)
 
 
 def icon_options(platform: str) -> tuple[str, ...]:
@@ -649,9 +680,9 @@ def lazy_problems(
     """Problems of the lazy modules (``protobench.lazy``) in a build, and a note per name.
 
     The application finds these modules by name at run time, so PyInstaller carries one only
-    as a hidden import. Each lazy module must be a later milestone's (``NOT_SHIPPED_YET``),
-    the root of a hidden import of this build (``hidden``) or of another platform's build
-    only (``elsewhere``); each hidden import of this build must be in the program."""
+    as a hidden import. Each lazy module must be named in ``NOT_SHIPPED_YET``, be the root of
+    a hidden import of this build (``hidden``) or belong to another platform's build only
+    (``elsewhere``); each hidden import of this build must be in the program."""
     problems: list[str] = []
     notes: list[str] = []
     roots = {name.split(".")[0] for name in hidden}

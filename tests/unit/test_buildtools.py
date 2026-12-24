@@ -161,21 +161,24 @@ def test_run_ldd_reports_a_library_that_is_really_missing(tmp_path: Path) -> Non
     assert package.missing_libraries(out) == ["libmissingdep.so"]
 
 
-def test_lazy_problems_are_strict() -> None:
+def test_lazy_problems_are_strict(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(package, "NOT_SHIPPED_YET", ("future_module",))
     problems, notes = package.lazy_problems(
-        ("pyqtgraph", "serial", "usb", "psutil", "extra"),
-        hidden=("serial.tools.list_ports", "psutil"),
-        elsewhere=("serial.tools.list_ports", "psutil", "usb"),
-        bundled={"serial", "serial.tools", "psutil"},
+        ("future_module", "pyqtgraph", "numpy", "serial", "usb", "psutil", "extra"),
+        hidden=("serial.tools.list_ports", "psutil", "pyqtgraph", "numpy"),
+        elsewhere=("serial.tools.list_ports", "psutil", "usb", "pyqtgraph", "numpy"),
+        bundled={"serial", "serial.tools", "psutil", "pyqtgraph", "numpy"},
     )
     assert problems == [
         "extra: a lazy module without a hidden import",
         "serial.tools.list_ports: MISSING from the program",  # dotted names are checked
     ]
     text = " ".join(notes)
-    assert "pyqtgraph: a later milestone" in text
+    assert "future_module: a later milestone" in text
     assert "usb: not used on this platform" in text
     assert "psutil: in the program" in text
+    assert "pyqtgraph: in the program" in text
+    assert "numpy: in the program" in text
 
 
 def test_lazy_problems_pass_a_complete_build() -> None:
@@ -207,9 +210,12 @@ def test_check_lazy_modules_fails_a_build_without_a_hidden_import(
     monkeypatch.setattr(
         package,
         "pyz_module_names",
-        lambda exe: set(package.HIDDEN_IMPORTS),
+        lambda exe: set(package.hidden_imports(sys.platform)),
     )
-    assert "psutil: in the program" in package.check_lazy_modules(folder)
+    notes = package.check_lazy_modules(folder)
+    assert "psutil: in the program" in notes
+    assert "pyqtgraph: in the program" in notes
+    assert "numpy: in the program" in notes
 
 
 def test_bundled_modules_reads_folders_extensions_and_the_archive(
@@ -1089,7 +1095,7 @@ def test_serial_url_handlers_are_required_and_checked_in_build(
         tuple(name for name in package.HIDDEN_IMPORTS if name in SERIAL_URL_HANDLERS)
         == SERIAL_URL_HANDLERS
     )
-    bundled = set(package.HIDDEN_IMPORTS)
+    bundled = set(package.hidden_imports("linux"))
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(package, "bundled_modules", lambda _folder: bundled)
 

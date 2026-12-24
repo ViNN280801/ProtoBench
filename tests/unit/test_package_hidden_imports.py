@@ -30,6 +30,8 @@ def test_protocol_and_discovery_imports_on_linux() -> None:
         "yaml",
         "usb",
         "libusb_package",
+        "pyqtgraph",
+        "numpy",
     }
     assert "usb.backend.libusb1" in HIDDEN_IMPORTS
     assert HIDDEN_IMPORTS_NOT_LINUX == ("hid",)

@@ -45,6 +45,17 @@ DETAILS_OPEN = SettingKey("session/details_open", False, BoolCodec(), in_profile
 CONFIRM_EXIT = SettingKey("behaviour/confirm_exit", True, BoolCodec())
 RESTORE_SESSIONS = SettingKey("behaviour/restore_sessions", True, BoolCodec())
 
+# Plot templates and last plot look (UX67, PS 7): user data, not exported look-and-feel keys.
+PLOT_TEMPLATE_SLOTS = tuple(
+    SettingKey(f"plots/template_{index:02d}", "", StrCodec(60000), in_profile=False)
+    for index in range(64)
+)
+PLOT_TEMPLATE_INDEX = SettingKey(
+    "plots/template_index", (), StrListCodec(max_items=64, max_item_length=64), in_profile=False
+)
+PLOT_LAST_TEMPLATE = SettingKey("plots/last_template", "", StrCodec(128), in_profile=False)
+PLOT_DEFAULT_SETTINGS = SettingKey("plots/default_look", "", StrCodec(60000), in_profile=False)
+
 SESSION_PROFILES = SettingKey(
     "session/profile_ids", (), StrListCodec(max_items=64, max_item_length=40), in_profile=False
 )
@@ -141,6 +152,10 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             DETAILS_OPEN,
             CONFIRM_EXIT,
             RESTORE_SESSIONS,
+            *PLOT_TEMPLATE_SLOTS,
+            PLOT_TEMPLATE_INDEX,
+            PLOT_LAST_TEMPLATE,
+            PLOT_DEFAULT_SETTINGS,
         ]
     )
     for action_id in action_ids:
