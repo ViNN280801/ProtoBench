@@ -448,6 +448,7 @@ class MainWindow(QMainWindow):
         self.tabs.blockSignals(True)
         for sid in [sid for sid in self._tab_of if sid not in ids]:
             tab = self._tab_of.pop(sid)
+            tab.programs.shutdown()
             tab.shutdown()
             self.undo_group.removeStack(tab.history.stack)
             tab.history.stack.deleteLater()
@@ -481,6 +482,8 @@ class MainWindow(QMainWindow):
         tab.panel.status_requested.connect(self.show_status)
         self._tab_of[session.id] = tab
         self.undo_group.addStack(history.stack)
+        tab.programs.adopt_history(history)
+        tab.programs.tab_status_changed.connect(lambda: self._update_tab_title(session))
         session.document.subscribe(lambda: self._on_session_changed(session))
         return tab
 
@@ -493,7 +496,9 @@ class MainWindow(QMainWindow):
     def _update_tab_title(self, session: Session) -> None:
         index = self.tabs.indexOf(self._tab_of[session.id])
         mark = " •" if self._tab_of[session.id].protocol.dirty else ""
-        self.tabs.setTabText(index, session.name + mark)
+        self.tabs.setTabText(
+            index, session.name + mark + self._tab_of[session.id].programs.tab_suffix()
+        )
         self.tabs.setTabToolTip(index, session.name)
 
     def _on_tab_changed(self, index: int) -> None:
@@ -994,6 +999,7 @@ class MainWindow(QMainWindow):
         # The bridge joins discovery and flushes aliases before the final settings sync.
         self._rate_timer.stop()
         for tab in self._tab_of.values():
+            tab.programs.shutdown()
             tab.shutdown()
         self._capture_close_failed = not self.exchange.capture.close_sessions(set())
         self.bridge.stop()

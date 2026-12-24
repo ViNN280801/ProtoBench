@@ -61,6 +61,9 @@ PROTOCOL_BLOCK_SPLIT = SettingKey("protocol/block_split", 62, IntCodec(15, 90))
 PROTOCOL_BLOCK_SCOPE = SettingKey(
     "protocol/block_scope", "command", ChoiceCodec(("command", "group", "protocol"))
 )
+PROGRAM_SPLIT = SettingKey("programs/split", 60, IntCodec(15, 85))
+PROGRAM_FOLLOW = SettingKey("programs/follow", True, BoolCodec())
+PROGRAM_LAST_PATH = SettingKey("programs/last_path", "", StrCodec(4096), in_profile=False)
 
 
 def _recovery_setting(token: str) -> bool:
@@ -131,6 +134,9 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             PROTOCOL_STAGE,
             PROTOCOL_BLOCK_SPLIT,
             PROTOCOL_BLOCK_SCOPE,
+            PROGRAM_SPLIT,
+            PROGRAM_FOLLOW,
+            PROGRAM_LAST_PATH,
             SESSION_CURRENT,
             DETAILS_OPEN,
             CONFIRM_EXIT,
