@@ -1764,3 +1764,22 @@ timeout = "Hold time at step \"{step}\" has expired."
 [program.cleanup]
 failed = "Cleanup block of role \"{role}\" failed."
 started = "Cleanup execution started."
+
+[journal.recovery]
+torn_tail = "The last journal record is incomplete (interrupted write); {bytes} bytes were ignored."
+corrupt_line = "Journal record at line {line} (byte {offset}) is damaged."
+damage_limit = "Journal damage limit was reached at line {line}; further reading stopped."
+seq_gap = "Journal numbering skips at line {line}: expected {expected}, found {actual}."
+bad_header = "The run journal has no valid header record."
+line_too_large = "Line {line} of the journal exceeds the limit of {limit} bytes."
+truncated_file = "Journal exceeds the read limit of {limit} bytes; reading stopped at byte {offset}."
+manifest_invalid = "The run manifest run.json could not be read; the journal itself is used instead."
+
+[journal.error]
+run_id_invalid = "Run identifier \"{run_id}\" contains forbidden characters or is reserved."
+path_escape = "The run path points outside the data folder."
+writer_failed = "Writing the run journal failed: {reason}."
+closed = "The run journal is already finished or closed."
+
+[journal.retention]
+unsafe_path = "Cleanup skipped an unsafe path or symbolic link: {entry}."
