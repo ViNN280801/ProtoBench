@@ -75,8 +75,6 @@ def test_auto_last_look_restores_after_first_painted_in_real_main_window(tmp_pat
     assert PlotTemplateStore(settings).save_last_look(look).ok
     settings.sync()
 
-    app = QApplication.instance()
-    assert isinstance(app, QApplication)
     env = dict(
         os.environ,
         QT_QPA_PLATFORM="offscreen",
