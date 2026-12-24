@@ -1172,6 +1172,7 @@ class _Active:
     wait_end_ns: int | None = None
     attempt: int = 0
     retries: int = 0
+    retry_pending: bool = False
     timeout_ms: int | None = None
     budget_ms: int | None = None
     params: Mapping[str, Value] = field(default_factory=dict[str, Value])
@@ -2175,17 +2176,52 @@ class ProgramRunner:
             self._single_inflight = False
             self._handle_step_error(step, exc.issue, now, exchange_error=False)
 
-    def _can_retry_send(self, active: _Active, now: int) -> bool:
-        allowed = self._state is RunState.RUNNING or (
-            self._state is RunState.PAUSED and self._single_inflight
-        )
+    def _retry_budget_left(self, active: _Active, now: int) -> bool:
         return (
             active.attempt < active.retries
             and active.session_id in self._bmap.values()
             and (active.deadline_ns is None or now < active.deadline_ns)
-            and allowed
             and self._stop_after_active is None
         )
+
+    def _can_retry_send(self, active: _Active, now: int) -> bool:
+        return self._state is RunState.RUNNING and self._retry_budget_left(active, now)
+
+    def _emit_send_retry(self, active: _Active, now: int) -> None:
+        step = active.step
+        assert isinstance(step, SendStep)
+        active.retry_pending = False
+        active.attempt += 1
+        remaining_ns = active.deadline_ns - now if active.deadline_ns is not None else None
+        attempt_timeout_ms = self._attempt_timeout_ms(
+            active.budget_ms, active.attempt, active.retries, remaining_ns
+        )
+        send_at = self._make_send_action(
+            step.send,
+            step.send.role,
+            active.session_id,
+            active.params,
+            attempt_timeout_ms,
+            None,
+            step.id,
+            False,
+        )
+        active.req_id = send_at.request_id
+        self._queue.append(send_at)
+        self._journal_entry(
+            "retry", step_id=step.id, role=step.send.role, detail=str(active.attempt)
+        )
+
+    def _release_deferred_retry(self, now: int) -> bool:
+        active = self._active
+        if active is None or active.kind != "send" or not active.retry_pending:
+            return False
+        if not self._retry_budget_left(active, now):
+            active.retry_pending = False
+            active.req_id = None
+            return False
+        self._emit_send_retry(active, now)
+        return True
 
     def _route_special_tx(self, event: TxDoneEvent, now: int) -> bool:
         if event.request_id in self._monitor_req_ids:
@@ -2237,26 +2273,11 @@ class ProgramRunner:
             self._complete_active(now)
             return
         if self._can_retry_send(active, now):
-            active.attempt += 1
-            remaining_ns = active.deadline_ns - now if active.deadline_ns is not None else None
-            attempt_timeout_ms = self._attempt_timeout_ms(
-                active.budget_ms, active.attempt, active.retries, remaining_ns
-            )
-            send_at = self._make_send_action(
-                step.send,
-                step.send.role,
-                active.session_id,
-                active.params,
-                attempt_timeout_ms,
-                None,
-                step.id,
-                False,
-            )
-            active.req_id = send_at.request_id
-            self._queue.append(send_at)
-            self._journal_entry(
-                "retry", step_id=step.id, role=step.send.role, detail=str(active.attempt)
-            )
+            self._emit_send_retry(active, now)
+            return
+        if self._state is RunState.PAUSED and self._retry_budget_left(active, now):
+            active.retry_pending = True
+            active.req_id = None
             return
         self._active = None
         self._single_inflight = False
@@ -2316,6 +2337,7 @@ class ProgramRunner:
         self._single_inflight = False
         self._state = RunState.RUNNING
         self._journal_entry("state", detail=self._state.value)
+        self._release_deferred_retry(now)
         self._advance(now)
 
     def _shift_frozen_deadlines(self, delta: int) -> None:
@@ -2340,6 +2362,8 @@ class ProgramRunner:
             self._step_active_parallel_paused(self._parallel, self._now_ns)
             return
         if self._active is not None:
+            if self._release_deferred_retry(self._now_ns):
+                self._single_inflight = True
             return
         self._single_inflight = False
         self._single_budget = 1

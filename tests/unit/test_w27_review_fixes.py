@@ -476,6 +476,91 @@ def test_p2_step_once_random_sequences_no_sends_on_plain_paused_events() -> None
                 break
 
 
+def _boot_paused_single_step_send() -> tuple[ProgramRunner, int]:
+    prog = (
+        SendStep(send=SendSpec(role="r1", command="pre", timeout_ms=100)),
+        SendStep(
+            on_error=OnError.STOP,
+            send=SendSpec(role="r1", command="c0", timeout_ms=100, retries=2),
+        ),
+        SendStep(send=SendSpec(role="r1", command="next", timeout_ms=100)),
+    )
+    r = ProgramRunner.start(_doc(prog), PINS, 0, bindings=B)
+    pre = [a for a in r.next_actions() if isinstance(a, SendAt)]
+    assert len(pre) == 1 and pre[0].command_id == "pre"
+    r.on_event(PauseCommand(at_ns=1 * NS))
+    r.next_actions()
+    r.on_event(TxDoneEvent(pre[0].request_id, TxOutcome.ANSWERED, at_ns=2 * NS, values={"v": 1}))
+    acts = r.next_actions()
+    assert _state_of(r) is RunState.PAUSED and _prog_sends(acts) == []
+    r.on_event(StepOnceCommand(at_ns=3 * NS))
+    step_sends = _prog_sends(r.next_actions())
+    assert len(step_sends) == 1 and step_sends[0].command_id == "c0"
+    assert _state_of(r) is RunState.PAUSED and _active(r) is not None
+    return r, step_sends[0].request_id
+
+
+def test_p2_paused_stepped_send_failed_tx_defers_retry_to_resume_and_completes() -> None:
+    r, req0 = _boot_paused_single_step_send()
+    r.on_event(TxDoneEvent(req0, TxOutcome.TIMEOUT, at_ns=4 * NS))
+    acts = r.next_actions()
+    assert _state_of(r) is RunState.PAUSED and _prog_sends(acts) == []
+
+    for t in (5, 6, 7):
+        r.on_event(TimerEvent(at_ns=t * NS))
+        assert _prog_sends(r.next_actions()) == []
+        r.on_event(TxDoneEvent(req0, TxOutcome.ERROR, at_ns=t * NS))
+        assert _prog_sends(r.next_actions()) == []
+        assert _state_of(r) is RunState.PAUSED
+
+    r.on_event(ResumeCommand(at_ns=10 * NS))
+    resumed_sends = _prog_sends(r.next_actions())
+    assert _state_of(r) is RunState.RUNNING and len(resumed_sends) == 1
+    assert resumed_sends[0].command_id == "c0" and resumed_sends[0].request_id != req0
+
+    r.on_event(TxDoneEvent(resumed_sends[0].request_id, TxOutcome.TIMEOUT, at_ns=11 * NS))
+    retry2 = _prog_sends(r.next_actions())
+    assert len(retry2) == 1 and retry2[0].command_id == "c0"
+    r.on_event(TxDoneEvent(retry2[0].request_id, TxOutcome.ERROR, at_ns=12 * NS))
+    assert _prog_sends(r.next_actions()) == []
+    assert _state_of(r) is RunState.FINISHED and r.outcome is RunOutcome.FAILED
+
+
+def test_p2_paused_stepped_send_deferred_retry_released_by_step_once_not_timer() -> None:
+    r, req0 = _boot_paused_single_step_send()
+    r.on_event(TxDoneEvent(req0, TxOutcome.ERROR, at_ns=4 * NS))
+    assert _prog_sends(r.next_actions()) == [] and _state_of(r) is RunState.PAUSED
+
+    r.on_event(StepOnceCommand(at_ns=5 * NS))
+    r1_sends = _prog_sends(r.next_actions())
+    assert len(r1_sends) == 1 and _state_of(r) is RunState.PAUSED
+
+    r.on_event(TxDoneEvent(r1_sends[0].request_id, TxOutcome.TIMEOUT, at_ns=6 * NS))
+    assert _prog_sends(r.next_actions()) == [] and _state_of(r) is RunState.PAUSED
+    r.on_event(TimerEvent(at_ns=7 * NS))
+    assert _prog_sends(r.next_actions()) == [] and _state_of(r) is RunState.PAUSED
+
+    r.on_event(StepOnceCommand(at_ns=8 * NS))
+    r2_sends = _prog_sends(r.next_actions())
+    assert len(r2_sends) == 1 and r2_sends[0].command_id == "c0"
+
+    r.on_event(
+        TxDoneEvent(r2_sends[0].request_id, TxOutcome.ANSWERED, at_ns=9 * NS, values={"v": 2})
+    )
+    after_ok = r.next_actions()
+    assert _state_of(r) is RunState.PAUSED and _prog_sends(after_ok) == []
+    assert _active(r) is None and not r._single_inflight
+
+    r.on_event(StepOnceCommand(at_ns=10 * NS))
+    nxt = _prog_sends(r.next_actions())
+    assert len(nxt) == 1 and nxt[0].command_id == "next"
+    r.on_event(TxDoneEvent(nxt[0].request_id, TxOutcome.ANSWERED, at_ns=11 * NS, values={"v": 3}))
+    assert _state_of(r) is RunState.PAUSED and _prog_sends(r.next_actions()) == []
+    r.on_event(ResumeCommand(at_ns=12 * NS))
+    r.next_actions()
+    assert _state_of(r) is RunState.FINISHED and r.outcome is RunOutcome.COMPLETED
+
+
 # --- P2-4 ---------------------------------------------------------------------
 
 
