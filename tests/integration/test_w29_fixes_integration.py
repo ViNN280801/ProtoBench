@@ -6,13 +6,23 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from dataclasses import replace
+
 from protobench.application.ports import TimerHandle
 from protobench.application.programs import PerfCounterClock
-from protobench.application.run_journal import JournaledProgramService, RunJournalWriter
+from protobench.application.run_journal import (
+    JournaledProgramService,
+    RunJournalWriter,
+    build_header,
+)
 from protobench.application.run_journal_recovery import RecoveryScanner, export_run, read_journal
 from protobench.application.series_store import SeriesStore
+from protobench.domain.model.experiment import LoopStep, SendSpec, SendStep, WaitStep
 from protobench.domain.program.journal import JournalHeader
+from protobench.domain.program.runner import PauseCommand, ResumeCommand, RunOutcome, RunState
+from protobench.domain.transport import TxStatus
 from protobench.infrastructure.run_recording import RunRecording
+from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer, bindings_for, make_doc
 
 
 def test_shared_t0_and_series_store_sink_into_run_recording(tmp_path: Path) -> None:
@@ -66,3 +76,66 @@ class _ManualHandle:
 class _ManualTimer:
     def call_at(self, t_ns: int, cb: Callable[[], None]) -> TimerHandle:
         return _ManualHandle()
+
+
+def test_journaled_service_paused_param_delegate_on_w26_document(tmp_path: Path) -> None:
+    doc0 = make_doc(
+        (
+            LoopStep(
+                id="lp",
+                count=4,
+                period_ms=50,
+                steps=(
+                    SendStep(
+                        id="sw",
+                        send=SendSpec(role="meter", command="set_wl", params=(("wl", 500),)),
+                    ),
+                    WaitStep(id="wt", duration_ms=20),
+                ),
+            ),
+        ),
+        role_ids=("meter",),
+    )
+    doc777 = replace(
+        doc0,
+        program=(
+            replace(
+                doc0.program[0],
+                steps=(
+                    replace(
+                        doc0.program[0].steps[0],
+                        send=replace(doc0.program[0].steps[0].send, params=(("wl", 777),)),
+                    ),
+                    doc0.program[0].steps[1],
+                ),
+            ),
+        ),
+    )
+    clock = FakeClock(1_000_000_000)
+    timer = FakeTimer(clock)
+    handle = FakeHandle("sess1", auto_status=None, finish_on_cancel=True)
+    hdr = build_header("run-x-jpa", doc0, bindings_for("meter"), {"sess1": handle}, clock=clock)
+    w = RunJournalWriter.create(tmp_path, header=hdr, clock=clock, flush_interval_s=0.05)
+    jps = JournaledProgramService(clock, timer, w)
+    jps.start(doc0, {"meter": "sess1"}, {"sess1": handle})
+    assert jps.state is RunState.RUNNING and len(handle.sent) == 1
+    jps.on_event(PauseCommand(clock.monotonic_ns()))
+    assert jps.state is RunState.PAUSED
+    assert jps.update_pending_params(doc777)
+    assert jps.service.state is RunState.PAUSED
+    jps.on_event(ResumeCommand(clock.monotonic_ns()))
+    for _ in range(20):
+        timer.advance_to(clock.now_ns)
+        for tx in list(handle.txs):
+            if not tx._done:
+                tx.finish(TxStatus.ANSWERED)
+        timer.advance_to(clock.now_ns + 50_000_000)
+        if jps.state is RunState.FINISHED:
+            break
+    wls = [c.params["wl"] for c in handle.sent]
+    assert wls[0] == 500 and 777 in wls[1:], wls
+    assert jps.state is RunState.FINISHED and jps.done is not None
+    assert jps.done.outcome is RunOutcome.COMPLETED
+    assert not jps.journal_failed
+    assert read_journal(w.layout.journal).final_record is not None
+    assert RecoveryScanner(tmp_path).recoverable_runs() == ()

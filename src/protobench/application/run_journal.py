@@ -1137,6 +1137,10 @@ class JournaledProgramService:
     def service(self) -> ProgramService:
         return self._service
 
+    def update_pending_params(self, document: ExperimentDocument) -> bool:
+        """Delegate paused pending-parameter updates to the wrapped service."""
+        return self._service.update_pending_params(document)
+
     @property
     def state(self) -> RunState:
         return self._service.state

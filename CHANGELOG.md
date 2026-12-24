@@ -13,11 +13,23 @@ tag, published builds). The version lives only in `pyproject.toml`.
 
 ## [0.1.0.0] - in development
 
-The current build includes channel connections, a terminal and a protocol editor.
-Programs and plots are planned.
+The current build includes channel connections, a terminal, a protocol editor and
+experiment programs. Live plots are planned.
 
 ### Added
 
+- Experiment tab for one-role programs with session binding table, step tree editor and
+  properties, live run view with pause, single-step, Hold and operator prompts, fixed
+  cleanup block and cleanup results, local undo scoped by run mode, and settings
+  persistence. Saving through `ExperimentCodec` and `Files` keeps unknown `x-` extensions
+  on `Document.root`, and parameter edits made while paused apply on resume to pending
+  steps of the live run. Dry runs execute in virtual time without touching real session
+  handles. Verified by S5 (600 timed reads) on the simulator.
+- Run journal and recording store: run-keyed series chunks with incremental slice reads
+  (`SeriesStore`), step rows and run journal on a single time origin, crash-safe streaming
+  CSV and raw capture from a writer thread with bounded flush/fsync, retention of clean
+  finished runs, and restart recovery plus export bundles for interrupted runs (ES T13:
+  readable to within at most 1 s of a process kill, offered for export on restart).
 - Protocol editor with offline frame preview, undo, support for an optional bundled library and
   JSON, YAML and INI import and export.
 - Interactive frame block strip in the protocol editor with drag reorder, in-place hex and
