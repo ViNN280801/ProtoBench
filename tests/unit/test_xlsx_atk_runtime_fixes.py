@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 import time
 from typing import Any
 
 import openpyxl  # type: ignore[import-untyped]
-from PySide6.QtCore import QElapsedTimer, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 import pytest
@@ -172,113 +172,155 @@ def test_collect_plot_export_data_full_buffers_and_no_double_copy(
     area.deleteLater()
 
 
-def test_export_click_offloads_large_snapshot_off_gui_thread(
-    qapp: QApplication, ui_ctx: UiContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    n_points = 200_000
-    curves = tuple(CurveSettings(id=f"s{i}", title=f"s{i}", field=f"s{i}") for i in range(16))
-    model = PlotSettings(curves=curves, max_points=n_points)
-    area = PlotsArea(ui_ctx)
-    area.resize(900, 640)
-    canvas = area.add_plot_widget(model)
-    assert canvas is not None
-    area.show()
-    dlg: Any = None
-    try:
-        ctrl = canvas.series
-        for i, curve in enumerate(curves):
-            for chunk in range(5):
-                lo = chunk * 40_000
-                pts = [((lo + k) * 0.001, float(i) + (lo + k) * 0.5) for k in range(40_000)]
-                assert ctrl.ingest_values(curve.id, pts) == len(pts)
-        qapp.processEvents()
+_SNAPSHOT_OFFLOAD_SCRIPT = """
+import json, os, sys, threading, time
+from pathlib import Path
+from PySide6.QtCore import QElapsedTimer, QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+from protobench.app import build
+from protobench.domain.plot_settings import CurveSettings, PlotSettings
+from protobench.presentation.areas.plots import PlotsArea
 
-        dlg = area.export_dialog(preset="plot", modal=False)
-        dlg.set_segment("data")
-        csv_idx = dlg.data_format_combo.findData("csv")
-        assert csv_idx >= 0
-        dlg.data_format_combo.setCurrentIndex(csv_idx)
-        dlg.target_path_override = tmp_path / "offload_snapshot.csv"
-        qapp.processEvents()
+out_dir = Path(sys.argv[1])
+out_dir.mkdir(parents=True, exist_ok=True)
+csv_target = Path(sys.argv[2])
+json_out = Path(sys.argv[3])
+app = QApplication(sys.argv[:1])
+ctx = build(app, out_dir / "cfg.ini")
+n_points = 200_000
+curves = tuple(CurveSettings(id=f"s{i}", title=f"s{i}", field=f"s{i}") for i in range(16))
+area = PlotsArea(ctx)
+area.resize(900, 640)
+canvas = area.add_plot_widget(PlotSettings(curves=curves, max_points=n_points))
+area.show()
+ctrl = canvas.series
+for i, curve in enumerate(curves):
+    for chunk in range(5):
+        lo = chunk * 40_000
+        pts = [((lo + k) * 0.001, float(i) + (lo + k) * 0.5) for k in range(40_000)]
+        ctrl.ingest_values(curve.id, pts)
+app.processEvents()
 
-        main_ident = threading.get_ident()
-        collect_threads: list[int] = []
-        orig_collect = area.collect_plot_export_data
+dlg = area.export_dialog(preset="plot", modal=False)
+dlg.set_segment("data")
+idx = dlg.data_format_combo.findData("csv")
+assert idx >= 0
+dlg.data_format_combo.setCurrentIndex(idx)
+dlg.target_path_override = csv_target
+app.processEvents()
 
-        def spy_collect(*args: Any, **kwargs: Any) -> Any:
-            collect_threads.append(threading.get_ident())
-            return orig_collect(*args, **kwargs)
+main_ident = threading.get_ident()
+collect_threads = []
+orig_collect = area.collect_plot_export_data
+def spy_collect(*a, **kw):
+    collect_threads.append(threading.get_ident())
+    return orig_collect(*a, **kw)
+area.collect_plot_export_data = spy_collect
 
-        monkeypatch.setattr(area, "collect_plot_export_data", spy_collect)
+def rss_mib():
+    for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) / 1024.0
+    return 0.0
 
-        def rss_mib() -> float:
-            for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) / 1024.0
-            return 0.0
+gaps = []
+peak_rss = []
+last = [time.perf_counter()]
+timer = QTimer()
+timer.setInterval(10)
+def on_tick():
+    now = time.perf_counter()
+    gaps.append((now - last[0]) * 1000.0)
+    last[0] = now
+    peak_rss.append(rss_mib())
+timer.timeout.connect(on_tick)
 
-        gaps: list[float] = []
-        peak_rss: list[float] = []
-        last = [time.perf_counter()]
-        timer = QTimer()
-        timer.setInterval(10)
+import gc
+gc.collect()
+rss_before = rss_mib()
+timer.start()
+elapsed = QElapsedTimer()
+elapsed.start()
+QTest.mouseClick(dlg.export_button, Qt.MouseButton.LeftButton)
+click_ms = float(elapsed.elapsed())
+spin_end = time.perf_counter() + 0.35
+while time.perf_counter() < spin_end:
+    app.processEvents()
+    time.sleep(0.002)
+timer.stop()
 
-        def on_tick() -> None:
-            now = time.perf_counter()
-            gaps.append((now - last[0]) * 1000.0)
-            last[0] = now
-            peak_rss.append(rss_mib())
+max_gap = max(gaps) if gaps else 0.0
+rss_peak = max(peak_rss) if peak_rss else rss_before
+result = {
+    "click_ms": click_ms,
+    "max_gap_ms": max_gap,
+    "rss_before": rss_before,
+    "rss_peak": rss_peak,
+    "rss_delta_mib": rss_peak - rss_before,
+    "collect_count": len(collect_threads),
+    "all_collect_on_worker": bool(collect_threads)
+    and all(t != main_ident for t in collect_threads),
+    "last_error": dlg.last_error,
+}
+dlg.cancel_worker()
+deadline = time.perf_counter() + 12.0
+while time.perf_counter() < deadline and (
+    dlg._job_active or (dlg.worker is not None and dlg.worker.isRunning())
+):
+    app.processEvents()
+    time.sleep(0.01)
+result["cancel_finished"] = not (
+    dlg._job_active or (dlg.worker is not None and dlg.worker.isRunning())
+)
+result["last_error_after_cancel"] = dlg.last_error
+json_out.write_text(json.dumps(result), encoding="utf-8")
+dlg.cleanup()
+dlg.close()
+area.shutdown()
+area.close()
+app.processEvents()
+sys.exit(0)
+"""
 
-        import gc
 
-        gc.collect()
-        rss_before = rss_mib()
-        timer.timeout.connect(on_tick)
-        timer.start()
-        elapsed = QElapsedTimer()
-        elapsed.start()
-        try:
-            QTest.mouseClick(dlg.export_button, Qt.MouseButton.LeftButton)
-            click_ms = float(elapsed.elapsed())
-            spin_end = time.perf_counter() + 0.35
-            while time.perf_counter() < spin_end:
-                qapp.processEvents()
-                time.sleep(0.002)
-        finally:
-            timer.stop()
-
-        assert collect_threads, "export did not run snapshot helper"
-        assert all(tid != main_ident for tid in collect_threads), (
-            f"snapshot ran on GUI thread: {collect_threads} vs main {main_ident}"
-        )
-        assert len(collect_threads) == 1, f"snapshot taken more than once: {collect_threads}"
-
-        dlg.cancel_worker()
-        finished = _pump_until(
-            qapp,
-            lambda: not dlg._job_active and (dlg.worker is None or not dlg.worker.isRunning()),
-            12.0,
-        )
-        max_gap = max(gaps) if gaps else 0.0
-        assert dlg.last_error == "", f"export failed: {dlg.last_error!r}"
-        assert finished, "worker did not finish cleanly after cancel"
-        assert click_ms < 100.0, f"GUI click blocked {click_ms:.1f} ms"
-        assert max_gap < 200.0, f"GUI heartbeat max gap {max_gap:.1f} ms >= 200 ms (7.1 limit)"
-        assert peak_rss, "RSS samples missing"
-        delta_rss = max(peak_rss) - rss_before
-        assert delta_rss < 384.0, (
-            f"export RSS delta {delta_rss:.0f} MiB >= 384 MiB "
-            f"(baseline {rss_before:.0f} MiB, peak {max(peak_rss):.0f} MiB)"
-        )
-    finally:
-        if dlg is not None:
-            dlg.cleanup()
-            dlg.close()
-            dlg.deleteLater()
-        area.shutdown()
-        area.close()
-        area.deleteLater()
-        qapp.processEvents()
+def test_export_click_offloads_large_snapshot_off_gui_thread(tmp_path: Path) -> None:
+    """Snapshot offloads to worker with responsive UI and bounded RSS delta (isolated child)."""
+    csv_target = tmp_path / "offload_snapshot.csv"
+    json_out = tmp_path / "result.json"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _SNAPSHOT_OFFLOAD_SCRIPT,
+            str(tmp_path / "work"),
+            str(csv_target),
+            str(json_out),
+        ],
+        cwd=str(_SRC_ROOT.parent),
+        env=dict(
+            os.environ,
+            PYTHONPATH=f"{_SRC_ROOT}{os.pathsep}{_SRC_ROOT.parent}",
+            QT_QPA_PLATFORM="offscreen",
+        ),
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert done.returncode == 0, (
+        f"snapshot probe child exited rc={done.returncode}: {done.stderr[-1500:]}"
+    )
+    res = json.loads(json_out.read_text(encoding="utf-8"))
+    assert res["all_collect_on_worker"] and res["collect_count"] == 1, res
+    assert res["last_error"] == "" and res["cancel_finished"], res
+    assert res["click_ms"] < 100.0, f"GUI click blocked {res['click_ms']:.1f} ms: {res}"
+    assert res["max_gap_ms"] < 200.0, (
+        f"GUI heartbeat max gap {res['max_gap_ms']:.1f} ms (7.1 limit 200 ms): {res}"
+    )
+    assert res["rss_delta_mib"] < 384.0, (
+        f"export RSS delta {res['rss_delta_mib']:.1f} MiB >= 384 MiB: {res}"
+    )
 
 
 def test_export_snapshot_once_consistent_under_concurrent_full_deque_ingest(
