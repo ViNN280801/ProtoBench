@@ -51,6 +51,7 @@ dev = [
     # Mutation testing (ci.py stage mutation): needs os.fork.
     'mutmut==3.10.0; sys_platform != "win32"',
     "jsonschema==4.26.0",
+    "openpyxl==3.1.5",
 ]
 standalone = [
     "pyinstaller==6.22.3",
