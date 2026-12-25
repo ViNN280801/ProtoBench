@@ -29,7 +29,6 @@ Full-scale measured on base c3353be8 under shared lock:
 
 from __future__ import annotations
 
-import pytest
 from PySide6.QtWidgets import QApplication
 
 from security.make_a2_device import (
@@ -43,13 +42,6 @@ from security.make_a2_device import (
 from protobench.domain.program.runner import RunState
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ATK-device-a7-1: non-finite monitor replies leave safety guard blind "
-        "instead of firing cannot-see fault"
-    ),
-)
 def test_nonfinite_monitor_replies_trigger_guard_cannot_see_fault(qapp: QApplication) -> None:
     state_finite_low, _ = run_monitor_value(1.0, periods=12)
     assert state_finite_low is RunState.RUNNING, "finite in-band sample must keep run running"
@@ -66,10 +58,6 @@ def test_nonfinite_monitor_replies_trigger_guard_cannot_see_fault(qapp: QApplica
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-device-a10-1: unsolicited frame batch on one session blocks GUI pump over 200 ms",
-)
 def test_a10_unsolicited_frame_batch_keeps_gui_turn_under_200ms(qapp: QApplication) -> None:
     slot_ms, journal_len, state = run_a10_frame_batch(A10_BATCH_COMMITTED, A10_GUARDS)
     QApplication.processEvents()
@@ -81,10 +69,6 @@ def test_a10_unsolicited_frame_batch_keeps_gui_turn_under_200ms(qapp: QApplicati
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-device-a10-2: unsolicited frame flood grows in-memory runner journal without bound",
-)
 def test_a10_frame_flood_in_memory_journal_is_bounded(qapp: QApplication) -> None:
     journal_len, heap_mib = run_unsolicited_journal_flood(JOURNAL_BATCH_COMMITTED)
     QApplication.processEvents()

@@ -1,0 +1,389 @@
+"""Regression tests for A2 device fixes A-7 (guard freshness) and A-10 (flood bounds)."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from unittest.mock import patch
+
+from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
+
+from protobench.domain.expr import Value
+
+from protobench.application.programs import _FRAME_DRAIN_MAX_PER_TURN, ProgramService
+from protobench.application.run_journal import JournaledProgramService, RunJournalWriter
+from protobench.application.run_journal_recovery import read_journal
+from protobench.domain.model.experiment import (
+    ExperimentDocument,
+    FaultAction,
+    FaultPolicy,
+    Guard,
+    GuardAction,
+    Monitor,
+    Role,
+    SendSpec,
+    Series,
+    SeriesSource,
+    SettleMode,
+    WaitStep,
+)
+from protobench.domain.program.journal import JournalHeader
+from protobench.domain.program.monitor import settle_window_satisfied
+from protobench.domain.program.runner import (
+    FRAME_JOURNAL_COMPACT_SLACK,
+    MAX_FRAME_JOURNAL_ENTRIES,
+    FrameEvent,
+    ProgramRunner,
+    ProtocolPin,
+    RunState,
+    StopCommand,
+    TimerEvent,
+    TxDoneEvent,
+    TxOutcome,
+    RunEvent,
+    ValueEvent,
+)
+
+T0 = 1_000_000_000
+MS = 1_000_000
+
+
+def _doc(
+    *,
+    max_misses: int = 3,
+    period_ms: int = 100,
+    guards: tuple[Guard, ...] | None = None,
+    series: tuple[Series, ...] | None = None,
+    policy_action: FaultAction = FaultAction.HOLD,
+) -> ExperimentDocument:
+    return ExperimentDocument(
+        id="exp_devfix",
+        name="devfix",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        series=series
+        if series is not None
+        else (Series(id="s1", source=SeriesSource("r1", "cmdA", "f1")),),
+        guards=(
+            guards
+            if guards is not None
+            else (Guard(id="g1", when="s1 > 10", action=GuardAction.STOP),)
+        ),
+        monitors=(
+            Monitor(
+                id="m1",
+                send=SendSpec(role="r1", command="cmdA"),
+                period_ms=period_ms,
+                max_misses=max_misses,
+            ),
+        ),
+        fault_policy=FaultPolicy(on_step_error=policy_action),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+
+
+def _boot(doc: ExperimentDocument, now: int = T0) -> ProgramRunner:
+    return ProgramRunner.start(
+        doc,
+        {"sess": ProtocolPin(default_timeout_ms=200)},
+        now,
+        bindings={"r1": "sess"},
+    )
+
+
+def _poll_once(
+    r: ProgramRunner, values: Mapping[str, Value] | None, *, advance_ms: int = 100
+) -> None:
+    now = r._now_ns + advance_ms * MS
+    r.on_event(TimerEvent(now))
+    ms = r._monitors[0]
+    assert ms.req_id is not None
+    rid = ms.req_id
+    if values is None:
+        r.on_event(TxDoneEvent(rid, TxOutcome.TIMEOUT, at_ns=now))
+    else:
+        r.on_event(
+            TxDoneEvent(
+                rid,
+                TxOutcome.ANSWERED,
+                at_ns=now,
+                values=dict(values),
+                received_at_ns=now,
+            )
+        )
+
+
+def test_nonfinite_monitor_reply_fires_guard_cannot_see_and_skips_monitor_ok() -> None:
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        for action, expected_state in (
+            (FaultAction.HOLD, RunState.HOLD),
+            (FaultAction.STOP, RunState.STOPPING),
+        ):
+            r = _boot(_doc(policy_action=action))
+            assert r.state is RunState.RUNNING
+            ms = r._monitors[0]
+            assert ms.last_sample_ns == T0
+            before_seq = r._journal_seq
+            _poll_once(r, {"f1": bad})
+            new_kinds = [e.kind for e in r.journal if e.seq >= before_seq]
+            assert "monitor_ok" not in new_kinds
+            assert "monitor_miss" in new_kinds
+            assert "guard_fault" in new_kinds
+            assert ms.misses == 1
+            assert ms.last_sample_ns == T0
+            st_after: RunState = r.state
+            assert st_after in (expected_state, RunState.FINISHED)
+            assert r.last_error is not None
+            assert dict(r.last_error.args).get("status") == "guard_nonfinite"
+
+
+def test_nonfinite_unrelated_monitor_field_counts_miss_and_recovers_without_blinding_guard() -> (
+    None
+):
+    r = _boot(_doc(max_misses=3))
+    ms = r._monitors[0]
+    for _ in range(2):
+        _poll_once(r, {"f1": 1.0})
+    assert r.state is RunState.RUNNING and ms.misses == 0
+    ok_count = sum(1 for e in r.journal if e.kind == "monitor_ok")
+    assert ok_count == 2
+
+    for _ in range(2):
+        _poll_once(r, {"f1": 1.0, "extra": float("nan")})
+    assert r.state is RunState.RUNNING
+    assert ms.misses == 2
+    assert ms.last_sample_ns == T0 + 200 * MS
+    assert sum(1 for e in r.journal if e.kind == "monitor_ok") == 2
+    assert sum(1 for e in r.journal if e.kind == "guard_fault") == 0
+
+    _poll_once(r, {"f1": 2.0})
+    assert ms.misses == 0
+    assert ms.last_sample_ns == T0 + 500 * MS
+    assert r.state is RunState.RUNNING
+
+
+def test_finite_guard_controls_and_settle_nonfinite_semantics() -> None:
+    r_low = _boot(_doc())
+    for _ in range(12):
+        _poll_once(r_low, {"f1": 1.0})
+    assert r_low.state is RunState.RUNNING
+    assert sum(1 for e in r_low.journal if e.kind == "monitor_ok") == 12
+
+    r_high = _boot(_doc())
+    _poll_once(r_high, {"f1": 20.0})
+    assert r_high.state is not RunState.RUNNING
+    assert any(e.kind == "guard" and e.step_id == "g1" for e in r_high.journal)
+
+    samples = [(100, 1.0), (200, float("nan")), (300, 1.0)]
+    assert not settle_window_satisfied(
+        samples,
+        now_ns=300,
+        hold_ns=200,
+        tolerance=0.5,
+        target=1.0,
+        mode=SettleMode.WITHIN,
+        min_samples=2,
+        max_gap_ns=200,
+        floor_ns=0,
+    )
+    assert not math.isfinite(float("inf"))
+
+
+def test_frame_skips_guard_eval_for_unrelated_frames_but_evaluates_matching_inputs() -> None:
+    r = _boot(_doc(guards=(Guard(id="g1", when="s1 > 10", action=GuardAction.STOP),)))
+    eval_calls: list[str] = []
+    orig_eval = r._eval
+
+    def spy_eval(source: str, step: object, scope: Mapping[str, Value] | None = None) -> Value:
+        if source == "s1 > 10":
+            eval_calls.append(source)
+        return orig_eval(source, step, scope)
+
+    with patch.object(r, "_eval", side_effect=spy_eval):
+        base = r._now_ns
+        for i in range(30):
+            r.on_event(FrameEvent("sess", "otherCmd", {"x": i}, at_ns=base + i + 1, role="r1"))
+        assert eval_calls == []
+        assert r.state is RunState.RUNNING
+
+        r.on_event(FrameEvent("sess", "cmdA", {"f1": 20.0}, at_ns=base + 100, role="r1"))
+        assert eval_calls
+        st_guard: RunState = r.state
+        assert st_guard is not RunState.RUNNING
+        assert any(e.kind == "guard" and e.step_id == "g1" for e in r.journal)
+
+    r_direct = _boot(
+        _doc(guards=(Guard(id="gd", when="r1.cmdA.f1 > 10", action=GuardAction.STOP),))
+    )
+    r_direct.on_event(FrameEvent("sess", "cmdA", {"f1": 5.0}, at_ns=T0 + 1, role="r1"))
+    st_d1: RunState = r_direct.state
+    assert st_d1 is RunState.RUNNING
+    r_direct.on_event(FrameEvent("sess", "cmdA", {"f1": 15.0}, at_ns=T0 + 2, role="r1"))
+    st_d2: RunState = r_direct.state
+    assert st_d2 is not RunState.RUNNING
+
+    r_nf = _boot(_doc())
+    r_nf.on_event(FrameEvent("sess", "cmdA", {"f1": float("nan")}, at_ns=T0 + 5, role="r1"))
+    assert r_nf.state is RunState.RUNNING
+    assert "s1" not in r_nf._ext
+
+
+def test_frame_guard_transitive_expression_series_dependency_updates() -> None:
+    doc = _doc(
+        series=(
+            Series(id="s1", source=SeriesSource("r1", "cmdA", "f1")),
+            Series(id="e1", expression="s1 * 2"),
+        ),
+        guards=(Guard(id="ge", when="e1 > 10", action=GuardAction.STOP),),
+    )
+    r = _boot(doc)
+    r.on_event(FrameEvent("sess", "cmdA", {"f1": 3.0}, at_ns=T0 + 1, role="r1"))
+    st1: RunState = r.state
+    assert st1 is RunState.RUNNING
+    r.on_event(FrameEvent("sess", "cmdA", {"f1": 7.0}, at_ns=T0 + 2, role="r1"))
+    st2: RunState = r.state
+    assert st2 is not RunState.RUNNING
+    assert any(e.kind == "guard" and e.step_id == "ge" for e in r.journal)
+
+
+class _ProtoHandle(FakeHandle):
+    def __init__(self, session_id: str) -> None:
+        super().__init__(session_id)
+
+    def subscribe_frames(self, cb: Callable[[object], None]) -> Callable[[], None]:
+        return lambda: None
+
+    def subscribe_state(self, cb: Callable[[str], None]) -> Callable[[], None]:
+        return lambda: None
+
+
+class _ClockAdapter:
+    def __init__(self, clock: FakeClock) -> None:
+        self._clock = clock
+
+    def monotonic_ns(self) -> int:
+        return self._clock.monotonic_ns()
+
+
+def test_service_pump_frame_budget_fifo_carryover_and_stop_bypass() -> None:
+    clock = FakeClock(T0)
+    timer = FakeTimer(clock)
+    svc = ProgramService(clock, timer)
+    doc = ExperimentDocument(
+        id="flood_unit",
+        name="flood_unit",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+    svc.start(doc, {"r1": "sess"}, {"sess": _ProtoHandle("sess")})
+    runner = svc.runner
+    assert runner is not None
+    seen: list[int] = []
+    orig_on_event = runner.on_event
+
+    def recording_on_event(ev: RunEvent) -> None:
+        if isinstance(ev, FrameEvent):
+            seen.append(int(ev.values["tag"]))
+        orig_on_event(ev)
+
+    with patch.object(runner, "on_event", side_effect=recording_on_event):
+        total = _FRAME_DRAIN_MAX_PER_TURN * 2 + 777
+        for i in range(total):
+            svc._frame_inbox.put(FrameEvent("sess", "cmdA", {"tag": i}, at_ns=T0, role="r1"))
+
+        svc.pump()
+        assert len(seen) == _FRAME_DRAIN_MAX_PER_TURN
+        assert seen == list(range(_FRAME_DRAIN_MAX_PER_TURN))
+        assert svc._frame_inbox.qsize() == total - _FRAME_DRAIN_MAX_PER_TURN
+        assert svc._drain_timer_handle is not None
+
+        svc.pump()
+        svc.pump()
+        assert seen == list(range(total))
+        assert svc._frame_inbox.empty()
+
+        for i in range(20_000):
+            svc._frame_inbox.put(FrameEvent("sess", "cmdA", {"tag": i}, at_ns=T0, role="r1"))
+        frame_entries_before_stop = sum(1 for e in runner.journal if e.kind == "frame")
+        svc.on_event(StopCommand(at_ns=clock.monotonic_ns()))
+        assert runner.state in (RunState.STOPPING, RunState.FINISHED)
+        svc.pump()
+        assert sum(1 for e in runner.journal if e.kind == "frame") == frame_entries_before_stop
+    svc.close()
+
+
+def test_runner_frame_journal_bounded_and_seq_monotonic() -> None:
+    r = _boot(_doc(guards=(), series=()))
+    for i in range(30_000):
+        r.on_event(FrameEvent("sess", "cmdA", {"f1": i}, at_ns=T0 + i, role="r1"))
+        if i % 1000 == 0:
+            r.on_event(ValueEvent({"k": i}, at_ns=T0 + i))
+    entries = r.journal
+    seqs = [e.seq for e in entries]
+    assert all(b > a for a, b in zip(seqs, seqs[1:], strict=False))
+    assert seqs[0] == 0
+    assert seqs[-1] == r._journal_seq - 1
+    frame_count = sum(1 for e in entries if e.kind == "frame")
+    assert frame_count <= MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK
+    assert sum(1 for e in entries if e.kind == "values") == 30
+    assert any(e.kind == "state" and e.detail == "running" for e in entries)
+
+
+def test_journaled_service_streams_every_frame_once_across_journal_eviction(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock(T0)
+    timer = FakeTimer(clock)
+    header = JournalHeader(
+        run_id="run-devfix-stream",
+        t0_mono_ns=clock.monotonic_ns(),
+        started_wall_ns=1_700_000_000_000_000_000,
+        experiment_snapshot={"id": "flood_unit"},
+        experiment_digest="c" * 64,
+        bindings={},
+    )
+    writer = RunJournalWriter.create(
+        tmp_path, header=header, clock=_ClockAdapter(clock), flush_interval_s=0.05
+    )
+    jps = JournaledProgramService(clock, timer, writer)
+    doc = ExperimentDocument(
+        id="flood_unit",
+        name="flood_unit",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+    jps.start(doc, {"r1": "sess"}, {"sess": _ProtoHandle("sess")})
+    runner = jps.runner
+    assert runner is not None
+    base_seq = runner._journal_seq
+    nframes = 60_000
+    for batch in range(6):
+        for k in range(10_000):
+            idx = batch * 10_000 + k
+            jps._service._frame_inbox.put(
+                FrameEvent("sess", "cmdA", {"tag": idx}, at_ns=T0 + idx, role="r1")
+            )
+        jps.pump()
+        jps.on_event(TimerEvent(clock.monotonic_ns()))
+        assert (
+            sum(1 for e in runner.journal if e.kind == "frame")
+            <= MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK
+        )
+
+    assert jps._last_runner_seq == runner._journal_seq - 1
+    jps.close()
+    assert writer.close(timeout_s=10.0)
+    res = read_journal(writer.layout.journal)
+    frame_recs = [r for r in res.records if r.data.get("runner_kind") == "frame"]
+    seqs = []
+    for rec in frame_recs:
+        rs = rec.data["runner_seq"]
+        assert isinstance(rs, int)
+        seqs.append(rs)
+    assert len(seqs) == nframes
+    assert len(set(seqs)) == nframes
+    assert seqs == sorted(seqs)
+    assert set(seqs) == set(range(base_seq, base_seq + nframes))

@@ -252,6 +252,8 @@ DEFAULT_PARALLEL_LEAD_MS = 10
 MIN_PARALLEL_BRANCHES = 2
 MAX_PARALLEL_BRANCHES = 32
 MAX_SERIES_POINTS = 8192
+MAX_FRAME_JOURNAL_ENTRIES = 12288
+FRAME_JOURNAL_COMPACT_SLACK = 1024
 
 
 class TxOutcome(StrEnum):
@@ -1321,6 +1323,12 @@ class ProgramRunner:
         self._expr_cache: dict[str, Expression] = {}
         self._queue: list[Action] = []
         self._journal: list[JournalEntry] = []
+        self._journal_seq = 0
+        self._frame_journal_count = 0
+        self._guard_dep_keys: frozenset[str] = frozenset()
+        self._guard_series_by_cmd: dict[tuple[str, str], dict[str, frozenset[str]]] = {}
+        self._monitor_guard_fields: dict[int, tuple[tuple[str, frozenset[str]], ...]] = {}
+        self._guard_nonfinite_seen: set[str] = set()
         self._req_counter = 0
         self._prompt_counter = 0
         self._t0_ns = 0
@@ -1619,7 +1627,8 @@ class ProgramRunner:
         handler = handlers.get(type(event))
         if handler is not None:
             cast("Callable[[RunEvent], None]", handler)(event)
-        self._drive_all(self._now_ns)
+        eval_guards = not isinstance(event, FrameEvent) or self._frame_touches_guard_inputs(event)
+        self._drive_all(self._now_ns, eval_guards=eval_guards)
 
     # -- Scope / expression evaluation ----------------------------------------
 
@@ -1667,7 +1676,7 @@ class ProgramRunner:
     ) -> None:
         self._journal.append(
             JournalEntry(
-                seq=len(self._journal),
+                seq=self._journal_seq,
                 run_ns=self._now_ns - self._t0_ns,
                 kind=kind,
                 step_id=step_id,
@@ -1675,6 +1684,19 @@ class ProgramRunner:
                 detail=detail,
             )
         )
+        self._journal_seq += 1
+        if kind == "frame":
+            self._frame_journal_count += 1
+            if self._frame_journal_count > MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK:
+                drop = self._frame_journal_count - MAX_FRAME_JOURNAL_ENTRIES
+                kept: list[JournalEntry] = []
+                for entry in self._journal:
+                    if drop and entry.kind == "frame":
+                        drop -= 1
+                        continue
+                    kept.append(entry)
+                self._journal = kept
+                self._frame_journal_count = MAX_FRAME_JOURNAL_ENTRIES
 
     def _emit_log(self, iss: Issue, now: int, step: Step | None = None) -> None:
         self._queue.append(
@@ -3943,7 +3965,7 @@ class ProgramRunner:
                 self._ext[f"{r}.{event.command}.{k}"] = val
             if event.command:
                 self._record_response_series(r, event.command, event.values, now)
-        self._check_guards(now)
+        self._check_frame_guards(event, now)
         if self._is_stopped_or_cleaning():
             return
 
@@ -4218,9 +4240,9 @@ class ProgramRunner:
 
     def _build_guard_monitor_map(self) -> None:
         self._guard_monitors.clear()
+        names_by_guard: dict[str, frozenset[str]] = {}
         for g in self._doc.guards:
             g_obj: Any = g
-            matched: list[_MonitorState] = []
             names: set[str] = set()
             if isinstance(g_obj, Guard):
                 when_any: Any = g_obj.when
@@ -4229,23 +4251,114 @@ class ProgramRunner:
                         names = _cleanup_expr_names(when_any)
                     except ExprError:
                         names = set()
-            for ms in self._monitors:
-                m = ms.spec
-                prefix = f"{m.send.role}.{m.send.command}."
-                direct = any(n.startswith(prefix) for n in names)
-                series_hit = False
+            names_by_guard[g.id] = frozenset(names)
+            self._guard_monitors[g.id] = tuple(
+                ms for ms in self._monitors if self._guard_matches_monitor(names, ms)
+            )
+        self._build_guard_input_caches(names_by_guard)
+
+    def _guard_matches_monitor(self, names: set[str], ms: _MonitorState) -> bool:
+        m = ms.spec
+        prefix = f"{m.send.role}.{m.send.command}."
+        if any(n.startswith(prefix) for n in names):
+            return True
+        for ser in self._series_by_id.values():
+            if (
+                ser.id in names
+                and ser.source is not None
+                and ser.source.role == m.send.role
+                and ser.source.command == m.send.command
+            ):
+                return True
+        return False
+
+    def _guard_series_dep_names(self, all_names: set[str]) -> set[str]:
+        dep_names: set[str] = set(all_names)
+        expr_by_series = {
+            ser.id: ser.expression for ser in self._series_by_id.values() if ser.expression
+        }
+        for _ in range(len(expr_by_series) + 1):
+            added = False
+            for name in list(dep_names):
+                src_expr = expr_by_series.get(name)
+                if src_expr is None:
+                    continue
+                try:
+                    deps = _cleanup_expr_names(src_expr)
+                except ExprError:
+                    continue
+                fresh = deps - dep_names
+                if fresh:
+                    dep_names.update(fresh)
+                    added = True
+            if not added:
+                break
+        return dep_names
+
+    def _build_guard_input_caches(self, names_by_guard: Mapping[str, frozenset[str]]) -> None:
+        all_names: set[str] = set()
+        for names in names_by_guard.values():
+            all_names.update(names)
+        dep_names = self._guard_series_dep_names(all_names)
+        series_by_cmd: dict[tuple[str, str], dict[str, set[str]]] = {}
+        for ser in self._series_by_id.values():
+            if ser.id in dep_names and ser.source is not None:
+                src = ser.source
+                fmap = series_by_cmd.setdefault((src.role, src.command), {})
+                fmap.setdefault(src.field, set()).add(ser.id)
+        mon_guard_fields: dict[int, list[tuple[str, frozenset[str]]]] = {}
+        for g_id, names in names_by_guard.items():
+            for ms in self._guard_monitors.get(g_id, ()):
+                prefix = f"{ms.spec.send.role}.{ms.spec.send.command}."
+                fields: set[str] = {n[len(prefix) :] for n in names if n.startswith(prefix)}
                 for ser in self._series_by_id.values():
                     if (
                         ser.id in names
                         and ser.source is not None
-                        and ser.source.role == m.send.role
-                        and ser.source.command == m.send.command
+                        and ser.source.role == ms.spec.send.role
+                        and ser.source.command == ms.spec.send.command
                     ):
-                        series_hit = True
-                        break
-                if direct or series_hit:
-                    matched.append(ms)
-            self._guard_monitors[g.id] = tuple(matched)
+                        fields.add(ser.source.field)
+                mon_guard_fields.setdefault(id(ms), []).append((g_id, frozenset(fields)))
+        self._guard_dep_keys = frozenset(dep_names)
+        self._guard_series_by_cmd = {
+            key: {f: frozenset(ids) for f, ids in fmap.items()}
+            for key, fmap in series_by_cmd.items()
+        }
+        self._monitor_guard_fields = {k: tuple(v) for k, v in mon_guard_fields.items()}
+
+    def _check_frame_guards(self, event: FrameEvent, now: int) -> None:
+        if self._frame_touches_guard_inputs(event):
+            self._check_guards(now)
+        elif (
+            self._doc.guards
+            and not self._cleanup_started
+            and self._state not in (RunState.STOPPING, RunState.FINISHED, RunState.IDLE)
+            and self._stop_after_active is None
+        ):
+            self._check_guard_staleness(now)
+
+    def _frame_touches_guard_inputs(self, event: FrameEvent) -> bool:
+        if not self._doc.guards:
+            return False
+        if not self._guard_dep_keys and not self._guard_series_by_cmd:
+            return False
+        roles: list[str] = (
+            [event.role]
+            if event.role
+            else sorted({r for r, sid in self._bmap.items() if sid == event.session_id})
+        )
+        if self._guard_dep_keys:
+            for r in roles:
+                for k in event.values:
+                    if f"{r}.{event.command}.{k}" in self._guard_dep_keys:
+                        return True
+        if event.values:
+            for r in roles:
+                field_map = self._guard_series_by_cmd.get((r, event.command))
+                if field_map and any(k in field_map for k in event.values):
+                    return True
+        return False
 
     def _session_monitor_busy(
         self, session_id: str, except_ms: _MonitorState | None = None
@@ -4385,19 +4498,51 @@ class ProgramRunner:
         if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
             return
         if event.status is TxOutcome.ANSWERED:
-            ms.misses = 0
             sample_t = event.received_at_ns or event.at_ns or now
-            ms.last_sample_ns = sample_t
-            self._record_response_values_with_t(
-                role_id=ms.spec.send.role,
-                command=ms.spec.send.command,
-                values=event.values,
-                sample_t=sample_t,
-            )
-            self._journal_entry(
-                "monitor_ok", step_id=ms.spec.id, role=ms.spec.send.role, detail=str(ms.misses)
-            )
-            self._check_guards(now)
+            nonfinite_fields = {
+                k
+                for k, v in event.values.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(v)
+            }
+            if not nonfinite_fields:
+                for g_id, _fields in self._monitor_guard_fields.get(id(ms), ()):
+                    self._guard_nonfinite_seen.discard(g_id)
+                ms.misses = 0
+                ms.last_sample_ns = sample_t
+                self._record_response_values_with_t(
+                    role_id=ms.spec.send.role,
+                    command=ms.spec.send.command,
+                    values=event.values,
+                    sample_t=sample_t,
+                )
+                self._journal_entry(
+                    "monitor_ok", step_id=ms.spec.id, role=ms.spec.send.role, detail=str(ms.misses)
+                )
+                self._check_guards(now)
+            else:
+                self._record_response_values_with_t(
+                    role_id=ms.spec.send.role,
+                    command=ms.spec.send.command,
+                    values=event.values,
+                    sample_t=sample_t,
+                )
+                bad_guards = [
+                    g_id
+                    for g_id, fields in self._monitor_guard_fields.get(id(ms), ())
+                    if fields & nonfinite_fields and g_id not in self._guard_nonfinite_seen
+                ]
+                for g_id in bad_guards:
+                    self._guard_nonfinite_seen.add(g_id)
+                    if self._cleanup_started or self._state in (
+                        RunState.STOPPING,
+                        RunState.FINISHED,
+                        RunState.HOLD,
+                    ):
+                        continue
+                    self._guard_cannot_see(g_id, ms.spec.id, now, status="guard_nonfinite")
+                self._monitor_miss(ms, now)
+                if not self._is_stopped_or_cleaning():
+                    self._check_guards(now)
         elif event.status is TxOutcome.TIMEOUT or event.status is TxOutcome.ERROR:
             self._monitor_miss(ms, now)
 
@@ -4430,6 +4575,15 @@ class ProgramRunner:
                 self._guard_true.discard(g.id)
         return newly
 
+    def _guard_cannot_see(self, g_id: str, m_id: str, now: int, *, status: str) -> None:
+        failure = issue("program.error.tx_failed", step=g_id, status=status)
+        self._last_error = failure
+        self._journal_entry("guard_fault", step_id=g_id, detail=m_id)
+        if self._doc.fault_policy.on_step_error is FaultAction.STOP:
+            self._begin_stop(now, RunOutcome.FAILED, True, failure)
+        else:
+            self._enter_hold(failure, None, now)
+
     def _check_guard_staleness(self, now: int) -> None:
         for g in self._doc.guards:
             mons = self._guard_monitors.get(g.id, ())
@@ -4437,13 +4591,7 @@ class ProgramRunner:
                 period_ns = ms.spec.period_ms * NS_PER_MS
                 limit_ns = max(1, ms.spec.max_misses) * period_ns
                 if now - ms.last_sample_ns > limit_ns:
-                    failure = issue("program.error.tx_failed", step=g.id, status="guard_stale")
-                    self._last_error = failure
-                    self._journal_entry("guard_fault", step_id=g.id, detail=ms.spec.id)
-                    if self._doc.fault_policy.on_step_error is FaultAction.STOP:
-                        self._begin_stop(now, RunOutcome.FAILED, True, failure)
-                    else:
-                        self._enter_hold(failure, None, now)
+                    self._guard_cannot_see(g.id, ms.spec.id, now, status="guard_stale")
                     return
 
     def _check_guards(self, now: int) -> None:
@@ -4476,11 +4624,12 @@ class ProgramRunner:
 
     # -- W27 shared drive, timers, resume --------------------------------------
 
-    def _drive_all(self, now: int) -> None:
+    def _drive_all(self, now: int, *, eval_guards: bool = True) -> None:
         if self._is_terminal_or_cleaning():
             return
         self._check_reconnect_deadlines(now)
-        self._check_guards(now)
+        if eval_guards:
+            self._check_guards(now)
         if self._is_stopped_or_cleaning():
             return
         if self._parallel is not None:

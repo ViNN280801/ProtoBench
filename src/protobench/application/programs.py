@@ -94,6 +94,8 @@ from protobench.domain.transport import (
 )
 from protobench.domain.validation import Issue, Level, issue
 
+_FRAME_DRAIN_MAX_PER_TURN = 12288
+
 
 class PerfCounterClock:
     """D1 process clock: ``time.perf_counter_ns()`` (never ``monotonic_ns`` on py3.12)."""
@@ -376,6 +378,7 @@ class ProgramService:
         self._inbox: SimpleQueue[tuple[int, TransactionHandle]] = SimpleQueue()
         self._active_txs: dict[int, tuple[str, TransactionHandle]] = {}
         self._period_timer: TimerHandle | None = None
+        self._drain_timer_handle: TimerHandle | None = None
         self._done_action: Done | None = None
         self._bmap: dict[str, str] = {}
         self._frame_inbox: SimpleQueue[FrameEvent] = SimpleQueue()
@@ -629,7 +632,7 @@ class ProgramService:
                 role=role,
             )
         )
-        self._timer.call_at(self._clock.monotonic_ns(), self._on_drain_timer)
+        self._schedule_drain_timer()
 
     def _match_command_id_by_code(self, session_id: str, data: bytes) -> str:
         proto = self._pin_objs.get(session_id)
@@ -844,14 +847,17 @@ class ProgramService:
         return True, compat
 
     def _drain_frames_into_runner(self, runner: ProgramRunner) -> None:
-        while True:
+        processed = 0
+        while processed < _FRAME_DRAIN_MAX_PER_TURN:
             try:
                 fe = self._frame_inbox.get_nowait()
             except Empty:
                 break
-            if runner.state is RunState.FINISHED:
-                continue
-            runner.on_event(fe)
+            if runner.state is not RunState.FINISHED:
+                runner.on_event(fe)
+            processed += 1
+        if not self._frame_inbox.empty():
+            self._schedule_drain_timer()
 
     def _release_handles(self) -> None:
         self._clear_unsubscribes()
@@ -885,7 +891,15 @@ class ProgramService:
             runner.on_event(TimerEvent(self._clock.monotonic_ns()))
             self._flush()
 
+    def _schedule_drain_timer(self) -> None:
+        if self._drain_timer_handle is not None:
+            return
+        self._drain_timer_handle = self._timer.call_at(
+            self._clock.monotonic_ns(), self._on_drain_timer
+        )
+
     def _on_drain_timer(self) -> None:
+        self._drain_timer_handle = None
         self.pump()
 
     def _drain_inbox_events(self) -> None:
