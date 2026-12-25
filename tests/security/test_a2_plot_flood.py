@@ -29,7 +29,6 @@ Full-scale measured on base c3353be8 under shared lock:
 
 from __future__ import annotations
 
-import pytest
 from PySide6.QtWidgets import QApplication
 
 from security.make_a2_plot_flood import (
@@ -41,12 +40,6 @@ from protobench.domain.program.journal import DEFAULT_MAX_POINTS_PER_SERIES
 from protobench.presentation.context import UiContext
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ATK-plot-flood-1: live incremental alignment per-sample push cost is quadratic in history"
-    ),
-)
 def test_incremental_live_alignment_single_sample_stream_bounded_time(qapp: QApplication) -> None:
     elapsed_ms, emitted = run_single_sample_live_pushes(4_000)
     assert emitted > 0
@@ -57,12 +50,6 @@ def test_incremental_live_alignment_single_sample_stream_bounded_time(qapp: QApp
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ATK-plot-flood-2: live alignment buffers retain all points and grow past series ring cap"
-    ),
-)
 def test_live_alignment_point_buffers_bounded_like_series_ring(qapp: QApplication) -> None:
     n_input = DEFAULT_MAX_POINTS_PER_SERIES + 40_000
     kept = run_live_retention_count(n_input)
@@ -74,13 +61,6 @@ def test_live_alignment_point_buffers_bounded_like_series_ring(qapp: QApplicatio
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ATK-plot-flood-3: look-only PlotCanvas apply_settings "
-        "replays entire live history on GUI thread"
-    ),
-)
 def test_live_plot_look_only_apply_settings_bounded_time(
     ui_ctx: UiContext, qapp: QApplication
 ) -> None:

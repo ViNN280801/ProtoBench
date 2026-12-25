@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from PySide6.QtWidgets import QApplication
 
 from security.make_a2_template import (
@@ -37,10 +36,6 @@ from security.make_a2_template import (
 from protobench.presentation.context import UiContext
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-template-1: plot template title_text HTML rendered as rich text in plot title",
-)
 def test_template_title_text_renders_literal_not_html(ui_ctx: UiContext, tmp_path: Path) -> None:
     path = write_template_json(tmp_path / "title.json", "title")
     canvas, ok = open_template_canvas(ui_ctx, path)
@@ -61,10 +56,6 @@ def test_template_title_text_renders_literal_not_html(ui_ctx: UiContext, tmp_pat
         QApplication.processEvents()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-template-2: plot template axis title HTML rendered as rich text in axis label",
-)
 def test_template_axis_title_renders_literal_not_html(ui_ctx: UiContext, tmp_path: Path) -> None:
     path = write_template_json(tmp_path / "axis.json", "axis")
     canvas, ok = open_template_canvas(ui_ctx, path)
@@ -86,10 +77,6 @@ def test_template_axis_title_renders_literal_not_html(ui_ctx: UiContext, tmp_pat
         QApplication.processEvents()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-template-3: plot template curve legend_text HTML rendered in legend label",
-)
 def test_template_legend_text_renders_literal_not_html(ui_ctx: UiContext, tmp_path: Path) -> None:
     path = write_template_json(tmp_path / "legend.json", "legend")
     canvas, ok = open_template_canvas(ui_ctx, path)

@@ -7,6 +7,7 @@ non-finite or non-numeric result increment ``dropped_samples`` and never raise i
 
 from __future__ import annotations
 
+import html
 import math
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -22,7 +23,14 @@ from protobench.domain.plot_settings import (
     PlotSettings,
 )
 from protobench.domain.plot_sources import parse_series_expression
+from protobench.domain.program.journal import DEFAULT_MAX_POINTS_PER_SERIES
 from protobench.domain.validation import Issue, issue
+
+
+def escape_plot_markup(text: str) -> str:
+    """Escape file/user text so pyqtgraph HTML label sinks render it literally."""
+    return html.escape(text, quote=True)
+
 
 SeriesKeyT = tuple[str, str]
 SourceKeyT = tuple[str, str, str, float, float]
@@ -882,17 +890,47 @@ def plot_settings_from_document(doc: Any, binding: Any = None) -> PlotSettings:
 _SELF_GATE_KEY = "__base_self__"
 
 
+def _retention_cap(settings: PlotSettings) -> int:
+    return max(1, min(DEFAULT_MAX_POINTS_PER_SERIES, int(settings.max_points)))
+
+
+def _live_alignment_signature(settings: PlotSettings) -> tuple[Any, ...]:
+    """Fields that affect aligned/derived point values or retained window size."""
+    return (
+        settings.alignment_method,
+        settings.max_gap_ms,
+        settings.max_row_skew_ms,
+        settings.nominal_period_x_ms,
+        settings.nominal_period_y_ms,
+        settings.same_record_step,
+        settings.x_mode,
+        settings.x_series,
+        settings.x_source,
+        _retention_cap(settings),
+        tuple((c.id, c.field, c.source) for c in settings.curves),
+        tuple(settings.derived_series),
+    )
+
+
 class LivePlotAlignment:
     """Incremental live alignment buffers per curve over an ``IncrementalAligner`` set.
 
-    Only finalized aligned points are appended on data arrival; earlier output points
-    never move on data arrival. Explicit ``update_settings`` (settings apply, undo or redo)
-    rebuilds aligners with the new config and replays retained raw pushed samples.
+    Only finalized aligned points are appended on data arrival; earlier retained output
+    points never move on data arrival. Raw buffers and displayed points are bounded to
+    the per-series ring cap (``min(settings.max_points, DEFAULT_MAX_POINTS_PER_SERIES)``).
+    Per-curve aligners compact their settled history independently once past a small
+    internal window by re-feeding only trailing X context and un-settled base samples, so
+    aligner buffers never grow with session length and no already-emitted point repeats.
+    ``dropped_count`` is cumulative alignment drops (ring evictions are not alignment
+    drops). Explicit ``update_settings`` replays
+    only when alignment-relevant fields change; look-only updates keep runtime buffers.
     Derived-series curves compute live from settled aligned inputs and extend monotonically.
     """
 
     def __init__(self, settings: PlotSettings) -> None:
         self._settings = settings
+        self._cap = _retention_cap(settings)
+        self._align_window = min(self._cap, 8192)
         self._cfg = alignment_config_from_settings(settings)
         self._raw_x: dict[Hashable, list[Sample]] = {}
         self._raw_y: dict[Hashable, list[Sample]] = {}
@@ -904,8 +942,12 @@ class LivePlotAlignment:
         self._x_keys: dict[str, Hashable] = {}
         self._y_keys: dict[str, Hashable] = {}
         self._aligners: dict[str, IncrementalAligner] = {}
+        self._y_fed: dict[str, list[Sample]] = {}
+        self._drop_base: dict[str, int] = {}
         self._points: dict[str, list[tuple[float, float]]] = {}
         self._skews: dict[str, list[tuple[float, float]]] = {}
+        self._pts_mut: dict[str, int] = {}
+        self._pts_cache: dict[str, tuple[int, tuple[float, ...], tuple[float, ...]]] = {}
         self._drops: dict[str, int] = {}
         self._d_cfg: dict[str, DerivedSeriesConfig] = {}
         self._d_base_name: dict[str, str] = {}
@@ -933,6 +975,7 @@ class LivePlotAlignment:
             cid = curve.id
             self._points[cid] = []
             self._skews[cid] = []
+            self._pts_mut[cid] = 0
             self._drops[cid] = 0
             curve_spec = specs_by_id.get(curve.field)
             if curve_spec is not None:
@@ -951,6 +994,8 @@ class LivePlotAlignment:
             if s.x_mode == "series" and s.x_series:
                 self._x_keys[cid] = self._x_key_for(curve)
                 self._aligners[cid] = IncrementalAligner(self._cfg)
+                self._y_fed[cid] = []
+                self._drop_base[cid] = 0
 
     def _x_key_for(self, curve: CurveSettings) -> Hashable:
         x_source = self._settings.x_source or curve.source
@@ -993,14 +1038,20 @@ class LivePlotAlignment:
         self._d_compiled[sid] = compile_derived_expr(cfg_d)
 
     def update_settings(self, settings: PlotSettings) -> None:
-        """Rebuild aligners with new settings and replay all retained raw samples."""
+        """Replay retained raw samples only when alignment settings change."""
         if settings == self._settings:
+            return
+        if _live_alignment_signature(settings) == _live_alignment_signature(self._settings):
+            self._settings = settings
             return
         was_finalized = self._finalized
         self._settings = settings
+        self._cap = _retention_cap(settings)
+        self._align_window = min(self._cap, 8192)
         self._finalized = False
         self._reset_runtime()
         self._push_internal(self._raw_x, self._raw_y)
+        self._trim_points_to_cap()
         if was_finalized:
             self.finalize()
         self.revision += 1
@@ -1022,16 +1073,16 @@ class LivePlotAlignment:
         key: Hashable,
         cid: str = "",
         alt_key: str = "",
-    ) -> list[Sample]:
-        out: list[Sample] = []
+    ) -> Sequence[Sample]:
         ps = _pair_of(key)
         if ps is not None:
             tkey: Hashable = (ps[0], ps[1])
             if tkey in m:
-                return list(m[tkey])
+                return m[tkey]
             sk = f"{ps[0]}:{ps[1]}"
             if sk in m:
-                return list(m[sk])
+                return m[sk]
+        out: list[Sample] = []
         for src, chunk in m.items():
             if self._matches(src, key) or (cid and src == cid) or (alt_key and src == alt_key):
                 out.extend(chunk)
@@ -1072,15 +1123,51 @@ class LivePlotAlignment:
         for k, vals in y_map.items():
             self._raw_y.setdefault(k, []).extend(vals)
         self._push_internal(x_map, y_map)
+        self._trim_raw_to_cap()
+        self._trim_points_to_cap()
         self.revision += 1
         return sum(len(v) for v in y_map.values())
+
+    def _trim_raw_to_cap(self) -> None:
+        cap = self._cap
+        for m in (self._raw_x, self._raw_y):
+            for lst in m.values():
+                if len(lst) > cap:
+                    del lst[:-cap]
+
+    def _maybe_compact_aligner(self, cid: str) -> None:
+        aligner = self._aligners[cid]
+        fed = self._y_fed[cid]
+        window = self._align_window
+        if aligner.output_count < window and len(fed) < window * 2:
+            return
+        settled = min(aligner.settled_base_count, len(fed))
+        tail = fed[settled:]
+        xs_all = self._select_map_samples(self._raw_x, self._x_keys.get(cid, ""), cid)
+        xs_tail = list(xs_all[-window:]) if len(xs_all) > window else list(xs_all)
+        na = IncrementalAligner(self._cfg)
+        carried = na.push(x=xs_tail, y=tail)
+        self._aligners[cid] = na
+        self._y_fed[cid] = list(tail)
+        self._drop_base[cid] = self._drops.get(cid, 0) - na.dropped_count
+        self._append_emitted(cid, carried, self._drop_base[cid] + na.dropped_count)
+
+    def _trim_points_to_cap(self) -> None:
+        cap = self._cap
+        for cid, pts in self._points.items():
+            if len(pts) > cap:
+                del pts[:-cap]
+                self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
+            sk = self._skews.get(cid)
+            if sk is not None and len(sk) > cap:
+                del sk[:-cap]
 
     def _push_internal(
         self,
         x_map: Mapping[Hashable, Sequence[Sample]],
         y_map: Mapping[Hashable, Sequence[Sample]],
     ) -> None:
-        curve_x_new: dict[str, list[Sample]] = {}
+        curve_x_new: dict[str, Sequence[Sample]] = {}
         for curve in self._settings.curves:
             cid = curve.id
             if cid in self._d_curve_spec:
@@ -1090,13 +1177,19 @@ class LivePlotAlignment:
             aligner = self._aligners.get(cid)
             if aligner is not None:
                 x_items = self._select_map_samples(x_map, self._x_keys.get(cid, ""), cid)
-                before = aligner.output_count
-                aligner.push(x=x_items, y=y_items)
-                self._append_emitted(cid, aligner.points[before:], aligner.dropped_count)
+                emitted = aligner.push(x=x_items, y=y_items)
+                self._y_fed[cid].extend(y_items)
+                drops = self._drop_base.get(cid, 0) + aligner.dropped_count
+                self._append_emitted(cid, emitted, drops)
+                self._maybe_compact_aligner(cid)
             else:
+                added = False
                 for s in y_items:
                     if math.isfinite(s.t):
                         self._points[cid].append((s.t / 1000.0, s.value))
+                        added = True
+                if added:
+                    self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
         for spec in self._settings.derived_series:
             self._feed_derived_spec(spec.id, "", x_map, y_map)
         self._advance_derived(curve_x_new)
@@ -1133,10 +1226,11 @@ class LivePlotAlignment:
             if csid == sid:
                 self._points[cid].clear()
                 self._skews[cid].clear()
+                self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
                 self._d_curve_fed[cid] = 0
                 self._drops[cid] = len(self._d_base_samples[sid])
 
-    def _advance_derived(self, curve_x_new: Mapping[str, list[Sample]]) -> None:
+    def _advance_derived(self, curve_x_new: Mapping[str, Sequence[Sample]]) -> None:
         for spec in self._settings.derived_series:
             sid = spec.id
             self._advance_one_derived(sid)
@@ -1150,13 +1244,14 @@ class LivePlotAlignment:
             self._d_curve_fed[cid] = len(produced)
             aligner = self._d_curve_aligners.get(cid)
             if aligner is not None:
-                before = aligner.output_count
-                aligner.push(x=curve_x_new.get(cid, ()), y=new_d)
+                emitted = aligner.push(x=curve_x_new.get(cid, ()), y=new_d)
                 drops = aligner.dropped_count + self._d_extra_drops[sid]
-                self._append_emitted(cid, aligner.points[before:], drops)
+                self._append_emitted(cid, emitted, drops)
             else:
                 for s in new_d:
                     self._points[cid].append((s.t / 1000.0, s.value))
+                if new_d:
+                    self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
                 self._drops[cid] = self._d_extra_drops[sid]
 
     def _advance_one_derived(self, sid: str) -> None:
@@ -1189,9 +1284,11 @@ class LivePlotAlignment:
         self._d_cursor[sid] = cursor
 
     def _append_emitted(self, cid: str, points: tuple[Any, ...], dropped: int) -> None:
+        if points:
+            self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
         for p in points:
             self._points[cid].append(p.xy)
-            if p.skewed and self._settings.show_skew_markers:
+            if p.skewed:
                 self._skews[cid].append(p.xy)
         self._drops[cid] = dropped
 
@@ -1199,9 +1296,10 @@ class LivePlotAlignment:
         if self._finalized:
             return
         for cid, aligner in self._aligners.items():
-            before = aligner.output_count
-            aligner.finalize()
-            self._append_emitted(cid, aligner.points[before:], aligner.dropped_count)
+            emitted = aligner.finalize()
+            self._y_fed[cid].clear()
+            drops = self._drop_base.get(cid, 0) + aligner.dropped_count
+            self._append_emitted(cid, emitted, drops)
         for sid, aligners in self._d_input_aligners.items():
             if sid in self._d_failed:
                 continue
@@ -1213,19 +1311,30 @@ class LivePlotAlignment:
                     break
         self._advance_derived({})
         for cid, aligner in self._d_curve_aligners.items():
-            before = aligner.output_count
-            aligner.finalize()
+            emitted = aligner.finalize()
             sid = self._d_curve_spec[cid]
             drops = aligner.dropped_count + self._d_extra_drops[sid]
-            self._append_emitted(cid, aligner.points[before:], drops)
+            self._append_emitted(cid, emitted, drops)
+        self._trim_points_to_cap()
         self._finalized = True
         self.revision += 1
 
     def points(self, curve_id: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
-        pts = tuple(self._points.get(curve_id, ()))
-        return tuple(x for x, _y in pts), tuple(y for _x, y in pts)
+        lst = self._points.get(curve_id)
+        if not lst:
+            return (), ()
+        mut = self._pts_mut.get(curve_id, 0)
+        cached = self._pts_cache.get(curve_id)
+        if cached is not None and cached[0] == mut:
+            return cached[1], cached[2]
+        xs = tuple(x for x, _y in lst)
+        ys = tuple(y for _x, y in lst)
+        self._pts_cache[curve_id] = (mut, xs, ys)
+        return xs, ys
 
     def skew_points(self, curve_id: str) -> tuple[tuple[float, float], ...]:
+        if not self._settings.show_skew_markers:
+            return ()
         return tuple(self._skews.get(curve_id, ()))
 
     def derived_issues(self) -> dict[str, tuple[Issue, ...]]:

@@ -129,7 +129,7 @@ def as_sample(obj: object) -> Sample:
 def _samples(items: Iterable[object] | None) -> list[Sample]:
     if items is None:
         return []
-    return [as_sample(item) for item in items]
+    return [item if isinstance(item, Sample) else as_sample(item) for item in items]
 
 
 def _coerce_config(
@@ -416,6 +416,8 @@ class IncrementalAligner:
         self._max_gap = self._config.resolve_max_gap_ms()
         self._max_skew = self._config.max_row_skew_ms
         self._x_all: list[Sample] = []
+        self._ts: list[float] = []
+        self._xv: list[float] = []
         self._x_map: dict[RowId, Sample] = {}
         self._max_x_t = -math.inf
         self._base_max_t = -math.inf
@@ -515,11 +517,7 @@ class IncrementalAligner:
                 if s.row_id is None or isinstance(s.row_id, bool):
                     raise AlignmentConfigError((missing_row_id_issue(),))
         for s in x_items:
-            self._x_all.append(s)
-            if math.isfinite(s.t):
-                self._max_x_t = max(self._max_x_t, s.t)
-            if s.row_id is not None:
-                self._x_map.setdefault(s.row_id, s)
+            self._index_x(s)
         for s in y_items:
             idx = self._base_received
             self._base_received += 1
@@ -538,6 +536,21 @@ class IncrementalAligner:
             self._pending[idx] = (occ, s)
         return self._drain(final=False)
 
+    def _index_x(self, s: Sample) -> None:
+        self._x_all.append(s)
+        if math.isfinite(s.t) and math.isfinite(s.value):
+            if not self._ts or s.t >= self._ts[-1]:
+                self._ts.append(s.t)
+                self._xv.append(s.value)
+            else:
+                pos = bisect_right(self._ts, s.t)
+                self._ts.insert(pos, s.t)
+                self._xv.insert(pos, s.value)
+        if math.isfinite(s.t) and s.t > self._max_x_t:
+            self._max_x_t = s.t
+        if s.row_id is not None:
+            self._x_map.setdefault(s.row_id, s)
+
     def finalize(self) -> tuple[AlignedPoint, ...]:
         """Close the stream: resolve held-back base samples and return final new points."""
         if self._finalized:
@@ -547,19 +560,20 @@ class IncrementalAligner:
         return out
 
     def _drain(self, *, final: bool) -> tuple[AlignedPoint, ...]:
-        ts, xv = self._time_arrays() if self._method is not AlignmentMethod.ROWS else ([], [])
-        for idx in list(self._pending):
-            occ, s = self._pending[idx]
-            if self._method is AlignmentMethod.ROWS:
+        if self._method is AlignmentMethod.ROWS:
+            for idx, (_occ, s) in list(self._pending.items()):
                 if not final and s.row_id not in self._x_map:
                     continue
-                item: AlignedPoint | DropReason = _point_for_row(
-                    idx, s, self._x_map, self._max_skew
-                )
-            else:
-                if not final and s.t >= self._max_x_t:
-                    continue
-                item = _point_for_time(idx, self._method, s, ts, xv, self._max_gap, occ)
+                self._resolved[idx] = _point_for_row(idx, s, self._x_map, self._max_skew)
+                del self._pending[idx]
+            return self._flush_resolved()
+        ts, xv = self._ts, self._xv
+        settled: list[tuple[int, AlignedPoint | DropReason]] = []
+        for idx, (occ, s) in self._pending.items():
+            if not final and s.t >= self._max_x_t:
+                break
+            settled.append((idx, _point_for_time(idx, self._method, s, ts, xv, self._max_gap, occ)))
+        for idx, item in settled:
             del self._pending[idx]
             self._resolved[idx] = item
         return self._flush_resolved()
@@ -577,11 +591,7 @@ class IncrementalAligner:
         return tuple(new_points)
 
     def _time_arrays(self) -> tuple[list[float], list[float]]:
-        xs_sorted = sorted(
-            (x for x in self._x_all if math.isfinite(x.t) and math.isfinite(x.value)),
-            key=lambda x: x.t,
-        )
-        return [x.t for x in xs_sorted], [x.value for x in xs_sorted]
+        return self._ts, self._xv
 
 
 def _build_result_from_parts(

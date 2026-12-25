@@ -21,6 +21,7 @@ from protobench.application.plot_series import (
     LivePlotAlignment,
     PlotSeriesController,
     compute_plot_alignment,
+    escape_plot_markup,
     materialize_sample_map,
 )
 from protobench.domain.plot_settings import (
@@ -153,6 +154,7 @@ class PlotCanvas(QObject):
         self._live_alignment: LivePlotAlignment | None = None
         self._view_cache_key: tuple[Any, ...] | None = None
         self._view_cache: Any = None
+        self._y_range_key: tuple[Any, ...] | None = None
         self._skew_points_rendered: tuple[tuple[float, float], ...] = ()
         self.dropped_count = 0
         self._legend_signature: tuple[Any, ...] | None = None
@@ -372,7 +374,9 @@ class PlotCanvas(QObject):
     def refresh_data(self) -> None:
         """Push changed series samples once per curve and keep labels/legend cheap."""
         use_right = self.settings.second_y_enabled
-        live_rev = self._live_alignment.revision if self._live_alignment is not None else 0
+        is_live = self._live_mode and self._live_alignment is not None
+        live_rev = self._live_alignment.revision if is_live and self._live_alignment else 0
+        data_settings = None if is_live else self.settings
         for curve in self.settings.curves:
             item = self.curves.get(curve.id)
             if item is None:
@@ -381,10 +385,9 @@ class PlotCanvas(QObject):
                 self._series.series_revision(curve.id),
                 self._external_revision,
                 live_rev,
-                curve.smoothing,
-                curve.axis,
+                curve,
                 use_right,
-                self.settings,
+                data_settings,
             )
             xs, ys = self._curve_points(curve)
             if self._curve_render_state.get(curve.id) != state:
@@ -399,9 +402,13 @@ class PlotCanvas(QObject):
                     label_item.setPos(xs[-1], ys[-1])
             label_item = self.end_labels.get(curve.id)
             if label_item is not None:
-                label_item.setText(display_legend_label(curve))
+                label_text = display_legend_label(curve)
+                if label_item.toPlainText() != label_text:
+                    label_item.setText(label_text)
                 has_pts = bool(xs)
-                label_item.setVisible(curve.end_label and curve.visible and has_pts)
+                vis = curve.end_label and curve.visible and has_pts
+                if label_item.isVisible() != vis:
+                    label_item.setVisible(vis)
         self._apply_legend(self.settings)
         if not self._auto_scroll_paused:
             if self.settings.auto_scroll or self.settings.x.range_mode == "follow":
@@ -422,7 +429,10 @@ class PlotCanvas(QObject):
             if last is not None:
                 max_t = last if max_t is None else max(max_t, last)
         if max_t is not None and x.range_mode != "fixed":
-            self.vb.setXRange(max_t - window, max_t, padding=0)
+            lo, hi = max_t - window, max_t
+            cur = self.vb.viewRange()[0]
+            if abs(cur[0] - lo) > 1e-9 or abs(cur[1] - hi) > 1e-9:
+                self.vb.setXRange(lo, hi, padding=0)
         self._apply_y_ranges()
 
     def _collect_window_ys(
@@ -446,6 +456,24 @@ class PlotCanvas(QObject):
     def _apply_y_ranges(self) -> None:
         s = self.settings
         ly = s.left_y
+        ry = s.right_y
+        box = self.right_view_box
+        view = self.vb.viewRange()
+        live_rev = self._live_alignment.revision if self._live_alignment is not None else 0
+        y_key = (
+            ly,
+            ry,
+            tuple((c.id, c.axis, c.visible) for c in s.curves),
+            self._external_revision,
+            live_rev,
+            tuple(self._series.series_revision(c.id) for c in s.curves),
+            tuple(view[0]),
+            tuple(view[1]),
+            tuple(box.viewRange()[1]) if box is not None else None,
+        )
+        if y_key == self._y_range_key:
+            return
+        self._y_range_key = y_key
         if ly.range_mode == "fixed":
             if ly.min_value < ly.max_value:
                 self.vb.setYRange(ly.min_value, ly.max_value, padding=0)
@@ -453,8 +481,6 @@ class PlotCanvas(QObject):
             yr = self._axis_auto_y_range(False)
             if yr is not None:
                 self.vb.setYRange(yr[0], yr[1], padding=0)
-        ry = s.right_y
-        box = self.right_view_box
         if box is not None:
             if ry.range_mode == "fixed":
                 if ry.min_value < ry.max_value:
@@ -686,17 +712,19 @@ class PlotCanvas(QObject):
             self.right_view_box.setLogMode(False, s.right_y.scale == "log")
         for side, axs in (("bottom", s.x), ("left", s.left_y)):
             ax = self.plot_item.getAxis(side)
-            ax.setLabel(self._axis_label(ax, axs.title, axs.unit))
+            ax.setLabel(escape_plot_markup(self._axis_label(ax, axs.title, axs.unit)))
             ax.label.setFont(self._qfont(s.fonts.axis_title))
             ax.setTickFont(self._qfont(s.fonts.ticks))
             if s.fonts.ticks.color:
                 ax.setTextPen(pg.mkPen(s.fonts.ticks.color))
             self._set_tick_format(side, ax, axs.tick_format)
         right_ax = self.plot_item.getAxis("right")
-        right_ax.setLabel(self._axis_label(right_ax, s.right_y.title, s.right_y.unit))
+        right_ax.setLabel(
+            escape_plot_markup(self._axis_label(right_ax, s.right_y.title, s.right_y.unit))
+        )
         right_ax.label.setFont(self._qfont(s.fonts.axis_title))
         right_ax.setTickFont(self._qfont(s.fonts.ticks))
-        self.plot_item.setTitle(s.title_text if s.title_visible else "")
+        self.plot_item.setTitle(escape_plot_markup(s.title_text) if s.title_visible else "")
         self.plot_item.titleLabel.setFont(self._qfont(s.fonts.title))
         self.plot_item.titleLabel.setVisible(s.title_visible and bool(s.title_text))
         self._apply_ranges(s)
@@ -878,7 +906,7 @@ class PlotCanvas(QObject):
         for curve in s.curves:
             item = self.curves.get(curve.id)
             if item is not None and curve.visible:
-                leg.addItem(item, display_legend_label(curve))
+                leg.addItem(item, escape_plot_markup(display_legend_label(curve)))
         leg.setFont(self._qfont(s.fonts.legend))
         leg.setLabelTextColor(pg.mkColor("#ffffff" if self._is_dark_theme() else "#202020"))
         if s.fonts.legend.color:
