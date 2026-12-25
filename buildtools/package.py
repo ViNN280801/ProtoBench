@@ -524,7 +524,7 @@ def _verify_program_refs(
                 f"program {program_key} role {role.id} references unbundled protocol {ref.id!r}"
             )
         expected_file = proto_by_key[ref.id].relative
-        if ref.file and (not _flat_relative(ref.file) or ref.file != expected_file):
+        if ref.file != expected_file:
             raise ValueError(
                 f"program {program_key} role {role.id} protocol file {ref.file!r}"
                 f" does not match bundled {expected_file!r}"
@@ -1255,9 +1255,16 @@ def appimage_scratch() -> Generator[Path, None, None]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def appimage(folder: Path, target: Target, *, release_root: Path | None = None) -> Path:
-    """Pack the release folder as ``<folder>.AppImage`` (into ``release_root`` if given)."""
-    appdir = WORK / "AppDir"
+def appimage(
+    folder: Path,
+    target: Target,
+    *,
+    release_root: Path | None = None,
+    work_root: Path | None = None,
+) -> Path:
+    """Pack the release folder as ``<folder>.AppImage`` (into ``release_root`` if given),
+    staging in ``work_root/AppDir`` when ``work_root`` is given and ``WORK/AppDir`` otherwise."""
+    appdir = (WORK if work_root is None else work_root) / "AppDir"
     if appdir.exists():
         shutil.rmtree(appdir)
     shutil.copytree(folder, appdir / "usr" / "lib" / NAME, symlinks=True)

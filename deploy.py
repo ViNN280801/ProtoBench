@@ -37,7 +37,9 @@ def _check_and_pack(
     *,
     no_package: bool,
     release_root: Path | None,
+    work_root: Path | None = None,
 ) -> int:
+    folder = folder.expanduser().resolve()
     program = folder / package.exe_name()
     if sys.platform == "darwin":
         program = folder / f"{package.NAME}.app" / "Contents" / "MacOS" / package.NAME
@@ -49,12 +51,18 @@ def _check_and_pack(
     packages: list[Path] = []
     if not no_package:
         if sys.platform.startswith("linux"):
-            if release_root is None:
+            if release_root is None and work_root is None:
                 image = package.appimage(folder, target)
-                # The runtime inside the AppImage contains LGPL libfuse: its sources go with it.
+            elif release_root is None:
+                image = package.appimage(folder, target, work_root=work_root)
+            else:
+                image = package.appimage(
+                    folder, target, release_root=release_root, work_root=work_root
+                )
+            # The runtime inside the AppImage contains LGPL libfuse: its sources go with it.
+            if release_root is None:
                 packages.append(package.runtime_sources(target))
             else:
-                image = package.appimage(folder, target, release_root=release_root)
                 packages.append(package.runtime_sources(target, release_root=release_root))
             print(check_appimage(image))
             packages.append(image)
@@ -87,6 +95,7 @@ def build_edition(
     the built bundle's library bytes and readers before any check or packaging step.
     ``release_root`` redirects release outputs without mutating ``package.RELEASE``.
     """
+    release_root = Path(release_root).expanduser().resolve() if release_root is not None else None
     if edition == "client":
         if library_input is not None:
             raise ValueError("library_input is only allowed for the extended edition")
@@ -101,7 +110,8 @@ def build_edition(
         raise ValueError(f"unknown edition: {edition!r}")
     if library_input is None:
         raise ValueError("--library-input is required for the extended edition")
-    plan = package.validate_library_input(Path(library_input))
+    library_input = Path(library_input).expanduser().resolve()
+    plan = package.validate_library_input(library_input)
     target = replace(package.current_target(), suffix="-extended")
     work_root = package.WORK.parent / "pyinstaller-extended"
     with tempfile.TemporaryDirectory(prefix="protobench-library-") as scratch:
@@ -113,7 +123,13 @@ def build_edition(
             work_root=work_root,
         )
         package.verify_built_library(folder, plan, edition="extended")
-    return _check_and_pack(folder, target, no_package=no_package, release_root=release_root)
+    return _check_and_pack(
+        folder,
+        target,
+        no_package=no_package,
+        release_root=release_root,
+        work_root=work_root,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -136,12 +152,16 @@ def main(argv: list[str] | None = None) -> int:
         help="custom release output root instead of build/release",
     )
     args = parser.parse_args(argv)
-    return build_edition(
-        edition=args.edition,
-        library_input=args.library_input,
-        release_root=args.release_root,
-        no_package=args.no_package,
-    )
+    try:
+        return build_edition(
+            edition=args.edition,
+            library_input=args.library_input,
+            release_root=args.release_root,
+            no_package=args.no_package,
+        )
+    except (ValueError, RuntimeError) as exc:
+        print(f"error: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

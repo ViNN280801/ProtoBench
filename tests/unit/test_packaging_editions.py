@@ -191,15 +191,18 @@ def _mutate_ref_case(lib: Path, case: str) -> None:
             protocol=ProtocolRef(id="missing_proto", file="missing_proto.json"),
         )
         _replace_program(lib, "prog_proto_alpha", replace(base, roles=(bad_role,)))
-    elif case == "ref_file_parent":
+    elif case in ("ref_file_parent", "ref_file_empty"):
         raw = (lib / "prog_proto_alpha.json").read_bytes()
         tree = json.loads(raw.decode("utf-8"))
-        tree["roles"][0]["protocol"]["file"] = "../proto_alpha.json"
+        tree["roles"][0]["protocol"]["file"] = (
+            "../proto_alpha.json" if case == "ref_file_parent" else ""
+        )
         _rewrite_program_bytes(lib, "prog_proto_alpha", json.dumps(tree).encode("utf-8"))
     else:
         bad_file = {
             "ref_file_nested": "sub/proto_alpha.json",
             "ref_file_wrong": "proto_beta.json",
+            "ref_file_mismatch": "proto_alpha.json.bak",
         }[case]
         _replace_program(
             lib, "prog_proto_alpha", _program_model("proto_alpha", "2024-01-15", bad_file)
@@ -215,7 +218,14 @@ def _mutate_case(lib: Path, case: str, tmp_path: Path) -> Path:
         "overlap_protocol_program_path",
     ):
         _mutate_manifest_case(lib, case)
-    elif case in ("bad_ref_id", "ref_file_parent", "ref_file_nested", "ref_file_wrong"):
+    elif case in (
+        "bad_ref_id",
+        "ref_file_parent",
+        "ref_file_empty",
+        "ref_file_nested",
+        "ref_file_wrong",
+        "ref_file_mismatch",
+    ):
         _mutate_ref_case(lib, case)
     elif case == "missing_manifest":
         (lib / "manifest.json").unlink()
@@ -259,8 +269,10 @@ def _mutate_case(lib: Path, case: str, tmp_path: Path) -> Path:
         "wrong_protocol_version",
         "bad_ref_id",
         "ref_file_parent",
+        "ref_file_empty",
         "ref_file_nested",
         "ref_file_wrong",
+        "ref_file_mismatch",
         "empty_protocols",
         "empty_programs",
         "symlink_file",
@@ -535,12 +547,14 @@ def test_appimage_and_runtime_sources_custom_release_root(
         return target
 
     monkeypatch.setattr(package, "_download", fake_download)
+    staged_dirs: list[Path] = []
 
     def fake_run(cmd: list[str], **_kwargs: object) -> None:
         for arg in cmd:
             if arg.startswith("--output="):
                 Path(arg.partition("=")[2]).write_bytes(b"tar-bytes")
         if cmd and cmd[0] == str(tmp_path / "appimagetool"):
+            staged_dirs.append(Path(cmd[-2]))
             Path(cmd[-1]).write_bytes(b"image-bytes")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -551,9 +565,15 @@ def test_appimage_and_runtime_sources_custom_release_root(
     out_root = tmp_path / "ext-release"
     image = package.appimage(folder, target, release_root=out_root)
     assert image.parent == out_root and image.is_file()
+    assert staged_dirs[-1] == tmp_path / "work" / "AppDir"
+    custom_work = tmp_path / "ext-work"
+    isolated_image = package.appimage(folder, target, release_root=out_root, work_root=custom_work)
+    assert isolated_image.is_file()
+    assert staged_dirs[-1] == custom_work / "AppDir"
     default_target = package.Target("1.2.3.4", "6.22.3", "3.12", "linux", "x86_64")
     default_image = package.appimage(folder, default_target)
     assert default_image.parent == tmp_path / "release"
+    assert staged_dirs[-1] == tmp_path / "work" / "AppDir"
     sources = package.runtime_sources(target, release_root=out_root)
     assert sources.parent == out_root and sources.is_file()
     assert sources.name.endswith("-sources-extended.tar.xz")
@@ -569,6 +589,8 @@ class DeployStubs:
         self.pyinstaller_calls: list[tuple[package.Target, dict[str, Any]]] = []
         self.checked: list[Path] = []
         self.packaged_roots: list[Path | None] = []
+        self.appimage_work_roots: list[Path | None] = []
+        self.smoke_commands: list[list[str]] = []
         self.reports: list[list[Path]] = []
         monkeypatch.setattr(sys, "platform", platform)
         monkeypatch.setattr(package, "current_target", lambda: self.target)
@@ -579,7 +601,7 @@ class DeployStubs:
         monkeypatch.setattr(package, "runtime_sources", self.runtime_sources)
         monkeypatch.setattr(package, "zip_folder", self.zip_folder)
         monkeypatch.setattr(package, "report", self.report)
-        monkeypatch.setattr(frozen_serial_smoke, "run", lambda command: ())
+        monkeypatch.setattr(frozen_serial_smoke, "run", self.serial_smoke)
         monkeypatch.setattr(deploy, "check_appimage", lambda image: "CHECK-START OK")
 
     def pyinstaller(
@@ -612,14 +634,20 @@ class DeployStubs:
         self.checked.append(folder)
         return []
 
+    def serial_smoke(self, command: list[str]) -> tuple[object, ...]:
+        self.smoke_commands.append(command)
+        return ()
+
     def appimage(
         self,
         folder: Path,
         target: package.Target,
         *,
         release_root: Path | None = None,
+        work_root: Path | None = None,
     ) -> Path:
         self.packaged_roots.append(release_root)
+        self.appimage_work_roots.append(work_root)
         image = (release_root or self.tmp_path / "out") / f"{target.folder}.AppImage"
         image.write_bytes(b"appimage")
         return image
@@ -662,7 +690,7 @@ def test_deploy_default_client_flow_and_leak_guard(
 
     monkeypatch.setattr(package, "pyinstaller", leaking_pyinstaller)
     with pytest.raises(RuntimeError, match="manifest"):
-        deploy.main([])
+        deploy.build_client()
     assert stubs.checked == [] and stubs.reports == []
 
 
@@ -680,7 +708,7 @@ def test_deploy_client_leak_on_explicit_no_package(
 
     monkeypatch.setattr(package, "pyinstaller", leaking_pyinstaller)
     with pytest.raises(RuntimeError):
-        deploy.main(["--no-package"])
+        deploy.build_client(no_package=True)
     leak_file = (
         stubs.pyinstaller(stubs.target)
         / "_internal/protobench/resources/library/programs_manifest.json"
@@ -717,6 +745,7 @@ def test_deploy_extended_cli_and_programmatic(
     )
     assert stubs.pyinstaller_calls[-1][1]["release_root"] == custom_root
     assert stubs.packaged_roots == [custom_root, custom_root]
+    assert stubs.appimage_work_roots == [package.WORK.parent / "pyinstaller-extended"]
     assert stubs.reports[-1][0].parent == custom_root
 
     win_stubs = DeployStubs(tmp_path / "win", monkeypatch, "win32")
@@ -728,7 +757,7 @@ def test_deploy_extended_cli_and_programmatic(
     assert deploy.build_client() == 0
 
     with pytest.raises(ValueError, match="--library-input"):
-        deploy.main(["--edition", "extended"])
+        deploy.build_edition(edition="extended")
     with pytest.raises(ValueError, match="library_input"):
         deploy.build_edition(edition="client", library_input=lib)
     with pytest.raises(ValueError, match="unknown edition"):
@@ -838,3 +867,121 @@ def test_deploy_macos_packaging_paths(tmp_path: Path, monkeypatch: pytest.Monkey
     stubs = DeployStubs(tmp_path, monkeypatch, "darwin")
     assert deploy.main([]) == 0
     assert stubs.reports[-1][0].suffix == ".zip"
+
+
+def test_deploy_relative_release_root_and_library_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_input(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    stubs = DeployStubs(tmp_path, monkeypatch, "linux")
+    original_pyinstaller = stubs.pyinstaller
+
+    def creating_pyinstaller(target: package.Target, **kwargs: Any) -> Path:
+        folder = original_pyinstaller(target, **kwargs)
+        (folder / package.exe_name()).write_bytes(b"exe")
+        return folder
+
+    monkeypatch.setattr(package, "pyinstaller", creating_pyinstaller)
+    assert (
+        deploy.build_edition(
+            edition="extended",
+            library_input=Path("libinput"),
+            release_root=Path("rel_out"),
+        )
+        == 0
+    )
+    built_target, call = stubs.pyinstaller_calls[-1]
+    expected_root = (tmp_path / "rel_out").resolve()
+    expected_folder = expected_root / built_target.folder
+    assert call["release_root"] == expected_root and expected_root.is_absolute()
+    assert (
+        stubs.pyinstaller_calls[-1][1]["work_root"] == package.WORK.parent / "pyinstaller-extended"
+    )
+    assert stubs.appimage_work_roots == [package.WORK.parent / "pyinstaller-extended"]
+    assert len(stubs.smoke_commands) == 1
+    program = Path(stubs.smoke_commands[0][0])
+    assert program.is_absolute() and program.is_file()
+    assert program == expected_folder / package.exe_name()
+
+    stubs.smoke_commands.clear()
+    assert (
+        deploy._check_and_pack(
+            Path("rel_out") / built_target.folder,
+            built_target,
+            no_package=True,
+            release_root=None,
+        )
+        == 0
+    )
+    assert stubs.smoke_commands[0][0] == str(program)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["missing_library", "extra_file", "bad_digest", "client_with_library", "runtime_error"],
+)
+def test_deploy_main_refusals_clean_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    lib = _make_input(tmp_path)
+    stubs = DeployStubs(tmp_path, monkeypatch, "linux")
+    out_root = tmp_path / "refused-out"
+    match_text = ""
+    if case == "missing_library":
+        argv = ["--edition", "extended"]
+        match_text = "--library-input"
+    elif case == "extra_file":
+        (lib / "vectors.json").write_text("{}", encoding="utf-8")
+        argv = [
+            "--edition",
+            "extended",
+            "--library-input",
+            str(lib),
+            "--release-root",
+            str(out_root),
+        ]
+        match_text = "vectors.json"
+    elif case == "bad_digest":
+        program_file = lib / "prog_proto_alpha.json"
+        program_file.write_bytes(program_file.read_bytes() + b" ")
+        argv = [
+            "--edition",
+            "extended",
+            "--library-input",
+            str(lib),
+            "--release-root",
+            str(out_root),
+        ]
+    elif case == "client_with_library":
+        argv = ["--edition", "client", "--library-input", str(lib)]
+        match_text = "library_input"
+    else:
+
+        def fail_validation(path: Path) -> Any:
+            raise RuntimeError("synthetic validation refusal")
+
+        monkeypatch.setattr(package, "validate_library_input", fail_validation)
+        argv = [
+            "--edition",
+            "extended",
+            "--library-input",
+            str(lib),
+            "--release-root",
+            str(out_root),
+        ]
+        match_text = "synthetic validation refusal"
+
+    rc = deploy.main(argv)
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+    assert err.startswith("error: ") and len(err.strip()) > len("error:")
+    if match_text:
+        assert match_text in err
+    assert stubs.pyinstaller_calls == [] and stubs.reports == []
+    assert not out_root.exists()
