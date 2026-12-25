@@ -33,7 +33,14 @@ import urllib.request
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from importlib import metadata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from protobench.application.library_programs import LibraryProgramEntry
+    from protobench.application.protocol_editor import LibraryEntry
+    from protobench.domain.model.experiment import ExperimentDocument
+    from protobench.domain.model.protocol import Protocol
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -42,6 +49,8 @@ RELEASE = BUILD / "release"
 TOOLS = BUILD / "tools"
 NAME = "ProtoBench"
 RESOURCES = ROOT / "src" / "protobench" / "resources"
+LIBRARY_DEST = "protobench/resources/library"
+LIBRARY_MANIFESTS = ("manifest.json", "programs_manifest.json")
 ICONS = ROOT / "packaging" / "icons"
 APPIMAGETOOL_VERSION = "1.9.1"
 APPIMAGETOOL_URL = (
@@ -153,13 +162,14 @@ class Target:
     python: str
     os_name: str
     arch: str
+    suffix: str = ""
 
     @property
     def folder(self) -> str:
-        """Release folder name (product spec 14.4)."""
+        """Release folder name (product spec 14.4, plus optional edition suffix)."""
         return (
             f"{NAME}-{self.version}-pyinstaller-{self.builder_version}"
-            f"-python{self.python}-{self.os_name}-{self.arch}"
+            f"-python{self.python}-{self.os_name}-{self.arch}{self.suffix}"
         )
 
 
@@ -390,16 +400,20 @@ if __name__ == "__main__":
 """.replace("__SMOKE_BUILD_ID__", repr(source_revision()), 1)
 
 
-def pyinstaller(target: Target) -> Path:
-    """Build the one-folder program; return the release folder."""
-    WORK.mkdir(parents=True, exist_ok=True)
-    entry = WORK / "protobench_entry.py"
-    entry.write_text(generated_entry(), "utf-8")
+def _pyinstaller_cmd(
+    entry: Path,
+    extra_data: Sequence[tuple[Path, str]] = (),
+    *,
+    work: Path | None = None,
+) -> list[str]:
+    """PyInstaller command list; default ``extra_data=()`` is identical to the client build."""
+    work_dir = WORK if work is None else work
     sep = ";" if sys.platform == "win32" else ":"
     cmd = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
         "--name", NAME, "--contents-directory", "_internal",
-        "--distpath", str(WORK / "dist"), "--workpath", str(WORK / "work"), "--specpath", str(WORK),
+        "--distpath", str(work_dir / "dist"), "--workpath", str(work_dir / "work"),
+        "--specpath", str(work_dir),
         "--add-data", f"{RESOURCES}{sep}protobench/resources",
         "--copy-metadata", "protobench",
         *icon_options(sys.platform),
@@ -408,15 +422,39 @@ def pyinstaller(target: Target) -> Path:
         f"--additional-hooks-dir={ROOT / 'buildtools' / 'hooks'}",
         "--collect-binaries=libusb_package",
     ]  # fmt: skip
+    for src, dest in extra_data:
+        cmd.extend(["--add-data", f"{src}{sep}{dest}"])
     if sys.platform in ("win32", "darwin"):
         cmd.append("--windowed")
     cmd.append(str(entry))
+    return cmd
+
+
+def pyinstaller(
+    target: Target,
+    *,
+    extra_data: Sequence[tuple[Path, str]] = (),
+    release_root: Path | None = None,
+    work_root: Path | None = None,
+) -> Path:
+    """Build the one-folder program; return the release folder.
+
+    ``extra_data`` pairs ``(source_dir, bundle_dest)`` are appended as extra ``--add-data``
+    arguments after ``RESOURCES``; ``release_root`` and ``work_root`` override ``RELEASE``
+    and ``WORK`` for this call only (global paths are never mutated).
+    """
+    work = WORK if work_root is None else work_root
+    out_root = RELEASE if release_root is None else release_root
+    work.mkdir(parents=True, exist_ok=True)
+    entry = work / "protobench_entry.py"
+    entry.write_text(generated_entry(), "utf-8")
+    cmd = _pyinstaller_cmd(entry, extra_data, work=work)
     subprocess.run(cmd, cwd=ROOT, check=True)
-    folder = RELEASE / target.folder
+    folder = out_root / target.folder
     if folder.exists():
         shutil.rmtree(folder)
-    RELEASE.mkdir(parents=True, exist_ok=True)
-    built = WORK / "dist" / (f"{NAME}.app" if sys.platform == "darwin" else NAME)
+    out_root.mkdir(parents=True, exist_ok=True)
+    built = work / "dist" / (f"{NAME}.app" if sys.platform == "darwin" else NAME)
     shutil.copytree(
         built, folder / built.name if sys.platform == "darwin" else folder, symlinks=True
     )
@@ -424,6 +462,263 @@ def pyinstaller(target: Target) -> Path:
         dropped = prune_linux(folder)
         print(f"pruned {len(dropped)} files: {' '.join(dropped)}")
     return folder
+
+
+@dataclass(frozen=True)
+class LibraryBundlePlan:
+    """Validated flat library input and the exact files an extended bundle must contain."""
+
+    source_dir: Path
+    protocols: tuple[LibraryEntry, ...]
+    programs: tuple[LibraryProgramEntry, ...]
+    protocol_paths: tuple[str, ...]
+    program_paths: tuple[str, ...]
+    expected_files: frozenset[str]
+    manifest_bytes: bytes
+    programs_manifest_bytes: bytes
+    staged_target: str = LIBRARY_DEST
+
+    @property
+    def protocol_count(self) -> int:
+        """Number of bundled protocol manifest entries."""
+        return len(self.protocols)
+
+    @property
+    def program_count(self) -> int:
+        """Number of bundled program manifest entries."""
+        return len(self.programs)
+
+
+def _flat_relative(value: str) -> bool:
+    return bool(value) and PurePosixPath(value).name == value and value not in (".", "..")
+
+
+def _check_library_dir(library_input: Path) -> None:
+    if library_input.is_symlink() or library_input.is_junction():
+        raise ValueError(f"library input must not be a symlink or junction: {library_input}")
+    if not library_input.exists() or not library_input.is_dir():
+        raise ValueError(f"library input is not a directory: {library_input}")
+    for child in sorted(library_input.iterdir()):
+        if child.is_symlink() or child.is_junction() or not child.is_file():
+            raise ValueError(f"unexpected non-file entry in library input: {child.name}")
+    for name in LIBRARY_MANIFESTS:
+        if not (library_input / name).is_file():
+            raise ValueError(f"missing {name} in library input: {library_input}")
+
+
+def _verify_program_refs(
+    model: ExperimentDocument,
+    program_key: str,
+    entries: tuple[LibraryEntry, ...],
+    proto_models: dict[str, Protocol],
+) -> None:
+    from protobench.domain.model.experiment_preflight import BoundProtocol, preflight
+    from protobench.domain.validation import Level
+
+    proto_by_key = {entry.key: entry for entry in entries}
+    bound: dict[str, BoundProtocol] = {}
+    for role in model.roles:
+        ref = role.protocol
+        if ref.id not in proto_by_key:
+            raise ValueError(
+                f"program {program_key} role {role.id} references unbundled protocol {ref.id!r}"
+            )
+        expected_file = proto_by_key[ref.id].relative
+        if ref.file and (not _flat_relative(ref.file) or ref.file != expected_file):
+            raise ValueError(
+                f"program {program_key} role {role.id} protocol file {ref.file!r}"
+                f" does not match bundled {expected_file!r}"
+            )
+        bound[role.id] = BoundProtocol(proto_models[ref.id])
+    errors = [item for item in preflight(model, protocols=bound) if item.level is Level.ERROR]
+    if errors:
+        detail = ", ".join(f"{item.code}@{item.path}" for item in errors)
+        raise ValueError(f"program {program_key} failed preflight: {detail}")
+
+
+def validate_library_input(library_input: Path) -> LibraryBundlePlan:
+    """Validate a flat extended library directory against Frozen contracts A and B.
+
+    Every protocol entry must pass ``EditorFiles.read_entry`` and every program entry
+    ``read_program_entry``; every role reference must resolve to a bundled protocol with a
+    matching flat ``file`` basename and pass ``preflight`` with zero ERROR issues; and the
+    directory's files must equal ``{manifest.json, programs_manifest.json}`` plus the exact
+    declared entry paths (nothing undeclared, no subdirectories or symlinks).
+    """
+    from protobench import lazy
+    from protobench.infrastructure.protocol_editor import EditorFiles
+
+    library_input = Path(library_input)
+    _check_library_dir(library_input)
+    editor_files = EditorFiles(lazy.load, "0.1.0.0", library_input)
+    entries = tuple(sorted(editor_files.entries(), key=lambda e: e.relative))
+    programs = tuple(sorted(editor_files.program_entries(), key=lambda e: e.relative))
+    if not entries:
+        raise ValueError("library input manifest has no protocol entries")
+    if not programs:
+        raise ValueError("library input programs_manifest.json has no program entries")
+    protocol_paths = tuple(entry.relative for entry in entries)
+    program_paths = tuple(entry.relative for entry in programs)
+    for rel in (*protocol_paths, *program_paths):
+        if not _flat_relative(rel):
+            raise ValueError(f"library file path must be a flat filename: {rel}")
+    overlap = set(protocol_paths) & set(program_paths)
+    if overlap:
+        raise ValueError(f"protocol and program share a file path: {sorted(overlap)}")
+    expected = frozenset({*LIBRARY_MANIFESTS, *protocol_paths, *program_paths})
+    actual = frozenset(path.name for path in library_input.iterdir())
+    if actual != expected:
+        raise ValueError(
+            "library input files differ from manifest allowlist: "
+            f"extra={sorted(actual - expected)}, missing={sorted(expected - actual)}"
+        )
+    proto_models: dict[str, Protocol] = {}
+    for entry in entries:
+        stored = editor_files.read_entry(entry)
+        proto_models[entry.key] = editor_files.codec.validate(stored.draft.tree()).protocol
+    for pentry in programs:
+        item = editor_files.read_program_entry(pentry)
+        _verify_program_refs(item.model, pentry.key, entries, proto_models)
+    return LibraryBundlePlan(
+        source_dir=library_input,
+        protocols=entries,
+        programs=programs,
+        protocol_paths=protocol_paths,
+        program_paths=program_paths,
+        expected_files=expected,
+        manifest_bytes=(library_input / "manifest.json").read_bytes(),
+        programs_manifest_bytes=(library_input / "programs_manifest.json").read_bytes(),
+    )
+
+
+def stage_library_input(plan: LibraryBundlePlan, staging_dir: Path) -> tuple[Path, str]:
+    """Byte-copy only the plan's allowlisted files into an empty ``staging_dir``.
+
+    Returns ``(staging_dir, "protobench/resources/library")`` for ``pyinstaller``'s
+    ``extra_data`` parameter.
+    """
+    staging_dir = Path(staging_dir)
+    if staging_dir.is_symlink() or staging_dir.is_junction():
+        raise ValueError(f"staging dir must not be a symlink: {staging_dir}")
+    if staging_dir.exists() and (not staging_dir.is_dir() or any(staging_dir.iterdir())):
+        raise ValueError(f"staging dir is not empty: {staging_dir}")
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    for rel in sorted(plan.expected_files):
+        src = plan.source_dir / rel
+        if src.is_symlink() or not src.is_file():
+            raise RuntimeError(f"library input file vanished or is a symlink: {src}")
+        shutil.copy2(src, staging_dir / rel)
+    return staging_dir, LIBRARY_DEST
+
+
+def _bundle_internal_dir(bundle_folder: Path, internal_root: Path | None) -> Path:
+    if internal_root is not None:
+        return internal_root
+    candidates = (
+        bundle_folder / "_internal",
+        bundle_folder / f"{NAME}.app" / "Contents" / "Frameworks",
+        bundle_folder / f"{NAME}.app" / "Contents" / "MacOS",
+        bundle_folder / "Contents" / "Frameworks",
+        bundle_folder / "Contents" / "MacOS",
+    )
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return bundle_folder / "_internal"
+
+
+def _check_client_library(lib_dir: Path) -> None:
+    if lib_dir.is_symlink():
+        raise RuntimeError(f"client bundle library path is a symlink: {lib_dir}")
+    if not lib_dir.is_dir():
+        return
+    found = [path for path in lib_dir.rglob("*") if path.name in LIBRARY_MANIFESTS]
+    if found:
+        raise RuntimeError(f"client bundle unexpectedly contains library manifest(s): {found}")
+
+
+def _check_built_file_set(lib_dir: Path, plan: LibraryBundlePlan) -> None:
+    if not lib_dir.is_dir() or lib_dir.is_symlink():
+        raise RuntimeError(f"extended bundle library directory missing: {lib_dir}")
+    actual: set[str] = set()
+    for path in lib_dir.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"unexpected non-file or symlink in built library: {path}")
+        actual.add(path.relative_to(lib_dir).as_posix())
+    if actual != set(plan.expected_files):
+        raise RuntimeError(
+            "built extended library file set mismatch: "
+            f"extra={sorted(actual - plan.expected_files)}, "
+            f"missing={sorted(plan.expected_files - actual)}"
+        )
+
+
+def _check_built_bytes(lib_dir: Path, plan: LibraryBundlePlan) -> None:
+    expected_bytes = {
+        "manifest.json": plan.manifest_bytes,
+        "programs_manifest.json": plan.programs_manifest_bytes,
+    }
+    for rel in sorted(plan.expected_files):
+        built_bytes = (lib_dir / rel).read_bytes()
+        source = expected_bytes.get(rel)
+        if source is None:
+            source = (plan.source_dir / rel).read_bytes()
+        if built_bytes != source:
+            raise RuntimeError(f"built extended library bytes differ for {rel}")
+
+
+def _check_built_readers(lib_dir: Path, plan: LibraryBundlePlan) -> None:
+    from protobench import lazy
+    from protobench.infrastructure.protocol_editor import EditorFiles
+
+    try:
+        editor_files = EditorFiles(lazy.load, "0.1.0.0", lib_dir)
+        entries = editor_files.entries()
+        programs = editor_files.program_entries()
+        if {e.relative for e in entries} != set(plan.protocol_paths) or {
+            e.relative for e in programs
+        } != set(plan.program_paths):
+            raise RuntimeError("built extended manifests do not match the validated plan")
+        for entry in entries:
+            editor_files.read_entry(entry)
+        for pentry in programs:
+            editor_files.read_program_entry(pentry)
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"built extended library failed reader checks: {exc}") from exc
+
+
+def _check_extended_library(lib_dir: Path, plan: LibraryBundlePlan) -> None:
+    _check_built_file_set(lib_dir, plan)
+    _check_built_bytes(lib_dir, plan)
+    _check_built_readers(lib_dir, plan)
+
+
+def verify_built_library(
+    bundle_folder: Path,
+    plan: LibraryBundlePlan | None = None,
+    *,
+    edition: str,
+    internal_root: Path | None = None,
+) -> None:
+    """Post-build check of the bundled library inside the actual release folder.
+
+    For ``client`` the internal ``protobench/resources/library`` must not contain any
+    library manifest; for ``extended`` its files and bytes must match ``plan`` exactly and
+    pass the official ``EditorFiles`` readers on the built files. Raises ``RuntimeError``
+    on any mismatch.
+    """
+    if edition not in ("client", "extended"):
+        raise ValueError(f"unknown edition: {edition!r}")
+    internal = _bundle_internal_dir(Path(bundle_folder), internal_root)
+    lib_dir = internal / "protobench" / "resources" / "library"
+    if edition == "client":
+        _check_client_library(lib_dir)
+        return
+    if plan is None:
+        raise ValueError("plan is required to verify an extended build")
+    _check_extended_library(lib_dir, plan)
 
 
 def is_elf(path: Path) -> bool:
@@ -888,20 +1183,21 @@ unpacks the payload (the AppDir) of an AppImage to squashfs-root/.
 """
 
 
-def runtime_sources(target: Target) -> Path:
+def runtime_sources(target: Target, *, release_root: Path | None = None) -> Path:
     """Write ``<NAME>-<version>-appimage-runtime-<runtime version>-sources.tar.xz`` into the
-    release folder: the source of the runtime inside every AppImage (LGPL-2.1 libfuse,
-    ``appimage-runtime`` in the licence record). The runtime repository at the pinned commit,
-    libfuse and squashfuse (downloads checked against their pins) and a README with the build
-    command. Returns the file."""
+    release folder (or ``release_root``): the source of the runtime inside every AppImage
+    (LGPL-2.1 libfuse, ``appimage-runtime`` in the licence record). The runtime repository at
+    the pinned commit, libfuse and squashfuse (downloads checked against their pins) and a
+    README with the build command. Returns the file."""
     repo = _runtime_checkout()
     libfuse = _download(LIBFUSE_URL, TOOLS / f"fuse-{LIBFUSE_VERSION}.tar.xz", LIBFUSE_SHA256)
     squashfuse = _download(
         SQUASHFUSE_URL, TOOLS / f"squashfuse-{SQUASHFUSE_VERSION}.tar.gz", SQUASHFUSE_SHA256
     )
-    base = f"{NAME}-{target.version}-appimage-runtime-{RUNTIME_VERSION}-sources"
-    RELEASE.mkdir(parents=True, exist_ok=True)
-    output = RELEASE / f"{base}.tar.xz"
+    out_root = RELEASE if release_root is None else release_root
+    base = f"{NAME}-{target.version}-appimage-runtime-{RUNTIME_VERSION}-sources{target.suffix}"
+    out_root.mkdir(parents=True, exist_ok=True)
+    output = out_root / f"{base}.tar.xz"
     output.unlink(missing_ok=True)
     runtime = TOOLS / f"type2-runtime-{RUNTIME_VERSION}.tar.gz"
     subprocess.run(
@@ -959,8 +1255,8 @@ def appimage_scratch() -> Generator[Path, None, None]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def appimage(folder: Path, target: Target) -> Path:
-    """Pack the release folder as ``<folder>.AppImage``."""
+def appimage(folder: Path, target: Target, *, release_root: Path | None = None) -> Path:
+    """Pack the release folder as ``<folder>.AppImage`` (into ``release_root`` if given)."""
     appdir = WORK / "AppDir"
     if appdir.exists():
         shutil.rmtree(appdir)
@@ -977,7 +1273,9 @@ def appimage(folder: Path, target: Target) -> Path:
         "utf-8",
     )
     install_appimage_icons(appdir)
-    output = RELEASE / f"{target.folder}.AppImage"
+    out_root = RELEASE if release_root is None else release_root
+    out_root.mkdir(parents=True, exist_ok=True)
+    output = out_root / f"{target.folder}.AppImage"
     output.unlink(missing_ok=True)
     command = [str(appimagetool()), "--runtime-file", str(appimage_runtime())]
     with appimage_scratch() as scratch:  # appimagetool is an AppImage: it extracts itself
