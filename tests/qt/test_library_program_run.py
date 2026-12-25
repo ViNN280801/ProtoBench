@@ -210,7 +210,7 @@ def _shutdown_window(qtbot: QtBot, window: MainWindow) -> None:
     window.shutdown()
     window.close()
     window.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     QApplication.processEvents()
 
 
