@@ -55,6 +55,10 @@ FIXED_HOSTILE_TEXTS = (
     "",
     "\ufeff",
     "\x00\x01\x1f\ufffe\uffff",
+    "\x00=7*6",
+    "\x00\ufeff=cmd",
+    "\x00\t=1",
+    "\x00\x00@x",
     '=HYPERLINK("http://example.invalid")',
 )
 
@@ -109,11 +113,20 @@ def independent_expected_string(text: str) -> tuple[str, int]:
 
 
 def independent_guard_only(text: str) -> str:
+    def is_risky(v: str) -> bool:
+        return v.startswith(("\t", "\r", "\n")) or v.lstrip().startswith(("=", "+", "-", "@"))
+
     s = text
     while s.startswith("\ufeff"):
         s = s[1:]
-    risky = s.startswith(("\t", "\r", "\n")) or s.lstrip().startswith(("=", "+", "-", "@"))
-    return ("'" + s) if risky else s
+    if is_risky(s):
+        return "'" + s
+    b = s
+    while b.startswith(("\x00", "\ufeff")):
+        b = b[1:]
+    if b != s and is_risky(b):
+        return "'" + b
+    return s
 
 
 def expected_cell(value: CellValue, *, xml_mode: bool) -> tuple[str, object]:
