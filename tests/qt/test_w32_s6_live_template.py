@@ -122,8 +122,8 @@ def test_s6_live_update_template_save_restart_and_continue_feeding(
     area1.show()
     try:
         assert area1.canvases == ()
-        assert area1.export.isEnabled() is False
-        assert area1.export.toolTip() == ctx1.t("plots.export_disabled_tip")
+        assert area1.export.isEnabled() is True
+        assert area1.export.toolTip() == ctx1.t("plots.export_tip")
         # Settings toggle works without any plot canvas and without pyqtgraph widget creation.
         area1.settings_toggle.click()
         assert area1.settings_panel.isVisible()

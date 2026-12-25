@@ -55,6 +55,37 @@ PLOT_TEMPLATE_INDEX = SettingKey(
 )
 PLOT_LAST_TEMPLATE = SettingKey("plots/last_template", "", StrCodec(128), in_profile=False)
 PLOT_DEFAULT_SETTINGS = SettingKey("plots/default_look", "", StrCodec(60000), in_profile=False)
+EXPORT_LAST_FOLDER = SettingKey("plots/export_last_folder", "", StrCodec(4096), in_profile=False)
+EXPORT_LAYOUT = SettingKey(
+    "plots/export_layout", "rows", ChoiceCodec(("rows", "long", "aligned")), in_profile=False
+)
+EXPORT_FORMAT = SettingKey(
+    "plots/export_format", "csv", ChoiceCodec(("csv", "xlsx")), in_profile=False
+)
+EXPORT_DELIMITER = SettingKey(
+    "plots/export_delimiter",
+    "comma",
+    ChoiceCodec(("comma", "semicolon", "tab")),
+    in_profile=False,
+)
+EXPORT_BOM = SettingKey("plots/export_bom", False, BoolCodec(), in_profile=False)
+EXPORT_VALUE_TIMES = SettingKey("plots/export_value_times", True, BoolCodec(), in_profile=False)
+EXPORT_IMAGE_FORMAT = SettingKey(
+    "plots/export_image_format",
+    "png",
+    ChoiceCodec(("png", "svg", "pdf")),
+    in_profile=False,
+)
+EXPORT_IMAGE_BG = SettingKey(
+    "plots/export_image_bg", "print", ChoiceCodec(("print", "screen")), in_profile=False
+)
+EXPORT_ALIGN_METHOD = SettingKey(
+    "plots/export_align_method",
+    "auto",
+    ChoiceCodec(("auto", "rows", "linear", "hold", "nearest")),
+    in_profile=False,
+)
+EXPORT_BASE_SERIES = SettingKey("plots/export_base_series", "", StrCodec(256), in_profile=False)
 
 SESSION_PROFILES = SettingKey(
     "session/profile_ids", (), StrListCodec(max_items=64, max_item_length=40), in_profile=False
@@ -156,6 +187,16 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             PLOT_TEMPLATE_INDEX,
             PLOT_LAST_TEMPLATE,
             PLOT_DEFAULT_SETTINGS,
+            EXPORT_LAST_FOLDER,
+            EXPORT_LAYOUT,
+            EXPORT_FORMAT,
+            EXPORT_DELIMITER,
+            EXPORT_BOM,
+            EXPORT_VALUE_TIMES,
+            EXPORT_IMAGE_FORMAT,
+            EXPORT_IMAGE_BG,
+            EXPORT_ALIGN_METHOD,
+            EXPORT_BASE_SERIES,
         ]
     )
     for action_id in action_ids:

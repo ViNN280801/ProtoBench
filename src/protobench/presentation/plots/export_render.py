@@ -1,0 +1,193 @@
+"""Plot image export (PNG/SVG/PDF) and background export worker (W34, PS 7, UX69).
+
+Heavy libraries are imported lazily only inside export functions called after user
+action (never at import time or before ``MainWindow.first_painted``):
+``lazy.pyqtgraph()`` first, then ``importlib.import_module("pyqtgraph.exporters")``.
+PDF uses ``QPdfWriter`` from ``PySide6.QtGui`` directly (mockup PDF path, no modal
+print dialog, no ``QtPrintSupport`` dependency so no CUPS plugin enters bundle).
+
+Image files are rendered on the GUI thread (Qt scene painting stays on GUI thread)
+into a temp file in the destination directory and atomically moved with
+``os.replace``. CSV/XLSX/bundle file exports run on ``ExportThread`` workers with
+cooperative Cancel and progress signals; ``stop_threads`` joins them cleanly.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+import importlib
+import threading
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QThread, Signal, QRectF
+from PySide6.QtGui import QPageLayout, QPainter, QPageSize
+import shiboken6
+
+from protobench import lazy
+from protobench.application.export_common import (
+    ExportCancelledError,
+    ExportSummary,
+    IMAGE_FORMATS,
+    AtomicFile,
+)
+
+WHITE_HEX = "#ffffff"
+
+
+def _bg_color(plot_item: Any, background: str) -> Any:
+    if background != "screen":
+        return WHITE_HEX
+    try:
+        views = plot_item.scene().views()
+        if views:
+            return views[0].backgroundBrush().color()
+    except Exception:
+        pass
+    return WHITE_HEX
+
+
+def _render_png(
+    exporters: Any, plot_item: Any, tmp: Path, bg: Any, width: int | None, height: int | None
+) -> None:
+    ex = exporters.ImageExporter(plot_item)
+    ex.params["background"] = bg
+    ex.params["invertValue"] = False
+    ex.params["antialias"] = True
+    if width is not None and int(width) >= 16:
+        ex.params["width"] = int(width)
+    if height is not None and int(height) >= 16:
+        ex.params["height"] = int(height)
+    if int(ex.params["width"]) < 32:
+        ex.params["width"] = 640
+    if int(ex.params["height"]) < 32:
+        ex.params["height"] = 480
+    ex.export(fileName=str(tmp))
+
+
+def _render_svg(
+    exporters: Any, plot_item: Any, tmp: Path, bg: Any, width: int | None, height: int | None
+) -> None:
+    ex = exporters.SVGExporter(plot_item)
+    ex.params["background"] = bg
+    if width is not None and int(width) >= 16:
+        ex.params["width"] = float(width)
+    if height is not None and int(height) >= 16:
+        ex.params["height"] = float(height)
+    if float(ex.params["width"]) < 32:
+        ex.params["width"] = 640.0
+    if float(ex.params["height"]) < 32:
+        ex.params["height"] = 480.0
+    ex.export(fileName=str(tmp))
+
+
+def _render_pdf(plot_item: Any, tmp: Path, background: str) -> None:
+    from PySide6.QtGui import QPdfWriter
+
+    writer = QPdfWriter(str(tmp))
+    writer.setResolution(150)
+    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    writer.setPageOrientation(QPageLayout.Orientation.Landscape)
+    painter = QPainter()
+    if not painter.begin(writer):
+        raise RuntimeError("pdf painter init failed")
+    try:
+        page_rect = QRectF(painter.viewport())
+        painter.fillRect(page_rect, _bg_color(plot_item, background))
+        scene = plot_item.scene()
+        source = plot_item.mapRectToScene(plot_item.boundingRect())
+        if not source.isEmpty():
+            scene.render(painter, page_rect, source)
+    finally:
+        painter.end()
+
+
+def render_plot_image(
+    plot_item: Any,
+    target: Path | str,
+    *,
+    image_format: str = "png",
+    background: str = "print",
+    width: int | None = None,
+    height: int | None = None,
+    protected: Iterable[Path | str] = (),
+) -> ExportSummary:
+    """Render one plot item to PNG, SVG or PDF atomically; print-white by default."""
+    fmt = image_format.lower().lstrip(".")
+    if fmt not in IMAGE_FORMATS:
+        raise ValueError("unsupported image format")
+    if background not in ("print", "screen"):
+        raise ValueError("unsupported background mode")
+    lazy.pyqtgraph()
+    exporters = importlib.import_module("pyqtgraph.exporters")
+    bg = _bg_color(plot_item, background)
+
+    atomic = AtomicFile(
+        target,
+        protected=protected,
+        suffix=f".{fmt}",
+        expected_suffix=f".{fmt}",
+    )
+    with atomic as tmp:
+        if fmt == "png":
+            _render_png(exporters, plot_item, tmp, bg, width, height)
+        elif fmt == "svg":
+            _render_svg(exporters, plot_item, tmp, bg, width, height)
+        else:
+            _render_pdf(plot_item, tmp, background)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise RuntimeError("image export produced an empty file")
+        atomic.commit()
+    dest = atomic.target
+    return ExportSummary(paths=(dest,), folder=dest.parent, format=fmt)
+
+
+JobFn = Callable[[Callable[[int, int], None], Callable[[], bool]], ExportSummary]
+
+
+class ExportThread(QThread):
+    """Background worker thread for CSV/XLSX/bundle file exports."""
+
+    progress_changed = Signal(int, int)
+    succeeded = Signal(object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, job: JobFn, parent: Any = None) -> None:
+        super().__init__(parent)
+        self._job = job
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def is_cancel_requested(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def run(self) -> None:
+        def emit_progress(done: int, total: int) -> None:
+            if shiboken6.isValid(self):
+                self.progress_changed.emit(int(done), int(total))
+
+        try:
+            result = self._job(emit_progress, self._cancel_event.is_set)
+        except ExportCancelledError:
+            if shiboken6.isValid(self):
+                self.cancelled.emit()
+        except Exception as exc:
+            if shiboken6.isValid(self):
+                self.failed.emit(str(exc) or type(exc).__name__)
+        else:
+            if shiboken6.isValid(self):
+                self.succeeded.emit(result)
+
+
+def stop_threads(workers: Iterable[ExportThread], timeout_ms: int = 5000) -> None:
+    """Cancel and join worker threads (safe to call on dialog close / area shutdown)."""
+    live = list(workers)
+    for w in live:
+        if w.isRunning():
+            w.cancel()
+    for w in live:
+        if w.isRunning():
+            w.wait(int(timeout_ms))

@@ -88,7 +88,7 @@ def test_plots_area_adaptive_sizes_languages_themes_panel_open(
             QApplication.processEvents()
             QApplication.processEvents()
             assert area.settings_panel.isVisible()
-            assert not area.export.isEnabled()
+            assert area.export.isEnabled()
             assert_translated(area, ctx)
             problems = clipped_widgets(area)
             assert problems == [], (language, theme, size, problems)

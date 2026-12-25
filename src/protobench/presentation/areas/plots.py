@@ -78,7 +78,7 @@ class PlotsArea(QWidget):
         self.add_plot.setObjectName("plots_add")
         self.export = QToolButton(self)
         self.export.setObjectName("plots_export")
-        self.export.setEnabled(False)
+        self.export.setEnabled(True)
         self.cursor_toggle = QToolButton(self)
         self.cursor_toggle.setObjectName("plots_cursor")
         self.cursor_toggle.setCheckable(True)
@@ -99,6 +99,7 @@ class PlotsArea(QWidget):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.add_plot.clicked.connect(self.add_default_plot)
+        self.export.clicked.connect(self.open_export_dialog)
         self.cursor_toggle.toggled.connect(self._on_cursor_toolbar_toggled)
         self.follow_button.clicked.connect(self.resume_auto_scroll)
         bar = QHBoxLayout()
@@ -148,6 +149,8 @@ class PlotsArea(QWidget):
         self._shutdown_done = False
         self._canvases: list[Any] = []
         self._active_canvas: Any | None = None
+        self._export_dialogs: list[Any] = []
+        self.last_export_dialog: Any | None = None
         self._standalone_settings = PlotSettings()
         self._pending_last_look: PlotSettings | None = None
         self._auto_restore_started = False
@@ -766,6 +769,13 @@ class PlotsArea(QWidget):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        for dlg in list(self._export_dialogs):
+            try:
+                dlg.cleanup()
+                dlg.close()
+            except Exception:
+                pass
+        self._export_dialogs.clear()
         self._cancel_deferred_restore()
         self._timer.stop()
         unsub = self._unsub
@@ -815,7 +825,7 @@ class PlotsArea(QWidget):
         self.add_plot.setToolTip(t("plots.add_tip"))
         self.export.setText(t("plots.export"))
         self.export.setIcon(icons.icon("export-data"))
-        self.export.setToolTip(t("plots.export_disabled_tip"))
+        self.export.setToolTip(t("plots.export_tip"))
         self.cursor_toggle.setText(t("plots.cursor"))
         self.cursor_toggle.setIcon(icons.icon("cursor"))
         self.cursor_toggle.setToolTip(
@@ -928,6 +938,136 @@ class PlotsArea(QWidget):
 
     def _refresh_template_list(self) -> None:
         self.settings_panel.refresh_templates(self.templates.names())
+
+    def collect_plot_export_data(self, canvas: Any | None = None) -> Any:
+        """Snapshot full stored controller buffers for export (never screen-decimated)."""
+        from protobench.application.export_layouts import PlotSeriesSource
+
+        target = canvas or self._active_canvas or (self._canvases[0] if self._canvases else None)
+        model = target.settings if target is not None else self.settings
+        ctrl = target.series if target is not None else self.series
+        series_map: dict[str, tuple[tuple[float, float], ...]] = {}
+        units: dict[str, str] = {}
+        roles: dict[str, str] = {}
+        order: list[str] = []
+        for curve in model.curves:
+            sid = curve.id
+            series_map[sid] = tuple(ctrl.points(sid))
+            units[sid] = curve.unit or model.left_y.unit
+            roles[sid] = curve.role_title or curve.field
+            order.append(sid)
+        for sid in ctrl.series_ids():
+            if sid not in series_map:
+                series_map[sid] = tuple(ctrl.points(sid))
+                order.append(sid)
+        return PlotSeriesSource(
+            series=series_map,
+            units=units,
+            roles=roles,
+            series_order=tuple(order),
+            title=model.title_text,
+            dropped_samples=int(getattr(ctrl, "dropped_samples", 0) or 0),
+        )
+
+    def export_dialog(
+        self,
+        *,
+        preset: str = "plot",
+        run_dir: Path | str | None = None,
+        data_root: Path | str | None = None,
+        modal: bool = False,
+        initial_segment: str | None = None,
+        plot_source: Any = None,
+    ) -> Any:
+        """Create and show (or exec when ``modal=True``) the modal export dialog."""
+        from protobench.presentation.plots.export_dialog import ExportDialog
+
+        canvas = self._active_canvas or (self._canvases[0] if self._canvases else None)
+        plot_item = canvas.plot_item if canvas is not None else None
+        dlg = ExportDialog(
+            self._ctx,
+            plot_area=self,
+            plot_item=plot_item,
+            plot_source=plot_source,
+            source_preset=preset,
+            run_dir=run_dir,
+            data_root=data_root,
+            initial_segment=initial_segment,
+            parent=self,
+        )
+        self._export_dialogs.append(dlg)
+        self.last_export_dialog = dlg
+
+        def _drop() -> None:
+            if dlg in self._export_dialogs:
+                self._export_dialogs.remove(dlg)
+
+        def _on_finished(_code: int) -> None:
+            _drop()
+
+        dlg.finished.connect(_on_finished)
+        if modal:
+            dlg.exec()
+        else:
+            dlg.show()
+        return dlg
+
+    def open_export_dialog(self) -> Any:
+        """Toolbar export button slot: open modal-mode export dialog non-blockingly."""
+        return self.export_dialog(preset="plot", modal=False)
+
+    def export_image(
+        self,
+        target: Path | str,
+        *,
+        image_format: str = "png",
+        background: str = "print",
+        canvas: Any | None = None,
+    ) -> Any:
+        """Export one plot image (PNG/SVG/PDF) synchronously on the GUI thread."""
+        from protobench.presentation.plots.export_render import render_plot_image
+
+        chosen = canvas or self._active_canvas or (self._canvases[0] if self._canvases else None)
+        if chosen is None:
+            raise ValueError("no plot canvas to export")
+        return render_plot_image(
+            chosen.plot_item,
+            target,
+            image_format=image_format,
+            background=background,
+        )
+
+    def export_data(
+        self,
+        target: Path | str,
+        *,
+        format: str = "csv",
+        options: Any = None,
+        run_dir: Path | str | None = None,
+        progress: Any = None,
+        cancel_check: Any = None,
+    ) -> Any:
+        """Synchronous data export helper (caller/worker thread I/O)."""
+        from protobench.application.export_xlsx import export_plot_data, export_run_data
+
+        if run_dir is not None:
+            return export_run_data(
+                target,
+                run_dir,
+                format=format,
+                options=options,
+                progress=progress,
+                cancel_check=cancel_check,
+            )
+        source = self.collect_plot_export_data()
+        return export_plot_data(
+            target,
+            source,
+            format=format,
+            options=options,
+            progress=progress,
+            cancel_check=cancel_check,
+        )
 
 
 def _weak_retranslate_listener(area: PlotsArea) -> Callable[[str], None]:

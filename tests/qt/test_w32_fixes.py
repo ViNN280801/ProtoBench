@@ -602,8 +602,8 @@ def test_p3_distinct_row_labels_and_empty_action_creates_plot(
     w.action.click()
     assert len(w.canvases) == 1 and calls == []
     assert w._center_stack.currentIndex() == 1
-    # Export remains W34-disabled and never clickable.
-    assert not w.export.isEnabled()
+    # Export is enabled from W34 onwards.
+    assert w.export.isEnabled()
 
 
 def test_p3_last_look_loaded_on_start_without_eager_pyqtgraph(qtbot: QtBot, tmp_path: Path) -> None:
