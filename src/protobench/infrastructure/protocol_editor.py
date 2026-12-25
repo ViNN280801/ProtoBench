@@ -13,6 +13,11 @@ from pathlib import Path
 from types import ModuleType
 
 from protobench.application.connection_profiles import ChannelDraft
+from protobench.application.library_programs import (
+    LibraryProgramEntry,
+    ProgramLibraryItem,
+    program_manifest_entries,
+)
 from protobench.application.protocol_editor import LibraryEntry, Recovery, valid_recovery_token
 from protobench.domain.formats.descriptors import ID, Tree
 from protobench.domain.formats.document import Decoder, Finding, Frozen, fail
@@ -41,7 +46,7 @@ from protobench.domain.model.rules import InsertBytes, RemoveBytes
 from protobench.domain.model.types import encode
 from protobench.domain.receive.settings import width
 from protobench.domain.validation import Issue, Level, issue
-from protobench.infrastructure.formats import Codec, Document
+from protobench.infrastructure.formats import Codec, Document, ExperimentCodec
 from protobench.infrastructure.formats.files import Files
 
 
@@ -220,6 +225,8 @@ class EditorFiles:
         self.files = Files(self.codec, writer)
         self.library = library
         self.drafts = drafts
+        self._load = load
+        self._writer = writer
 
     def _draft_file(self, token: str) -> Path:
         if (
@@ -353,9 +360,7 @@ class EditorFiles:
         except (OSError, UnicodeError) as exc:
             raise FormatError(Finding("formats.io")) from exc
 
-    def copy(self, entry: LibraryEntry) -> Draft:
-        if entry not in self.entries():
-            fail("entries")
+    def _verified_library_doc(self, entry: LibraryEntry) -> Document:
         doc = self.files.read(self._resource(entry.relative))
         tree = doc.root.tree()
         info = tree["protocol"]
@@ -365,6 +370,56 @@ class EditorFiles:
             entry.digest,
         ) or "x-library" in tree:
             fail("entries", "formats.conflict")
+        return doc
+
+    def copy(self, entry: LibraryEntry) -> Draft:
+        if entry not in self.entries():
+            fail("entries")
+        doc = self._verified_library_doc(entry)
+        tree = doc.root.tree()
+        info = tree["protocol"]
         tree["x-library"] = {"id": entry.key, "version": entry.version, "digest": entry.digest}
         info["id"] = uuid4().hex
         return Draft(tree)
+
+    def read_entry(self, entry: LibraryEntry) -> Stored:
+        """Return the verified library protocol unchanged, without ``x-library`` or writes."""
+        if entry not in self.entries():
+            fail("entries")
+        return _stored(self._verified_library_doc(entry))
+
+    def program_entries(self) -> tuple[LibraryProgramEntry, ...]:
+        """Read ``programs_manifest.json`` strictly; absent manifest means no programs."""
+        try:
+            path = self._resource("programs_manifest.json")
+            if not path.exists():
+                return ()
+            limit = 1024 * 1024
+            raw = read_limited(path, limit)
+            if len(raw) > limit:
+                fail("entries", "formats.limit")
+            manifest = Json(raw.decode(), Budget.start()).read()
+        except (OSError, UnicodeError) as exc:
+            raise FormatError(Finding("formats.io")) from exc
+        try:
+            return program_manifest_entries(manifest)
+        except (ValueError, TypeError):
+            fail("entries")
+
+    def read_program_entry(self, entry: LibraryProgramEntry) -> ProgramLibraryItem:
+        """Verify manifest membership, byte sha256 and official experiment codec rules."""
+        if entry not in self.program_entries():
+            fail("entries")
+        path = self._resource(entry.relative)
+        if path.is_symlink():
+            fail("entries", "formats.io")
+        try:
+            raw = read_limited(path, MAX_BYTES)
+        except OSError as exc:
+            raise FormatError(Finding("formats.io")) from exc
+        if len(raw) > MAX_BYTES:
+            fail("entries", "formats.limit")
+        if hashlib.sha256(raw).hexdigest() != entry.digest:
+            fail("entries", "formats.conflict")
+        doc = ExperimentCodec(self._load).decode(raw, "json", source=str(path))
+        return ProgramLibraryItem(entry=entry, model=doc.experiment, digest=entry.digest)
