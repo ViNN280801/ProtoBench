@@ -8,10 +8,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from weakref import ref
 
 from PySide6.QtCore import Qt, QTimer, QThreadPool, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -49,7 +51,15 @@ from protobench.application.frame_blocks import (
     to_raw_block,
     visual_items,
 )
-from protobench.application.protocol_editor import Checked, Draft, Row, read, Recovery, Stored
+from protobench.application.protocol_editor import (
+    Checked,
+    Draft,
+    LibraryEntry,
+    Row,
+    read,
+    Recovery,
+    Stored,
+)
 from protobench.application.settings.app_keys import (
     PROTOCOL_BLOCK_SCOPE,
     PROTOCOL_BLOCK_SPLIT,
@@ -62,6 +72,10 @@ from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.protocol.files import Workspace, choose, Baseline
+from protobench.presentation.protocol.library_browser import (
+    choose_reference_entry,
+    reference_banner_text,
+)
 from protobench.presentation.connection.profile_tools import file_task
 from protobench.presentation.protocol.preview import Preview
 from protobench.presentation.protocol.properties import Properties, Template
@@ -133,8 +147,17 @@ class ProtocolArea(QWidget):
         self.poll.timeout.connect(self._validate)
         self.model = Commands(ctx, self.draft, self.change, self)
         self.table = Table(ctx, self.model, self)
+        self._table_edit_triggers = self.table.editTriggers()
         self.props = QTabWidget(self)
         self.props.setObjectName("protocol_props")
+        self._reference_entry: LibraryEntry | None = None
+        self.reference_banner = QLabel(self)
+        self.reference_banner.setObjectName("library_reference_banner")
+        self.reference_banner.setWordWrap(True)
+        self.reference_banner.setProperty("role", "banner")
+        self.reference_banner.setTextFormat(Qt.TextFormat.PlainText)
+        self.create_copy_button = QPushButton(self)
+        self.create_copy_button.setObjectName("library_create_copy")
         self.details = Properties(ctx, self.change, self.props)
         self.problems = QListWidget(self.props)
         self.problems.setUniformItemSizes(True)
@@ -250,6 +273,13 @@ class ProtocolArea(QWidget):
         b_pct = self.ctx.settings.get(PROTOCOL_BLOCK_SPLIT)
         self.body_splitter.setStretchFactor(0, b_pct)
         self.body_splitter.setStretchFactor(1, 100 - b_pct)
+        reference_row = QHBoxLayout()
+        reference_row.addWidget(self.reference_banner, 1)
+        reference_row.addWidget(self.create_copy_button)
+        layout.addLayout(reference_row)
+        self.reference_banner.setVisible(False)
+        self.create_copy_button.setVisible(False)
+        self.create_copy_button.setEnabled(False)
         layout.addWidget(self.body_splitter, 1)
 
     def _connect(self) -> None:
@@ -265,7 +295,7 @@ class ProtocolArea(QWidget):
         self.buttons["up"].clicked.connect(lambda: self.move_row(-1))
         self.buttons["down"].clicked.connect(lambda: self.move_row(1))
         self.buttons["new"].clicked.connect(self.new)
-        self.buttons["library"].clicked.connect(lambda: self.file_action("library"))
+        self.buttons["library"].clicked.connect(self.open_reference_library)
         self.remove.clicked.connect(self.delete_rows)
         self.table.copy_requested.connect(self.copy_rows)
         self.table.paste_requested.connect(self.paste_rows)
@@ -292,6 +322,7 @@ class ProtocolArea(QWidget):
         self.blocks.props_panel.valueCommitted.connect(self._block_value)
         self.blocks.props_panel.propCommitted.connect(self._block_prop)
         self.blocks.props_panel.rangeCommitted.connect(self._block_range)
+        self.create_copy_button.clicked.connect(self.create_reference_copy)
 
     def _initial_block_sizes(self) -> None:
         total = self.body_splitter.height()
@@ -332,6 +363,11 @@ class ProtocolArea(QWidget):
             button.setToolTip(text)
             button.setAccessibleName(text)
             button.setIcon(self.ctx.icons.icon(icon))
+        copy_label = t("library.create_copy")
+        self.create_copy_button.setText(copy_label)
+        self.create_copy_button.setToolTip(t("library.create_copy_tip"))
+        self.create_copy_button.setAccessibleName(copy_label)
+        self.create_copy_button.setIcon(self.ctx.icons.icon("import-protocol"))
         self.filter.setPlaceholderText(t("protocol.filter"))
         self.filter.setAccessibleName(t("protocol.filter"))
         self.table.setAccessibleName(t("protocol.table"))
@@ -349,6 +385,7 @@ class ProtocolArea(QWidget):
         self.blocks.retranslate()
         self.history.retranslate()
         self._issues()
+        self._apply_reference_mode()
 
     def _update(self) -> None:
         # Workspace owns the disk baseline. Do not pin the first loaded file
@@ -424,6 +461,7 @@ class ProtocolArea(QWidget):
         if pkey != self._preview_key:
             self._preview_key = pkey
             self.blocks.update_frame(None)
+        self._apply_reference_mode()
         self._issues()
         self.poll.start()
 
@@ -702,7 +740,9 @@ class ProtocolArea(QWidget):
         self.model.refresh(marks_only=True)
         self.props.setTabText(2, t("editor.problems", n=len(visible)))
         error = next((f for f in issues if f.level == Level.ERROR), None)
-        self.save.setEnabled(bool(self.checked) and not error and not self.pending)
+        self.save.setEnabled(
+            bool(self.checked) and not error and not self.pending and self._reference_entry is None
+        )
         self.save.setToolTip(
             t("editor.loading")
             if self.pending
@@ -716,6 +756,7 @@ class ProtocolArea(QWidget):
             if problem.level == Level.ERROR and self._owner(problem.path) == self.row:
                 self.details.highlight(problem.path, self.ctx.issue_text(problem))
                 break
+        self._apply_reference_mode()
         self.changed.emit()
 
     def _owner(self, problem: str) -> Row:
@@ -734,6 +775,8 @@ class ProtocolArea(QWidget):
             self.props.setCurrentIndex(0)
 
     def _push(self, draft: Draft, row: Row, key: str) -> bool:
+        if self._reference_entry is not None:
+            return False
         if self.pending and self.unresolved:
             return False
         if draft.identity is not self.draft.identity and not self.discard_recovery():
@@ -749,6 +792,8 @@ class ProtocolArea(QWidget):
         return True
 
     def change(self, row: Row, path: str, value: Any) -> None:
+        if self._reference_entry is not None:
+            return
         old = read(self.draft.record(row), path)
         if type(old) is type(value) and old == value and not isinstance(old, (list, dict)):
             return
@@ -761,6 +806,8 @@ class ProtocolArea(QWidget):
         dialog.deleteLater()
 
     def save_now(self) -> bool:
+        if self._reference_entry is not None:
+            return False
         self.commit_pending()
         if self.pending:
             return False
@@ -781,9 +828,15 @@ class ProtocolArea(QWidget):
         choice = self.workspace.unsaved(self.draft.name)
         return choice == 0 or choice == 2 and self.save_now()
 
+    def save_dialog(self) -> bool:
+        if self._reference_entry is not None:
+            return False
+        return self.save_now()
+
     def new(self) -> None:
         if not self._replace_allowed():
             return
+        self._leave_reference()
         self._push(Draft.new(self.ctx.t("editor.untitled"), self.ctx.version), Row(), "new")
 
     def add(self, section: str) -> None:
@@ -894,12 +947,15 @@ class ProtocolArea(QWidget):
             path = choose(self.ctx, self, "action." + key, False)
             if path and self._replace_allowed():
                 draft = self.workspace.opened(path, key == "file_import_protocol")
+                self._leave_reference()
                 if self._push(draft, Row(), "load"):
                     self._show_report(draft)
         elif allowed and not self.pending:
             self._save(key)
 
     def _save(self, key: str) -> bool:
+        if self._reference_entry is not None:
+            return False
         if not self.retry_cleanup():
             return False
         destination = self.filename if key == "file_save" else None
@@ -1034,8 +1090,123 @@ class ProtocolArea(QWidget):
         if self._closed or self.recovery or (confirm and not self._replace_allowed()):
             return False
         self.stop_restore()
+        self._leave_reference()
         draft = self.workspace.opened(path, False)
         return self._push(draft, Row(), "load")
+
+    @property
+    def reference_entry(self) -> LibraryEntry | None:
+        return self._reference_entry
+
+    def open_reference_library(self) -> bool:
+        """Toolbar Library flow: choose and show a verified reference read-only."""
+        if self._closed:
+            return False
+        try:
+            entries = file_task(lambda: self.ctx.protocol_files().entries())
+            if not entries:
+                messages.inform(
+                    self,
+                    self.ctx.t("editor.library"),
+                    self.ctx.t("editor.no_library"),
+                    self.ctx.t("common.close"),
+                )
+                return False
+            entry = choose_reference_entry(self.ctx, self, entries)
+            if entry is None:
+                return False
+            return self.open_reference(entry)
+        except FormatError as exc:
+            self._report(exc.problem)
+        except (OSError, ValueError):
+            self._report(Finding("formats.io"))
+        return False
+
+    def open_reference(self, entry: LibraryEntry) -> bool:
+        """Load a verified library entry into the editor in read-only mode."""
+        if self._closed or (self.pending and self.unresolved):
+            return False
+        try:
+            stored = file_task(lambda: self.ctx.protocol_files().read_entry(entry))
+        except FormatError as exc:
+            self._report(exc.problem)
+            return False
+        except (OSError, ValueError):
+            self._report(Finding("formats.io"))
+            return False
+        if not self._replace_allowed():
+            return False
+        previous = self._reference_entry
+        self._reference_entry = None
+        if not self._push(stored.draft, Row(), "load"):
+            self._reference_entry = previous
+            self._apply_reference_mode()
+            return False
+        self.workspace.saved[stored.draft.identity] = Baseline(
+            ref(stored.draft), stored.digest, None, None, stored.report
+        )
+        self.history.stack.clear()
+        self._reference_entry = entry
+        self._apply_reference_mode()
+        self.changed.emit()
+        return True
+
+    def create_reference_copy(self) -> bool:
+        """Materialize an editable user draft from the open reference entry."""
+        entry = self._reference_entry
+        if entry is None or self._closed:
+            return False
+        try:
+            copy_draft = file_task(lambda: self.ctx.protocol_files().copy(entry))
+        except FormatError as exc:
+            self._report(exc.problem)
+            return False
+        except (OSError, ValueError):
+            self._report(Finding("formats.io"))
+            return False
+        self._reference_entry = None
+        self._apply_reference_mode()
+        if not self._push(copy_draft, Row(), "library_copy"):
+            self._reference_entry = entry
+            self._apply_reference_mode()
+            return False
+        self._apply_reference_mode()
+        self.changed.emit()
+        return True
+
+    def _leave_reference(self) -> None:
+        self._reference_entry = None
+        self._apply_reference_mode()
+
+    def _apply_reference_mode(self) -> None:
+        entry = self._reference_entry
+        locked = entry is not None
+        self.reference_banner.setVisible(locked)
+        self.create_copy_button.setVisible(locked)
+        self.create_copy_button.setEnabled(locked)
+        if entry is not None:
+            self.reference_banner.setText(reference_banner_text(self.ctx, entry))
+            self.reference_banner.setToolTip(entry.digest)
+            self.reference_banner.setAccessibleName(self.ctx.t("library.reference_title"))
+        issues = self.checked.issues if self.checked else ()
+        error = next((f for f in issues if f.level == Level.ERROR), None)
+        self.save.setEnabled(
+            not locked and bool(self.checked) and error is None and not self.pending
+        )
+        for key in ("add_command", "add_group", "paste"):
+            self.buttons[key].setEnabled(not locked)
+        for key in ("remove", "up", "down"):
+            self.buttons[key].setEnabled(not locked and bool(self.row.section))
+        self.empty_add.setEnabled(not locked)
+        for line in self.details.inputs.values():
+            line.setReadOnly(locked)
+        self.details.group.setEnabled(not locked)
+        for button in self.details.reverts.values():
+            button.setEnabled(not locked)
+        self.blocks.props_panel.setEnabled(not locked)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers if locked else self._table_edit_triggers
+        )
 
     def restore(self, path: Path) -> None:
         self.queue_restore(path, "")
@@ -1089,6 +1260,8 @@ class ProtocolArea(QWidget):
                 )
         self.unresolved = False
         self._restore_problem = None
+        self._reference_entry = None
         self.document = Document(Selection(draft))
         self.document.subscribe(self._update)
         self._update()
+        self._apply_reference_mode()

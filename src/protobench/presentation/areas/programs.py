@@ -487,6 +487,9 @@ class ProgramsArea(QWidget):
         self.save_as_button.setObjectName("programs_save_as")
         self.save_as_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.save_as_button.clicked.connect(self.save_as_dialog)
+        self.library_programs_button = QPushButton(self)
+        self.library_programs_button.setObjectName("library_programs_button")
+        self.library_programs_button.clicked.connect(self.open_library_programs)
 
         tools1 = QHBoxLayout()
         for b in (self.add_step, self.remove_step, self.move_up, self.move_down):
@@ -496,6 +499,7 @@ class ProgramsArea(QWidget):
         for b in (self.undo_button, self.redo_button, self.open_button, self.save_button):
             tools2.addWidget(b)
         tools2.addWidget(self.save_as_button)
+        tools2.addWidget(self.library_programs_button)
         tools2.addStretch(1)
 
         self.steps_model = StepTreeModel(self)
@@ -1229,6 +1233,68 @@ class ProgramsArea(QWidget):
         chosen = self._ask_save_path()
         return self.save_to_path(chosen).ok if chosen is not None else False
 
+    def _program_library_codec(self) -> Any:
+        if self._codec is not None:
+            return self._codec
+        factory = self._ctx.experiment_codec_factory
+        return factory() if factory is not None else None
+
+    def open_library_programs(self) -> bool:
+        from protobench.presentation.protocol.library_browser import (
+            browse_program_library,
+            choose_program_save_path,
+            confirm_overwrite,
+            materialize_program_copy,
+            save_program_copies,
+        )
+
+        ctx = self._ctx
+        t = ctx.t
+        try:
+            choice = browse_program_library(ctx, self, ctx.protocol_files())
+            if choice is None:
+                return False
+            entry, action = choice
+            codec = self._program_library_codec()
+            if codec is None:
+                messages.inform(
+                    self,
+                    t("library.programs_title"),
+                    t("programs.file.no_services"),
+                    t("common.close"),
+                    error=True,
+                )
+                return False
+            if action == "open":
+                program_path, _proto_paths = materialize_program_copy(ctx, codec, entry)
+                return self.open_from_path(program_path)
+            target = choose_program_save_path(ctx, self, entry, self._default_open_dir())
+            if target is None:
+                return False
+            if target.exists() and not confirm_overwrite(ctx, self, target):
+                return False
+            if not self.confirm_discard_changes():
+                return False
+            program_path, _proto_paths = save_program_copies(ctx, codec, entry, target)
+            return self.open_from_path(program_path, discard=True)
+        except FormatError as exc:
+            messages.inform(
+                self,
+                t("library.programs_title"),
+                ctx.issue_text(exc.problem),
+                t("common.close"),
+                error=True,
+            )
+        except (OSError, ValueError):
+            messages.inform(
+                self,
+                t("library.programs_title"),
+                t("library.copy_error"),
+                t("common.close"),
+                error=True,
+            )
+        return False
+
     def tab_suffix(self) -> str:
         t = self._ctx.t
         parts: list[str] = []
@@ -1866,6 +1932,7 @@ class ProgramsArea(QWidget):
             (self.open_button, "open", t("programs.open_file")),
             (self.save_button, "save", t("programs.save_file")),
             (self.save_as_button, "save-as", t("programs.save_as")),
+            (self.library_programs_button, "import-protocol", t("library.programs_button")),
         )
         for button, icon_name, label in specs:
             button.setText(label)

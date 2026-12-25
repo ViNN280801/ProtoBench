@@ -2022,3 +2022,22 @@ writer_failed = "Writing the run journal failed (error code: {errno})."
 
 [journal.retention]
 unsafe_path = "Cleanup skipped an unsafe path or symbolic link: {entry}."
+
+[library]
+reference_banner = "Read-only reference protocol {id}, revision {version}, sha256 {digest}. Create your copy to edit and save."
+create_copy = "Create your copy"
+create_copy_tip = "Create an editable user copy of this reference protocol with a new id"
+reference_title = "Bundled protocol library"
+choose_reference = "Select a reference protocol to view"
+programs_button = "Program examples"
+programs_title = "Bundled program examples"
+no_programs = "This build has no bundled starter programs."
+program_item = "{key} - version {version} (sha256 {digest})"
+entry_label = "Starter program"
+program_preview = "Name: {name}; roles: {count}; revision: {version}"
+program_preview_unavailable = "Program preview is unavailable for this entry."
+open_program_copy = "Open copy to run"
+create_my_copies = "Create my copies"
+save_as_title = "Save program copy as"
+overwrite = "Replace the existing file at {path}?"
+copy_error = "Could not create user copies from the library. Check the target folder and file permissions."
