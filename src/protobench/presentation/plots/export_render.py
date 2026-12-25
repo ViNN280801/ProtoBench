@@ -9,13 +9,18 @@ print dialog, no ``QtPrintSupport`` dependency so no CUPS plugin enters bundle).
 Image files are rendered on the GUI thread (Qt scene painting stays on GUI thread)
 into a temp file in the destination directory and atomically moved with
 ``os.replace``. CSV/XLSX/bundle file exports run on ``ExportThread`` workers with
-cooperative Cancel and progress signals; ``stop_threads`` joins them cleanly.
+cooperative Cancel and progress signals. Worker threads are owned without a Qt
+parent widget (``parent=None``) so closing or deleting a dialog can never destroy a
+running ``QThread``. ``stop_threads`` cancels non-blockingly by default and joins only
+when an explicit positive ``timeout_ms`` is passed (e.g. area shutdown).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import atexit
 import importlib
+import time
 import threading
 from pathlib import Path
 from typing import Any
@@ -145,6 +150,23 @@ def render_plot_image(
 JobFn = Callable[[Callable[[int, int], None], Callable[[], bool]], ExportSummary]
 
 
+_LIVE_EXPORT_THREADS: set[ExportThread] = set()
+
+
+def _join_live_threads_at_exit() -> None:
+    """Interpreter-exit safety net: never leave a running QThread to be GC-destroyed."""
+    deadline = time.monotonic() + 20.0
+    for w in list(_LIVE_EXPORT_THREADS):
+        if shiboken6.isValid(w) and w.isRunning():
+            w.cancel()
+    for w in list(_LIVE_EXPORT_THREADS):
+        if shiboken6.isValid(w) and w.isRunning():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            w.wait(int(remaining * 1000))
+
+
 class ExportThread(QThread):
     """Background worker thread for CSV/XLSX/bundle file exports."""
 
@@ -157,6 +179,16 @@ class ExportThread(QThread):
         super().__init__(parent)
         self._job = job
         self._cancel_event = threading.Event()
+        self.finished.connect(self._on_self_finished)
+
+    def start(self, priority: QThread.Priority = QThread.Priority.InheritPriority) -> None:
+        _LIVE_EXPORT_THREADS.add(self)
+        super().start(priority)
+
+    def _on_self_finished(self) -> None:
+        _LIVE_EXPORT_THREADS.discard(self)
+        if shiboken6.isValid(self):
+            self.deleteLater()
 
     def cancel(self) -> None:
         self._cancel_event.set()
@@ -179,15 +211,23 @@ class ExportThread(QThread):
                 self.failed.emit(str(exc) or type(exc).__name__)
         else:
             if shiboken6.isValid(self):
-                self.succeeded.emit(result)
+                if self._cancel_event.is_set():
+                    self.cancelled.emit()
+                else:
+                    self.succeeded.emit(result)
 
 
-def stop_threads(workers: Iterable[ExportThread], timeout_ms: int = 5000) -> None:
-    """Cancel and join worker threads (safe to call on dialog close / area shutdown)."""
+atexit.register(_join_live_threads_at_exit)
+
+
+def stop_threads(workers: Iterable[ExportThread], timeout_ms: int = 0) -> None:
+    """Cancel worker threads; join only when ``timeout_ms > 0`` (never blocks by default)."""
     live = list(workers)
     for w in live:
-        if w.isRunning():
+        if shiboken6.isValid(w) and w.isRunning():
             w.cancel()
+    if timeout_ms <= 0:
+        return
     for w in live:
-        if w.isRunning():
+        if shiboken6.isValid(w) and w.isRunning():
             w.wait(int(timeout_ms))

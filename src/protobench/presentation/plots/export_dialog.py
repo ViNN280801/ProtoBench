@@ -14,8 +14,11 @@ successful export (so Escape / Cancel has zero side effects). Data exports run o
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+import shiboken6
 
 from PySide6.QtCore import QUrl, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QDesktopServices
@@ -38,6 +41,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.export_common import (
     DELIMITER_CHARS,
+    IMAGE_FORMATS,
     ExportOptions,
     ExportSummary,
     LAYOUTS,
@@ -121,10 +125,14 @@ class ExportDialog(QDialog):
         self.last_summary: ExportSummary | None = None
         self.last_error = ""
         self.was_cancelled = False
+        self._cancel_requested = False
         self._job_active = False
         self.worker: ExportThread | None = None
         self._workers: list[ExportThread] = []
+        self._worker_areas: dict[ExportThread, Any] = {}
         self._cleaned = False
+        self._gap_user_edited = False
+        self._syncing_gap = False
         self._progress_pct = 0
         self.progress_events: list[tuple[int, int]] = []
         self._default_gap_ms = 3000.0
@@ -138,11 +146,15 @@ class ExportDialog(QDialog):
         self._load_source_defaults()
         self._load_settings()
 
-        self._unsub = ctx.translator.subscribe(self._on_translator_changed)
+        self._unsub: Callable[[], None] | None = ctx.translator.subscribe(
+            self._on_translator_changed
+        )
         self.retranslate()
 
         seg = initial_segment or ("data" if source_preset == "run" else "image")
         self.set_segment(seg)
+        self.finished.connect(self.cleanup)
+        self.finished.connect(self.deleteLater)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -229,6 +241,7 @@ class ExportDialog(QDialog):
         self.layout_name_combo.currentIndexChanged.connect(self._sync_data_controls)
         self.base_series_combo.currentIndexChanged.connect(self._sync_default_gap)
         self.method_combo.currentIndexChanged.connect(self._sync_default_gap)
+        self.max_gap_spin.valueChanged.connect(self._on_max_gap_changed)
         self.export_button.clicked.connect(self.start_export)
         self.cancel_button.clicked.connect(self._on_cancel_button)
         self.cancel_job_btn.clicked.connect(self.cancel_worker)
@@ -378,7 +391,7 @@ class ExportDialog(QDialog):
             self.base_series_combo.addItem(sid, sid)
         idx = self.base_series_combo.findData(default_base)
         self.base_series_combo.setCurrentIndex(max(0, idx))
-        self.max_gap_spin.setValue(gap)
+        self._set_gap_value(gap)
         self._default_gap_ms = gap
         if self.plot_area is not None:
             model = self.plot_area.settings
@@ -474,16 +487,24 @@ class ExportDialog(QDialog):
         self.aligned_widget.setVisible(self.layout_name == "aligned")
         self.aligned_widget.setEnabled(self.layout_name == "aligned")
 
+    def _set_gap_value(self, value: float) -> None:
+        self._syncing_gap = True
+        try:
+            self.max_gap_spin.setValue(value)
+        finally:
+            self._syncing_gap = False
+
+    def _on_max_gap_changed(self, _value: float) -> None:
+        if not self._syncing_gap:
+            self._gap_user_edited = True
+
     def _sync_default_gap(self, *_args: object) -> None:
-        base = str(self.base_series_combo.currentData() or "")
         method = str(self.method_combo.currentData() or "auto")
-        if method == "auto" and self._default_gap_ms > 0:
-            self.max_gap_spin.setValue(self._default_gap_ms)
-        elif base:
-            self.max_gap_spin.setValue(self._default_gap_ms)
+        if method == "auto" and not self._gap_user_edited and self._default_gap_ms > 0:
+            self._set_gap_value(self._default_gap_ms)
 
     def _on_translator_changed(self, _lang: str) -> None:
-        if not self._cleaned:
+        if not self._cleaned and shiboken6.isValid(self):
             self.retranslate()
 
     def retranslate(self) -> None:
@@ -602,6 +623,8 @@ class ExportDialog(QDialog):
         return p
 
     def start_export(self) -> None:
+        if self._cleaned or not shiboken6.isValid(self):
+            return
         if self._job_active or (self.worker is not None and self.worker.isRunning()):
             return
         self.last_error = ""
@@ -691,75 +714,122 @@ class ExportDialog(QDialog):
 
     def _start_data_export(self) -> None:
         opts = self.current_options()
-        if opts.folder_bundle and self.run_dir is not None:
-            override_dir: Path | None = self.target_path_override
-            if override_dir is not None:
-                dest_dir_path = Path(override_dir)
-            else:
-                folder_str = QFileDialog.getExistingDirectory(
-                    self,
-                    self._ctx.t("plots.export_choose_folder_title"),
-                    str(self._last_folder()),
-                )
-                if not folder_str:
-                    return
-                dest_dir_path = Path(folder_str)
-            run_ref = self.run_dir
-            data_root = self.data_root
+        job = (
+            self._make_bundle_job(opts)
+            if opts.folder_bundle and self.run_dir is not None
+            else self._make_single_job(opts)
+        )
+        if job is not None:
+            self._launch_job(job)
 
-            def job(prog: Any, cancel: Any) -> ExportSummary:
-                return export_run_bundle(
-                    run_ref,
-                    dest_dir=dest_dir_path,
-                    data_root=data_root,
+    def _make_bundle_job(self, opts: ExportOptions) -> Callable[[Any, Any], ExportSummary] | None:
+        run_ref = self.run_dir
+        if run_ref is None:
+            return None
+        if self.target_path_override is not None:
+            dest_dir_path = Path(self.target_path_override)
+        else:
+            folder_str = QFileDialog.getExistingDirectory(
+                self,
+                self._ctx.t("plots.export_choose_folder_title"),
+                str(self._last_folder()),
+            )
+            if not folder_str:
+                return None
+            dest_dir_path = Path(folder_str)
+        data_root = self.data_root
+
+        def job(prog: Any, cancel: Any) -> ExportSummary:
+            return export_run_bundle(
+                run_ref,
+                dest_dir=dest_dir_path,
+                data_root=data_root,
+                options=opts,
+                progress=prog,
+                cancel_check=cancel,
+            )
+
+        return job
+
+    def _make_single_job(self, opts: ExportOptions) -> Callable[[Any, Any], ExportSummary] | None:
+        run_source = self.run_dir
+        if self.source_preset == "run" and run_source is not None:
+            chosen_target = self._choose_file_target()
+            if chosen_target is None:
+                return None
+            target: Path = chosen_target
+            data_root = self.data_root
+            fmt = self.data_format
+
+            def run_job(prog: Any, cancel: Any) -> ExportSummary:
+                return export_run_data(
+                    target,
+                    run_source,
+                    format=fmt,
                     options=opts,
+                    data_root=data_root,
                     progress=prog,
                     cancel_check=cancel,
                 )
 
-        else:
-            chosen_target = self._choose_file_target()
-            if chosen_target is None:
-                return
-            target: Path = chosen_target
-            run_source = self.run_dir
-            data_root = self.data_root
-            fmt = self.data_format
-            if self.source_preset == "run" and run_source is not None:
+            return run_job
 
-                def job(prog: Any, cancel: Any) -> ExportSummary:
-                    return export_run_data(
-                        target,
-                        run_source,
-                        format=fmt,
-                        options=opts,
-                        data_root=data_root,
-                        progress=prog,
-                        cancel_check=cancel,
-                    )
-            else:
-                source = self.plot_source
-                if source is None and self.plot_area is not None:
-                    source = self.plot_area.collect_plot_export_data()
-                if source is None:
-                    self._fail_with(self._ctx.t("plots.no_plots_reason"))
-                    return
+        explicit_source = self.plot_source is not None
+        source = self.plot_source
+        if source is None and self.plot_area is not None:
+            source = self.plot_area.collect_plot_export_data()
+        total_pts = sum(len(v) for v in source.series.values()) if source is not None else 0
+        has_canvases = bool(getattr(self.plot_area, "canvases", ()))
+        if (
+            source is None
+            or (explicit_source and total_pts == 0)
+            or (not explicit_source and not has_canvases)
+        ):
+            self._fail_with(self._ctx.t("plots.no_plots_reason"))
+            return None
 
-                def job(prog: Any, cancel: Any) -> ExportSummary:
-                    assert source is not None
-                    return export_plot_data(
-                        target,
-                        source,
-                        format=fmt,
-                        options=opts,
-                        progress=prog,
-                        cancel_check=cancel,
-                    )
+        chosen_target = self._choose_file_target()
+        if chosen_target is None:
+            return None
+        target = chosen_target
+        fmt = self.data_format
+        allow_empty = not explicit_source and has_canvases and total_pts == 0
 
-        worker = ExportThread(job, self)
+        extra_kwargs: dict[str, Any] = {"allow_empty": True} if allow_empty else {}
+
+        def plot_job(prog: Any, cancel: Any) -> ExportSummary:
+            return export_plot_data(
+                target,
+                source,
+                format=fmt,
+                options=opts,
+                progress=prog,
+                cancel_check=cancel,
+                **extra_kwargs,
+            )
+
+        return plot_job
+
+    def _find_owner_area(self) -> Any | None:
+        if self.plot_area is not None and hasattr(self.plot_area, "_active_export_threads"):
+            return self.plot_area
+        parent = self.parentWidget()
+        while parent is not None:
+            if hasattr(parent, "_active_export_threads"):
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def _launch_job(self, job: Callable[[Any, Any], ExportSummary]) -> None:
+        worker = ExportThread(job, None)
         self.worker = worker
         self._job_active = True
+        self._cancel_requested = False
         self._workers.append(worker)
+        area = self._find_owner_area()
+        if area is not None:
+            area._active_export_threads.add(worker)
+            self._worker_areas[worker] = area
         worker.progress_changed.connect(self._on_progress)
         worker.succeeded.connect(self._on_success)
         worker.failed.connect(self._on_worker_failed)
@@ -776,14 +846,30 @@ class ExportDialog(QDialog):
         self.cancel_button.setText(self._ctx.t("plots.export_cancel"))
         worker.start()
 
+    def _disconnect_worker_ui_signals(self, worker: ExportThread) -> None:
+        for signal, slot in (
+            (worker.progress_changed, self._on_progress),
+            (worker.succeeded, self._on_success),
+            (worker.failed, self._on_worker_failed),
+            (worker.cancelled, self._on_worker_cancelled),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
     def _on_thread_finished(self, worker: ExportThread) -> None:
-        if worker in self._workers:
-            self._workers.remove(worker)
+        area = self._worker_areas.pop(worker, None)
+        if area is not None:
+            area._active_export_threads.discard(worker)
+        self._workers[:] = [w for w in self._workers if w is not worker]
         if self.worker is worker:
             self.worker = None
-        worker.deleteLater()
+            self._job_active = False
 
     def _on_progress(self, done: int, total: int) -> None:
+        if self._cleaned or self._cancel_requested or not shiboken6.isValid(self):
+            return
         self.progress_events.append((int(done), int(total)))
         pct = (
             min(99, int(done * 100 / total))
@@ -800,8 +886,15 @@ class ExportDialog(QDialog):
         self.cancel_button.setText(self._ctx.t("plots.export_cancel"))
 
     def _on_success(self, summary: object) -> None:
-        assert isinstance(summary, ExportSummary)
         self._job_active = False
+        if (
+            self._cleaned
+            or self._cancel_requested
+            or self.was_cancelled
+            or not shiboken6.isValid(self)
+        ):
+            return
+        assert isinstance(summary, ExportSummary)
         self.last_summary = summary
         self.last_error = ""
         self._set_controls_idle()
@@ -809,6 +902,8 @@ class ExportDialog(QDialog):
         self.persist_folder(summary.folder)
         if summary.format == "template":
             text = self._ctx.t("plots.export_done_template", path=str(summary.paths[0]))
+        elif summary.format in IMAGE_FORMATS:
+            text = self._ctx.t("plots.export_done_image", path=str(summary.paths[0]))
         else:
             text = self._ctx.t(
                 "plots.export_done_summary",
@@ -820,10 +915,15 @@ class ExportDialog(QDialog):
         self.export_completed.emit(summary)
 
     def _on_worker_failed(self, error: str) -> None:
+        self._job_active = False
+        if self._cleaned or self._cancel_requested or not shiboken6.isValid(self):
+            return
         self._fail_with(error)
 
     def _fail_with(self, error: str) -> None:
         self._job_active = False
+        if self._cleaned or not shiboken6.isValid(self):
+            return
         self.last_error = self._ctx.t("plots.export_failed_summary", error=error)
         self._set_controls_idle()
         self.status_label.setText(self.last_error)
@@ -834,32 +934,46 @@ class ExportDialog(QDialog):
         self._job_active = False
         self.was_cancelled = True
         self.last_error = ""
+        if self._cleaned or not shiboken6.isValid(self):
+            return
         self._set_controls_idle()
         self.status_label.setText(self._ctx.t("plots.export_cancelled"))
         self.export_cancelled.emit()
 
     def cancel_worker(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.cancel()
+        self._cancel_requested = True
+        for w in list(self._workers):
+            if shiboken6.isValid(w) and w.isRunning():
+                w.cancel()
 
     def _open_result_folder(self) -> None:
         if self.last_summary is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.last_summary.folder)))
 
     def cleanup(self) -> None:
+        """Non-blocking close cleanup: request Cancel and detach UI signals.
+
+        Running ``ExportThread`` objects stay strongly referenced in ``_workers``
+        and in the owning area's active set until their real ``finished`` signal.
+        """
         if self._cleaned:
             return
-        stop_threads(self._workers, timeout_ms=5000)
-        self._workers.clear()
-        self.worker = None
         self._cleaned = True
+        for w in list(self._workers):
+            if not shiboken6.isValid(w):
+                continue
+            if w.isRunning():
+                self._cancel_requested = True
+                w.cancel()
+            self._disconnect_worker_ui_signals(w)
+        stop_threads(self._workers, timeout_ms=0)
         if callable(self._unsub):
             self._unsub()
+            self._unsub = None
 
     def reject(self) -> None:
-        if self._job_active and self.worker is not None and self.worker.isRunning():
+        if self._job_active:
             self.cancel_worker()
-            return
         self.cleanup()
         super().reject()
 

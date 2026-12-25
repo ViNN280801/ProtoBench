@@ -10,10 +10,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import tempfile
 from types import TracebackType
+from typing import Any, cast
+
+from protobench.domain.program.journal import (
+    EXPORT_DIRNAME,
+    JOURNAL_FILENAME,
+    MANIFEST_FILENAME,
+    MAX_MANIFEST_BYTES,
+)
 
 LAYOUTS: tuple[str, ...] = ("rows", "long", "aligned")
 DATA_FORMATS: tuple[str, ...] = ("csv", "xlsx")
@@ -176,11 +185,13 @@ class AtomicFile:
         protected: Iterable[Path | str] = (),
         suffix: str = ".tmp",
         expected_suffix: str | None = None,
+        cancel_check: CancelCheck | None = None,
     ) -> None:
         self.target = validate_target_path(
             target, protected=protected, expected_suffix=expected_suffix
         )
         self.suffix = suffix
+        self.cancel_check = cancel_check
         self.tmp: Path | None = None
         self._fd: int | None = None
 
@@ -202,6 +213,7 @@ class AtomicFile:
             raise ValueError("refuse symlink target")
         if self.tmp is None or not self.tmp.is_file():
             raise ValueError("export produced no output file")
+        check_cancel(self.cancel_check)
         os.replace(self.tmp, self.target)
         self.tmp = None
 
@@ -217,3 +229,155 @@ class AtomicFile:
         if self.tmp is not None:
             self.tmp.unlink(missing_ok=True)
             self.tmp = None
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError("non-finite json constant")
+
+
+def _read_local_manifest(path: Path) -> dict[str, Any] | None:
+    """Capped manifest reader mirroring W29 ``_read_capped_manifest`` (lines 153-172)."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(MAX_MANIFEST_BYTES + 1)
+        if len(raw) > MAX_MANIFEST_BYTES:
+            return None
+        parsed: Any = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, OverflowError):
+        return None
+    return cast("dict[str, Any]", parsed) if isinstance(parsed, dict) else None
+
+
+def is_run_source_dir(path: Path) -> bool:
+    """Local equivalent of W29 ``_is_run_source_dir`` (``run_journal_recovery.py:874-885``)."""
+    try:
+        if not path.is_dir() or path.is_symlink() or path.is_junction():
+            return False
+        manifest = _read_local_manifest(path / MANIFEST_FILENAME)
+        is_export_manifest = (
+            manifest is not None
+            and "header" in manifest
+            and "counts" in manifest
+            and "state" not in manifest
+        )
+        if is_export_manifest:
+            return False
+        return (path / JOURNAL_FILENAME).exists() or (path / MANIFEST_FILENAME).exists()
+    except OSError:
+        return False
+
+
+def chain_has_symlink(path: Path, stop: Path) -> bool:
+    """Local equivalent of W29 ``_chain_has_symlink`` (``run_journal_recovery.py:888-896``)."""
+    cur = path
+    while True:
+        if cur == stop:
+            return False
+        if cur.is_symlink():
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+
+
+def _path_escape_error() -> ValueError:
+    return ValueError("refuse protected run/data root destination")
+
+
+def _check_sibling_run_dirs(dest: Path, run_root: Path, data_root: Path) -> None:
+    """Local equivalent of W29 ``_check_sibling_runs`` (``run_journal_recovery.py:915-924``)."""
+    if not data_root.is_dir():
+        return
+    for child in data_root.iterdir():
+        try:
+            c_res = child.resolve()
+        except OSError:
+            continue
+        if c_res == run_root or not is_run_source_dir(child):
+            continue
+        if dest == c_res or c_res in dest.parents:
+            raise _path_escape_error()
+
+
+def _check_abs_symlink_chain(raw_abs: Path, run_root: Path, data_root: Path) -> None:
+    if raw_abs.is_relative_to(run_root) and chain_has_symlink(raw_abs, run_root):
+        raise _path_escape_error()
+    if raw_abs.is_relative_to(data_root) and chain_has_symlink(raw_abs, data_root):
+        raise _path_escape_error()
+
+
+def validate_export_file_dir(run_root: Path, target_parent: Path, data_root: Path) -> Path:
+    """W29 cross-run and data-root containment for standalone file target directories.
+
+    Mirrors W29 ``_check_custom_dest`` (``run_journal_recovery.py:926-948``) rules for
+    symlinked destinations/chains, run source directories (own or sibling run root),
+    run-source ancestors, sibling run folders and direct children of ``data_root``.
+    Unlike a W29 bundle folder (which writes fixed ``run.json``/``journal.jsonl`` names),
+    a standalone file keeps its user-chosen name, so an external ancestor directory of
+    ``run_root`` (for example a shared parent folder) is allowed; ``run_root`` itself and
+    ``data_root`` root themselves are always refused.
+    """
+    rr = run_root.resolve()
+    dr = Path(data_root).resolve()
+    raw_dest = Path(target_parent)
+    if raw_dest.is_symlink() or raw_dest.is_junction():
+        raise _path_escape_error()
+    raw_abs = raw_dest.absolute()
+    _check_abs_symlink_chain(raw_abs, rr, dr)
+    try:
+        dest = raw_dest.resolve()
+    except OSError as exc:
+        raise _path_escape_error() from exc
+    if dest == rr or dest == dr:
+        raise _path_escape_error()
+    if is_run_source_dir(dest):
+        raise _path_escape_error()
+    for anc in dest.parents:
+        if anc != rr and is_run_source_dir(anc):
+            raise _path_escape_error()
+    _check_sibling_run_dirs(dest, rr, dr)
+    if dest.is_relative_to(dr) and not dest.is_relative_to(rr) and dest.parent == dr:
+        raise _path_escape_error()
+    return dest
+
+
+def _validate_default_bundle_dir(run_root: Path) -> Path:
+    raw = run_root / EXPORT_DIRNAME
+    if raw.is_symlink() or raw.is_junction():
+        raise _path_escape_error()
+    dest = raw.resolve()
+    if dest == run_root or not dest.is_relative_to(run_root):
+        raise _path_escape_error()
+    return dest
+
+
+def validate_bundle_dest_dir(run_root: Path, dest_dir: Path | None, data_root: Path | None) -> Path:
+    """Local non-mutating equivalent of W29 ``_validate_export_dest`` (lines 951-968)."""
+    rr = run_root.resolve()
+    dr = Path(data_root).resolve() if data_root is not None else rr.parent
+    if data_root is not None and not rr.is_relative_to(dr):
+        raise _path_escape_error()
+    if dest_dir is None:
+        return _validate_default_bundle_dir(rr)
+    raw_dest = Path(dest_dir)
+    if raw_dest.is_symlink() or raw_dest.is_junction():
+        raise _path_escape_error()
+    raw_abs = raw_dest.absolute()
+    _check_abs_symlink_chain(raw_abs, rr, dr)
+    try:
+        dest = raw_dest.resolve()
+    except OSError as exc:
+        raise _path_escape_error() from exc
+    if dest == rr or dest == dr or dest in rr.parents:
+        raise _path_escape_error()
+    if is_run_source_dir(dest):
+        raise _path_escape_error()
+    for anc in dest.parents:
+        if anc != rr and is_run_source_dir(anc):
+            raise _path_escape_error()
+    _check_sibling_run_dirs(dest, rr, dr)
+    if dest.is_relative_to(dr) and not dest.is_relative_to(rr) and dest.parent == dr:
+        raise _path_escape_error()
+    return dest

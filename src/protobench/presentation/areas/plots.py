@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import replace as dc_replace
 from pathlib import Path
+import time
 import weakref
 from typing import Any, cast
 import zlib
@@ -150,6 +151,7 @@ class PlotsArea(QWidget):
         self._canvases: list[Any] = []
         self._active_canvas: Any | None = None
         self._export_dialogs: list[Any] = []
+        self._active_export_threads: set[Any] = set()
         self.last_export_dialog: Any | None = None
         self._standalone_settings = PlotSettings()
         self._pending_last_look: PlotSettings | None = None
@@ -769,13 +771,8 @@ class PlotsArea(QWidget):
         if self._shutdown_done:
             return
         self._shutdown_done = True
-        for dlg in list(self._export_dialogs):
-            try:
-                dlg.cleanup()
-                dlg.close()
-            except Exception:
-                pass
-        self._export_dialogs.clear()
+        self._shutdown_export_dialogs()
+        self._join_export_workers_bounded(3.5)
         self._cancel_deferred_restore()
         self._timer.stop()
         unsub = self._unsub
@@ -790,6 +787,35 @@ class PlotsArea(QWidget):
         for canvas in self._canvases:
             canvas.close_plot()
         self.series.clear()
+
+    def _shutdown_export_dialogs(self) -> None:
+        from protobench.presentation.plots.export_dialog import ExportDialog
+
+        dialogs: list[Any] = list(self._export_dialogs)
+        for child in self.findChildren(ExportDialog):
+            if all(child is not d for d in dialogs):
+                dialogs.append(child)
+        for dlg in dialogs:
+            try:
+                if shiboken6.isValid(dlg):
+                    dlg.cleanup()
+                    dlg.close()
+            except Exception:
+                pass
+        self._export_dialogs.clear()
+
+    def _join_export_workers_bounded(self, budget_s: float) -> None:
+        workers = list(self._active_export_threads)
+        for w in workers:
+            if shiboken6.isValid(w) and w.isRunning():
+                w.cancel()
+        deadline = time.monotonic() + budget_s
+        for w in workers:
+            if shiboken6.isValid(w) and w.isRunning():
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    break
+                w.wait(remaining_ms)
 
     def _on_qt_destroyed(self) -> None:
         """C++ object is being destroyed (incl. SessionTab close): pure-Python cleanup only."""
@@ -997,15 +1023,17 @@ class PlotsArea(QWidget):
         )
         self._export_dialogs.append(dlg)
         self.last_export_dialog = dlg
+        dlg_ref = weakref.ref(dlg)
 
-        def _drop() -> None:
-            if dlg in self._export_dialogs:
-                self._export_dialogs.remove(dlg)
+        def _drop_dialog(*_args: object) -> None:
+            obj = dlg_ref()
+            if obj is not None:
+                self._export_dialogs[:] = [d for d in self._export_dialogs if d is not obj]
+            else:
+                self._export_dialogs[:] = [d for d in self._export_dialogs if shiboken6.isValid(d)]
 
-        def _on_finished(_code: int) -> None:
-            _drop()
-
-        dlg.finished.connect(_on_finished)
+        dlg.finished.connect(_drop_dialog)
+        dlg.destroyed.connect(_drop_dialog)
         if modal:
             dlg.exec()
         else:
@@ -1044,6 +1072,7 @@ class PlotsArea(QWidget):
         format: str = "csv",
         options: Any = None,
         run_dir: Path | str | None = None,
+        data_root: Path | None = None,
         progress: Any = None,
         cancel_check: Any = None,
     ) -> Any:
@@ -1056,9 +1085,12 @@ class PlotsArea(QWidget):
                 run_dir,
                 format=format,
                 options=options,
+                data_root=data_root,
                 progress=progress,
                 cancel_check=cancel_check,
             )
+        if data_root is not None and Path(target).parent.resolve() == Path(data_root).resolve():
+            raise ValueError("refuse data_root root destination")
         source = self.collect_plot_export_data()
         return export_plot_data(
             target,

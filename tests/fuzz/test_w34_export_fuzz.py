@@ -15,6 +15,7 @@ from hypothesis import example, given, strategies as st
 import openpyxl  # type: ignore[import-untyped]
 
 from protobench.application.export_common import CellValue
+from protobench.application.alignment import Sample
 from protobench.application.export_layouts import (
     LONG_HEADER,
     PlotSeriesSource,
@@ -22,9 +23,11 @@ from protobench.application.export_layouts import (
     guard_formula_text,
     iter_journal_rows_cells,
     iter_plot_long_cells,
+    iter_plot_rows_cells,
     ordered_series_ids,
     rows_layout_header,
     samples_from_journal_rows,
+    stream_aligned_rows,
     write_csv_rows,
 )
 from protobench.domain.program.journal import RowRecord, rows_csv_header
@@ -413,3 +416,153 @@ def test_fuzz_long_layout_header_typed_values_and_guarded_csv(
     for got in parsed[1:]:
         assert len(got) == len(header)
         assert got[3] == independent_guard_only(got[3]) or got[3].startswith("'")
+
+
+finite_coord = st.floats(min_value=-2000.0, max_value=8000.0, allow_nan=False, allow_infinity=False)
+finite_val = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False, allow_infinity=False)
+
+
+@st.composite
+def _aligned_series_case(
+    draw: st.DrawFn,
+) -> tuple[
+    dict[str, tuple[Sample, ...]], list[str], bool, str, float | None, float | None, bool, str
+]:
+    n_ser = draw(st.integers(min_value=1, max_value=4))
+    ids = [f"ser_{i}" for i in range(n_ser)]
+    with_ids = draw(st.booleans())
+    samples: dict[str, tuple[Sample, ...]] = {}
+    for sid in ids:
+        n = draw(st.integers(min_value=0, max_value=40))
+        ts = draw(st.lists(finite_coord, min_size=n, max_size=n))
+        if draw(st.booleans()):
+            ts.sort()
+        vals = draw(st.lists(finite_val, min_size=n, max_size=n))
+        rows = draw(st.lists(st.integers(min_value=1, max_value=25), min_size=n, max_size=n))
+        samples[sid] = tuple(
+            Sample(t=round(ts[k], 3), value=round(vals[k], 4), row_id=rows[k] if with_ids else None)
+            for k in range(n)
+        )
+    base = draw(st.sampled_from(ids))
+    method = draw(st.sampled_from(["auto", "rows", "linear", "hold", "nearest"]))
+    same_rec = draw(st.booleans())
+    if method == "rows" or (method == "auto" and same_rec):
+        for sid in ids:
+            samples[sid] = tuple(
+                Sample(t=s.t, value=s.value, row_id=s.row_id if s.row_id is not None else idx + 1)
+                for idx, s in enumerate(samples[sid])
+            )
+    gap = draw(st.sampled_from([None, 0.0, 25.0, 120.0, 900.0]))
+    skew = draw(st.sampled_from([None, 3.0, 40.0]))
+    return samples, ids, with_ids, method, gap, skew, same_rec, base
+
+
+@given(case=_aligned_series_case())
+def test_fuzz_streaming_aligned_matches_batch_reference(
+    case: tuple[
+        dict[str, tuple[Sample, ...]],
+        list[str],
+        bool,
+        str,
+        float | None,
+        float | None,
+        bool,
+        str,
+    ],
+) -> None:
+    samples, ids, _with_ids, method, gap, skew, same_rec, base = case
+    ref = build_aligned_table(
+        samples,
+        ids,
+        base,
+        method=method,
+        max_gap_ms=gap,
+        max_row_skew_ms=skew,
+        same_record_step=same_rec,
+    )
+    stream = stream_aligned_rows(
+        lambda sid: iter(samples[sid]),
+        ids,
+        base,
+        method=method,
+        max_gap_ms=gap,
+        max_row_skew_ms=skew,
+        same_record_step=same_rec,
+    )
+    hint_rows = stream.stats.base_count
+    got = list(stream.iter_rows())
+    expected = list(ref.iter_rows())
+    assert got == expected
+    assert stream.header == ref.header
+    assert stream.method_resolved == ref.method_resolved
+    assert stream.max_gap_ms == ref.max_gap_ms
+    assert stream.base_series == ref.base_series
+    assert stream.series_order == ref.series_order
+    assert hint_rows == ref.base_count and stream.stats.base_count == ref.base_count
+    assert stream.stats.sample_count == sum(len(v) for v in samples.values())
+    assert stream.dropped_by_series == dict(ref.dropped_by_series)
+    assert stream.dropped_total == ref.dropped_total
+
+
+@st.composite
+def _plot_rows_case(draw: st.DrawFn) -> tuple[PlotSeriesSource, list[str], bool]:
+    n_ser = draw(st.integers(min_value=1, max_value=5))
+    ids = [f"p{i}" for i in range(n_ser)]
+    series: dict[str, tuple[tuple[float, float], ...]] = {}
+    specials = [-1.0, 0.0, 0.5, 1.0, 2.0, 3.5]
+    for sid in ids:
+        n = draw(st.integers(min_value=0, max_value=35))
+        pts: list[tuple[float, float]] = []
+        for _ in range(n):
+            t = draw(
+                st.one_of(
+                    st.sampled_from(specials),
+                    st.floats(min_value=-2, max_value=5, allow_nan=False, allow_infinity=False),
+                )
+            )
+            v = draw(
+                st.floats(min_value=-100, max_value=100, allow_nan=False, allow_infinity=False)
+            )
+            pts.append((t, v))
+        if draw(st.booleans()):
+            pts.sort(key=lambda p: p[0])
+        series[sid] = tuple(pts)
+    inc = draw(st.booleans())
+    return PlotSeriesSource(series=series, series_order=tuple(ids)), ids, inc
+
+
+@given(case=_plot_rows_case())
+def test_fuzz_plot_rows_merge_matches_union_reference(
+    case: tuple[PlotSeriesSource, list[str], bool],
+) -> None:
+    src, ids, inc = case
+    maps = {
+        sid: {
+            float(t): float(v) for t, v in src.series[sid] if math.isfinite(t) and math.isfinite(v)
+        }
+        for sid in ids
+    }
+    times = sorted({t for m in maps.values() for t in m})
+    expected: list[tuple[object, ...]] = []
+    for idx, t in enumerate(times, start=1):
+        row: list[object] = [idx, t]
+        for sid in ids:
+            val = maps[sid].get(t)
+            row.append(val)
+            if inc:
+                row.append(t if val is not None else None)
+        expected.append(tuple(row))
+    assert list(iter_plot_rows_cells(src, ids, inc)) == expected
+
+
+@given(
+    raw_name=st.sampled_from(
+        ["out", "out.csv", "out.xlsx", "out.XLSX", "a.b.txt", "x.y", "plain_name"]
+    )
+)
+def test_fuzz_write_xlsx_suffix_normalization(tmp_path: Path, raw_name: str) -> None:
+    target = tmp_path / raw_name
+    summary = write_xlsx(target, [SheetSpec("rows", [(1, 2.5)])])
+    expected_name = raw_name if raw_name.lower().endswith(".xlsx") else raw_name + ".xlsx"
+    assert summary.path.name == expected_name
+    assert summary.path.is_file() and zipfile.is_zipfile(summary.path)

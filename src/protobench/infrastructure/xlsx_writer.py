@@ -63,6 +63,7 @@ class SheetSpec:
     name: str
     rows: Iterable[Sequence[CellValue]]
     header: Sequence[str] = ()
+    expected_rows: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +177,7 @@ def _write_sheet_spool(
             row_no += 1
             written += 1
             if written % 256 == 0 and progress is not None:
-                progress(written, total_hint or written)
+                progress(written, max(total_hint, written + 1) if total_hint > 0 else written + 1)
         f.write("</sheetData></worksheet>")
     return written, sanitized
 
@@ -243,18 +244,29 @@ def _zip_info(name: str) -> zipfile.ZipInfo:
     return info
 
 
+def _is_protected_target(dest: Path, protected: Iterable[Path | str]) -> bool:
+    for item in protected:
+        p = Path(item)
+        if dest == p.resolve() or dest == p.absolute():
+            return True
+    return False
+
+
 def _resolve_dest(target: Path | str, protected: Iterable[Path | str]) -> Path:
     raw_target = Path(target)
+    if not raw_target.name or raw_target.name in (".", ".."):
+        raise ValueError("invalid target file name")
     if raw_target.is_symlink() or raw_target.is_junction():
         raise ValueError("refuse symlink target")
     if raw_target.exists() and not raw_target.is_file():
         raise ValueError("target is not a regular file")
-    dest_dir = raw_target.parent.resolve()
-    dest = dest_dir / raw_target.name
-    for item in protected:
-        p = Path(item)
-        if dest == p.resolve() or dest == p.absolute():
-            raise ValueError("refuse protected source path")
+    if _is_protected_target(raw_target, protected) or raw_target.name == "journal.jsonl":
+        raise ValueError("refuse protected source path")
+    if raw_target.suffix.lower() != ".xlsx":
+        raw_target = raw_target.with_name(raw_target.name + ".xlsx")
+    dest = raw_target.parent.resolve() / raw_target.name
+    if _is_protected_target(dest, protected):
+        raise ValueError("refuse protected source path")
     return dest
 
 
@@ -303,7 +315,9 @@ def _spool_sheets(
         else:
             rows_arg = spec.rows
             prog_arg = progress
-        n_rows, san = _write_sheet_spool(spool, rows_arg, spec.header, prog_arg, cancel_check)
+        n_rows, san = _write_sheet_spool(
+            spool, rows_arg, spec.header, prog_arg, cancel_check, expected_rows=spec.expected_rows
+        )
         total_sanitized += san
         stats.append(_SheetStat(spec.name, n_rows, spool))
         assert names[idx] == spec.name
@@ -353,6 +367,8 @@ def write_xlsx(
         if progress is not None:
             total_rows = sum(s.rows for s in stats)
             progress(total_rows, total_rows)
+        if cancel_check is not None and cancel_check():
+            raise XlsxCancelledError("xlsx cancelled")
         os.replace(tmp_zip, dest)
         tmp_zip.unlink(missing_ok=True)
     except BaseException:
