@@ -38,13 +38,14 @@ def _node_list() -> list[_Node]:
     return []
 
 
-@dataclass
+@dataclass(eq=False)
 class _Node:
     kind: str  # step | cleanup_group | else_branch
     step: Step | None = None
     role_id: str = ""
     fixed: bool = False
     number: int = 0
+    row: int = 0
     children: list[_Node] = field(default_factory=_node_list)
     parent: _Node | None = field(default=None, repr=False, compare=False)
 
@@ -57,6 +58,9 @@ class StepTreeModel(QAbstractItemModel):
         self._t: TFunc = blank_t
         self._root = _Node(kind="root")
         self._flat: list[_Node] = []
+        self._by_step_id: dict[str, _Node] = {}
+        self._program_step_ids: set[str] = set()
+        self._editability: tuple[bool, ...] = ()
         self._default_action = "hold"
         self._current_id = ""
         self._done_ids: frozenset[str] = frozenset()
@@ -81,6 +85,7 @@ class StepTreeModel(QAbstractItemModel):
         self._headers = headers
         if can_edit_error is not None:
             self._can_edit_error = can_edit_error
+            self._editability = self._compute_editability()
         if on_edit_error is not None:
             self._on_edit_error = on_edit_error
         self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(STEP_COLUMNS) - 1)
@@ -92,10 +97,16 @@ class StepTreeModel(QAbstractItemModel):
     def set_document(self, document: ExperimentDocument) -> None:
         self._default_action = document.fault_policy.on_step_error.value
         self.beginResetModel()
+        self._current_id = ""
+        self._done_ids = frozenset()
+        self._loop_counts = {}
+        self._cleanup_active = False
         self._root = _Node(kind="root")
         counter = [0]
         for step in document.program:
-            self._root.children.append(self._make_node(step, self._root, counter))
+            node = self._make_node(step, self._root, counter)
+            node.row = len(self._root.children)
+            self._root.children.append(node)
         for role in document.roles:
             if role.cleanup is not None:
                 group = _Node(kind="cleanup_group", role_id=role.id, fixed=True, parent=self._root)
@@ -106,11 +117,25 @@ class StepTreeModel(QAbstractItemModel):
                             step=child,
                             role_id=role.id,
                             fixed=True,
+                            number=0,
+                            row=len(group.children),
                             parent=group,
                         )
                     )
+                group.row = len(self._root.children)
                 self._root.children.append(group)
         self._flat = self._collect_nodes(self._root)
+        for parent_node in [self._root, *self._flat]:
+            for row, child_node in enumerate(parent_node.children):
+                child_node.row = row
+        self._by_step_id = {}
+        for node in self._flat:
+            if node.step is not None:
+                self._by_step_id.setdefault(node.step.id, node)
+        self._program_step_ids = {
+            node.step.id for node in self._flat if node.step is not None and not node.fixed
+        }
+        self._editability = self._compute_editability()
         self.endResetModel()
 
     def _collect_nodes(self, root: _Node) -> list[_Node]:
@@ -132,12 +157,18 @@ class StepTreeModel(QAbstractItemModel):
         elif isinstance(step, IfStep):
             node.children = [self._make_node(s, node, counter) for s in step.then_steps]
             if step.else_steps:
-                branch = _Node(kind="else_branch", fixed=True, parent=node)
+                branch = _Node(kind="else_branch", fixed=True, row=len(node.children), parent=node)
                 branch.children = [self._make_node(s, branch, counter) for s in step.else_steps]
                 node.children.append(branch)
         elif isinstance(step, ParallelStep):
             for b in step.branches:
-                branch = _Node(kind="parallel_branch", role_id=b.id, fixed=True, parent=node)
+                branch = _Node(
+                    kind="parallel_branch",
+                    role_id=b.id,
+                    fixed=True,
+                    row=len(node.children),
+                    parent=node,
+                )
                 branch.children = [self._make_node(s, branch, counter) for s in b.steps]
                 node.children.append(branch)
         return node
@@ -150,35 +181,75 @@ class StepTreeModel(QAbstractItemModel):
         *,
         cleanup_active: bool = False,
     ) -> None:
+        if (
+            current_id == self._current_id
+            and done_ids == self._done_ids
+            and loop_counts == self._loop_counts
+            and cleanup_active == self._cleanup_active
+        ):
+            return
+        old_current = self._current_id
+        old_done = self._done_ids
+        old_loops = self._loop_counts
         self._current_id = current_id
         self._done_ids = done_ids
         self._loop_counts = loop_counts
         self._cleanup_active = cleanup_active
-        for row in range(len(self._root.children)):
-            top = self.index(row, 0)
-            self.dataChanged.emit(top, self.index(row, len(STEP_COLUMNS) - 1))
+        roles = [
+            Qt.ItemDataRole.DisplayRole,
+            Qt.ItemDataRole.FontRole,
+            Qt.ItemDataRole.BackgroundRole,
+        ]
+        last_col = len(STEP_COLUMNS) - 1
         for node in self._flat:
+            step = node.step
+            if step is None:
+                continue
+            sid = step.id
+            if (
+                sid != old_current
+                and sid != current_id
+                and (sid in old_done) == (sid in done_ids)
+                and old_loops.get(sid) == loop_counts.get(sid)
+                and (sid in old_loops) == (sid in loop_counts)
+            ):
+                continue
             top = self._index_of(node, 0)
             if top.isValid():
-                self.dataChanged.emit(
-                    top,
-                    self._index_of(node, len(STEP_COLUMNS) - 1),
-                    [
-                        Qt.ItemDataRole.DisplayRole,
-                        Qt.ItemDataRole.FontRole,
-                        Qt.ItemDataRole.BackgroundRole,
-                    ],
-                )
+                self.dataChanged.emit(top, self._index_of(node, last_col), roles)
+
+    def _compute_editability(self) -> tuple[bool, ...]:
+        return tuple(
+            self._can_edit_error(node.step.id)
+            for node in self._flat
+            if node.step is not None and not node.fixed
+        )
+
+    def has_program_step(self, step_id: str) -> bool:
+        return step_id in self._program_step_ids
 
     def emit_error_flags_changed(self) -> None:
-        for row in range(len(self._root.children)):
-            idx = self.index(row, 3)
-            self.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DisplayRole])
+        current = self._compute_editability()
+        if current == self._editability:
+            return
+        self._editability = current
+        if not self._root.children:
+            return
+        top = self.index(0, 3)
+        bottom = self.index(len(self._root.children) - 1, 3)
+        self.dataChanged.emit(top, bottom, [Qt.ItemDataRole.DisplayRole])
 
     def set_step_issues(self, issues: dict[str, str]) -> None:
-        self._issues = dict(issues)
-        for row in range(len(self._root.children)):
-            self.dataChanged.emit(self.index(row, 0), self.index(row, len(STEP_COLUMNS) - 1))
+        updated = dict(issues)
+        if updated == self._issues:
+            return
+        self._issues = updated
+        if not self._root.children:
+            return
+        self.dataChanged.emit(
+            self.index(0, 0),
+            self.index(len(self._root.children) - 1, len(STEP_COLUMNS) - 1),
+        )
 
     def node_at(self, index: QModelIndex | QPersistentModelIndex) -> _Node | None:
         if not index.isValid():
@@ -190,19 +261,15 @@ class StepTreeModel(QAbstractItemModel):
         return node.step.id if node is not None and node.step is not None else ""
 
     def index_of_step(self, step_id: str, column: int = 0) -> QModelIndex:
-        for node in self._flat:
-            if node.step is not None and node.step.id == step_id:
-                return self._index_of(node, column)
-        return QModelIndex()
+        node = self._by_step_id.get(step_id)
+        return self._index_of(node, column) if node is not None else QModelIndex()
 
     def _index_of(self, node: _Node, column: int) -> QModelIndex:
         parent = node.parent
-        if parent is None or node not in parent.children:
+        if parent is None:
             return QModelIndex()
-        row = parent.children.index(node)
-        if parent is self._root:
-            return self.index(row, column, QModelIndex())
-        return self.index(row, column, self._index_of(parent, 0))
+        parent_index = QModelIndex() if parent is self._root else self._index_of(parent, 0)
+        return self.index(node.row, column, parent_index)
 
     def columnCount(  # noqa: N802
         self, parent: QModelIndex | QPersistentModelIndex = _ROOT_INDEX

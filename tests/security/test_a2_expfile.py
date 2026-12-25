@@ -21,7 +21,6 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
@@ -55,10 +54,6 @@ def _measure_open_slot(area: ProgramsArea, path: Path) -> tuple[bool, float, int
     return bool(result), elapsed_ms, beats[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-expfile-1: valid 10000-step experiment within limits freezes UI open on GUI thread",
-)
 def test_valid_experiment_within_step_limit_opens_without_long_ui_block(
     ui_ctx: UiContext, tmp_path: Path
 ) -> None:
@@ -78,10 +73,6 @@ def test_valid_experiment_within_step_limit_opens_without_long_ui_block(
         QApplication.processEvents()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ATK-expfile-2: hostile oversized experiment refusal blocks GUI thread over 200 ms",
-)
 def test_hostile_over_cap_experiment_refused_without_blocking_gui(
     ui_ctx: UiContext, tmp_path: Path
 ) -> None:

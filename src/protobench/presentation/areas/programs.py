@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import os
 import shiboken6
+import stat
 from pathlib import Path
 from typing import Any, cast
 
@@ -44,6 +46,10 @@ from protobench.application.experiment_editor import (
     SaveResult,
 )
 from protobench.application.experiment_editor_run import ProgramRunController
+from protobench.application.experiment_open_index import (
+    MAX_JSON_BYTES,
+    json_step_limit_issue,
+)
 from protobench.application.ports import Clock, SessionHandle, Timer
 from protobench.domain.expr import Value
 from protobench.application.program_defaults import add_w27_default_step
@@ -112,6 +118,26 @@ _ADD_KIND_ORDER: tuple[StepKind, ...] = (
     StepKind.SETTLE,
     StepKind.WAIT_FRAME,
 )
+
+
+def _early_step_limit_issue(path: Path) -> Issue | None:
+    if path.suffix.lower() != ".json":
+        return None
+    fd = -1
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JSON_BYTES:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(MAX_JSON_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return json_step_limit_issue(data)
 
 
 class _AreaShutdownGuard(QObject):
@@ -1129,6 +1155,9 @@ class ProgramsArea(QWidget):
         if not self.confirm_discard_changes():
             return False
         try:
+            early_issue = _early_step_limit_issue(path)
+            if early_issue is not None:
+                raise FormatError(early_issue)
             new_editor = ExperimentEditor.open_file(
                 path, codec=self._codec, files=self._files, history=self.history
             )
@@ -1765,7 +1794,7 @@ class ProgramsArea(QWidget):
         self._refresh_all()
 
     def _can_edit_step_error(self, step_id: str) -> bool:
-        return self._editor.can_edit_structure() and self._editor.find_step(step_id) is not None
+        return self._editor.can_edit_structure() and self.steps_model.has_program_step(step_id)
 
     def _on_model_edit_error(self, step_id: str, policy: OnError) -> bool:
         ok = self._editor.set_on_error(step_id, policy)
