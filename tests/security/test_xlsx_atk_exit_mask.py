@@ -11,7 +11,6 @@ from security.make_xlsx_atk_exit_mask import run_exit_mask_child
 pytestmark = pytest.mark.security
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-xlsx-export-3")
 def test_atexit_worker_join_preserves_nonzero_exit_code() -> None:
     src_root = Path(__file__).resolve().parents[2] / "src"
     details: list[str] = []

@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from protobench.application.export_common import (
     DELIMITER_CHARS,
     IMAGE_FORMATS,
+    ExportCancelledError,
     ExportOptions,
     ExportSummary,
     LAYOUTS,
@@ -776,31 +777,36 @@ class ExportDialog(QDialog):
 
         explicit_source = self.plot_source is not None
         source = self.plot_source
-        if source is None and self.plot_area is not None:
-            source = self.plot_area.collect_plot_export_data()
-        total_pts = sum(len(v) for v in source.series.values()) if source is not None else 0
-        has_canvases = bool(getattr(self.plot_area, "canvases", ()))
-        if (
-            source is None
-            or (explicit_source and total_pts == 0)
-            or (not explicit_source and not has_canvases)
-        ):
-            self._fail_with(self._ctx.t("plots.no_plots_reason"))
-            return None
+        plot_area = self.plot_area
+        has_canvases = bool(getattr(plot_area, "canvases", ()))
+        if explicit_source:
+            total_pts = sum(len(v) for v in source.series.values()) if source is not None else 0
+            if source is None or total_pts == 0:
+                self._fail_with(self._ctx.t("plots.no_plots_reason"))
+                return None
+            extra_kwargs: dict[str, Any] = {}
+        else:
+            if plot_area is None or not has_canvases:
+                self._fail_with(self._ctx.t("plots.no_plots_reason"))
+                return None
+            extra_kwargs = {"allow_empty": True}
 
         chosen_target = self._choose_file_target()
         if chosen_target is None:
             return None
         target = chosen_target
         fmt = self.data_format
-        allow_empty = not explicit_source and has_canvases and total_pts == 0
-
-        extra_kwargs: dict[str, Any] = {"allow_empty": True} if allow_empty else {}
 
         def plot_job(prog: Any, cancel: Any) -> ExportSummary:
+            # Materialize live plot buffers once, on the export worker thread.
+            job_source = source
+            if job_source is None:
+                if cancel():
+                    raise ExportCancelledError()
+                job_source = plot_area.collect_plot_export_data()
             return export_plot_data(
                 target,
-                source,
+                job_source,
                 format=fmt,
                 options=opts,
                 progress=prog,

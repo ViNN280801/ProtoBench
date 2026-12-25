@@ -70,9 +70,7 @@ def test_r11_stubborn_worker_never_aborts_and_exits_under_3s(
     assert proc.returncode == 0, f"rc={proc.returncode} stderr={proc.stderr[-500:]}"
     assert "QThread: Destroyed" not in proc.stderr
     assert wall < 3.5, f"exit wall {wall:.3f}s >= 3.5s (rc={proc.returncode})"
-    assert not marker.exists(), (
-        "normal Python teardown ran after hard-exit budget; expected immediate clean exit"
-    )
+    assert marker.exists(), "normal Python atexit teardown did not run cleanly after bounded join"
 
 
 def test_r11_cooperative_worker_exits_via_normal_teardown(tmp_path: Path) -> None:

@@ -13,7 +13,6 @@ from protobench.presentation.context import UiContext
 pytestmark = pytest.mark.security
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-xlsx-export-4")
 def test_plot_export_click_snapshot_does_not_block_ui_over_200ms(
     qapp: QApplication, ui_ctx: UiContext, tmp_path: Path
 ) -> None:

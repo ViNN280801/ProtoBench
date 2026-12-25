@@ -12,7 +12,7 @@ from dataclasses import replace as dc_replace
 from pathlib import Path
 import time
 import weakref
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 import zlib
 
 from PySide6.QtCore import Qt, QTimer, QObject, QEvent
@@ -52,6 +52,9 @@ from protobench.domain.validation import Issue
 from protobench.presentation.context import UiContext
 from protobench.presentation.plots.panel import PlotSettingsPanel
 from protobench.presentation.plots.undo import PlotSettingsCommand
+
+if TYPE_CHECKING:
+    from protobench.application.export_layouts import PlotSeriesSource
 
 REFRESH_INTERVAL_MS = 50
 
@@ -965,32 +968,78 @@ class PlotsArea(QWidget):
     def _refresh_template_list(self) -> None:
         self.settings_panel.refresh_templates(self.templates.names())
 
-    def collect_plot_export_data(self, canvas: Any | None = None) -> Any:
-        """Snapshot full stored controller buffers for export (never screen-decimated)."""
+    @staticmethod
+    def _read_export_series_points(ctrl: Any, sid: str) -> tuple[tuple[float, float], ...]:
+        # ctrl.points returns a tuple built in one C call; retry custom iterables on race.
+        for attempt in range(8):
+            try:
+                out = tuple(ctrl.points(sid))
+            except (RuntimeError, ValueError):
+                if attempt == 7:
+                    raise
+                continue
+            if len(out) >= 50_000:
+                # Yield GIL after long C-level allocation so the GUI loop is not starved.
+                time.sleep(0.005)
+            return out
+        return ()
+
+    @staticmethod
+    def build_plot_export_source(
+        curve_meta: Iterable[tuple[str, str, str]],
+        extra_ids: Iterable[str],
+        points: Mapping[str, Iterable[tuple[float, float]]],
+        *,
+        title: str,
+        dropped_samples: int = 0,
+    ) -> PlotSeriesSource:
+        """Pure packing of curve metadata and per-series points into a plot export source."""
         from protobench.application.export_layouts import PlotSeriesSource
 
-        target = canvas or self._active_canvas or (self._canvases[0] if self._canvases else None)
-        model = target.settings if target is not None else self.settings
-        ctrl = target.series if target is not None else self.series
         series_map: dict[str, tuple[tuple[float, float], ...]] = {}
         units: dict[str, str] = {}
         roles: dict[str, str] = {}
         order: list[str] = []
-        for curve in model.curves:
-            sid = curve.id
-            series_map[sid] = tuple(ctrl.points(sid))
-            units[sid] = curve.unit or model.left_y.unit
-            roles[sid] = curve.role_title or curve.field
+        for sid, unit, role in curve_meta:
+            series_map[sid] = tuple(points.get(sid, ()))
+            units[sid] = unit
+            roles[sid] = role
             order.append(sid)
-        for sid in ctrl.series_ids():
+        for sid in extra_ids:
             if sid not in series_map:
-                series_map[sid] = tuple(ctrl.points(sid))
+                series_map[sid] = tuple(points.get(sid, ()))
                 order.append(sid)
         return PlotSeriesSource(
             series=series_map,
             units=units,
             roles=roles,
             series_order=tuple(order),
+            title=title,
+            dropped_samples=dropped_samples,
+        )
+
+    def collect_plot_export_data(self, canvas: Any | None = None) -> PlotSeriesSource:
+        """Snapshot full stored controller buffers once for export (never screen-decimated)."""
+        target = canvas or self._active_canvas or (self._canvases[0] if self._canvases else None)
+        model = target.settings if target is not None else self.settings
+        ctrl = target.series if target is not None else self.series
+        curve_meta: list[tuple[str, str, str]] = []
+        points: dict[str, tuple[tuple[float, float], ...]] = {}
+        for curve in model.curves:
+            sid = curve.id
+            curve_meta.append(
+                (sid, curve.unit or model.left_y.unit, curve.role_title or curve.field)
+            )
+            points[sid] = self._read_export_series_points(ctrl, sid)
+        extra_ids: list[str] = []
+        for sid in ctrl.series_ids():
+            if sid not in points:
+                extra_ids.append(sid)
+                points[sid] = self._read_export_series_points(ctrl, sid)
+        return self.build_plot_export_source(
+            curve_meta,
+            extra_ids,
+            points,
             title=model.title_text,
             dropped_samples=int(getattr(ctrl, "dropped_samples", 0) or 0),
         )

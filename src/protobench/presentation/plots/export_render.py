@@ -20,8 +20,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import atexit
 import importlib
-import os
-import sys
 import time
 import threading
 from pathlib import Path
@@ -153,29 +151,29 @@ JobFn = Callable[[Callable[[int, int], None], Callable[[], bool]], ExportSummary
 
 
 _LIVE_EXPORT_THREADS: set[ExportThread] = set()
-_EXIT_JOIN_BUDGET_S = 1.5
+_EXIT_JOIN_BUDGET_S = 1.0
 
 
 def _join_live_threads_at_exit() -> None:
-    """Join cancellable workers briefly; hard-exit if a live QThread would be GC-destroyed."""
-    for w in list(_LIVE_EXPORT_THREADS):
-        if shiboken6.isValid(w) and w.isRunning():
-            w.cancel()
+    """Cancel and join workers in one shared budget; keep live QThreads C++-owned."""
+    live = [w for w in list(_LIVE_EXPORT_THREADS) if shiboken6.isValid(w) and w.isRunning()]
+    for w in live:
+        w.cancel()
     deadline = time.monotonic() + _EXIT_JOIN_BUDGET_S
-    for w in list(_LIVE_EXPORT_THREADS):
-        if shiboken6.isValid(w) and w.isRunning():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            w.wait(int(remaining * 1000))
-    if any(shiboken6.isValid(w) and w.isRunning() for w in list(_LIVE_EXPORT_THREADS)):
-        # GC-destroying a running QThread raises SIGABRT; exit without running destructors.
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:
-                pass
-        os._exit(0)
+    for w in live:
+        if not w.isRunning():
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        w.wait(max(1, int(remaining * 1000)))
+    still_running = [w for w in live if shiboken6.isValid(w) and w.isRunning()]
+    if still_running:
+        # C++ main QThread owns these wrappers, so module teardown never calls ~QThread
+        # on a running thread; Python finalizes normally and keeps the real exit code.
+        main_qthread = QThread.currentThread()
+        for w in still_running:
+            w.setParent(main_qthread)
 
 
 class ExportThread(QThread):
