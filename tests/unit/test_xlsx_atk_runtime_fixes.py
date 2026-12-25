@@ -122,6 +122,7 @@ def test_exit_status_matrix_with_stubborn_and_cooperative_workers(
 @pytest.mark.parametrize("mode", ["normal", "exit7", "exit3"])
 def test_exit_status_without_export_threads_unaffected(mode: str, tmp_path: Path) -> None:
     rc, wall, _out, stderr = _run_exit_child(_exit_trigger(mode), tmp_path)
+    assert "QThread: Destroyed" not in stderr
     expected = 0 if mode == "normal" else int(mode[4:])
     assert rc == expected
     assert wall < 3.5
@@ -368,11 +369,16 @@ def test_export_snapshot_once_consistent_under_concurrent_full_deque_ingest(
         expected_points = [
             (float(t), sid, float(val)) for sid in snap.ordered_ids() for t, val in snap.series[sid]
         ]
-        got_points = [(float(r[0]), str(r[1]), float(r[2])) for r in rows[1:]]
+
+        def _num(v: object) -> float:
+            assert isinstance(v, (int, float)) and not isinstance(v, bool), type(v)
+            return float(v)
+
+        got_points = [(_num(r[0]), str(r[1]), _num(r[2])) for r in rows[1:]]
         assert got_points == expected_points
         assert len(rows[1:]) == dlg.last_summary.rows_written
-        assert int(meta["count_rows"]) == len(rows[1:])
-        assert int(meta["count_samples"]) == sum(len(pts) for pts in snap.series.values())
+        assert _num(meta["count_rows"]) == len(rows[1:])
+        assert _num(meta["count_samples"]) == sum(len(pts) for pts in snap.series.values())
     finally:
         timer.stop()
         if dlg is not None:

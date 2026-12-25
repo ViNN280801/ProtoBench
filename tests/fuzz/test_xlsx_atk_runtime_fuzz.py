@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from hypothesis import given, strategies as st
 
-from protobench.presentation.areas.plots import PlotsArea
+from protobench.application.export_layouts import build_plot_export_source
 
 _LABEL = st.text(alphabet="abcXYZ019-_ ", min_size=0, max_size=12)
 _PAIR = st.tuples(
@@ -48,7 +48,7 @@ def test_build_plot_export_source_exact_order_totals_and_no_aliasing(
     extras_copy = list(extra_ids)
     points_copy = {k: list(v) for k, v in points.items()}
 
-    source = PlotsArea.build_plot_export_source(
+    source = build_plot_export_source(
         curve_meta,
         extra_ids,
         points,

@@ -994,26 +994,12 @@ class PlotsArea(QWidget):
         dropped_samples: int = 0,
     ) -> PlotSeriesSource:
         """Pure packing of curve metadata and per-series points into a plot export source."""
-        from protobench.application.export_layouts import PlotSeriesSource
+        from protobench.application.export_layouts import build_plot_export_source
 
-        series_map: dict[str, tuple[tuple[float, float], ...]] = {}
-        units: dict[str, str] = {}
-        roles: dict[str, str] = {}
-        order: list[str] = []
-        for sid, unit, role in curve_meta:
-            series_map[sid] = tuple(points.get(sid, ()))
-            units[sid] = unit
-            roles[sid] = role
-            order.append(sid)
-        for sid in extra_ids:
-            if sid not in series_map:
-                series_map[sid] = tuple(points.get(sid, ()))
-                order.append(sid)
-        return PlotSeriesSource(
-            series=series_map,
-            units=units,
-            roles=roles,
-            series_order=tuple(order),
+        return build_plot_export_source(
+            curve_meta,
+            extra_ids,
+            points,
             title=title,
             dropped_samples=dropped_samples,
         )

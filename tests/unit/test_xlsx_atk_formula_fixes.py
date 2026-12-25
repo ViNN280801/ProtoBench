@@ -111,7 +111,11 @@ def _meta_dict(path: Path, sheet: str = "meta") -> dict[str, object]:
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     rows = list(wb[sheet].iter_rows(values_only=True))
     wb.close()
-    return {r[0]: r[1] for r in rows[1:] if r and r[0] is not None}
+    out: dict[str, object] = {}
+    for r in rows[1:]:
+        if r and r[0] is not None:
+            out[str(r[0])] = r[1]
+    return out
 
 
 def _worksheet_f_count(path: Path) -> int:

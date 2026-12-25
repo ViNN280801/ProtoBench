@@ -99,6 +99,38 @@ def _formula_risky(text: str) -> bool:
     return text.startswith(("\t", "\r", "\n")) or text.lstrip().startswith(("=", "+", "-", "@"))
 
 
+def build_plot_export_source(
+    curve_meta: Iterable[tuple[str, str, str]],
+    extra_ids: Iterable[str],
+    points: Mapping[str, Iterable[tuple[float, float]]],
+    *,
+    title: str,
+    dropped_samples: int = 0,
+) -> PlotSeriesSource:
+    """Pure packing of curve metadata and per-series points into a plot export source."""
+    series_map: dict[str, tuple[tuple[float, float], ...]] = {}
+    units: dict[str, str] = {}
+    roles: dict[str, str] = {}
+    order: list[str] = []
+    for sid, unit, role in curve_meta:
+        series_map[sid] = tuple(points.get(sid, ()))
+        units[sid] = unit
+        roles[sid] = role
+        order.append(sid)
+    for sid in extra_ids:
+        if sid not in series_map:
+            series_map[sid] = tuple(points.get(sid, ()))
+            order.append(sid)
+    return PlotSeriesSource(
+        series=series_map,
+        units=units,
+        roles=roles,
+        series_order=tuple(order),
+        title=title,
+        dropped_samples=dropped_samples,
+    )
+
+
 def guard_formula_text(text: str) -> str:
     """BOM/NUL-safe AD 6.7 text guard: strips leading U+FEFF and prefixes risky text.
 
