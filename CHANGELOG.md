@@ -14,10 +14,15 @@ tag, published builds). The version lives only in `pyproject.toml`.
 ## [0.1.0.0] - in development
 
 The current build includes channel connections, a terminal, a protocol editor,
-experiment programs and live plots. Image, CSV and XLSX plot exports are planned.
+experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- Export of plots and run data: PNG, SVG and PDF images (white background by default
+  for image export), CSV in `rows`, `long` and `aligned` layouts with delimiter/BOM
+  options, full run export folder with `run.json` and formula-safe XLSX written by an
+  own stdlib writer with embedded `meta` sheet, chosen through one export dialog with
+  background file export, progress and cancellation.
 - Simulator world with shared thermostat, photometer and named-variable physics,
   D10 fault injection, scenarios T1-T13 and S9 over TCP and Serial, and world-backed
   virtual dry runs on one scheduler with wire frame encoding and decoding.
