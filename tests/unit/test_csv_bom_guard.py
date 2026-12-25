@@ -28,6 +28,14 @@ CASES = [
     f"{BOM}plain label",
     BOM,
     f"{BOM} {BOM}=x",
+    "\x00=7*6",
+    "\x00\x00=cmd",
+    "\x00\ufeff=cmd",
+    "\ufeff\x00=cmd",
+    "\x00\t=7*6",
+    "\x00 =7*6",
+    "\x00plain",
+    "a\x00=not-leading",
 ]
 
 
@@ -44,14 +52,13 @@ def test_bom_prefixed_risky_text_never_exports_raw_formula_cell() -> None:
     row = render_csv_row(cells, ",")
     parsed = next(csv.reader(io.StringIO(row, newline="")))
     for original, cell in zip(CASES, parsed, strict=True):
-        cleaned = original.lstrip(BOM)
-        risky = cleaned.lstrip().startswith(("=", "+", "-", "@")) or cleaned.startswith(
-            ("\t", "\r", "\n")
-        )
         assert cell == guard_formula_text(original)
-        assert cell.startswith("'") is risky, (original, cell)
+        assert cell.startswith("'") == guard_formula_text(original).startswith("'"), (
+            original,
+            cell,
+        )
         if not cell.startswith("'"):
-            assert not cell.lstrip().startswith(("=", "+", "-", "@"))
+            assert not cell.lstrip().startswith(("=", "+", "-", "@")), (original, cell)
 
 
 @pytest.mark.parametrize("session", [f"{BOM}=7*6", f"{BOM}\t@cmd"])

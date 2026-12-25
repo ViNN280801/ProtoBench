@@ -187,11 +187,18 @@ def resolve_run_dir(data_root: Path, run_id: str) -> Path:
     return root / run_id
 
 
+def _csv_formula_risky(text: str) -> bool:
+    return text.startswith(("\t", "\n", "\r")) or text.lstrip().startswith(("=", "+", "-", "@"))
+
+
 def safe_csv_text(text: str) -> str:
-    """Identical BOM-safe guard to ``infrastructure.capture._safe`` (AD 6.7, A65)."""
+    """Identical BOM/NUL-safe guard to ``infrastructure.capture._safe`` (AD 6.7, A65)."""
     cleaned = text.lstrip("\ufeff")
-    if cleaned.startswith(("\t", "\n", "\r")) or cleaned.lstrip().startswith(("=", "+", "-", "@")):
+    if _csv_formula_risky(cleaned):
         return "'" + cleaned
+    bare = cleaned.lstrip("\x00\ufeff")
+    if bare != cleaned and _csv_formula_risky(bare):
+        return "'" + bare
     return cleaned
 
 

@@ -10,7 +10,7 @@ from protobench.infrastructure.capture import _safe
 
 CHARS = st.text(
     alphabet=st.sampled_from(
-        ["=", "+", "-", "@", " ", "\t", "\r", "\n", "\ufeff", "'", "a", "1", "x"]
+        ["=", "+", "-", "@", " ", "\t", "\r", "\n", "\ufeff", "\x00", "'", "a", "1", "x"]
     ),
     max_size=40,
 )

@@ -40,10 +40,17 @@ _FIELDS = (
 )
 
 
+def _csv_formula_risky(text: str) -> bool:
+    return text.startswith(("\t", "\r", "\n")) or text.lstrip().startswith(("=", "+", "-", "@"))
+
+
 def _safe(text: str) -> str:
     cleaned = text.lstrip("\ufeff")
-    if cleaned.startswith(("\t", "\n", "\r")) or cleaned.lstrip().startswith(("=", "+", "-", "@")):
+    if _csv_formula_risky(cleaned):
         return "'" + cleaned
+    bare = cleaned.lstrip("\x00\ufeff")
+    if bare != cleaned and _csv_formula_risky(bare):
+        return "'" + bare
     return cleaned
 
 
