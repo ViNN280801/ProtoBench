@@ -6,6 +6,8 @@ runs ``--check-start`` and prints the post-deploy report. ``--no-package`` keeps
 folder. An AppImage comes with the source bundle of its runtime (``package.runtime_sources``).
 ``--edition extended --library-input PATH`` bundles a validated reference library into an
 isolated ``-extended`` release folder (or ``--release-root PATH``).
+``--builder nuitka`` selects the optional Nuitka onefile builder instead (default PyInstaller
+behavior is unchanged); its outputs live in ``build/nuitka`` and ``build/release-nuitka``.
 """
 
 from __future__ import annotations
@@ -87,6 +89,7 @@ def build_edition(
     release_root: Path | None = None,
     *,
     no_package: bool = False,
+    builder: str = "pyinstaller",
 ) -> int:
     """Build ``edition`` (``client`` default, or ``extended`` from ``library_input``).
 
@@ -94,8 +97,20 @@ def build_edition(
     into a temporary directory, pass it via ``pyinstaller(..., extra_data=...)``, and verify
     the built bundle's library bytes and readers before any check or packaging step.
     ``release_root`` redirects release outputs without mutating ``package.RELEASE``.
+    ``builder`` is ``pyinstaller`` (default, unchanged behavior) or ``nuitka`` (onefile).
     """
     release_root = Path(release_root).expanduser().resolve() if release_root is not None else None
+    if builder == "nuitka":
+        from buildtools import nuitka_build
+
+        return nuitka_build.build_edition(
+            edition=edition,
+            library_input=library_input,
+            release_root=release_root,
+            no_package=no_package,
+        )
+    if builder != "pyinstaller":
+        raise ValueError(f"unknown builder: {builder!r}")
     if edition == "client":
         if library_input is not None:
             raise ValueError("library_input is only allowed for the extended edition")
@@ -151,6 +166,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="custom release output root instead of build/release",
     )
+    parser.add_argument(
+        "--builder",
+        choices=("pyinstaller", "nuitka"),
+        default="pyinstaller",
+        help="release builder (default: pyinstaller; nuitka builds onefile)",
+    )
     args = parser.parse_args(argv)
     try:
         return build_edition(
@@ -158,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
             library_input=args.library_input,
             release_root=args.release_root,
             no_package=args.no_package,
+            builder=args.builder,
         )
     except (ValueError, RuntimeError) as exc:
         print(f"error: {' '.join(str(exc).split())}", file=sys.stderr)

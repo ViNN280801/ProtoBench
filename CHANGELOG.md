@@ -23,6 +23,11 @@ experiment programs, live plots and image, CSV and XLSX export.
   reference protocols in session tabs or save user copies retargeted by new protocol ids.
 - Build packaging mode supporting two build editions (`--edition`): default client
   build and an explicit extended build staging the reference library bundle.
+- Optional Nuitka onefile builder (`deploy.py --builder nuitka`, default remains
+  `pyinstaller`) with isolated `build/nuitka` and `build/release-nuitka` outputs,
+  hidden imports from the PyInstaller source of truth, `--check-start`, serial
+  smoke and unpacked resource/library checks, plus S7 restart coverage of window,
+  panels, column widths, language, theme, last profile and last protocol.
 - Built-in photometer simulator example (UX35): `Open example: photometer simulator` button
   on the first-start card starts a loopback TCP simulator on `127.0.0.1` (ephemeral port),
   saves and applies a named connection profile, and loads a photometer protocol and an
