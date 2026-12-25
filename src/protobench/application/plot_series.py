@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import math
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -918,9 +919,9 @@ class LivePlotAlignment:
     Only finalized aligned points are appended on data arrival; earlier retained output
     points never move on data arrival. Raw buffers and displayed points are bounded to
     the per-series ring cap (``min(settings.max_points, DEFAULT_MAX_POINTS_PER_SERIES)``).
-    Per-curve aligners compact their settled history independently once past a small
-    internal window by re-feeding only trailing X context and un-settled base samples, so
-    aligner buffers never grow with session length and no already-emitted point repeats.
+    Per-curve and derived input aligners compact settled history independently past a
+    window via compact_window, carrying pending state and time-horizon X knots so future
+    values and drops match an un-compacted stream with no repeats or false drops.
     ``dropped_count`` is cumulative alignment drops (ring evictions are not alignment
     drops). Explicit ``update_settings`` replays
     only when alignment-relevant fields change; look-only updates keep runtime buffers.
@@ -963,6 +964,12 @@ class LivePlotAlignment:
         self._d_curve_spec: dict[str, str] = {}
         self._d_curve_fed: dict[str, int] = {}
         self._d_curve_aligners: dict[str, IncrementalAligner] = {}
+        self._d_base_head: dict[str, int] = {}
+        self._d_base_total: dict[str, int] = {}
+        self._d_input_x: dict[str, dict[str, dict[int, float]]] = {}
+        self._d_prod_head: dict[str, int] = {}
+        self._d_prod_total: dict[str, int] = {}
+        self._d_outer_drop_base: dict[str, int] = {}
         self._rebuild()
 
     def _rebuild(self) -> None:
@@ -984,6 +991,7 @@ class LivePlotAlignment:
                 if s.x_mode == "series" and s.x_series:
                     self._x_keys[cid] = self._x_key_for(curve)
                     self._d_curve_aligners[cid] = IncrementalAligner(self._cfg)
+                    self._d_outer_drop_base[cid] = 0
                 continue
             y_key: Hashable = (
                 (curve.source, curve.field or curve.id)
@@ -1035,6 +1043,11 @@ class LivePlotAlignment:
         self._d_cursor[sid] = 0
         self._d_samples[sid] = []
         self._d_extra_drops[sid] = 0
+        self._d_base_head[sid] = 0
+        self._d_base_total[sid] = 0
+        self._d_input_x[sid] = {n: {} for n in others}
+        self._d_prod_head[sid] = 0
+        self._d_prod_total[sid] = 0
         self._d_compiled[sid] = compile_derived_expr(cfg_d)
 
     def update_settings(self, settings: PlotSettings) -> None:
@@ -1130,27 +1143,26 @@ class LivePlotAlignment:
 
     def _trim_raw_to_cap(self) -> None:
         cap = self._cap
-        for m in (self._raw_x, self._raw_y):
-            for lst in m.values():
-                if len(lst) > cap:
-                    del lst[:-cap]
+        for lst in self._raw_y.values():
+            if len(lst) > cap:
+                del lst[:-cap]
+        floors = [lst[0].t for lst in self._raw_y.values() if lst and math.isfinite(lst[0].t)]
+        y_floor = min(floors) if floors else None
+        for lst in self._raw_x.values():
+            cut = max(0, len(lst) - cap)
+            if y_floor is not None and lst:
+                b = bisect_left(lst, y_floor, key=lambda s: s.t)
+                h = bisect_left(lst, lst[b - 1].t, key=lambda s: s.t) if b > 0 else 0
+                cut = min(cut, h)
+            if cut > 0:
+                del lst[:cut]
 
     def _maybe_compact_aligner(self, cid: str) -> None:
         aligner = self._aligners[cid]
-        fed = self._y_fed[cid]
-        window = self._align_window
-        if aligner.output_count < window and len(fed) < window * 2:
+        if aligner.output_count < self._align_window:
             return
-        settled = min(aligner.settled_base_count, len(fed))
-        tail = fed[settled:]
-        xs_all = self._select_map_samples(self._raw_x, self._x_keys.get(cid, ""), cid)
-        xs_tail = list(xs_all[-window:]) if len(xs_all) > window else list(xs_all)
-        na = IncrementalAligner(self._cfg)
-        carried = na.push(x=xs_tail, y=tail)
-        self._aligners[cid] = na
-        self._y_fed[cid] = list(tail)
-        self._drop_base[cid] = self._drops.get(cid, 0) - na.dropped_count
-        self._append_emitted(cid, carried, self._drop_base[cid] + na.dropped_count)
+        self._drop_base[cid] = self._drops.get(cid, 0)
+        aligner.compact_window()
 
     def _trim_points_to_cap(self) -> None:
         cap = self._cap
@@ -1178,7 +1190,6 @@ class LivePlotAlignment:
             if aligner is not None:
                 x_items = self._select_map_samples(x_map, self._x_keys.get(cid, ""), cid)
                 emitted = aligner.push(x=x_items, y=y_items)
-                self._y_fed[cid].extend(y_items)
                 drops = self._drop_base.get(cid, 0) + aligner.dropped_count
                 self._append_emitted(cid, emitted, drops)
                 self._maybe_compact_aligner(cid)
@@ -1204,17 +1215,26 @@ class LivePlotAlignment:
         base_name = self._d_base_name[sid]
         base_chunk = self._named_samples(base_name, role_source, y_map, x_map)
         self._d_base_samples[sid].extend(base_chunk)
+        self._d_base_total[sid] += len(base_chunk)
         if sid in self._d_failed:
             return
         aligners = self._d_input_aligners[sid]
         others = self._d_other_names[sid]
         try:
             if not others:
-                aligners[_SELF_GATE_KEY].push(x=base_chunk, y=base_chunk)
+                gate = aligners[_SELF_GATE_KEY]
+                gate.push(x=base_chunk, y=base_chunk)
+                if gate.output_count >= self._align_window:
+                    gate.compact_window()
                 return
+            maps = self._d_input_x[sid]
             for name in others:
                 in_chunk = self._named_samples(name, role_source, y_map, x_map)
-                aligners[name].push(x=in_chunk, y=base_chunk)
+                a = aligners[name]
+                emitted = a.push(x=in_chunk, y=base_chunk)
+                maps[name].update((p.base_index, p.x) for p in emitted)
+                if a.output_count >= self._align_window:
+                    a.compact_window()
         except AlignmentConfigError as exc:
             self._fail_derived_spec(sid, exc.issues)
 
@@ -1227,61 +1247,101 @@ class LivePlotAlignment:
                 self._points[cid].clear()
                 self._skews[cid].clear()
                 self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
-                self._d_curve_fed[cid] = 0
-                self._drops[cid] = len(self._d_base_samples[sid])
+                self._d_curve_fed[cid] = self._d_prod_total[sid]
+                self._drops[cid] = self._d_base_total[sid]
 
     def _advance_derived(self, curve_x_new: Mapping[str, Sequence[Sample]]) -> None:
         for spec in self._settings.derived_series:
-            sid = spec.id
-            self._advance_one_derived(sid)
+            self._advance_one_derived(spec.id)
         for cid, sid in self._d_curve_spec.items():
             if sid in self._d_failed:
-                self._drops[cid] = len(self._d_base_samples[sid])
+                self._drops[cid] = self._d_base_total[sid]
                 continue
             produced = self._d_samples[sid]
+            prod_head = self._d_prod_head[sid]
             fed = self._d_curve_fed[cid]
-            new_d = produced[fed:]
-            self._d_curve_fed[cid] = len(produced)
-            aligner = self._d_curve_aligners.get(cid)
-            if aligner is not None:
-                emitted = aligner.push(x=curve_x_new.get(cid, ()), y=new_d)
-                drops = aligner.dropped_count + self._d_extra_drops[sid]
-                self._append_emitted(cid, emitted, drops)
-            else:
-                for s in new_d:
-                    self._points[cid].append((s.t / 1000.0, s.value))
-                if new_d:
-                    self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
-                self._drops[cid] = self._d_extra_drops[sid]
+            new_d = produced[max(0, fed - prod_head) :]
+            self._d_curve_fed[cid] = prod_head + len(produced)
+            self._feed_derived_curve(cid, sid, curve_x_new.get(cid, ()), new_d)
+        for spec in self._settings.derived_series:
+            self._trim_derived_produced(spec.id)
+
+    def _feed_derived_curve(
+        self,
+        cid: str,
+        sid: str,
+        x_new: Sequence[Sample],
+        new_d: list[Sample],
+    ) -> None:
+        aligner = self._d_curve_aligners.get(cid)
+        if aligner is not None:
+            emitted = aligner.push(x=x_new, y=new_d)
+            drops = (
+                self._d_outer_drop_base.get(cid, 0)
+                + aligner.dropped_count
+                + self._d_extra_drops[sid]
+            )
+            self._append_emitted(cid, emitted, drops)
+            if aligner.output_count >= self._align_window:
+                self._d_outer_drop_base[cid] = (
+                    self._d_outer_drop_base.get(cid, 0) + aligner.dropped_count
+                )
+                aligner.compact_window()
+        else:
+            for s in new_d:
+                self._points[cid].append((s.t / 1000.0, s.value))
+            if new_d:
+                self._pts_mut[cid] = self._pts_mut.get(cid, 0) + 1
+            self._drops[cid] = self._d_extra_drops[sid]
+
+    def _trim_derived_produced(self, sid: str) -> None:
+        produced = self._d_samples[sid]
+        prod_head = self._d_prod_head[sid]
+        min_fed = min(
+            (self._d_curve_fed[c] for c, s_id in self._d_curve_spec.items() if s_id == sid),
+            default=self._d_prod_total[sid],
+        )
+        cut = min(len(produced), max(0, min_fed - prod_head))
+        if cut > 0:
+            del produced[:cut]
+            self._d_prod_head[sid] = prod_head + cut
 
     def _advance_one_derived(self, sid: str) -> None:
         aligners = self._d_input_aligners[sid]
         others = self._d_other_names[sid]
         settled = min((a.settled_base_count for a in aligners.values()), default=0)
-        by_base = {n: {p.base_index: p.x for p in aligners[n].points} for n in others}
+        maps = self._d_input_x[sid]
         cfg_d = self._d_cfg[sid]
         compiled_pair = self._d_compiled.get(sid)
         base_list = self._d_base_samples[sid]
         produced = self._d_samples[sid]
         base_name = self._d_base_name[sid]
         cursor = self._d_cursor[sid]
+        head = self._d_base_head[sid]
         while cursor < settled:
+            local = cursor - head
             val: float | None = None
-            if compiled_pair is not None and all(cursor in by_base[n] for n in others):
-                scope: dict[str, int | float] = {n: by_base[n][cursor] for n in others}
-                bval = base_list[cursor].value
+            if compiled_pair is not None and all(cursor in maps[n] for n in others):
+                scope: dict[str, int | float] = {n: maps[n][cursor] for n in others}
+                bval = base_list[local].value
                 scope[base_name] = bval
                 scope["base"] = bval
                 val = eval_derived_one(
-                    cfg_d, compiled_pair[0], compiled_pair[1], scope, base_list[cursor].t
+                    cfg_d, compiled_pair[0], compiled_pair[1], scope, base_list[local].t
                 )
             if val is not None:
-                bs = base_list[cursor]
+                bs = base_list[local]
                 produced.append(Sample(t=bs.t, value=val, row_id=bs.row_id))
             else:
                 self._d_extra_drops[sid] += 1
+            for m in maps.values():
+                m.pop(cursor, None)
             cursor += 1
         self._d_cursor[sid] = cursor
+        if cursor > head:
+            del base_list[: cursor - head]
+            self._d_base_head[sid] = cursor
+        self._d_prod_total[sid] = self._d_prod_head[sid] + len(produced)
 
     def _append_emitted(self, cid: str, points: tuple[Any, ...], dropped: int) -> None:
         if points:
@@ -1297,15 +1357,17 @@ class LivePlotAlignment:
             return
         for cid, aligner in self._aligners.items():
             emitted = aligner.finalize()
-            self._y_fed[cid].clear()
             drops = self._drop_base.get(cid, 0) + aligner.dropped_count
             self._append_emitted(cid, emitted, drops)
         for sid, aligners in self._d_input_aligners.items():
             if sid in self._d_failed:
                 continue
-            for a in aligners.values():
+            maps = self._d_input_x[sid]
+            for name, a in aligners.items():
                 try:
-                    a.finalize()
+                    emitted = a.finalize()
+                    if name in maps:
+                        maps[name].update((p.base_index, p.x) for p in emitted)
                 except AlignmentConfigError as exc:
                     self._fail_derived_spec(sid, exc.issues)
                     break
@@ -1313,7 +1375,11 @@ class LivePlotAlignment:
         for cid, aligner in self._d_curve_aligners.items():
             emitted = aligner.finalize()
             sid = self._d_curve_spec[cid]
-            drops = aligner.dropped_count + self._d_extra_drops[sid]
+            drops = (
+                self._d_outer_drop_base.get(cid, 0)
+                + aligner.dropped_count
+                + self._d_extra_drops[sid]
+            )
             self._append_emitted(cid, emitted, drops)
         self._trim_points_to_cap()
         self._finalized = True

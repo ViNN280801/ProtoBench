@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 from html.parser import HTMLParser
+import math
 import random
 from collections import deque
 from dataclasses import replace
@@ -15,7 +16,7 @@ from hypothesis import example, given, strategies as st
 from protobench.application import alignment as align_mod
 from protobench.application.alignment import IncrementalAligner, align
 from protobench.application.plot_series import LivePlotAlignment, escape_plot_markup
-from protobench.domain.plot_settings import CurveSettings, PlotSettings
+from protobench.domain.plot_settings import CurveSettings, DerivedSeriesSpec, PlotSettings
 
 FRAGMENTS = [
     "<font color='#ff0000'>QZLEG7</font>",
@@ -194,3 +195,103 @@ def test_live_single_sample_push_does_not_rescan_history(n: int) -> None:
     ts1, xv1 = aligner._time_arrays()
     assert ts0 is ts1 and xv0 is xv1
     assert calls <= n + 2
+
+
+@example(method="linear", cap=50, lag=150, n=800)
+@example(method="hold", cap=30, lag=200, n=600)
+@example(method="nearest", cap=100, lag=0, n=400)
+@given(
+    method=st.sampled_from(("linear", "hold", "nearest")),
+    cap=st.integers(min_value=20, max_value=200),
+    lag=st.integers(min_value=0, max_value=400),
+    n=st.integers(min_value=150, max_value=2000),
+)
+def test_live_alignment_cross_arrival_horizon_matches_batch(
+    method: str, cap: int, lag: int, n: int
+) -> None:
+    s = PlotSettings(
+        x_mode="series",
+        x_series="sx",
+        alignment_method=method,
+        max_gap_ms=25.0,
+        max_points=cap,
+        curves=(CurveSettings(id="c0", field="vy0"),),
+    )
+    live = LivePlotAlignment(s)
+    rng = random.Random(n * 31 + cap * 7 + int(lag) + len(method))
+    xs: list[tuple[float, float]] = []
+    ys: list[tuple[float, float]] = []
+    t = 0.0
+    for i in range(n):
+        t += rng.choice([0.0, 0.5, 2.0, 10.0, 40.0])
+        xs.append((t, math.sin(i * 0.03) * 20.0))
+    u = 0.0
+    for i in range(n):
+        u = max(u, xs[i][0] + rng.choice([-30.0, -5.0, 0.0, 1.0, 4.0]))
+        ys.append((u, float(i)))
+    ix = iy = 0
+    while ix < n or iy < n:
+        xt = min(n, max(ix, min(n, iy + lag) + rng.randint(0, 20)))
+        xc = xs[ix:xt]
+        ix = xt
+        yc = ys[iy : min(n, iy + rng.randint(1, 40))]
+        iy += len(yc)
+        live.push(x={"sx": xc}, y={"vy0": yc})
+    live.push(x={"sx": xs[ix:]}, y={})
+    live.finalize()
+    b = align(xs, ys, method=method, max_gap_ms=25.0)
+    exp = [(p.x, p.y) for p in b.points][-cap:]
+    gx, gy = live.points("c0")
+    assert list(zip(gx, gy, strict=True)) == exp
+    assert live.dropped_count("c0") == b.dropped_count
+
+
+@example(max_points=50, n=700, lag=120)
+@example(max_points=100, n=500, lag=0)
+@given(
+    max_points=st.integers(min_value=40, max_value=200),
+    n=st.integers(min_value=200, max_value=1800),
+    lag=st.integers(min_value=0, max_value=300),
+)
+def test_live_derived_ratio_compaction_matches_nocomp_ref(
+    max_points: int, n: int, lag: int
+) -> None:
+    spec = DerivedSeriesSpec(
+        id="ratio",
+        expression="a / b",
+        base="a",
+        inputs=("a", "b"),
+        method="linear",
+        max_gap_ms=30.0,
+    )
+    s = PlotSettings(
+        x_mode="series",
+        x_series="sx",
+        alignment_method="linear",
+        max_gap_ms=30.0,
+        max_points=max_points,
+        curves=(CurveSettings(id="cd", field="ratio"),),
+        derived_series=(spec,),
+    )
+    live = LivePlotAlignment(s)
+    ref = LivePlotAlignment(s)
+    ref._align_window = 10**9
+    a_pts = [(float(i * 2), float(i + 3)) for i in range(n)]
+    b_pts = [(float(i * 2) + 0.5, 2.0) for i in range(n)]
+    x_pts = [(float(i * 2), 1.0 + i * 0.01) for i in range(n)]
+    ix = ia = 0
+    rng = random.Random(n + lag + max_points)
+    while ix < n or ia < n:
+        xt = min(n, max(ix, ia + lag))
+        xc = x_pts[ix:xt]
+        ix = xt
+        k = rng.randint(1, 25)
+        ac = a_pts[ia : ia + k]
+        bc = b_pts[ia : ia + k]
+        ia += len(ac)
+        live.push(x={"sx": xc}, y={"a": ac, "b": bc})
+        ref.push(x={"sx": xc}, y={"a": ac, "b": bc})
+    live.finalize()
+    ref.finalize()
+    assert live.points("cd") == ref.points("cd")
+    assert live.dropped_count("cd") == ref.dropped_count("cd")

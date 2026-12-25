@@ -17,7 +17,7 @@ Streaming accounting and preconditions:
   rejected immediately by IncrementalAligner ingest as ``non_monotonic``; neither can
   stall later valid samples. Batch ``align`` evaluates finite base samples in their
   given order (base sample order may be arbitrary for batch alignment).
-  Non-finite X timestamps are ignored for ``max_x_t`` and time lookup arrays.
+  Non-finite X timestamps or values are ignored for ``max_x_t`` and time lookup arrays.
 - For ``linear`` (and ``hold``/``nearest``) a finite base sample is emitted before
   ``finalize()`` only once ``u_j < max_x_t_seen`` (a later X timestamp is known, so the
   ES 5.5 live ``linear`` tail and the equal-timestamp X group are complete). Emitted
@@ -546,10 +546,44 @@ class IncrementalAligner:
                 pos = bisect_right(self._ts, s.t)
                 self._ts.insert(pos, s.t)
                 self._xv.insert(pos, s.value)
-        if math.isfinite(s.t) and s.t > self._max_x_t:
-            self._max_x_t = s.t
+            if s.t > self._max_x_t:
+                self._max_x_t = s.t
         if s.row_id is not None:
             self._x_map.setdefault(s.row_id, s)
+
+    def compact_window(self, x_list_cap: int = 1024) -> None:
+        """Drop settled outputs and consumed X history in place for live ring callers.
+
+        Keeps pending samples, global base indices and cursors, non-monotonic base
+        horizon, duplicate occurrence counts at/above that horizon and every X knot at
+        or above the minimum future lookup time (plus the complete predecessor knot
+        group), so future emissions and drops equal continuing the full instance.
+        Callers read push()/finalize() return values for incremental outputs.
+        """
+        self._points = []
+        self._drops = []
+        self._base_occ = {t: c for t, c in self._base_occ.items() if t >= self._base_max_t}
+        if self._method is AlignmentMethod.ROWS:
+            rids = {s.row_id for _occ, s in self._pending.values() if s.row_id is not None}
+            self._x_map = {rid: self._x_map[rid] for rid in rids if rid in self._x_map}
+            self._x_all = self._x_all[-x_list_cap:]
+            return
+        floor = self._base_max_t if math.isfinite(self._base_max_t) else None
+        for _occ, s in self._pending.values():
+            if math.isfinite(s.t) and (floor is None or s.t < floor):
+                floor = s.t
+        ts, xv = self._ts, self._xv
+        if floor is not None and ts:
+            b = bisect_left(ts, floor)
+            start = bisect_left(ts, ts[b - 1]) if b > 0 else 0
+            if start < len(ts):
+                start = bisect_left(ts, ts[start])
+        else:
+            start = max(0, len(ts) - x_list_cap)
+        self._ts = ts[start:]
+        self._xv = xv[start:]
+        self._x_all = self._x_all[-x_list_cap:]
+        self._x_map = {}
 
     def finalize(self) -> tuple[AlignedPoint, ...]:
         """Close the stream: resolve held-back base samples and return final new points."""
