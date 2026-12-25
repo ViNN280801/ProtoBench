@@ -13,6 +13,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
+from protobench.application.experiment_editor import ExperimentEditor
 from protobench.application.experiment_open_index import (
     MAX_JSON_BYTES,
     count_program_steps,
@@ -52,8 +53,14 @@ def _area(ctx: UiContext) -> ProgramsArea:
 
 
 def test_count_program_steps_nested_and_non_list_items() -> None:
-    program: list[Any] = [
-        {"kind": "loop", "steps": [{"kind": "log"}, {"kind": "if", "then": [{"kind": "log"}]}]},
+    clean: list[Any] = [
+        {
+            "kind": "loop",
+            "steps": [
+                {"kind": "log"},
+                {"kind": "if", "then": [{"kind": "log"}]},
+            ],
+        },
         {
             "kind": "if",
             "then": [{"kind": "log"}, {"kind": "log"}],
@@ -64,16 +71,17 @@ def test_count_program_steps_nested_and_non_list_items() -> None:
             "branches": [
                 {"id": "b1", "steps": [{"kind": "log"}, {"kind": "log"}]},
                 {"id": "b2", "steps": [{"kind": "log"}]},
-                "bad-branch",
             ],
         },
-        "junk",
-        42,
-        None,
     ]
-    # 6 top-level + 2 loop children + 1 nested then + 2 then + 1 else + 3 parallel = 15
-    assert count_program_steps(program) == 15
+    # loop subtree 4 + if subtree 4 + parallel subtree 4 = 12
+    assert count_program_steps(clean) == 12
     assert count_program_steps([]) == 0
+    assert count_program_steps([*clean, "junk", 42, None]) is None
+    assert count_program_steps([{"kind": "loop", "steps": "bad"}]) is None
+    assert count_program_steps([{"kind": "unknown_kind", "steps": []}]) is None
+    # Extras container keys on a leaf kind are ignored, not descended into.
+    assert count_program_steps([{"kind": "log", "steps": "ignored"}]) == 1
 
 
 def test_precheck_limit_boundaries_and_malformed_inputs() -> None:
@@ -270,6 +278,220 @@ def test_open_from_path_2000_steps_fresh_area_under_200ms(
         assert ok is True
         assert elapsed_ms < 200.0, f"fresh 2000-step open took {elapsed_ms:.1f} ms"
         assert area.steps_model.rowCount() == 2000
+    finally:
+        area.shutdown()
+        area.deleteLater()
+        QApplication.processEvents()
+
+
+def _structured_tree(program_target: int, cleanup_n: int, doc_id: str = "struct") -> dict[str, Any]:
+    skeleton: list[dict[str, Any]] = [
+        {
+            "id": "lp0",
+            "kind": "loop",
+            "count": 2,
+            "steps": [
+                {
+                    "id": "if0",
+                    "kind": "if",
+                    "when": "1 == 1",
+                    "then": [
+                        {
+                            "id": "par0",
+                            "kind": "parallel",
+                            "timeout_ms": 1000,
+                            "branches": [
+                                {
+                                    "id": "b0",
+                                    "steps": [
+                                        {"id": "pa0", "kind": "log", "message": "a"},
+                                        {"id": "pa1", "kind": "log", "message": "b"},
+                                    ],
+                                },
+                                {
+                                    "id": "b1",
+                                    "steps": [
+                                        {"id": "pb0", "kind": "log", "message": "c"},
+                                        {"id": "pb1", "kind": "log", "message": "d"},
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                    "else": [
+                        {"id": "el0", "kind": "log", "message": "e"},
+                        {"id": "el1", "kind": "log", "message": "f"},
+                        {"id": "el2", "kind": "log", "message": "g"},
+                    ],
+                }
+            ],
+        }
+    ]
+    # Skeleton official program steps: 1 loop + 1 if + 1 parallel + 4 branch logs + 3 else logs = 10
+    fillers = program_target - 10
+    assert fillers >= 0
+    program = skeleton + [
+        {"id": f"f{i}", "kind": "log", "message": f"m{i}"} for i in range(fillers)
+    ]
+    tree = _tree(0, doc_id)
+    tree["program"] = program
+    if cleanup_n:
+        tree["roles"][0]["cleanup"] = {
+            "deadline_ms": 5000,
+            "steps": [
+                {"id": f"c{i}", "kind": "log", "message": f"cm{i}"} for i in range(cleanup_n)
+            ],
+        }
+    return tree
+
+
+def test_a2exp_r1_extras_keys_do_not_false_refuse(ui_ctx: UiContext, tmp_path: Path) -> None:
+    codec = ExperimentCodec(importlib.import_module)
+    files = Files(codec, "0.1.0.0")
+    cases: list[tuple[str, int, str]] = [
+        ("extra_steps_10k", MAX_STEPS, "steps"),
+        ("extra_then_branches_10k", MAX_STEPS, "then"),
+        ("extra_steps_6k", 6000, "steps"),
+    ]
+    area = _area(ui_ctx)
+    try:
+        for name, n, mode in cases:
+            tree = _tree(n, name)
+            for i, step in enumerate(tree["program"]):
+                fake = [{"id": f"x{i}_{k}", "kind": "log", "message": "x"} for k in range(2)]
+                if mode == "steps":
+                    step["steps"] = fake
+                else:
+                    step["then"] = fake
+                    step["branches"] = [{"id": f"bx{i}", "steps": fake}]
+            path = _write(tmp_path / f"{name}.json", tree)
+            raw = path.read_bytes()
+            base_editor = ExperimentEditor.open_file(path, codec=codec, files=files)
+            assert sum(1 for _ in base_editor.model.all_steps()) == n
+            assert json_step_limit_issue(raw) is None
+            assert _early_step_limit_issue(path) is None
+            assert area.open_from_path(path) is True
+            assert area.editor.model.id == name
+            assert area.steps_model.rowCount() == n
+    finally:
+        area.shutdown()
+        area.deleteLater()
+        QApplication.processEvents()
+
+
+def test_a2exp_nested_boundary_official_codec_matches_precheck(tmp_path: Path) -> None:
+    codec = ExperimentCodec(importlib.import_module)
+    for program_n, cleanup_n in (
+        (MAX_STEPS - 2, 2),
+        (MAX_STEPS - 5, 5),
+    ):
+        tree = _structured_tree(program_n, cleanup_n, f"b{program_n}_{cleanup_n}")
+        raw = json.dumps(tree, separators=(",", ":")).encode()
+        codec.validate(tree)
+        assert json_step_limit_issue(raw) is None
+
+        over_tree = _structured_tree(program_n + 1, cleanup_n, f"o{program_n}_{cleanup_n}")
+        over_raw = json.dumps(over_tree, separators=(",", ":")).encode()
+        with pytest.raises(FormatError) as ei:
+            codec.validate(over_tree)
+        assert ei.value.problem.code == "experiment.limit"
+        issue = json_step_limit_issue(over_raw)
+        assert issue is not None
+        assert issue.code == ei.value.problem.code
+        assert issue.path == ei.value.problem.path
+        assert issue.args == ei.value.problem.args
+
+
+def test_a2exp_r2_exact_count_args_match_base(ui_ctx: UiContext, tmp_path: Path) -> None:
+    from protobench.application.experiment_editor import ExperimentEditor
+
+    codec = ExperimentCodec(importlib.import_module)
+    files = Files(codec, "0.1.0.0")
+
+    def with_cleanup(n_prog: int, n_clean: int) -> dict[str, Any]:
+        t = _tree(n_prog)
+        t["roles"][0]["cleanup"] = {
+            "deadline_ms": 100000,
+            "steps": [{"id": f"c{i}", "kind": "log", "message": "c"} for i in range(n_clean)],
+        }
+        return t
+
+    cases: list[dict[str, Any]] = [
+        with_cleanup(40000, 5),
+        with_cleanup(10001, 10),
+        with_cleanup(10000, 5),
+    ]
+    loop_after = _tree(10001)
+    loop_after["program"].append(
+        {
+            "id": "lp_after",
+            "kind": "loop",
+            "count": 2,
+            "steps": [{"id": f"lc{i}", "kind": "log", "message": "x"} for i in range(500)],
+        }
+    )
+    cases.append(loop_after)
+    par_after = _tree(10001)
+    par_after["program"].append(
+        {
+            "id": "par_after",
+            "kind": "parallel",
+            "timeout_ms": 1000,
+            "branches": [
+                {
+                    "id": "pb",
+                    "steps": [{"id": f"pc{i}", "kind": "log", "message": "x"} for i in range(200)],
+                }
+            ],
+        }
+    )
+    cases.append(par_after)
+
+    for idx, tree in enumerate(cases):
+        path = _write(tmp_path / f"over_exact_{idx}.json", tree)
+        with pytest.raises(FormatError) as ei:
+            ExperimentEditor.open_file(path, codec=codec, files=files)
+        base = ei.value.problem
+        assert base.code == "experiment.limit"
+        early = json_step_limit_issue(path.read_bytes())
+        assert early is not None
+        assert early.code == base.code
+        assert early.path == base.path
+        assert early.args == base.args, f"case {idx}: {early.args} != {base.args}"
+
+    area = _area(ui_ctx)
+    try:
+        t40 = _write(tmp_path / "t40.json", _tree(40000))
+        t150 = _write(tmp_path / "t150.json", _tree(150000))
+        for p in (t40, t150):
+            t0 = time.perf_counter()
+            ok = area.open_from_path(p)
+            ms = (time.perf_counter() - t0) * 1000.0
+            assert ok is False and ms < 2000.0
+    finally:
+        area.shutdown()
+        area.deleteLater()
+        QApplication.processEvents()
+
+
+def test_a2exp_r3_bom_over_limit_matches_base(ui_ctx: UiContext, tmp_path: Path) -> None:
+    from protobench.application.experiment_editor import ExperimentEditor
+
+    codec = ExperimentCodec(importlib.import_module)
+    files = Files(codec, "0.1.0.0")
+    raw = b"\xef\xbb\xbf" + json.dumps(_tree(40000), separators=(",", ":")).encode("utf-8")
+    path = tmp_path / "bom40k.json"
+    path.write_bytes(raw)
+    with pytest.raises(FormatError) as ei:
+        ExperimentEditor.open_file(path, codec=codec, files=files)
+    base = ei.value.problem
+    assert base.code == "formats.syntax"
+    assert json_step_limit_issue(raw) is None
+    area = _area(ui_ctx)
+    try:
+        assert area.open_from_path(path) is False
+        expected_text = area._ctx.t("programs.file.error", reason=area._ctx.issue_text(base))
+        assert area.problem_label.text() == expected_text
     finally:
         area.shutdown()
         area.deleteLater()
