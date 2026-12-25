@@ -41,9 +41,10 @@ _FIELDS = (
 
 
 def _safe(text: str) -> str:
-    if text.startswith(("\t", "\n", "\r")) or text.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + text
-    return text
+    cleaned = text.lstrip("\ufeff")
+    if cleaned.startswith(("\t", "\n", "\r")) or cleaned.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + cleaned
+    return cleaned
 
 
 def serialize(

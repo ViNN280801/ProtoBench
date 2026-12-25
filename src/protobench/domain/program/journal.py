@@ -188,10 +188,11 @@ def resolve_run_dir(data_root: Path, run_id: str) -> Path:
 
 
 def safe_csv_text(text: str) -> str:
-    """Identical guard to ``infrastructure.capture._safe`` (AD 6.7, A65)."""
-    if text.startswith(("\t", "\n", "\r")) or text.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + text
-    return text
+    """Identical BOM-safe guard to ``infrastructure.capture._safe`` (AD 6.7, A65)."""
+    cleaned = text.lstrip("\ufeff")
+    if cleaned.startswith(("\t", "\n", "\r")) or cleaned.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + cleaned
+    return cleaned
 
 
 def validate_csv_delimiter(delimiter: str) -> str:
