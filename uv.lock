@@ -541,6 +541,12 @@ wheels = [
 ]
 
 [[package]]
+name = "nuitka"
+version = "4.3.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5f/ec/a9a448d2c429865483fdecf3e4d60e4dcdb8738085337cbd2482ec6468ef/nuitka-4.3.5.tar.gz", hash = "sha256:ca1dabc274b95efa7a46597f464ec27484b30f32cb89872d14d66541284d4f01", size = 4780637, upload-time = "2026-11-08T13:01:00.034Z" }
+
+[[package]]
 name = "numpy"
 version = "2.5.5"
 source = { registry = "https://pypi.org/simple" }
@@ -660,6 +666,7 @@ dev = [
     { name = "ruff" },
 ]
 standalone = [
+    { name = "nuitka" },
     { name = "pyinstaller" },
 ]
 
@@ -672,6 +679,7 @@ requires-dist = [
     { name = "libusb-package", specifier = ">=1.0.30.1" },
     { name = "mutmut", marker = "sys_platform != 'win32' and extra == 'dev'", specifier = "==3.10.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
+    { name = "nuitka", marker = "extra == 'standalone'", specifier = "==4.3.5" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "openpyxl", marker = "extra == 'dev'", specifier = "==3.1.5" },
     { name = "psutil", specifier = ">=7.2.2" },
