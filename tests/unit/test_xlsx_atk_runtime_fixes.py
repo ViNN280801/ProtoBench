@@ -263,7 +263,7 @@ def test_export_click_offloads_large_snapshot_off_gui_thread(
         assert dlg.last_error == "", f"export failed: {dlg.last_error!r}"
         assert finished, "worker did not finish cleanly after cancel"
         assert click_ms < 100.0, f"GUI click blocked {click_ms:.1f} ms"
-        assert max_gap < 170.0, f"GUI heartbeat max gap {max_gap:.1f} ms"
+        assert max_gap < 200.0, f"GUI heartbeat max gap {max_gap:.1f} ms >= 200 ms (7.1 limit)"
         assert peak_rss, "RSS samples missing"
         delta_rss = max(peak_rss) - rss_before
         assert delta_rss < 384.0, (
