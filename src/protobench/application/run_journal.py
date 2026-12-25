@@ -43,7 +43,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from secrets import token_hex
-from typing import BinaryIO, Self, cast
+from typing import Any, BinaryIO, Self, cast
 
 from protobench.application.i18n.translator import Translator
 from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle, TransactionHandle
@@ -1015,6 +1015,13 @@ class _JournaledTransactionHandle:
     def cancel(self) -> None:
         self._inner.cancel()
 
+    def __getattr__(self, name: str) -> Any:
+        try:
+            inner = self.__dict__["_inner"]
+        except KeyError:
+            raise AttributeError(name) from None
+        return getattr(inner, name)
+
 
 class _JournaledSessionHandle:
     def __init__(
@@ -1067,6 +1074,25 @@ class _JournaledSessionHandle:
             t_tx_ns=t_tx_ns,
             on_complete=self._on_complete_cb,
         )
+
+    def subscribe_state(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        sub = getattr(self._inner, "subscribe_state", None)
+        if not callable(sub):
+            return lambda: None
+        return cast("Callable[[], None]", sub(listener))
+
+    def subscribe_frames(self, listener: Callable[[object], None]) -> Callable[[], None]:
+        sub = getattr(self._inner, "subscribe_frames", None)
+        if not callable(sub):
+            return lambda: None
+        return cast("Callable[[], None]", sub(listener))
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            inner = self.__dict__["_inner"]
+        except KeyError:
+            raise AttributeError(name) from None
+        return getattr(inner, name)
 
 
 class _TimerHook:
@@ -1127,6 +1153,7 @@ class JournaledProgramService:
         self._timer = timer
         self._timer_hook = _TimerHook(timer, self._after_driver_turn)
         self._service = ProgramService(clock, self._timer_hook, listener=self._on_action)
+        self._service.session_handle_wrapper = self.wrap_session_handle
         journal.set_error_handler(self._on_journal_error)
 
     @property
@@ -1189,15 +1216,7 @@ class JournaledProgramService:
             self._sample_times = {}
             self._last_runner_seq = -1
             self._stop_on_error_sent = False
-        wrapped = {
-            sid: _JournaledSessionHandle(
-                h,
-                clock=self._clock,
-                pop_hint=self._pop_send_hint,
-                on_complete=self._on_tx_complete,
-            )
-            for sid, h in handles.items()
-        }
+        wrapped = {sid: self.wrap_session_handle(h) for sid, h in handles.items()}
         try:
             self._service.start(document, bmap, wrapped)
         except BaseException:
@@ -1212,6 +1231,36 @@ class JournaledProgramService:
                 ) = prev
             raise
         self._after_driver_turn()
+
+    def wrap_session_handle(self, handle: SessionHandle) -> SessionHandle:
+        if isinstance(handle, _JournaledSessionHandle):
+            return handle
+        return _JournaledSessionHandle(
+            handle,
+            clock=self._clock,
+            pop_hint=self._pop_send_hint,
+            on_complete=self._on_tx_complete,
+        )
+
+    def rebind_role(
+        self,
+        role_id: str,
+        session_id: str,
+        handle: SessionHandle,
+        *,
+        retry: bool = True,
+    ) -> tuple[bool, list[Issue]]:
+        wrapped = self.wrap_session_handle(handle)
+        ok, issues = self._service.rebind_role(role_id, session_id, wrapped, retry=retry)
+        self._after_driver_turn()
+        return ok, issues
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            service = self.__dict__["_service"]
+        except KeyError:
+            raise AttributeError(name) from None
+        return getattr(service, name)
 
     def on_event(self, event: RunEvent) -> None:
         self._record_operator_event(event)
@@ -1380,6 +1429,8 @@ class JournaledProgramService:
 
     def _handle_done(self, action: Done) -> None:
         self._sync_runner()
+        with self._lock:
+            self._send_hints.clear()
         if self._close_journal:
             self._journal.finish(
                 action.outcome.value,

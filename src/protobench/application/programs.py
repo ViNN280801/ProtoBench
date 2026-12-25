@@ -301,6 +301,28 @@ def _preflight_step_key(path: str) -> str:
     return path
 
 
+def _session_open_for_handle(handle: SessionHandle) -> bool:
+    cur: object = handle
+    seen: set[int] = set()
+    while id(cur) not in seen:
+        seen.add(id(cur))
+        inner = getattr(cur, "_inner", None)
+        if inner is None:
+            break
+        cur = inner
+    sess = getattr(cur, "_session", None)
+    if sess is not None:
+        st = getattr(sess, "state", None)
+        if st is None:
+            return False
+        val: object = getattr(st, "value", st)
+        return val == ChannelState.OPEN.value
+    link_state = getattr(cur, "link_state", None)
+    if isinstance(link_state, str):
+        return link_state == ChannelState.OPEN.value
+    return True
+
+
 def _merge_service_preflight_issues(issues: list[Issue]) -> tuple[Issue, ...]:
     static_expr_codes = {i.code for i in issues if i.code.startswith("expr.error")}
     seen: set[tuple[object, ...]] = set()
@@ -366,6 +388,7 @@ class ProgramService:
         self._retired_handles: list[SessionHandle] = []
         self._document: ExperimentDocument | None = None
         self.last_rebind_issues: tuple[Issue, ...] = ()
+        self.session_handle_wrapper: Callable[[SessionHandle], SessionHandle] | None = None
 
     @property
     def runner(self) -> ProgramRunner | None:
@@ -390,7 +413,13 @@ class ProgramService:
             raise RuntimeError("a program run is already active")
         bmap = normalize_bindings(bindings)
         self._bmap = dict(bmap)
-        self._handles = self._normalize_handles(handles, bmap)
+        raw_handles = self._normalize_handles(handles, bmap)
+        wrapper = self.session_handle_wrapper
+        self._handles = (
+            {sid: wrapper(h) for sid, h in raw_handles.items()}
+            if wrapper is not None
+            else raw_handles
+        )
         self._document = document
         self.last_rebind_issues = ()
         self._manual_txs.clear()
@@ -432,6 +461,11 @@ class ProgramService:
             self.preflight_issues = ()
             self._subscribe_frames()
             self._flush()
+        except SessionStateError as exc:
+            self._release_handles()
+            self._runner = None
+            self._done_action = None
+            self.preflight_issues = (issue(exc.message_key or "channel.error.session_busy"),)
         except Exception:
             self._release_handles()
             raise
@@ -640,7 +674,13 @@ class ProgramService:
         runner = self._runner
         if runner is None or runner.state not in (RunState.PAUSED, RunState.HOLD):
             return False
-        return role_id in self._bmap or role_id in self._handles
+        if role_id not in self._bmap and role_id not in self._handles:
+            return False
+        sid = self._bmap.get(role_id, role_id)
+        handle = self._handles.get(sid)
+        if handle is None:
+            return False
+        return _session_open_for_handle(handle)
 
     def send_manual(
         self,
@@ -750,6 +790,9 @@ class ProgramService:
             and registered.session_id == handle.session_id
         ):
             handle = registered
+        wrapper = self.session_handle_wrapper
+        if wrapper is not None:
+            handle = wrapper(handle)
         proto_obj = handle.protocol()
         compat = check_compatibility(
             doc,

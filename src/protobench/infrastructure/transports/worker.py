@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from protobench.domain.receive.stream import Framer
 
 READ_MAX_BYTES = 65536
+_CANCEL_DRAIN_NS = 20_000_000
 # Group UDP has no connection limit. At most 8 MiB of pending frame bytes
 # across senders (64 times 64 KiB each for wire and logical data).
 MAX_GROUP_INPUTS = 64
@@ -1183,6 +1184,9 @@ class ChannelWorker:
         if active is not None and active.request.tx_id == tx_id and not active.cancelled:
             active.cancelled = True
             active.attempts_left = 0
+            active.deadline_ns = min(
+                active.deadline_ns, self._clock.monotonic_ns() + _CANCEL_DRAIN_NS
+            )
             self._delivery.put(
                 TransactionDone(
                     tx_id,

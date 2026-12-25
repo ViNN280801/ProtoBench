@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle, TransactionHandle
 from protobench.application.programs import ProgramService
+from protobench.application.transport.session import SessionStateError
 from protobench.domain.expr import Value
 from protobench.domain.model.experiment import (
     ExperimentDocument,
@@ -43,7 +44,7 @@ from protobench.domain.program.runner import (
     StopCommand,
     normalize_bindings,
 )
-from protobench.domain.validation import Issue
+from protobench.domain.validation import Issue, issue
 
 NS_PER_MS = 1_000_000
 
@@ -348,6 +349,16 @@ class ProgramRunController:
         except RunnerPreflightError as exc:
             self._track = _Track()
             self._preflight_issues = tuple(exc.issues)
+            self._notify()
+            return False
+        except SessionStateError as exc:
+            self._track = _Track()
+            self._preflight_issues = (issue(exc.message_key or "channel.error.session_busy"),)
+            self._notify()
+            return False
+        if self._service.runner is None and self._service.preflight_issues:
+            self._track = _Track()
+            self._preflight_issues = tuple(self._service.preflight_issues)
             self._notify()
             return False
         self._active_handles = dict(handles)
