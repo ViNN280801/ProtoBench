@@ -1020,6 +1020,14 @@ class ProtocolArea(QWidget):
             self.pending = False
             self.setEnabled(True)
 
+    def open_path(self, path: Path) -> bool:
+        """Open a saved protocol file without a file dialog, keeping unsaved prompts."""
+        if self._closed or self.recovery or not self._replace_allowed():
+            return False
+        self.stop_restore()
+        draft = self.workspace.opened(path, False)
+        return self._push(draft, Row(), "load")
+
     def restore(self, path: Path) -> None:
         self.queue_restore(path, "")
         self.start_restore()

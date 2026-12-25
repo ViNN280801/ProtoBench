@@ -130,6 +130,13 @@ title = "Where to start"
 hint = "Choose a port, TCP or UDP on the left. Connect and send data. The reply appears in the Exchange panel."
 language = "Language:"
 theme = "Theme:"
+example_button = "Open example: photometer simulator"
+example_tooltip = "Start the photometer simulator on 127.0.0.1 and load its profile, protocol and program"
+example_name = "Photometer simulator"
+example_program_name = "Photometer absorbance example"
+example_ready = "Profile, protocol and program loaded. The session is connected or connecting to 127.0.0.1:{port}. Press Run to measure absorbance."
+example_unavailable = "The photometer simulator is unavailable in this build."
+example_failed = "Could not open the photometer simulator example: {reason}"
 
 [settings]
 title = "Settings"

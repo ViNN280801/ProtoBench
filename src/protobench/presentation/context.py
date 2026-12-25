@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from protobench.application.photometer_example import ExampleServerPort
 from protobench.application.protocol_editor import EditorFactory
 from protobench.application.connection_profiles import ProfileFiles
 from protobench.application.exchange import CaptureFactory
@@ -60,6 +61,7 @@ class UiContext:
     capture_factory: CaptureFactory | None = None
     experiment_codec_factory: Callable[[], Any] | None = None
     experiment_files: Any = None
+    photometer_server_factory: Callable[[], ExampleServerPort] | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

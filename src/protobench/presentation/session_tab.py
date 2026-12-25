@@ -34,6 +34,19 @@ from protobench.application.sessions import Session
 from protobench.application.edits import Edit
 from protobench.application.settings.app_keys import DETAILS_OPEN, THEME, language_key
 from protobench.application.themes import THEME_ORDER
+from protobench.application.experiment_editor import CodecPort, FilesPort
+from protobench.application.photometer_example import (
+    EXAMPLE_ROLE_ID,
+    ExampleServerPort,
+    ensure_program_file,
+    ensure_protocol_file,
+    example_file_paths,
+    photometer_connection_profile,
+    photometer_program_model,
+    photometer_protocol_draft,
+    upsert_example_profile,
+)
+from protobench.domain.validation import Issue, Level
 from protobench.presentation.areas.plots import PlotsArea
 from protobench.presentation.areas.programs import ProgramsArea
 from protobench.presentation.areas.protocol_editor import ProtocolArea
@@ -62,6 +75,9 @@ class SessionTab(QWidget):
         self.session = session
         self.history = history
         self._details_open = False
+        self._example_server: ExampleServerPort | None = None
+        self._example_closed = False
+        self.example_status_message = ""
         self._details_overlay_mode = False
         self._connection_visible = True
         self._rail_mode = False
@@ -90,6 +106,12 @@ class SessionTab(QWidget):
         self._form = QFormLayout()
         self._form.addRow(QLabel(card), self.language)
         self._form.addRow(QLabel(card), self.theme)
+        self.example_button = QPushButton(card)
+        self.example_button.setObjectName("start_example_photometer")
+        self.example_button.setProperty("role", "send")
+        icon_name = "play" if self._ctx.icons.has_file("play") else "run"
+        self.example_button.setIcon(self._ctx.icons.icon(icon_name))
+        self._form.addRow(self.example_button)
         self.open_profile = QPushButton(card)
         self._form.addRow(self.open_profile)
         inner = QVBoxLayout(card)
@@ -107,6 +129,8 @@ class SessionTab(QWidget):
             push=push_window or self.history.push,
         )
         self.open_profile.clicked.connect(self.panel.profiles_requested.emit)
+        self.example_button.clicked.connect(self.open_photometer_example)
+        self.destroyed.connect(self._close_example_server)
         self.details = DeviceDetailsFrame(ctx, self.hide_details, self.splitter)
         self.details.profile_names = self.panel.matching_profiles
         self.details.hide()
@@ -228,9 +252,78 @@ class SessionTab(QWidget):
         self.terminal.set_server_mode(self.log.channel == ChannelKind.TCP_SERVER)
 
     def shutdown(self) -> None:
+        self._example_closed = True
+        self._close_example_server()
         self.protocol.shutdown()
         self.terminal.shutdown()
         self.panel.shutdown()
+
+    def _close_example_server(self, *_args: object) -> None:
+        server, self._example_server = self._example_server, None
+        if server is not None:
+            server.close()
+
+    def _report_example(self, code: str, level: Level, **args: object) -> None:
+        self.example_status_message = self._ctx.t(code, **args)
+        pairs = tuple(sorted((k, str(v)) for k, v in args.items()))
+        self.panel.status_requested.emit(Issue(code, pairs, level))
+
+    def open_photometer_example(self) -> bool:
+        """Start or reuse the loopback simulator and load its profile, protocol and program."""
+        factory = self._ctx.photometer_server_factory
+        codec_factory = self._ctx.experiment_codec_factory
+        exp_files = self._ctx.experiment_files
+        if self._example_closed or factory is None or codec_factory is None or exp_files is None:
+            self._report_example("start.example_unavailable", Level.ERROR)
+            return False
+        created = self._example_server is None
+        try:
+            server = self._example_server
+            if server is None:
+                server = factory()
+                self._example_server = server
+                server.start()
+            return self._finish_photometer_example(server, codec_factory(), exp_files)
+        except (OSError, ValueError, RuntimeError) as exc:
+            if created:
+                self._close_example_server()
+            reason = str(exc) or type(exc).__name__
+            self._report_example("start.example_failed", Level.ERROR, reason=reason)
+            return False
+
+    def _finish_photometer_example(
+        self, server: ExampleServerPort, codec: CodecPort, exp_files: FilesPort
+    ) -> bool:
+        port = server.port
+        name = self._ctx.t("start.example_name")
+        profile = photometer_connection_profile(name, port)
+        protocol_path, program_path = example_file_paths(self._ctx.settings_path)
+        ensure_protocol_file(
+            self._ctx.protocol_files(),
+            photometer_protocol_draft(name, self._ctx.version),
+            protocol_path,
+        )
+        model = photometer_program_model(
+            self._ctx.t("start.example_program_name"), self._ctx.version
+        )
+        ensure_program_file(codec, exp_files, model, program_path)
+        entry, all_entries = upsert_example_profile(self._ctx.connection_files, profile)
+        self.panel.set_profiles(list(all_entries))
+        if not self.protocol.open_path(protocol_path):
+            raise RuntimeError("protocol editor refused the example file")
+        self.programs.set_file_services(codec, exp_files)
+        if not self.programs.open_from_path(program_path):
+            raise RuntimeError("program editor refused the example file")
+        self.panel.apply_draft(profile.channel, entry)
+        channel = self.panel.channel
+        if channel is not None:
+            if channel.state in (ChannelState.CLOSED, ChannelState.FAILED):
+                if self.panel.connect_button.isEnabled():
+                    self.panel.connect_button.click()
+            self.programs.rebind_role(EXAMPLE_ROLE_ID, channel.session_id)
+        self.work.setCurrentWidget(self.programs)
+        self._report_example("start.example_ready", Level.WARNING, port=str(port))
+        return True
 
     def retranslate(self) -> None:
         """Texts and combo items in the current language; selection from the settings."""
@@ -238,6 +331,9 @@ class SessionTab(QWidget):
         self._title.setText(t("start.title"))
         self._hint.setText(t("start.hint"))
         self.open_profile.setText(t("action.session_profiles"))
+        self.example_button.setText(t("start.example_button"))
+        self.example_button.setAccessibleName(t("start.example_button"))
+        self.example_button.setToolTip(t("start.example_tooltip"))
         for row, key in ((0, "start.language"), (1, "start.theme")):
             label = self._form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget()
             if isinstance(label, QLabel):

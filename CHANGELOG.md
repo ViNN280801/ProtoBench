@@ -18,6 +18,10 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- Built-in photometer simulator example (UX35): `Open example: photometer simulator` button
+  on the first-start card starts a loopback TCP simulator on `127.0.0.1` (ephemeral port),
+  saves and applies a named connection profile, and loads a photometer protocol and an
+  absorbance example program (with `lamp_off` cleanup) ready to run.
 - Export of plots and run data: PNG, SVG and PDF images (white background by default
   for image export), CSV in `rows`, `long` and `aligned` layouts with delimiter/BOM
   options, full run export folder with `run.json` and formula-safe XLSX written by an

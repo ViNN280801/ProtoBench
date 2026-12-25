@@ -61,6 +61,7 @@ from protobench.infrastructure.discovery.poller import DiscoveryPoller
 from protobench.infrastructure.connection_files import ConnectionFiles
 from protobench.infrastructure.transports.worker import ReconnectPolicy
 from protobench.infrastructure.paths import config_dir, settings_path
+from protobench.application.photometer_example import ExampleServerPort
 from protobench.infrastructure.profile_ini import (
     IniProfileFile,
     StartupCheck,
@@ -376,6 +377,13 @@ def build(app: QApplication, path: Path) -> UiContext:
             lazy.load, version(), resources_dir() / "library", path.parent / "drafts"
         )
 
+    def photometer_server_factory() -> ExampleServerPort:
+        from protobench.infrastructure.photometer_example_server import (
+            PhotometerExampleServer,
+        )
+
+        return PhotometerExampleServer()
+
     return UiContext(
         protocol_files=protocol_files,
         capture_factory=lambda options: Writer(
@@ -401,6 +409,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         check_tls_files=check_tls_files,
         experiment_codec_factory=lambda: ExperimentCodec(importlib.import_module),
         experiment_files=experiment_files,
+        photometer_server_factory=photometer_server_factory,
     )
 
 

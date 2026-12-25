@@ -1148,11 +1148,11 @@ class ProgramsArea(QWidget):
             return self.save_dialog()
         return False
 
-    def open_from_path(self, path: Path) -> bool:
+    def open_from_path(self, path: Path, *, discard: bool = False) -> bool:
         if self._codec is None or self._files is None:
             self._show_problem_key("programs.file.no_services")
             return False
-        if not self.confirm_discard_changes():
+        if not discard and not self.confirm_discard_changes():
             return False
         try:
             early_issue = _early_step_limit_issue(path)
