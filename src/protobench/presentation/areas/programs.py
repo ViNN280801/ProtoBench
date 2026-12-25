@@ -192,6 +192,7 @@ class ProgramsArea(QWidget):
     tab_status_changed = Signal()
     editor_changed = Signal()
     binding_rebound = Signal(str, str)
+    library_run_copy_opened = Signal(object)
 
     def __init__(
         self,
@@ -218,6 +219,7 @@ class ProgramsArea(QWidget):
         self.setObjectName("programs_area")
         self._codec = codec
         self._files = files
+        self.library_run_guard: Callable[[], bool] | None = None
         self._clock: Clock = clock or PerfCounterClock()
         self._qt_timer: QtTimer | None = timer if isinstance(timer, QtTimer) else None
         if timer is None:
@@ -872,6 +874,9 @@ class ProgramsArea(QWidget):
     def bindings(self) -> dict[str, str]:
         return dict(self._bindings)
 
+    def preflight_issues(self) -> tuple[Issue, ...]:
+        return self._editor.preflight_issues(bindings=self._bindings)
+
     def rebind_role(self, role_id: str, session_id: str) -> bool:
         if self.controller.state in (
             RunState.RUNNING,
@@ -1244,6 +1249,7 @@ class ProgramsArea(QWidget):
             browse_program_library,
             choose_program_save_path,
             confirm_overwrite,
+            discard_materialized_program,
             materialize_program_copy,
             save_program_copies,
         )
@@ -1266,8 +1272,16 @@ class ProgramsArea(QWidget):
                 )
                 return False
             if action == "open":
-                program_path, _proto_paths = materialize_program_copy(ctx, codec, entry)
-                return self.open_from_path(program_path)
+                if not self.confirm_discard_changes():
+                    return False
+                if self.library_run_guard is not None and not self.library_run_guard():
+                    return False
+                materialized = materialize_program_copy(ctx, codec, entry)
+                if not self.open_from_path(materialized.program_path, discard=True):
+                    discard_materialized_program(materialized)
+                    return False
+                self.library_run_copy_opened.emit(materialized)
+                return True
             target = choose_program_save_path(ctx, self, entry, self._default_open_dir())
             if target is None:
                 return False

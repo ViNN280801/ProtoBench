@@ -90,7 +90,12 @@ def test_retarget_copies_deeply_and_only_matching_roles() -> None:
         roles=(
             Role(
                 "first",
-                ProtocolRef(id="old_proto", version="2024-01-15", file="old.json"),
+                ProtocolRef(
+                    id="old_proto",
+                    version="2024-01-15",
+                    digest="old_digest",
+                    file="old.json",
+                ),
                 response_timeout_ms=1000,
             ),
             Role(
@@ -98,12 +103,15 @@ def test_retarget_copies_deeply_and_only_matching_roles() -> None:
                 ProtocolRef(id="other_proto", version="9", file="other.json"),
                 response_timeout_ms=1000,
             ),
+            Role(
+                "third",
+                ProtocolRef(id="old_proto", version="2024-01-15", file="old.json"),
+                response_timeout_ms=1000,
+            ),
         ),
         program=(LogStep(id="l_only", message="nothing sent"),),
     )
     tree = experiment_tree(model)
-    tree["roles"].append({"protocol": "not-an-object"})
-    tree["roles"].append({"id": "missing_protocol"})
     before = copy.deepcopy(tree)
 
     out = retarget_program_protocol(
@@ -111,7 +119,8 @@ def test_retarget_copies_deeply_and_only_matching_roles() -> None:
         from_protocol_id="old_proto",
         to_protocol_id="new_proto",
         to_version="2025-06-30",
-        to_file="copies/new_proto.json",
+        to_file="new_proto.json",
+        to_digest="cloned_digest",
     )
 
     assert tree == before
@@ -119,52 +128,89 @@ def test_retarget_copies_deeply_and_only_matching_roles() -> None:
     assert out["roles"][0]["protocol"] == {
         "id": "new_proto",
         "version": "2025-06-30",
-        "file": "copies/new_proto.json",
+        "digest": "cloned_digest",
+        "file": "new_proto.json",
     }
+    assert out["roles"][2]["protocol"]["digest"] == "cloned_digest"
     assert out["roles"][0]["protocol"] is not tree["roles"][0]["protocol"]
     assert out["roles"][1] == tree["roles"][1]
-    assert out["roles"][2] == tree["roles"][2]
-    assert out["roles"][3] == tree["roles"][3]
 
-    removed_version = retarget_program_protocol(
+    removed = retarget_program_protocol(
         tree,
         from_protocol_id="old_proto",
         to_protocol_id="new_proto_2",
         to_version=None,
         to_file="new_proto_2.json",
     )
-    assert "version" not in removed_version["roles"][0]["protocol"]
-    assert removed_version["roles"][0]["protocol"]["file"] == "new_proto_2.json"
+    assert "version" not in removed["roles"][0]["protocol"]
+    assert "digest" not in removed["roles"][0]["protocol"]
+    assert removed["roles"][0]["protocol"]["file"] == "new_proto_2.json"
     assert tree["roles"][0]["protocol"]["version"] == "2024-01-15"
+    assert tree["roles"][0]["protocol"]["digest"] == "old_digest"
 
 
-def test_retarget_empty_roles_and_explicit_empty_version() -> None:
-    no_roles = {"format": "protobench.experiment"}
-    assert (
-        retarget_program_protocol(
-            no_roles,
-            from_protocol_id="a",
-            to_protocol_id="b",
-            to_version=None,
-            to_file="b.json",
-        )
-        == no_roles
-    )
-    tree: dict[str, Any] = {"roles": [{"protocol": {"id": "a", "version": "1", "file": "a.json"}}]}
+def test_retarget_explicit_empty_version() -> None:
+    tree: dict[str, Any] = {
+        "roles": [
+            {
+                "protocol": {
+                    "id": "a",
+                    "version": "1",
+                    "digest": "old",
+                    "file": "a.json",
+                }
+            }
+        ]
+    }
     out = retarget_program_protocol(
         tree,
         from_protocol_id="a",
         to_protocol_id="b",
         to_version="",
         to_file="b.json",
+        to_digest="new_digest",
     )
     assert out["roles"][0]["protocol"]["version"] == ""
+    assert out["roles"][0]["protocol"]["digest"] == "new_digest"
+
+
+@pytest.mark.parametrize(
+    "bad_tree",
+    [
+        {},
+        {"format": "protobench.experiment"},
+        {"roles": []},
+        {"roles": [{"protocol": {"id": "other", "file": "other.json"}}]},
+        {"roles": None},
+        {"roles": "not-a-list"},
+        {"roles": ("tuple",)},
+        {"roles": [None]},
+        {"roles": ["not-a-dict"]},
+        {"roles": [{"protocol": None}]},
+        {"roles": [{"protocol": "not-a-dict"}]},
+        {"roles": [{"id": "missing_protocol"}]},
+    ],
+)
+def test_retarget_rejects_zero_matches_and_malformed_roles(
+    bad_tree: dict[str, Any],
+) -> None:
+    before = copy.deepcopy(bad_tree)
+    with pytest.raises(ValueError):
+        retarget_program_protocol(
+            bad_tree,
+            from_protocol_id="a",
+            to_protocol_id="b",
+            to_version=None,
+            to_file="b.json",
+        )
+    assert bad_tree == before
 
 
 @pytest.mark.parametrize(
     "bad_file",
     [
         "",
+        ".",
         "   ",
         " leading.json",
         "trailing.json ",
@@ -173,10 +219,13 @@ def test_retarget_empty_roles_and_explicit_empty_version() -> None:
         "C:rel.json",
         "sub\\x.json",
         "..",
+        "./x.json",
         "../x.json",
+        "sub/x.json",
         "sub/../x.json",
         "sub//x.json",
         "sub/",
+        "x.json/",
         "/leading",
         "sub/\nx.json",
     ],
@@ -220,6 +269,7 @@ def test_retarget_schema_and_preflight_with_cloned_protocol(tmp_path: Path) -> N
         to_protocol_id=new_id,
         to_version=saved.draft.record(Row())["protocol"]["version"],
         to_file=proto_path.name,
+        to_digest=saved.digest,
     )
     validator.validate(out)
     out_no_ver = retarget_program_protocol(
@@ -228,17 +278,25 @@ def test_retarget_schema_and_preflight_with_cloned_protocol(tmp_path: Path) -> N
         to_protocol_id=new_id,
         to_version=None,
         to_file=proto_path.name,
+        to_digest=saved.digest,
     )
     validator.validate(out_no_ver)
 
     validated = codec.validate(out).experiment
-    cloned_proto = Projection().project(saved.draft.tree())
-    issues = preflight(
-        validated,
-        protocols={"meter": BoundProtocol(cloned_proto, validated.roles[0].protocol)},
+    cloned_stored = files.read(proto_path)
+    cloned_proto = Projection().project(cloned_stored.draft.tree())
+    pin = ProtocolRef(
+        id=new_id,
+        version=str(cloned_stored.draft.record(Row())["protocol"]["version"]),
+        digest=cloned_stored.digest,
+        file=proto_path.name,
     )
+    issues = preflight(validated, protocols={"meter": BoundProtocol(cloned_proto, pin)})
     assert [i for i in issues if i.level == Level.ERROR] == []
+    assert [i for i in issues if i.code.startswith("experiment.compat")] == []
     assert validated.roles[0].protocol.id == new_id
+    assert validated.roles[0].protocol.digest == saved.digest
+    assert validated.roles[0].protocol.digest != doc.digest
     assert validated.roles[0].protocol.file == proto_path.name
     assert (proto_path.parent / validated.roles[0].protocol.file).is_file()
     provenance = saved.draft.record(Row())["x-library"]

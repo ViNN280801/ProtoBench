@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
@@ -25,6 +25,7 @@ from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 from protobench.application.programs import ChannelSessionHandle
 from protobench.application.transport.session import EventKind
 from protobench.domain.formats.project import Projection
+from protobench.domain.model.experiment import ExperimentDocument
 from protobench.domain.model.protocol import Protocol as ProtocolModel
 from protobench.domain.transport import ChannelState
 from protobench.presentation.areas.programs import ProgramsArea
@@ -41,11 +42,12 @@ from protobench.application.settings import monitor
 from protobench.application.shortcut_settings import load_shortcuts
 from protobench.application.shortcuts import ShortcutMap
 from protobench.application.themes import THEME_ORDER
-from protobench.domain.validation import Issue, issue
+from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.actions_qt import ActionManager, default_keys, normalise
 from protobench.presentation.context import UiContext
 from protobench.presentation.panel_layouts import PanelLayouts
+from protobench.presentation.protocol.library_browser import MaterializedProgram
 from protobench.presentation.session_tab import SessionTab
 from protobench.presentation.settings_window import PathLabel
 from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
@@ -141,6 +143,7 @@ class MainWindow(QMainWindow):
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}
+        self._library_role_targets: dict[str, tuple[ExperimentDocument, dict[str, str]]] = {}
         self._program_unsubs: dict[str, list[Callable[[], None]]] = {}
         self._program_channels: dict[str, Any] = {}
         self.capture_status = PathLabel("", self)
@@ -461,6 +464,7 @@ class MainWindow(QMainWindow):
         self.tabs.blockSignals(True)
         for sid in [sid for sid in self._tab_of if sid not in ids]:
             tab = self._tab_of.pop(sid)
+            self._library_role_targets.pop(sid, None)
             self._program_channels.pop(sid, None)
             for unsub in self._program_unsubs.pop(sid, []):
                 try:
@@ -508,6 +512,8 @@ class MainWindow(QMainWindow):
             )
         tab.programs.tab_status_changed.connect(lambda: self._update_tab_title(session))
         tab.programs.editor_changed.connect(self._sync_program_sessions)
+        tab.programs.library_run_guard = tab.protocol.confirm_replace_allowed
+        tab.programs.library_run_copy_opened.connect(partial(self._on_library_run_copy, origin=tab))
         self._program_unsubs.setdefault(session.id, [])
         session.document.subscribe(lambda: self._on_session_changed(session))
         return tab
@@ -559,6 +565,89 @@ class MainWindow(QMainWindow):
             area.set_session_choices(choices)
             names_cb, ids_cb = self._command_providers(area, handles)
             area.set_command_callbacks(names_cb, ids_cb)
+        self._apply_library_role_targets(handles, own_handle)
+
+    def _on_library_run_copy(
+        self, materialized: MaterializedProgram, *, origin: SessionTab
+    ) -> None:
+        if self._closing_confirmed or origin.session.id not in self._tab_of:
+            return
+        model = origin.programs.editor.model
+        by_id = {item.protocol_id: item for item in materialized.protocols}
+        ordered_pids = list(
+            dict.fromkeys(role.protocol.id for role in model.roles if role.protocol.id in by_id)
+        )
+        targets: dict[str, str] = {}
+        channels_ready = True
+        all_loaded = True
+        for index, pid in enumerate(ordered_pids):
+            target_tab = origin if index == 0 else self._new_library_protocol_tab()
+            if target_tab is None or not target_tab.protocol.open_path(
+                by_id[pid].path, confirm=False
+            ):
+                all_loaded = False
+                channels_ready = False
+                continue
+            for role in model.roles:
+                if role.protocol.id == pid:
+                    targets[role.id] = target_tab.session.id
+            target_tab.work.setCurrentWidget(
+                origin.programs if target_tab is origin else target_tab.protocol
+            )
+            if not self._ensure_library_channel_connecting(target_tab):
+                channels_ready = False
+        self._library_role_targets[origin.session.id] = (model, targets)
+        self._sync_program_sessions()
+        origin.work.setCurrentWidget(origin.programs)
+        for index, session in enumerate(self.sessions.sessions):
+            if session.id == origin.session.id and self.sessions.current_index != index:
+                self.sessions.select(index)
+                break
+        all_bound = len(targets) == sum(1 for role in model.roles if role.protocol.id in by_id)
+        code = (
+            "library.program_run_ready"
+            if all_loaded and all_bound and channels_ready
+            else "library.program_run_pending"
+        )
+        pairs = (("path", str(materialized.program_path)),)
+        origin.panel.status_requested.emit(Issue(code, pairs, Level.WARNING))
+
+    def _new_library_protocol_tab(self) -> SessionTab | None:
+        session = self.new_session()
+        return self.tab_for(session) if session is not None else None
+
+    @staticmethod
+    def _ensure_library_channel_connecting(tab: SessionTab) -> bool:
+        channel = tab.panel.channel
+        if channel is None:
+            return False
+        if channel.state in (ChannelState.CLOSED, ChannelState.FAILED):
+            if tab.panel.connect_button.isEnabled():
+                tab.panel.connect_button.click()
+        return channel.state in (
+            ChannelState.OPEN,
+            ChannelState.OPENING,
+            ChannelState.RECONNECTING,
+        )
+
+    def _apply_library_role_targets(
+        self,
+        handles: dict[str, ChannelSessionHandle],
+        own_handle: dict[str, str],
+    ) -> None:
+        for origin_sid, (model, targets) in tuple(self._library_role_targets.items()):
+            session_tab = self._tab_of.get(origin_sid)
+            if session_tab is None or session_tab.programs.editor.model is not model:
+                continue
+            area = session_tab.programs
+            for role_id, target_session_id in targets.items():
+                current = area.bindings()
+                target_sid = own_handle.get(target_session_id, "")
+                if target_sid and target_sid in handles:
+                    if current.get(role_id) != target_sid:
+                        area.rebind_role(role_id, target_sid)
+                elif role_id in current:
+                    area.rebind_role(role_id, "")
 
     @staticmethod
     def _program_bindings_for(

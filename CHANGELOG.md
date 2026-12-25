@@ -18,9 +18,11 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
-- Extended edition read-only reference protocol library view with revision and digest banner and an explicit "Create your copy" action, plus a bundled starter program browser that opens runnable user copies against reference protocols or creates user protocol/program copies bound by new protocol ids.
-- Build packaging mode supporting two build editions (default client build and an explicit extended build staging the reference library bundle).
-
+- Read-only reference protocol library view with a revision and digest banner and a
+  "Create your copy" action, plus bundled starter programs that open with their
+  reference protocols in session tabs or save user copies retargeted by new protocol ids.
+- Build packaging mode supporting two build editions (`--edition`): default client
+  build and an explicit extended build staging the reference library bundle.
 - Built-in photometer simulator example (UX35): `Open example: photometer simulator` button
   on the first-start card starts a loopback TCP simulator on `127.0.0.1` (ephemeral port),
   saves and applies a named connection profile, and loads a photometer protocol and an

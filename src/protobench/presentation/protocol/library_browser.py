@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 import tempfile
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
-from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
+from uuid import uuid4
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -31,9 +31,9 @@ from protobench.application.library_programs import (
     retarget_program_protocol,
 )
 from protobench.application.protocol_editor import (
+    Draft,
     LibraryEntry,
     ProtocolFiles,
-    Row,
     Stored,
 )
 from protobench.domain.formats.document import Finding, FormatError
@@ -232,12 +232,11 @@ def choose_program_save_path(
         parent,
         ctx.t("library.save_as_title"),
         str(Path(base) / f"{entry.key}.json"),
-        ctx.t("programs.file_filter"),
+        ctx.t("library.programs_file_filter"),
     )
     if not chosen:
         return None
-    result = Path(chosen)
-    return result if result.suffix else result.with_suffix(".json")
+    return Path(chosen).with_suffix(".json")
 
 
 def confirm_overwrite(ctx: UiContext, parent: QWidget, path: Path) -> bool:
@@ -268,14 +267,32 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def _protocol_bytes(stored: Stored) -> bytes:
-    tree = stored.draft.tree()
-    raw = json.dumps(tree, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    digest = hashlib.sha256(raw).hexdigest()
-    if stored.disk and digest != stored.disk:
+@dataclass(frozen=True, slots=True)
+class MaterializedProtocol:
+    protocol_id: str
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class MaterializedProgram:
+    program_path: Path
+    protocols: tuple[MaterializedProtocol, ...]
+
+    @property
+    def protocol_paths(self) -> tuple[Path, ...]:
+        return tuple(item.path for item in self.protocols)
+
+
+def _protocol_codec(files: ProtocolFiles) -> Any:
+    return _codec_or_raise(getattr(files, "codec", None))
+
+
+def _protocol_bytes(stored: Stored, files: ProtocolFiles) -> bytes:
+    codec = _protocol_codec(files)
+    doc = codec.validate(stored.draft.tree())
+    if doc.digest != stored.digest:
         raise FormatError(Finding("formats.conflict"))
+    raw: bytes = codec.encode(doc, "json")
     return raw
 
 
@@ -305,12 +322,15 @@ def _check_outside_library(files: ProtocolFiles, path: Path) -> None:
 def _preflight_errors_free(
     model: ExperimentDocument,
     proto_by_pid: Mapping[str, Protocol],
+    pins_by_pid: Mapping[str, ProtocolRef] | None = None,
 ) -> None:
-    bound = {
-        role.id: BoundProtocol(proto_by_pid[role.protocol.id], role.protocol)
-        for role in model.roles
-        if role.protocol.id in proto_by_pid
-    }
+    bound: dict[str, BoundProtocol] = {}
+    for role in model.roles:
+        proto = proto_by_pid.get(role.protocol.id)
+        if proto is None:
+            continue
+        pin = pins_by_pid.get(role.protocol.id) if pins_by_pid is not None else role.protocol
+        bound[role.id] = BoundProtocol(proto, pin)
     if any(item.level == Level.ERROR for item in preflight(model, protocols=bound)):
         raise FormatError(Finding("formats.value"))
 
@@ -321,93 +341,300 @@ def _codec_or_raise(codec: Any) -> Any:
     return codec
 
 
+def _remove_empty_dirs(directories: Iterable[Path]) -> None:
+    for directory in directories:
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _prepare_directories(directory: Path) -> list[Path]:
+    missing: list[Path] = []
+    cursor = directory
+    while not cursor.exists():
+        missing.append(cursor)
+        if cursor.parent == cursor:
+            break
+        cursor = cursor.parent
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except BaseException:
+        _remove_empty_dirs(missing)
+        raise
+    return missing
+
+
+def _write_staged_bytes(path: Path, data: bytes) -> None:
+    with path.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _verify_program_round_trip(codec: Any, raw: bytes, digest: str) -> None:
+    decoded = codec.decode(raw, "json")
+    issues: tuple[Finding, ...] = decoded.issues
+    if decoded.digest != digest or any(f.level == Level.ERROR for f in issues):
+        raise FormatError(Finding("formats.value"))
+
+
+def _clone_protocol_output(
+    files: ProtocolFiles, clone: Draft, target: Path
+) -> tuple[bytes, ProtocolRef, Protocol, str | None]:
+    codec = _protocol_codec(files)
+    tree = clone.tree()
+    writer = getattr(getattr(files, "files", None), "writer", None)
+    if isinstance(writer, str) and writer and isinstance(tree.get("app"), dict):
+        tree["app"]["version"] = writer
+    doc = codec.validate(tree, source=str(target))
+    checked = files.check(Draft(doc.root.tree()), "", None)
+    errors = [item for item in checked.issues if item.level == Level.ERROR]
+    if errors:
+        raise FormatError(errors[0], source=str(target))
+    raw = codec.encode(doc, "json")
+    decoded = codec.decode(raw, "json", source=str(target))
+    findings: tuple[Finding, ...] = decoded.issues
+    if any(f.level == Level.ERROR for f in findings) or decoded.digest != doc.digest:
+        raise FormatError(Finding("formats.value"), source=str(target))
+    info = decoded.root.tree()["protocol"]
+    raw_version = info.get("version")
+    version = str(raw_version) if raw_version is not None else ""
+    ref = ProtocolRef(
+        id=str(info["id"]),
+        version=version,
+        digest=decoded.digest,
+        file=target.name,
+    )
+    model = Projection().project(decoded.root.tree())
+    return raw, ref, model, (str(raw_version) if raw_version is not None else None)
+
+
 def materialize_program_copy(
     ctx: UiContext, codec: Any, entry: LibraryProgramEntry
-) -> tuple[Path, tuple[Path, ...]]:
-    """Write runnable bundled protocol bytes and program into user cache for opening."""
-    _codec_or_raise(codec)
+) -> MaterializedProgram:
+    """Write verified bundled protocols and program into a fresh user-cache folder."""
+    program_codec = _codec_or_raise(codec)
     files = ctx.protocol_files()
     item = file_task(partial(files.read_program_entry, entry))
     model = item.model
+    refs = _role_refs(model)
     by_key = {e.key: e for e in file_task(lambda: files.entries())}
+    for pid in refs:
+        if pid not in by_key:
+            raise FormatError(Finding("formats.conflict"))
+
     cache_dir = Path(ctx.settings_path).parent / "library_copies"
     _check_outside_library(files, cache_dir)
     proto_models: dict[str, Protocol] = {}
-    proto_paths: list[Path] = []
+    proto_outputs: list[tuple[str, str, bytes]] = []
     used_names: set[str] = set()
-    for pid, ref in _role_refs(model).items():
-        proto_entry = by_key.get(pid)
-        if proto_entry is None:
-            raise FormatError(Finding("formats.conflict"))
+    for pid, ref in refs.items():
+        proto_entry = by_key[pid]
         stored = file_task(partial(files.read_entry, proto_entry))
         name = PurePosixPath(ref.file).name or PurePosixPath(proto_entry.relative).name
         if name in used_names or name in ("", ".", ".."):
             name = PurePosixPath(proto_entry.relative).name
         used_names.add(name)
-        target = cache_dir / name
-        atomic_write_bytes(target, _protocol_bytes(stored))
         proto_models[pid] = Projection().project(stored.draft.tree())
-        proto_paths.append(target)
+        proto_outputs.append((pid, name, _protocol_bytes(stored, files)))
     _preflight_errors_free(model, proto_models)
+
     prog_name = PurePosixPath(entry.relative).name
     if prog_name in used_names:
         prog_name = f"{entry.key}_program.json"
-    program_path = cache_dir / prog_name
-    atomic_write_bytes(program_path, codec.encode(codec.from_model(model)))
-    return program_path, tuple(proto_paths)
+    prog_doc = program_codec.from_model(model)
+    program_bytes = program_codec.encode(prog_doc)
+    _verify_program_round_trip(program_codec, program_bytes, prog_doc.digest)
+
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", entry.key).strip("_")[:40] or "program"
+    created_root_dirs = _prepare_directories(cache_dir)
+    run_dir = cache_dir / f"{slug}-{uuid4().hex[:12]}"
+    written: list[Path] = []
+    try:
+        run_dir.mkdir()
+        for _pid, name, data in proto_outputs:
+            target = run_dir / name
+            _check_outside_library(files, target)
+            _write_staged_bytes(target, data)
+            written.append(target)
+        program_path = run_dir / prog_name
+        _write_staged_bytes(program_path, program_bytes)
+        written.append(program_path)
+    except BaseException:
+        for path in reversed(written):
+            _unlink_quietly(path)
+        _remove_empty_dirs([run_dir, *created_root_dirs])
+        raise
+    protocols = tuple(
+        MaterializedProtocol(pid, run_dir / name) for pid, name, _data in proto_outputs
+    )
+    return MaterializedProgram(program_path=program_path, protocols=protocols)
+
+
+def discard_materialized_program(materialized: MaterializedProgram) -> None:
+    """Remove only files created by this materialization and its fresh folder."""
+    _unlink_quietly(materialized.program_path)
+    for item in materialized.protocols:
+        _unlink_quietly(item.path)
+    _remove_empty_dirs([materialized.program_path.parent])
 
 
 def _unique_protocol_path(
-    directory: Path, stem: str, index: int, total: int, reserved: Path
+    directory: Path,
+    stem: str,
+    index: int,
+    total: int,
+    reserved: Path,
+    used: Collection[Path] = frozenset(),
 ) -> Path:
     name = f"{stem}_protocol.json" if total == 1 else f"{stem}_protocol_{index}.json"
     candidate = directory / name
     counter = 2
-    while candidate.exists() or candidate == reserved:
+    while candidate.exists() or candidate == reserved or candidate in used:
         candidate = directory / f"{candidate.stem}_{counter}{candidate.suffix}"
         counter += 1
     return candidate
 
 
+class _StagedSetCommit:
+    """Stage protocol clones and program in a temp dir, then commit with full rollback."""
+
+    def __init__(self, directory: Path, program_path: Path) -> None:
+        self.directory = directory
+        self.program_path = program_path
+        self.old_program = program_path.read_bytes() if program_path.exists() else None
+        self.created_dirs: list[Path] = []
+        self.staging: Path | None = None
+        self.staged_pairs: list[tuple[Path, Path]] = []
+        self.program_staged: Path | None = None
+        self.moved_protocols: list[Path] = []
+        self.program_moved = False
+
+    def run(
+        self,
+        protocol_outputs: Sequence[tuple[Path, bytes]],
+        program_bytes: bytes,
+    ) -> None:
+        for target, _data in protocol_outputs:
+            if target.exists() or target.is_symlink():
+                raise FormatError(Finding("formats.conflict"))
+        if self.program_path.is_symlink():
+            raise FormatError(Finding("formats.io"))
+        try:
+            self._write_stage(protocol_outputs, program_bytes)
+            for target, _data in protocol_outputs:
+                if target.exists() or target.is_symlink():
+                    raise FormatError(Finding("formats.conflict"))
+            self._move_all()
+        except BaseException:
+            self.rollback()
+            raise
+
+    def _write_stage(
+        self, protocol_outputs: Sequence[tuple[Path, bytes]], program_bytes: bytes
+    ) -> None:
+        self.created_dirs = _prepare_directories(self.directory)
+        staging = Path(tempfile.mkdtemp(dir=self.directory, prefix=".lib-stage-"))
+        self.staging = staging
+        for index, (target, data) in enumerate(protocol_outputs):
+            staged = staging / f"{index:04d}.json"
+            _write_staged_bytes(staged, data)
+            self.staged_pairs.append((staged, target))
+        self.program_staged = staging / f"{len(self.staged_pairs):04d}.json"
+        _write_staged_bytes(self.program_staged, program_bytes)
+
+    def _move_all(self) -> None:
+        for staged, target in self.staged_pairs:
+            os.replace(staged, target)
+            self.moved_protocols.append(target)
+        if self.staging is None or self.program_staged is None:
+            raise FormatError(Finding("formats.io"))
+        os.replace(self.program_staged, self.program_path)
+        self.program_moved = True
+        self.staging.rmdir()
+        self.staging = None
+
+    def rollback(self) -> None:
+        if self.program_moved:
+            self._restore_program()
+        for target in reversed(self.moved_protocols):
+            _unlink_quietly(target)
+        staging = self.staging
+        if staging is not None and staging.exists():
+            for child in staging.iterdir():
+                _unlink_quietly(child)
+            _remove_empty_dirs([staging])
+        _remove_empty_dirs(self.created_dirs)
+
+    def _restore_program(self) -> None:
+        if self.old_program is None:
+            _unlink_quietly(self.program_path)
+            return
+        try:
+            atomic_write_bytes(self.program_path, self.old_program)
+        except OSError:
+            pass
+
+
 def save_program_copies(
     ctx: UiContext, codec: Any, entry: LibraryProgramEntry, program_path: Path
 ) -> tuple[Path, tuple[Path, ...]]:
-    """Clone referenced protocols alongside ``program_path`` and retarget program copy."""
-    _codec_or_raise(codec)
+    """Clone referenced protocols and retargeted program atomically as one JSON set."""
+    program_codec = _codec_or_raise(codec)
+    if program_path.suffix.lower() != ".json":
+        raise ValueError("target program path must have a .json suffix")
+    program_path = program_path.with_suffix(".json")
     files = ctx.protocol_files()
     _check_outside_library(files, program_path)
     _check_outside_library(files, program_path.parent)
     model = file_task(partial(files.read_program_entry, entry)).model
     refs = _role_refs(model)
     by_key = {e.key: e for e in file_task(lambda: files.entries())}
+    for pid in refs:
+        if pid not in by_key:
+            raise FormatError(Finding("formats.conflict"))
+
     directory = program_path.parent
-    directory.mkdir(parents=True, exist_ok=True)
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", program_path.stem).strip("_")[:40] or "program"
     tree: dict[str, Any] = model.to_tree()
-    proto_by_pid: dict[str, Protocol] = {}
+    proto_by_id: dict[str, Protocol] = {}
+    pins_by_id: dict[str, ProtocolRef] = {}
+    protocol_outputs: list[tuple[Path, bytes]] = []
     proto_paths: list[Path] = []
+    used_paths: set[Path] = {program_path}
     total = len(refs)
     for index, (pid, _ref) in enumerate(refs.items(), 1):
-        proto_entry = by_key.get(pid)
-        if proto_entry is None:
-            raise FormatError(Finding("formats.conflict"))
+        proto_entry = by_key[pid]
         clone = file_task(partial(files.copy, proto_entry))
-        target = _unique_protocol_path(directory, stem, index, total, program_path)
+        target = _unique_protocol_path(directory, stem, index, total, program_path, used_paths)
+        used_paths.add(target)
         _check_outside_library(files, target)
-        saved = file_task(partial(files.save, clone, target, None))
-        info = clone.record(Row())["protocol"]
-        version = info.get("version")
+        raw, pin, proto_model, raw_version = _clone_protocol_output(files, clone, target)
         tree = retarget_program_protocol(
             tree,
             from_protocol_id=pid,
-            to_protocol_id=str(info["id"]),
-            to_version=str(version) if version is not None else None,
+            to_protocol_id=pin.id,
+            to_version=raw_version,
             to_file=target.name,
+            to_digest=pin.digest,
         )
-        proto_by_pid[str(info["id"])] = Projection().project(saved.draft.tree())
+        proto_by_id[pin.id] = proto_model
+        pins_by_id[pin.id] = pin
+        protocol_outputs.append((target, raw))
         proto_paths.append(target)
-    doc = codec.validate(tree)
-    retargeted = doc.experiment
-    _preflight_errors_free(retargeted, proto_by_pid)
-    atomic_write_bytes(program_path, codec.encode(doc))
+
+    doc = program_codec.validate(tree)
+    _preflight_errors_free(doc.experiment, proto_by_id, pins_by_id)
+    program_bytes = program_codec.encode(doc)
+    _verify_program_round_trip(program_codec, program_bytes, doc.digest)
+
+    _StagedSetCommit(directory, program_path).run(protocol_outputs, program_bytes)
     return program_path, tuple(proto_paths)

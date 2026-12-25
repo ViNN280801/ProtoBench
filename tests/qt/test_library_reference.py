@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
+from PySide6.QtWidgets import QFileDialog, QInputDialog
 from pytestqt.qtbot import QtBot
 
 from protobench import lazy
@@ -164,15 +164,32 @@ def _click_widget(widget: Any) -> None:
     QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
 
 
-def _drive_modal_dialog(driver: Callable[[ProgramLibraryDialog], None]) -> None:
-    def step() -> None:
-        modal = QApplication.activeModalWidget()
-        if not isinstance(modal, ProgramLibraryDialog):
-            QTimer.singleShot(10, step)
-            return
-        driver(modal)
+def _drive_modal_dialog(
+    monkeypatch: pytest.MonkeyPatch, driver: Callable[[ProgramLibraryDialog], None]
+) -> None:
+    real_exec = ProgramLibraryDialog.exec
 
-    QTimer.singleShot(0, step)
+    def exec_with_driver(dialog: ProgramLibraryDialog) -> int:
+        timer = QTimer(dialog)
+        timer.setInterval(10)
+
+        def tick() -> None:
+            if not dialog.isVisible():
+                return
+            open_rect = dialog.open_copy_button.geometry()
+            other_rect = dialog.create_copies_button.geometry()
+            if not open_rect.intersects(other_rect):
+                driver(dialog)
+
+        timer.timeout.connect(tick)
+        dialog.finished.connect(lambda _code: timer.stop())
+        timer.start()
+        try:
+            return real_exec(dialog)
+        finally:
+            timer.stop()
+
+    monkeypatch.setattr(ProgramLibraryDialog, "exec", exec_with_driver)
 
 
 def _assert_no_error_issues(issues: list[Any]) -> None:
@@ -436,7 +453,7 @@ def test_programs_dialog_real_buttons_language_and_cancel(
         seen_states.append(dialog.create_copies_button.text())
         _click_widget(dialog.cancel_button)
 
-    _drive_modal_dialog(drive)
+    _drive_modal_dialog(monkeypatch, drive)
     result = prog.open_library_programs()
     assert result is False
     assert len(seen_states) == 2 and seen_states[0] != seen_states[1]
@@ -466,15 +483,17 @@ def test_programs_flow_a_open_copy_runnable_and_library_untouched(
         assert dialog.open_copy_button.isEnabled()
         _click_widget(dialog.open_copy_button)
 
-    _drive_modal_dialog(drive)
+    _drive_modal_dialog(monkeypatch, drive)
     assert prog.open_library_programs() is True
     model = prog._editor.model
     assert model.id == ctx_entry.key
     path = prog._editor.path
     assert path is not None and path.is_file()
     cache_dir = Path(ui_ctx.settings_path).parent / "library_copies"
-    assert path.parent == cache_dir
+    assert path.parent != cache_dir and path.parent.parent == cache_dir
+    assert path.parent.name.startswith("prog_one-")
     assert not path.is_relative_to(bundle.root)
+    first_materialized_dir = path.parent
 
     role_proto = model.roles[0].protocol
     cached_proto_path = path.parent / role_proto.file
@@ -486,12 +505,15 @@ def test_programs_flow_a_open_copy_runnable_and_library_untouched(
     assert prog.save_to_path().ok is True
     assert snapshot == bundle.snapshot()
 
-    # Second entry through chooser result also loads its own protocol.
+    # Second entry through chooser result also loads its own protocol in a fresh folder.
     chosen = bundle.program_entries[1]
     monkeypatch.setattr(lb, "browse_program_library", lambda *a: (chosen, "open"))
     assert prog.open_library_programs() is True
     assert prog._editor.model.id == chosen.key
     assert prog._editor.model.roles[0].protocol.id == "proto_beta"
+    assert prog._editor.path is not None
+    assert prog._editor.path.parent.parent == cache_dir
+    assert prog._editor.path.parent != first_materialized_dir
     assert snapshot == bundle.snapshot()
 
 
@@ -529,7 +551,7 @@ def test_programs_flow_b_user_copies_retargeted_and_provenance(
         dialog.entry_combo.setCurrentIndex(0)
         _click_widget(dialog.create_copies_button)
 
-    _drive_modal_dialog(drive)
+    _drive_modal_dialog(monkeypatch, drive)
     assert prog.open_library_programs() is True
     final_program = target.with_suffix(".json")
     assert final_program.is_file()
@@ -789,9 +811,9 @@ def test_library_browser_remaining_branches(
     dlg.reject()
 
     stored = bundle.files.read_entry(bundle.proto_entries[0])
-    assert lb._protocol_bytes(dc_replace(stored, disk="")) == lb._protocol_bytes(stored)
-    with pytest.raises(FormatError):
-        lb._protocol_bytes(dc_replace(stored, disk="0" * 64))
+    baseline_raw = lb._protocol_bytes(stored, bundle.files)
+    assert lb._protocol_bytes(dc_replace(stored, disk=""), bundle.files) == baseline_raw
+    assert lb._protocol_bytes(dc_replace(stored, disk="0" * 64), bundle.files) == baseline_raw
 
     empty_id_model = ExperimentDocument(
         id="p_empty",
@@ -857,9 +879,12 @@ def test_library_browser_remaining_branches(
         lambda e: ProgramLibraryItem(entry=entry0, model=collide_model, digest=e.digest),
     )
     codec = ExperimentCodec(lazy.load)
-    prog_path, proto_paths = lb.materialize_program_copy(ui_ctx, codec, entry0)
-    assert prog_path.name == "prog_one_program.json"
-    assert sorted(p.name for p in proto_paths) == ["prog_one.json", "proto_beta.json"]
+    materialized = lb.materialize_program_copy(ui_ctx, codec, entry0)
+    assert materialized.program_path.name == "prog_one_program.json"
+    assert sorted(p.name for p in materialized.protocol_paths) == [
+        "prog_one.json",
+        "proto_beta.json",
+    ]
 
 
 def test_programs_flow_b_dirty_discard_cancel_and_os_error(
@@ -881,6 +906,7 @@ def test_programs_flow_b_dirty_discard_cancel_and_os_error(
     assert prog.open_library_programs() is False
     assert not fresh_target.exists() and prog._editor.model is dirty_model
 
+    prog._editor.document.mark_saved()
     monkeypatch.setattr(
         lb, "browse_program_library", lambda *a: (bundle.program_entries[0], "open")
     )
@@ -891,3 +917,394 @@ def test_programs_flow_b_dirty_discard_cancel_and_os_error(
     monkeypatch.setattr(messages, "inform", lambda *a, **k: informed.append(a))
     assert prog.open_library_programs() is False
     assert len(informed) == 1 and informed[0][2] == ui_ctx.t("library.copy_error")
+
+
+def _rewrite_programs(bundle: SyntheticBundle, models: list[ExperimentDocument]) -> None:
+    items = [_program_manifest_item(bundle.root, model, model.id, "1.0.0") for model in models]
+    (bundle.root / "programs_manifest.json").write_text(
+        json.dumps({"entries": items}), encoding="utf-8"
+    )
+
+
+def _program_entry_by_key(bundle: SyntheticBundle, key: str) -> Any:
+    return next(e for e in bundle.files.program_entries() if e.key == key)
+
+
+def _snapshot_tree(root: Path) -> dict[str, bytes]:
+    if not root.exists():
+        return {}
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+def test_flow_a_cancel_writes_nothing_and_preserves_sentinel_and_dirty_model(
+    qtbot: QtBot, ui_ctx: UiContext, bundle: SyntheticBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_root = Path(ui_ctx.settings_path).parent / "library_copies"
+    cache_root.mkdir(parents=True)
+    sentinel_path = cache_root / "prog_one.json"
+    sentinel_bytes = b'{"user":"saved work in cache"}'
+    sentinel_path.write_bytes(sentinel_bytes)
+
+    prog = _make_programs(qtbot, ui_ctx)
+    prog._editor.add_step(StepKind.LOG)
+    assert prog._editor.document.modified is True
+    dirty_model = prog._editor.model
+
+    asks: list[Any] = []
+
+    def reject_ask(*args: Any, **kwargs: Any) -> int:
+        asks.append(args)
+        return 1
+
+    monkeypatch.setattr(messages, "ask", reject_ask)
+    monkeypatch.setattr(
+        lb, "browse_program_library", lambda *a: (bundle.program_entries[0], "open")
+    )
+    assert prog.open_library_programs() is False
+    assert len(asks) == 1
+    assert sentinel_path.read_bytes() == sentinel_bytes
+    assert sorted(p.name for p in cache_root.iterdir()) == ["prog_one.json"]
+    assert prog._editor.model is dirty_model
+    assert prog._editor.document.modified is True
+    assert prog._editor.path is None
+
+    # Guard refusal (e.g. dirty protocol editor) also writes nothing before prompting.
+    prog._editor.document.mark_saved()
+    monkeypatch.setattr(prog, "library_run_guard", lambda: False)
+    monkeypatch.setattr(messages, "ask", lambda *a, **k: 0)
+    before_tree = _snapshot_tree(cache_root)
+    assert prog.open_library_programs() is False
+    assert _snapshot_tree(cache_root) == before_tree
+
+
+def test_flow_a_fresh_directories_and_pretty_protocol_digest(
+    qtbot: QtBot, ui_ctx: UiContext, bundle: SyntheticBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pretty_entry = bundle.proto_entries[0]
+    original_doc = bundle.files.codec.validate(bundle.files.read_entry(pretty_entry).draft.tree())
+    pretty_text = json.dumps(
+        json.loads(bundle.files.codec.encode(original_doc).decode("utf-8")),
+        indent=2,
+        ensure_ascii=False,
+    )
+    pretty_raw = (pretty_text + "\n").encode("utf-8")
+    (bundle.root / f"{pretty_entry.key}.json").write_bytes(pretty_raw)
+    assert bundle.files.read_entry(pretty_entry).digest == original_doc.digest
+
+    prog = _make_programs(qtbot, ui_ctx)
+    monkeypatch.setattr(
+        lb, "browse_program_library", lambda *a: (bundle.program_entries[0], "open")
+    )
+    monkeypatch.setattr(messages, "inform", lambda *a, **k: pytest.fail(f"unexpected inform: {a}"))
+    assert prog.open_library_programs() is True
+    first_path = prog._editor.path
+    assert first_path is not None and first_path.is_file()
+    cache_root = Path(ui_ctx.settings_path).parent / "library_copies"
+    assert first_path.parent.parent == cache_root
+
+    # Simulate user edits saved into the first materialized program; reopening never clobbers.
+    sentinel = b'{"user_edited_materialization": true}'
+    first_path.write_bytes(sentinel)
+    monkeypatch.setattr(prog, "confirm_discard_changes", lambda *a, **k: True)
+    assert prog.open_library_programs() is True
+    second_path = prog._editor.path
+    assert second_path is not None and second_path != first_path
+    assert second_path.parent.parent == cache_root
+    assert first_path.read_bytes() == sentinel
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected_name"),
+    [
+        ("chosen.ini", "chosen.json"),
+        ("chosen.yaml", "chosen.json"),
+        ("chosen.yml", "chosen.json"),
+        ("plain_name", "plain_name.json"),
+        ("upper.JSON", "upper.json"),
+    ],
+)
+def test_flow_b_json_filter_and_suffix_normalization(
+    qtbot: QtBot,
+    ui_ctx: UiContext,
+    bundle: SyntheticBundle,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    raw_name: str,
+    expected_name: str,
+) -> None:
+    user_dir = tmp_path / "save_as_user"
+    user_dir.mkdir()
+    filters: list[str] = []
+    prog = _make_programs(qtbot, ui_ctx)
+
+    def fake_save_as(*args: Any) -> tuple[str, str]:
+        filters.append(str(args[3]))
+        return str(user_dir / raw_name), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", fake_save_as)
+    entry = bundle.program_entries[0]
+
+    direct = lb.choose_program_save_path(ui_ctx, prog, entry, str(user_dir))
+    assert direct is not None and direct.name == expected_name
+    assert filters[-1] == ui_ctx.t("library.programs_file_filter")
+    assert "*.json" in filters[-1]
+    assert "*.ini" not in filters[-1] and "*.yaml" not in filters[-1] and "*.yml" not in filters[-1]
+
+    monkeypatch.setattr(lb, "browse_program_library", lambda *a: (entry, "copy"))
+    _drive_modal_dialog(monkeypatch, lambda dialog: _click_widget(dialog.create_copies_button))
+    assert prog.open_library_programs() is True
+
+    expected_path = user_dir / expected_name
+    assert expected_path.is_file()
+    assert prog._editor.path == expected_path
+    if expected_name != raw_name:
+        assert not (user_dir / raw_name).exists()
+    loaded_doc = ui_ctx.experiment_files.read(expected_path)
+    assert [i for i in loaded_doc.issues if i.level == Level.ERROR] == []
+    assert loaded_doc.experiment.roles[0].protocol.file.endswith(".json")
+    assert list(user_dir.rglob("backups")) == []
+
+
+def test_save_program_copies_rejects_non_json_suffix_before_any_write(
+    ui_ctx: UiContext, bundle: SyntheticBundle, tmp_path: Path
+) -> None:
+    codec = ExperimentCodec(lazy.load)
+    target_dir = tmp_path / "suffix_target"
+    target_dir.mkdir()
+    sentinel = target_dir / "keep.txt"
+    sentinel.write_bytes(b"untouched")
+    for bad_name in ("bad.ini", "bad.yaml", "bad.yml", "no_suffix"):
+        with pytest.raises(ValueError):
+            lb.save_program_copies(ui_ctx, codec, bundle.program_entries[0], target_dir / bad_name)
+    assert sorted(p.name for p in target_dir.iterdir()) == ["keep.txt"]
+    assert sentinel.read_bytes() == b"untouched"
+
+    upper_path, _ = lb.save_program_copies(
+        ui_ctx, codec, bundle.program_entries[0], target_dir / "ok.JSON"
+    )
+    assert upper_path.name == "ok.json" and upper_path.is_file()
+
+
+def _multi_protocol_model() -> ExperimentDocument:
+    return ExperimentDocument(
+        id="prog_two_proto",
+        name="Two protocol starter",
+        app_version="0.1.0.0",
+        roles=(
+            Role(
+                "r_a",
+                ProtocolRef(id="proto_alpha", version="2024-01-15", file="proto_alpha.json"),
+                response_timeout_ms=1000,
+            ),
+            Role(
+                "r_b",
+                ProtocolRef(id="proto_beta", version="2025-06-30", file="proto_beta.json"),
+                response_timeout_ms=1000,
+            ),
+        ),
+        program=(LogStep(id="l_done", message="done"),),
+    )
+
+
+def _failing_writer(
+    real_write: Callable[[Path, bytes], None], counter: dict[str, int]
+) -> Callable[[Path, bytes], None]:
+    def failing_write(path: Path, data: bytes) -> None:
+        counter["n"] += 1
+        if counter["n"] == 2:
+            raise OSError("simulated unwritable second staged file")
+        real_write(path, data)
+
+    return failing_write
+
+
+def _failing_replace(
+    real_replace: Callable[[Any, Any], None], counter: dict[str, int]
+) -> Callable[[Any, Any], None]:
+    def failing_replace(src: Any, dst: Any) -> None:
+        src_p, dst_p = Path(src), Path(dst)
+        if src_p.parent != dst_p.parent and src_p.parent.name.startswith(".lib-stage-"):
+            counter["n"] += 1
+            if counter["n"] == 2:
+                raise OSError("simulated commit failure on second move")
+        real_replace(src, dst)
+
+    return failing_replace
+
+
+def test_save_program_copies_atomic_unknown_ref_and_rollback(
+    ui_ctx: UiContext,
+    bundle: SyntheticBundle,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    codec = ExperimentCodec(lazy.load)
+    unknown_model = ExperimentDocument(
+        id="prog_unknown",
+        name="Unknown second role ref",
+        app_version="0.1.0.0",
+        roles=(
+            Role(
+                "r1",
+                ProtocolRef(id="proto_alpha", version="2024-01-15", file="proto_alpha.json"),
+                response_timeout_ms=1000,
+            ),
+            Role(
+                "r2",
+                ProtocolRef(id="proto_missing", version="2024-01-15", file="proto_missing.json"),
+                response_timeout_ms=1000,
+            ),
+        ),
+        program=(LogStep(id="l_done", message="done"),),
+    )
+    _rewrite_programs(bundle, [unknown_model])
+    unknown_entry = _program_entry_by_key(bundle, "prog_unknown")
+
+    out_dir = tmp_path / "unknown_target"
+    out_dir.mkdir()
+    with pytest.raises(FormatError):
+        lb.save_program_copies(ui_ctx, codec, unknown_entry, out_dir / "u.json")
+    assert list(out_dir.iterdir()) == []
+
+    absent_dir = tmp_path / "never_created_target"
+    with pytest.raises(FormatError):
+        lb.save_program_copies(ui_ctx, codec, unknown_entry, absent_dir / "u.json")
+    assert not absent_dir.exists()
+
+    multi_model = _multi_protocol_model()
+    _rewrite_programs(bundle, [multi_model])
+    multi_entry = _program_entry_by_key(bundle, "prog_two_proto")
+
+    keep_bytes = b'{"prior_program": true}'
+    real_write = lb._write_staged_bytes
+    real_replace = os.replace
+
+    for fail_mode in ("write", "commit"):
+        work = tmp_path / f"atomic_{fail_mode}"
+        work.mkdir()
+        (work / "keep.txt").write_bytes(b"keep me")
+        program_target = work / "u.json"
+        program_target.write_bytes(keep_bytes)
+
+        with monkeypatch.context() as m:
+            if fail_mode == "write":
+                m.setattr(
+                    lb,
+                    "_write_staged_bytes",
+                    _failing_writer(real_write, {"n": 0}),
+                )
+            else:
+                m.setattr(os, "replace", _failing_replace(real_replace, {"n": 0}))
+
+            with pytest.raises(OSError):
+                lb.save_program_copies(ui_ctx, codec, multi_entry, program_target)
+
+        assert sorted(p.name for p in work.iterdir()) == ["keep.txt", "u.json"]
+        assert (work / "keep.txt").read_bytes() == b"keep me"
+        assert program_target.read_bytes() == keep_bytes
+
+
+def test_save_program_copies_cloned_digest_pin_and_no_backups(
+    ui_ctx: UiContext,
+    bundle: SyntheticBundle,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    stale_digest = hashlib.sha256(b"old bundled digest").hexdigest()
+    pinned_model = ExperimentDocument(
+        id="prog_pinned",
+        name="Digest pinned starter",
+        app_version="0.1.0.0",
+        roles=(
+            Role(
+                "meter",
+                ProtocolRef(
+                    id="proto_alpha",
+                    version="2024-01-15",
+                    digest=stale_digest,
+                    file="proto_alpha.json",
+                ),
+                response_timeout_ms=1000,
+            ),
+        ),
+        program=(SendStep(id="s_read", send=SendSpec(role="meter", command="read")),),
+    )
+    _rewrite_programs(bundle, [pinned_model])
+    entry = _program_entry_by_key(bundle, "prog_pinned")
+    codec = ExperimentCodec(lazy.load)
+
+    user_dir = tmp_path / "pinned_user"
+    program_path, proto_paths = lb.save_program_copies(ui_ctx, codec, entry, user_dir / "p.json")
+    assert len(proto_paths) == 1
+    assert list(user_dir.rglob("backups")) == []
+
+    stored_clone = bundle.files.read(proto_paths[0])
+    assert stored_clone.report == () or all(i.level != Level.ERROR for i in stored_clone.report)
+    model = ui_ctx.experiment_files.read(program_path).experiment
+    ref = model.roles[0].protocol
+    assert ref.id != "proto_alpha"
+    assert ref.digest == stored_clone.digest and ref.digest != stale_digest
+    assert ref.file == proto_paths[0].name
+
+    cloned_proto = Projection().project(stored_clone.draft.tree())
+    pin = ProtocolRef(id=ref.id, version=ref.version, digest=stored_clone.digest, file=ref.file)
+    issues = preflight(model, protocols={"meter": BoundProtocol(cloned_proto, pin)})
+    assert [i for i in issues if i.code.startswith("experiment.compat")] == []
+    _assert_no_error_issues(issues)
+
+    captured_refs: list[Any] = []
+    real_bound = BoundProtocol
+
+    def spy_bound(proto_model: Any, ref_arg: Any = None, *a: Any, **k: Any) -> Any:
+        captured_refs.append(ref_arg)
+        return real_bound(proto_model, ref_arg, *a, **k)
+
+    monkeypatch.setattr(lb, "BoundProtocol", spy_bound)
+    stale_role_model = ExperimentDocument(
+        id=model.id,
+        name=model.name,
+        app_version=model.app_version,
+        roles=(
+            Role(
+                "meter",
+                ProtocolRef(id=ref.id, version=ref.version, digest=stale_digest, file=ref.file),
+                response_timeout_ms=1000,
+            ),
+        ),
+        program=model.program,
+    )
+    lb._preflight_errors_free(
+        stale_role_model,
+        {ref.id: cloned_proto},
+        {ref.id: pin},
+    )
+    assert captured_refs == [pin]
+
+
+def test_reference_copy_undo_cannot_revert_to_reference_baseline(
+    qtbot: QtBot, ui_ctx: UiContext, bundle: SyntheticBundle
+) -> None:
+    area = ProtocolArea(ui_ctx)
+    qtbot.addWidget(area)
+    first = bundle.proto_entries[0]
+    assert area.open_reference(first) is True
+    assert area.create_reference_copy() is True
+
+    tree = area.draft.record(Row())
+    clone_id = tree["protocol"]["id"]
+    assert clone_id != first.key and "x-library" in tree
+    assert area.history.stack.count() == 0
+    assert not area.history.stack.canUndo()
+
+    area.change(Row(), "protocol.name", "Edited clone name")
+    assert area.history.stack.count() == 1
+    assert area.draft.name == "Edited clone name"
+
+    area.history.stack.undo()
+    after_undo = area.draft.record(Row())
+    assert after_undo["protocol"]["id"] == clone_id
+    assert after_undo["protocol"]["id"] != first.key
+    assert "x-library" in after_undo
+    assert area.draft.name == tree["protocol"]["name"]

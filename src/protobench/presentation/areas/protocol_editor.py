@@ -1170,6 +1170,7 @@ class ProtocolArea(QWidget):
             self._reference_entry = entry
             self._apply_reference_mode()
             return False
+        self.history.stack.clear()
         self._apply_reference_mode()
         self.changed.emit()
         return True
