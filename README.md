@@ -8,6 +8,9 @@ programs and plot the values. It is written in Python with PySide6 (Qt 6).
 TLS and UDP. Protocol editing, programs and plots are planned. The version is
 `0.1.0.0` and nothing has been released.
 
+User manuals: [Russian manual](docs/manual/ru.md) and [English manual](docs/manual/en.md)
+(index: [docs/manual/README.md](docs/manual/README.md)).
+
 ## Requirements
 
 - Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/).
