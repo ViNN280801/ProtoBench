@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
 from protobench.application.plot_series import (
     PlotSeriesHub,
     PullResult,
+    document_alignment_defaults,
+    document_series_expressions,
     role_series_from_document,
 )
 from protobench.domain.plot_settings import CurveSettings, PlotSettings
@@ -542,14 +544,30 @@ class PlotsArea(QWidget):
         self,
         roles: Iterable[tuple[str, str]],
         series_by_role: Mapping[str, Iterable[tuple[str, str]]],
+        series_expressions: Mapping[str, str] | None = None,
     ) -> None:
-        """Set role and per-role series choices for the settings panel chooser."""
-        self.settings_panel.set_role_choices(roles, series_by_role)
+        """Set role, per-role series and optional expression choices for panel chooser."""
+        self.settings_panel.set_role_choices(roles, series_by_role, series_expressions)
 
     def set_role_series_from_document(self, doc: Any) -> None:
-        """Populate the role/series chooser from an experiment document (ES 6.5)."""
+        """Populate role/series chooser and doc alignment defaults from document."""
         roles, series_map = role_series_from_document(doc)
-        self.set_role_choices(roles, series_map)
+        self.set_role_choices(roles, series_map, document_series_expressions(doc))
+        defaults = document_alignment_defaults(doc)
+        self.settings_panel.set_document_defaults(defaults)
+        if self._active_canvas is None or not defaults:
+            return
+        d = self._active_canvas.settings.to_dict()
+        changed = False
+        if d.get("alignment_method") in (None, "auto") and "alignment_method" in defaults:
+            d["alignment_method"] = defaults["alignment_method"]
+            changed = True
+        for key in ("max_gap_ms", "max_row_skew_ms"):
+            if d.get(key) is None and key in defaults:
+                d[key] = defaults[key]
+                changed = True
+        if changed:
+            self.apply_settings_no_undo(PlotSettings.from_dict(d))
 
     def add_aligned_plot(
         self, settings: PlotSettings, data: Mapping[Hashable, Iterable[object]]

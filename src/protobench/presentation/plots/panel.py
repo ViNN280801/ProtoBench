@@ -11,6 +11,7 @@ from functools import partial
 
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from protobench.domain.plot_settings import (
     CurveSettings,
+    DerivedSeriesSpec,
     LEGEND_POSITIONS,
     MARKER_SHAPES,
     PEN_STYLES,
@@ -76,6 +78,8 @@ class PlotSettingsPanel(QFrame):
         self._template_names: tuple[str, ...] = ()
         self._role_series: dict[str, list[tuple[str, str]]] = {}
         self._role_titles: dict[str, str] = {}
+        self._series_expressions: dict[str, str] = {}
+        self._doc_alignment_defaults: dict[str, Any] = {}
         self._boxes: list[tuple[QGroupBox, str]] = []
         self._labels: list[tuple[QLabel, str]] = []
         self._row_labels: dict[QWidget, QLabel] = {}
@@ -161,6 +165,7 @@ class PlotSettingsPanel(QFrame):
         self.max_row_skew_ms = self._spin(0.0, 1e12, 3)
         self.show_skew_markers = QCheckBox(self)
         self.show_dropped_count = QCheckBox(self)
+        self.same_record_step_check = QCheckBox(self)
         self.x_mode_combo = QComboBox(self)
         self.role_combo = QComboBox(self)
         self.x_series_combo = QComboBox(self)
@@ -311,6 +316,7 @@ class PlotSettingsPanel(QFrame):
         self._row(form, "plots.lbl_max_row_skew_ms", self.max_row_skew_ms)
         self._row(form, "plots.lbl_show_skew_markers", self.show_skew_markers)
         self._row(form, "plots.lbl_show_dropped_count", self.show_dropped_count)
+        self._row(form, "plots.lbl_same_record_step", self.same_record_step_check)
         self._row(form, "plots.lbl_x_mode", self.x_mode_combo)
         self._row(form, "plots.lbl_role", self.role_combo)
         self._row(form, "plots.lbl_x_series", self.x_series_combo)
@@ -414,7 +420,11 @@ class PlotSettingsPanel(QFrame):
         self.template_load_file_button.clicked.connect(self._on_load_file_clicked)
         for combo in (self.alignment_method, self.x_mode_combo):
             combo.currentIndexChanged.connect(self._on_simple_signal)
-        for check in (self.show_skew_markers, self.show_dropped_count):
+        for check in (
+            self.show_skew_markers,
+            self.show_dropped_count,
+            self.same_record_step_check,
+        ):
             check.toggled.connect(self._on_simple_signal)
         self.role_combo.currentIndexChanged.connect(self._on_role_combo_changed)
         self.x_series_combo.currentIndexChanged.connect(self._on_x_series_combo_changed)
@@ -424,10 +434,16 @@ class PlotSettingsPanel(QFrame):
         self,
         roles: Iterable[tuple[str, str]],
         series_by_role: Mapping[str, Iterable[tuple[str, str]]],
+        series_expressions: Mapping[str, str] | None = None,
     ) -> None:
-        """Populate role selector and per-role series choices (ES 6.5 series chooser)."""
-        self._role_titles = {rid: label for rid, label in roles}
+        """Populate role selector, per-role Y series and cross-role X choices."""
+        self._role_titles = {
+            rid: label or (self._ctx.t("plots.role_expressions") if not rid else rid)
+            for rid, label in roles
+        }
         self._role_series = {k: list(v) for k, v in series_by_role.items()}
+        if series_expressions is not None:
+            self._series_expressions = dict(series_expressions)
         if self._built:
             self._loading = True
             try:
@@ -435,6 +451,10 @@ class PlotSettingsPanel(QFrame):
                 self._fill_source_combos()
             finally:
                 self._loading = False
+
+    def set_document_defaults(self, defaults: Mapping[str, Any]) -> None:
+        """Store experiment-level alignment defaults applied to bindings on auto."""
+        self._doc_alignment_defaults = dict(defaults)
 
     def _combo_role(self) -> str:
         if not self._built:
@@ -453,18 +473,45 @@ class PlotSettingsPanel(QFrame):
             return
         role = _combo_data(self.role_combo)
         x_current = _combo_data(self.x_series_combo)
+        x_current_role = self._x_combo_role()
         x_opts: list[tuple[str, str]] = [("", self._ctx.t("plots.x_source_time"))]
-        for sid, label in self._role_series.get(role, []):
-            x_opts.append((sid, label))
+        x_roles: list[str] = []
+        ordered_roles = [rid for rid in self._role_titles if rid in self._role_series]
+        ordered_roles.extend(rid for rid in self._role_series if rid not in ordered_roles)
+        for rid in ordered_roles:
+            for sid, label in self._role_series.get(rid, []):
+                x_opts.append((sid, f"{rid}: {label}"))
+                x_roles.append(rid)
         for spec in self._settings.derived_series:
             x_opts.append((spec.id, spec.title or spec.id))
+            x_roles.append("")
         self._fill_options(self.x_series_combo, x_opts)
+        for i, x_role in enumerate(x_roles):
+            self.x_series_combo.setItemData(i + 1, x_role, Qt.ItemDataRole.UserRole + 1)
         if x_current:
-            self._select_data(self.x_series_combo, x_current)
+            self._select_x_choice(x_current, x_current_role)
         y_opts: list[tuple[str, str]] = list(self._role_series.get(role, []))
         for spec in self._settings.derived_series:
             y_opts.append((f"derived:{spec.id}", spec.title or spec.id))
         self._fill_options(self.y_series_combo, y_opts)
+
+    def _x_combo_role(self) -> str:
+        if not self._built:
+            return ""
+        val = self.x_series_combo.currentData(Qt.ItemDataRole.UserRole + 1)
+        return val if isinstance(val, str) else ""
+
+    def _select_x_choice(self, sid: str, x_role: str) -> None:
+        if x_role:
+            for i in range(self.x_series_combo.count()):
+                if self.x_series_combo.itemData(i) == sid and self._item_x_role(i) == x_role:
+                    self.x_series_combo.setCurrentIndex(i)
+                    return
+        self._select_data(self.x_series_combo, sid)
+
+    def _item_x_role(self, index: int) -> str:
+        val = self.x_series_combo.itemData(index, Qt.ItemDataRole.UserRole + 1)
+        return val if isinstance(val, str) else ""
 
     def _on_role_combo_changed(self, *_args: object) -> None:
         if self._loading:
@@ -479,15 +526,29 @@ class PlotSettingsPanel(QFrame):
     def _on_x_series_combo_changed(self, *_args: object) -> None:
         if self._loading:
             return
-        self.commit_now()
+        d = self._settings.to_dict()
+        self._collect_simple(d)
+        self._apply_x_choice(d)
+        self._commit_tree(d, merge_key="x_binding")
+
+    def _apply_x_choice(self, d: dict[str, Any]) -> None:
+        x_sel = _combo_data(self.x_series_combo)
+        if x_sel:
+            d["x_mode"] = "series"
+            d["x_series"] = x_sel
+            d["x_source"] = self._x_combo_role()
+        else:
+            d["x_mode"] = "time"
+            d["x_series"] = ""
+            d["x_source"] = ""
 
     def _on_apply_binding_clicked(self) -> None:
         if self._loading:
             return
         d = self._settings.to_dict()
         self._collect_simple(d)
-        if d["x_mode"] == "series" and not d["x_series"]:
-            d["x_mode"] = "time"
+        self._apply_doc_defaults(d)
+        self._apply_x_choice(d)
         y_sel = self.y_series_combo.currentData()
         y_text = self.y_series_combo.currentText()
         role_id = str(d["role"])
@@ -495,17 +556,57 @@ class PlotSettingsPanel(QFrame):
         if isinstance(y_sel, str) and y_sel.startswith("derived:"):
             sid = y_sel.split(":", 1)[1]
             spec = next((s for s in self._settings.derived_series if s.id == sid), None)
+            axis = spec.axis if spec else "left"
             self._upsert_bound_curve(
                 d,
                 sid,
                 spec.title if spec and spec.title else sid,
-                spec.role_title if spec else role_title,
+                (spec.role_title if spec and spec.role_title else role_title),
                 sid,
                 spec.unit if spec else "",
+                axis=axis,
             )
+            if axis == "right":
+                d["second_y_enabled"] = True
         elif isinstance(y_sel, str) and y_sel:
-            self._upsert_bound_curve(d, y_sel, y_text, role_title, y_sel, "")
+            expr = self._series_expressions.get(y_sel, "")
+            if expr:
+                self._ensure_expr_derived(d, y_sel, y_text, expr)
+                self._upsert_bound_curve(d, y_sel, y_text, role_title, y_sel, "")
+            else:
+                self._upsert_bound_curve(d, y_sel, y_text, role_title, y_sel, "", source=role_id)
         self._commit_tree(d)
+
+    def _apply_doc_defaults(self, d: dict[str, Any]) -> None:
+        if not self._doc_alignment_defaults:
+            return
+        if d.get("alignment_method") in ("", "auto"):
+            method = self._doc_alignment_defaults.get("alignment_method")
+            if isinstance(method, str) and method:
+                d["alignment_method"] = method
+        for key in ("max_gap_ms", "max_row_skew_ms"):
+            if d.get(key) is None and self._doc_alignment_defaults.get(key) is not None:
+                d[key] = self._doc_alignment_defaults[key]
+
+    def _ensure_expr_derived(self, d: dict[str, Any], sid: str, title: str, expr: str) -> None:
+        from protobench.application.derived_series import expression_identifiers
+
+        specs = d["derived_series"]
+        if any(item.get("id") == sid for item in specs):
+            return
+        refs = [n for n in expression_identifiers(expr) if n != "base"]
+        spec = {
+            "id": sid,
+            "expression": expr,
+            "title": title or sid,
+            "base": refs[0] if refs else "",
+        }
+        merged_spec = self._default_derived_dict()
+        merged_spec.update(spec)
+        specs.append(merged_spec)
+
+    def _default_derived_dict(self) -> dict[str, Any]:
+        return DerivedSeriesSpec("x", "x").to_dict()
 
     @staticmethod
     def _upsert_bound_curve(
@@ -515,6 +616,9 @@ class PlotSettingsPanel(QFrame):
         role_title: str,
         field: str,
         unit: str,
+        *,
+        axis: str = "left",
+        source: str | None = None,
     ) -> None:
         curves = d["curves"]
         existing_ids = {c["id"] for c in curves}
@@ -527,6 +631,9 @@ class PlotSettingsPanel(QFrame):
                 c["source_kind"] = "field"
                 c["title"] = title
                 c["role_title"] = role_title
+                c["axis"] = axis
+                if source is not None:
+                    c["source"] = source
                 if unit:
                     c["unit"] = unit
                 found = True
@@ -534,7 +641,13 @@ class PlotSettingsPanel(QFrame):
         if not found:
             curves.append(
                 CurveSettings(
-                    id=cid, title=title, role_title=role_title, field=field, unit=unit
+                    id=cid,
+                    title=title,
+                    role_title=role_title,
+                    field=field,
+                    unit=unit,
+                    axis=axis,
+                    source=source or "",
                 ).to_dict()
             )
 
@@ -645,10 +758,11 @@ class PlotSettingsPanel(QFrame):
             )
             self.show_skew_markers.setChecked(settings.show_skew_markers)
             self.show_dropped_count.setChecked(settings.show_dropped_count)
+            self.same_record_step_check.setChecked(settings.same_record_step)
             self._fill_role_combo(settings.role)
             self._select_data(self.x_mode_combo, settings.x_mode)
             self._fill_source_combos()
-            self._select_data(self.x_series_combo, settings.x_series)
+            self._select_x_choice(settings.x_series, settings.x_source)
             self._sync_curve_combo()
             self._sync_curve_widgets()
         finally:
@@ -739,6 +853,7 @@ class PlotSettingsPanel(QFrame):
             (self.max_row_skew_ms, "plots.lbl_max_row_skew_ms"),
             (self.show_skew_markers, "plots.lbl_show_skew_markers"),
             (self.show_dropped_count, "plots.lbl_show_dropped_count"),
+            (self.same_record_step_check, "plots.lbl_same_record_step"),
             (self.x_mode_combo, "plots.lbl_x_mode"),
             (self.role_combo, "plots.lbl_role"),
             (self.x_series_combo, "plots.lbl_x_series"),
@@ -966,6 +1081,7 @@ class PlotSettingsPanel(QFrame):
         )
         d["show_skew_markers"] = self.show_skew_markers.isChecked()
         d["show_dropped_count"] = self.show_dropped_count.isChecked()
+        d["same_record_step"] = self.same_record_step_check.isChecked()
         d["x_mode"] = _combo_data(self.x_mode_combo)
         d["x_series"] = _combo_data(self.x_series_combo)
         d["role"] = _combo_data(self.role_combo)

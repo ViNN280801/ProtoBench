@@ -6,23 +6,31 @@ share the exact per-sample lookup function and tie-break rules documented in
 reasons equal the batch result after ``finalize()`` for any chunking and cross-arrival
 interleaving within monotonic per-series timestamp order.
 
-Streaming accounting:
+Streaming accounting and preconditions:
 - ``output_count <= base_received`` and ``output_count + dropped_count <= base_received``
   hold at every point before ``finalize()``; unemitted, undropped base samples are the
   held-back tail (``held_back_count``).
-- For ``linear`` (and ``hold``/``nearest``) a base sample is emitted before ``finalize()``
-  only once ``u_j < max_x_t_seen`` (a later X timestamp is known, so the ES 5.5 live
-  ``linear`` tail is never drawn provisionally and moved). Remaining base samples are
-  resolved at ``finalize()`` by the same batch rule, dropping tail points that have no
-  neighbour or violate ``max_gap_ms``.
-- For ``rows`` a base sample is emitted before ``finalize()`` once its unique ``row_id``
-  has arrived in X; unmatched rows are dropped with ``missing_row`` at ``finalize()``.
+- Monotonic precondition (ES 5.5 line 527 ``times ascending``): for time methods finite
+  X timestamps and finite base timestamps are expected non-decreasing per series across
+  pushes. Non-finite base ``t`` or ``value`` is rejected immediately as ``non_finite`` and
+  a finite base timestamp smaller than the largest preceding finite base timestamp is
+  rejected immediately by IncrementalAligner ingest as ``non_monotonic``; neither can
+  stall later valid samples. Batch ``align`` evaluates finite base samples in their
+  given order (base sample order may be arbitrary for batch alignment).
+  Non-finite X timestamps are ignored for ``max_x_t`` and time lookup arrays.
+- For ``linear`` (and ``hold``/``nearest``) a finite base sample is emitted before
+  ``finalize()`` only once ``u_j < max_x_t_seen`` (a later X timestamp is known, so the
+  ES 5.5 live ``linear`` tail and the equal-timestamp X group are complete). Emitted
+  points and drops always flush as a contiguous ``base_index`` prefix, so ``points`` and
+  ``drop_reasons`` never reorder and never change once emitted.
+- For ``rows`` a base sample is emitted before ``finalize()`` once its ``row_id`` has
+  arrived in X (an unmatched earlier row never blocks a matched later row); unmatched
+  rows are dropped with ``missing_row`` at ``finalize()``.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 import math
@@ -143,21 +151,34 @@ def _coerce_config(
     return cfg
 
 
+def _exact_knot_value(
+    method: AlignmentMethod, pos_left: int, pos_right: int, occ: int, xv: Sequence[float]
+) -> float:
+    group_len = pos_right - pos_left
+    if occ < group_len:
+        k_idx = pos_left + occ
+    else:
+        k_idx = pos_left if method is AlignmentMethod.NEAREST else pos_right - 1
+    return xv[k_idx]
+
+
 def _lookup_time(
     method: AlignmentMethod,
     u: float,
     ts: Sequence[float],
     xv: Sequence[float],
     max_gap_ms: float,
+    occ: int = 0,
 ) -> tuple[float, DropReason | None]:
     n = len(ts)
     if n == 0 or not math.isfinite(u) or u < ts[0] or u > ts[-1]:
         return 0.0, DropReason.OUTSIDE_RANGE
+    pos_right = bisect_right(ts, u)
+    pos_left = bisect_left(ts, u)
+    if pos_right > 0 and ts[pos_right - 1] == u:
+        return _exact_knot_value(method, pos_left, pos_right, occ, xv), None
     if method is AlignmentMethod.LINEAR:
-        pos_right = bisect_right(ts, u)
-        if pos_right > 0 and ts[pos_right - 1] == u:
-            return xv[pos_right - 1], None
-        i = bisect_left(ts, u) - 1
+        i = pos_left - 1
         if i < 0 or i + 1 >= n:
             return 0.0, DropReason.OUTSIDE_RANGE
         t0 = ts[i]
@@ -177,13 +198,13 @@ def _lookup_time(
             return 0.0, DropReason.NON_FINITE
         return val, None
     if method is AlignmentMethod.HOLD:
-        i = bisect_right(ts, u) - 1
+        i = pos_right - 1
         if i < 0:
             return 0.0, DropReason.OUTSIDE_RANGE
         if u - ts[i] > max_gap_ms:
             return 0.0, DropReason.GAP_EXCEEDED
         return xv[i], None
-    pos = bisect_left(ts, u)
+    pos = pos_left
     candidates = [k for k in (pos - 1, pos) if 0 <= k < n]
     best = min(candidates, key=lambda k: (abs(ts[k] - u), k))
     best_idx = bisect_left(ts, ts[best])
@@ -228,10 +249,11 @@ def _point_for_time(
     ts: Sequence[float],
     xv: Sequence[float],
     max_gap_ms: float,
+    occ: int = 0,
 ) -> AlignedPoint | DropReason:
     if not math.isfinite(base_s.value) or not math.isfinite(base_s.t):
         return DropReason.NON_FINITE
-    val, reason = _lookup_time(method, base_s.t, ts, xv, max_gap_ms)
+    val, reason = _lookup_time(method, base_s.t, ts, xv, max_gap_ms, occ)
     if reason is not None:
         return reason
     return AlignedPoint(
@@ -308,16 +330,32 @@ def align(
             _point_for_row(idx, s, x_map, max_skew) for idx, s in enumerate(base_list)
         ]
     else:
-        xs_sorted = sorted(
-            (s for s in x_list if math.isfinite(s.t) and math.isfinite(s.value)),
-            key=lambda s: s.t,
-        )
-        ts = [s.t for s in xs_sorted]
-        xv = [s.value for s in xs_sorted]
-        raw = [
-            _point_for_time(idx, resolved, s, ts, xv, max_gap) for idx, s in enumerate(base_list)
-        ]
+        raw = _align_time_batch(x_list, base_list, resolved, max_gap)
     return _build_result(resolved, len(base_list), raw)
+
+
+def _align_time_batch(
+    x_list: Sequence[Sample],
+    base_list: Sequence[Sample],
+    method: AlignmentMethod,
+    max_gap: float,
+) -> list[AlignedPoint | DropReason]:
+    xs_sorted = sorted(
+        (s for s in x_list if math.isfinite(s.t) and math.isfinite(s.value)),
+        key=lambda s: s.t,
+    )
+    ts = [s.t for s in xs_sorted]
+    xv = [s.value for s in xs_sorted]
+    occ_counts: dict[float, int] = {}
+    raw: list[AlignedPoint | DropReason] = []
+    for idx, s in enumerate(base_list):
+        if not math.isfinite(s.t) or not math.isfinite(s.value):
+            raw.append(DropReason.NON_FINITE)
+            continue
+        occ = occ_counts.get(s.t, 0)
+        occ_counts[s.t] = occ + 1
+        raw.append(_point_for_time(idx, method, s, ts, xv, max_gap, occ))
+    return raw
 
 
 def _build_result(
@@ -347,7 +385,16 @@ def _build_result(
 
 
 class IncrementalAligner:
-    """Stateful streaming aligner equal to batch ``align`` after ``finalize()`` (ES 11.2)."""
+    """Stateful streaming aligner equal to batch ``align`` after ``finalize()`` (ES 11.2).
+
+    Monotonic precondition: for time methods finite X timestamps and finite base
+    timestamps are expected non-decreasing per series. Non-finite base ``t``/``value``
+    drops immediately with ``non_finite``; a finite base ``t`` below the running maximum
+    base ``t`` drops immediately with ``non_monotonic`` so later valid samples never
+    stall behind a stray timestamp. Non-finite X timestamps never update ``max_x_t``.
+    Emitted points and ``drop_reasons`` are contiguous ``base_index`` prefixes of batch
+    output and never change after emission.
+    """
 
     def __init__(
         self,
@@ -371,7 +418,11 @@ class IncrementalAligner:
         self._x_all: list[Sample] = []
         self._x_map: dict[RowId, Sample] = {}
         self._max_x_t = -math.inf
-        self._pending: deque[tuple[int, Sample]] = deque()
+        self._base_max_t = -math.inf
+        self._base_occ: dict[float, int] = {}
+        self._pending: dict[int, tuple[int, Sample]] = {}
+        self._resolved: dict[int, AlignedPoint | DropReason] = {}
+        self._next_flush = 0
         self._base_received = 0
         self._points: list[AlignedPoint] = []
         self._drops: list[DropReason] = []
@@ -412,6 +463,11 @@ class IncrementalAligner:
     @property
     def held_back_count(self) -> int:
         return self._base_received - len(self._points) - len(self._drops)
+
+    @property
+    def settled_base_count(self) -> int:
+        """Count of leading base samples permanently emitted or dropped (never move)."""
+        return self._next_flush
 
     @property
     def finalized(self) -> bool:
@@ -465,8 +521,21 @@ class IncrementalAligner:
             if s.row_id is not None:
                 self._x_map.setdefault(s.row_id, s)
         for s in y_items:
-            self._pending.append((self._base_received, s))
+            idx = self._base_received
             self._base_received += 1
+            if self._method is AlignmentMethod.ROWS:
+                self._pending[idx] = (0, s)
+                continue
+            if not math.isfinite(s.t) or not math.isfinite(s.value):
+                self._resolved[idx] = DropReason.NON_FINITE
+                continue
+            if s.t < self._base_max_t:
+                self._resolved[idx] = DropReason.NON_MONOTONIC
+                continue
+            self._base_max_t = max(self._base_max_t, s.t)
+            occ = self._base_occ.get(s.t, 0)
+            self._base_occ[s.t] = occ + 1
+            self._pending[idx] = (occ, s)
         return self._drain(final=False)
 
     def finalize(self) -> tuple[AlignedPoint, ...]:
@@ -478,21 +547,28 @@ class IncrementalAligner:
         return out
 
     def _drain(self, *, final: bool) -> tuple[AlignedPoint, ...]:
-        new_points: list[AlignedPoint] = []
-        ts, xv = self._time_arrays()
-        while self._pending:
-            idx, s = self._pending[0]
+        ts, xv = self._time_arrays() if self._method is not AlignmentMethod.ROWS else ([], [])
+        for idx in list(self._pending):
+            occ, s = self._pending[idx]
             if self._method is AlignmentMethod.ROWS:
-                if not final and (s.row_id not in self._x_map):
-                    break
+                if not final and s.row_id not in self._x_map:
+                    continue
                 item: AlignedPoint | DropReason = _point_for_row(
                     idx, s, self._x_map, self._max_skew
                 )
             else:
-                if not final and not (math.isfinite(s.t) and s.t < self._max_x_t):
-                    break
-                item = _point_for_time(idx, self._method, s, ts, xv, self._max_gap)
-            self._pending.popleft()
+                if not final and s.t >= self._max_x_t:
+                    continue
+                item = _point_for_time(idx, self._method, s, ts, xv, self._max_gap, occ)
+            del self._pending[idx]
+            self._resolved[idx] = item
+        return self._flush_resolved()
+
+    def _flush_resolved(self) -> tuple[AlignedPoint, ...]:
+        new_points: list[AlignedPoint] = []
+        while self._next_flush in self._resolved:
+            item = self._resolved.pop(self._next_flush)
+            self._next_flush += 1
             if isinstance(item, AlignedPoint):
                 self._points.append(item)
                 new_points.append(item)

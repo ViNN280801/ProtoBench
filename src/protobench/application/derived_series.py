@@ -21,14 +21,17 @@ from protobench.application.alignment import align as align_series
 from protobench.application.alignment import as_sample
 from protobench.domain.alignment import AlignmentConfig, Sample
 from protobench.domain.expr import (
+    CONSTANTS,
     Budget,
     Environment,
     ExprError,
+    Expression,
     FixedClock,
     Limits,
     Mode,
     evaluate,
 )
+from protobench.domain.expr.nodes import Name, Node, children
 from protobench.domain.expr import parse as parse_expr
 from protobench.domain.plot_sources import parse_series_expression
 from protobench.domain.validation import Issue, issue
@@ -101,17 +104,69 @@ def _input_map(inputs: Mapping[str, Iterable[object]]) -> dict[str, tuple[Sample
     return out
 
 
+def expression_identifiers(expression: str) -> tuple[str, ...]:
+    """Ordered unique AST ``Name`` identifiers of a series expression (excl. constants)."""
+    body, errs = parse_series_expression(expression)
+    if errs:
+        return ()
+    try:
+        compiled = parse_expr(body)
+    except ExprError:
+        return ()
+    names: list[str] = []
+    stack: list[Node] = [compiled.root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Name) and node.name not in CONSTANTS and node.name not in names:
+            names.append(node.name)
+        stack.extend(reversed(children(node)))
+    return tuple(names)
+
+
+def derived_input_names(config: DerivedSeriesConfig, base_key: str) -> tuple[str, ...]:
+    """Referenced non-base input names: explicit ``config.inputs`` or AST identifiers."""
+    names = config.inputs if config.inputs else expression_identifiers(config.expression)
+    out: list[str] = []
+    for n in names:
+        if n == base_key or n in out or n == "base":
+            continue
+        out.append(n)
+    return tuple(out)
+
+
+def compile_derived_expr(config: DerivedSeriesConfig) -> tuple[Expression, Limits] | None:
+    """Compile a derived expression with budget limits, or None if invalid/too large."""
+    body, expr_issues = parse_series_expression(config.expression)
+    limits = _safe_limits(config.max_steps)
+    if expr_issues or limits is None or len(body) > DEFAULT_DERIVED_MAX_CHARS:
+        return None
+    try:
+        return parse_expr(body), limits
+    except ExprError:
+        return None
+
+
+def eval_derived_one(
+    config: DerivedSeriesConfig,
+    compiled: Expression,
+    limits: Limits,
+    scope: dict[str, int | float],
+    t_ms: float,
+) -> float | None:
+    """Evaluate one scope sample with budget and finite/scale checks (never raises)."""
+    return _eval_one(compiled, scope, limits, t_ms, config)
+
+
 def _aligned_other_inputs(
     config: DerivedSeriesConfig,
     data: Mapping[str, tuple[Sample, ...]],
     base_key: str,
     base_samples: tuple[Sample, ...],
 ) -> tuple[dict[str, dict[int, float]], int, tuple[Issue, ...]]:
-    other_names = (
-        [n for n in config.inputs if n != base_key and n in data]
-        if config.inputs
-        else [n for n in data if n != base_key]
-    )
+    other_names = derived_input_names(config, base_key)
+    for name in other_names:
+        if name not in data:
+            return {}, len(base_samples), (issue("plots.err.derived_input", series=name),)
     out: dict[str, dict[int, float]] = {}
     missing_dropped: set[int] = set()
     for name in other_names:
@@ -163,9 +218,9 @@ def compute_derived_series(
             eval_dropped_count=0,
             issues=(issue("plots.err.derived_base", series=base_key),),
         )
-    body, expr_issues = parse_series_expression(config.expression)
-    limits = _safe_limits(config.max_steps)
-    if expr_issues or limits is None or len(body) > DEFAULT_DERIVED_MAX_CHARS:
+    compiled_pair = compile_derived_expr(config)
+    if compiled_pair is None:
+        expr_issues = parse_series_expression(config.expression)[1]
         dropped = len(base_samples)
         return DerivedSeriesResult(
             **common,
@@ -175,18 +230,7 @@ def compute_derived_series(
             eval_dropped_count=dropped,
             issues=tuple(expr_issues) or (issue("plots.err.derived_expr"),),
         )
-    try:
-        compiled = parse_expr(body)
-    except ExprError as exc:
-        dropped = len(base_samples)
-        return DerivedSeriesResult(
-            **common,
-            samples=(),
-            dropped_count=dropped,
-            alignment_dropped_count=0,
-            eval_dropped_count=dropped,
-            issues=(exc.to_issue(),),
-        )
+    compiled, limits = compiled_pair
     aligned_map, align_dropped_count, align_issues = _aligned_other_inputs(
         config, data, base_key, base_samples
     )

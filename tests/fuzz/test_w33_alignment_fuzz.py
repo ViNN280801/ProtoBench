@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from protobench.application.alignment import (
     AlignmentConfig,
@@ -50,28 +50,6 @@ def _series_strategy(
         return tuple(Sample(t_sorted[i], vs[i]) for i in range(size))
 
     return draw_samples()
-
-
-def _unique_series(max_len: int = 24) -> st.SearchStrategy[tuple[Sample, ...]]:
-    @st.composite
-    def draw_u(draw: st.DrawFn) -> tuple[Sample, ...]:
-        size = draw(st.integers(min_value=1, max_value=max_len))
-        ts = sorted(
-            draw(
-                st.lists(
-                    st.integers(min_value=-1000, max_value=1000),
-                    unique=True,
-                    min_size=size,
-                    max_size=size,
-                )
-            )
-        )
-        vals = draw(
-            st.lists(st.integers(min_value=-10000, max_value=10000), min_size=size, max_size=size)
-        )
-        return tuple(Sample(float(t), float(v)) for t, v in zip(ts, vals, strict=True))
-
-    return draw_u()
 
 
 def _row_series(max_len: int = 20) -> st.SearchStrategy[tuple[Sample, ...]]:
@@ -128,7 +106,18 @@ def test_es_11_2_b1_linear_between_and_hold_nearest_existing(
 # --- ES 11.2 Alignment bullet 2 ---
 
 
-@given(_unique_series(), st.sampled_from(ALL_METHODS))
+_DUP_SELF_SERIES = (
+    Sample(0.0, 10.0),
+    Sample(10.0, 20.0),
+    Sample(10.0, 21.0),
+    Sample(20.0, 30.0),
+)
+
+
+@given(_series_strategy(), st.sampled_from(ALL_METHODS))
+@example(series=_DUP_SELF_SERIES, method="linear")
+@example(series=_DUP_SELF_SERIES, method="hold")
+@example(series=_DUP_SELF_SERIES, method="nearest")
 def test_es_11_2_b2_self_alignment_returns_input_unchanged(
     series: tuple[Sample, ...], method: str
 ) -> None:
@@ -138,6 +127,13 @@ def test_es_11_2_b2_self_alignment_returns_input_unchanged(
     assert res.xs == tuple(s.value for s in with_rows)
     assert res.ys == tuple(s.value for s in with_rows)
     assert len(res.points) == len(with_rows)
+    # Incremental self-alignment under arbitrary split points agrees too.
+    mid = len(with_rows) // 2
+    inc = IncrementalAligner(method, max_gap_ms=1e9)
+    inc.push(x=with_rows[:mid], y=with_rows[:mid])
+    inc.push(x=with_rows[mid:], y=with_rows[mid:])
+    inc.finalize()
+    assert inc.points == res.points
 
 
 # --- ES 11.2 Alignment bullet 3 ---

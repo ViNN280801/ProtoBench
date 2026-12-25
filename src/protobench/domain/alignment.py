@@ -11,12 +11,26 @@ Deterministic rules for duplicate and boundary timestamps (ES 5.5 lines 531-536,
 - Time-based methods require the base time ``u_j`` to lie inside the closed X time range
   ``[t_min, t_max]`` (ES 11.2 line 1575: no point outside the time range of X). Outside
   that range a base sample is dropped with reason ``outside_range`` and never extrapolated.
-- ``linear`` at an exact X timestamp ``u_j == t_i`` returns ``x_i`` of the latest sample at
-  that timestamp (consistent with ``hold``); strictly between ``t_i`` and ``t_{i+1}`` it
-  interpolates linearly when ``t_{i+1} - t_i <= max_gap_ms``, so the denominator is never 0.
-- ``hold`` picks the latest index with ``t_i <= u_j`` and requires ``u_j - t_i <= max_gap_ms``.
-- ``nearest`` minimizes ``|t_i - u_j|`` and breaks distance ties by the smallest (earliest)
-  X index; it requires the distance to be ``<= max_gap_ms``.
+- Exact knot ``u_j`` present among X timestamps: the k-th base sample at timestamp ``u``
+  (0-based occurrence index ``k`` among equal base timestamps up to that sample) pairs with
+  the k-th X sample in the equal-timestamp group ``[t] == u`` when ``k < len(group)`` (so
+  self-alignment ``align(X, X)`` returns ``X`` unchanged even with duplicate timestamps).
+  When ``k >= len(group)`` it falls back to the latest sample of the group for ``linear``
+  and ``hold`` and the earliest sample of the group for ``nearest``. Exact-knot results
+  always lie among X values at ``u`` (hence between neighbouring X values).
+- ``linear`` strictly between distinct neighbouring X timestamps ``t_i < u_j < t_{i+1}``
+  interpolates linearly from the latest X sample at ``t_i`` to the earliest at ``t_{i+1}``
+  when ``t_{i+1} - t_i <= max_gap_ms``, so the denominator is never 0.
+- ``hold`` for non-knot ``u_j`` picks the latest index with ``t_i <= u_j`` and requires
+  ``u_j - t_i <= max_gap_ms``.
+- ``nearest`` for non-knot ``u_j`` minimizes ``|t_i - u_j|`` and breaks distance ties by the
+  smallest (earliest) X index; it requires the distance to be ``<= max_gap_ms``.
+- For incremental streaming, finite base timestamps are expected non-decreasing; a
+  finite base sample arriving with ``t < max preceding finite base t`` is rejected
+  deterministically with reason ``non_monotonic`` (never stalling later samples).
+- Non-finite base ``t`` or ``value`` is dropped with ``non_finite`` immediately.
+  Non-finite X timestamps are ignored by
+  time-based lookups and never extend the X time range.
 - ``max_row_skew_ms`` flags ``rows`` outputs whose paired source sample times differ by
   more than the limit (ES 5.5 lines 554-556): skew = ``abs(t_x - u_y)`` between the X value
   sample time and the base Y value sample time, equal to ``max(times) - min(times)`` for a
@@ -51,6 +65,7 @@ class DropReason(StrEnum):
     GAP_EXCEEDED = "gap_exceeded"
     MISSING_ROW = "missing_row"
     NON_FINITE = "non_finite"
+    NON_MONOTONIC = "non_monotonic"
 
 
 @dataclass(frozen=True, slots=True)

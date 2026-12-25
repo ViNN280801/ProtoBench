@@ -257,6 +257,7 @@ class PlotSettings:
     overlay_run_ids: tuple[str, ...] = ()
     role: str = ""
     same_record_step: bool = False
+    x_source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -295,6 +296,7 @@ class PlotSettings:
             "overlay_run_ids": list(self.overlay_run_ids),
             "role": self.role,
             "same_record_step": self.same_record_step,
+            "x_source": self.x_source,
         }
 
     @classmethod
@@ -323,6 +325,8 @@ class DerivedSeriesSpec:
     method: str = "auto"
     max_gap_ms: float | None = None
     axis: str = "left"
+    inputs: tuple[str, ...] = ()
+    same_record_step: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -336,6 +340,8 @@ class DerivedSeriesSpec:
             "method": self.method,
             "max_gap_ms": self.max_gap_ms,
             "axis": self.axis,
+            "inputs": list(self.inputs),
+            "same_record_step": self.same_record_step,
         }
 
 
@@ -351,6 +357,7 @@ _NEW_ROOT_OPTIONAL_KEYS = (
     "overlay_run_ids",
     "role",
     "same_record_step",
+    "x_source",
 )
 
 
@@ -694,6 +701,7 @@ class _Reader:
         show_dropped_count = self.boolean(d, "show_dropped_count", "")
         role = self.text(d, "role", "", 128)
         same_record_step = self.boolean(d, "same_record_step", "")
+        x_source = self.text(d, "x_source", "", 128)
         overlay_run_ids = self.str_tuple(d, "overlay_run_ids", "")
         derived_series = self.derived_specs(d.get("derived_series"))
         raw_curves = d.get("curves")
@@ -751,6 +759,7 @@ class _Reader:
             overlay_run_ids=overlay_run_ids,
             role=role,
             same_record_step=same_record_step,
+            x_source=x_source,
         )
 
     @staticmethod
@@ -896,10 +905,23 @@ class _Reader:
         method = self.choice(d, "method", path, DERIVED_METHODS)
         max_gap_ms = self.opt_number(d, "max_gap_ms", path, 0.0, 1e300)
         axis = self.choice(d, "axis", path, AXIS_SIDES)
+        inputs = self.str_tuple(d, "inputs", path)
+        same_record_step = self.boolean(d, "same_record_step", path)
         if len(self.issues) != before:
             return None
         return DerivedSeriesSpec(
-            did, body, title, unit, role, role_title, base, method, max_gap_ms, axis
+            id=did,
+            expression=body,
+            title=title,
+            unit=unit,
+            role=role,
+            role_title=role_title,
+            base=base,
+            method=method,
+            max_gap_ms=max_gap_ms,
+            axis=axis,
+            inputs=inputs,
+            same_record_step=same_record_step,
         )
 
     def curve(self, data: object, path: str) -> CurveSettings | None:

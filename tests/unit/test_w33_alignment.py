@@ -60,11 +60,14 @@ def test_duplicate_timestamps_no_zero_division_and_deterministic_rules() -> None
     xs = [(10.0, 1.0), (10.0, 2.0), (10.0, 3.0), (20.0, 4.0)]
     base = [(10.0, 0.0), (15.0, 0.0), (20.0, 0.0)]
     lin = align(xs, base, "linear", max_gap_ms=100.0)
-    assert lin.xs == (3.0, 3.5, 4.0)
+    assert lin.xs == (1.0, 3.5, 4.0)
     hold = align(xs, base, "hold", max_gap_ms=100.0)
-    assert hold.xs == (3.0, 3.0, 4.0)
+    assert hold.xs == (1.0, 3.0, 4.0)
     near = align(xs, base, "nearest", max_gap_ms=100.0)
     assert near.xs == (1.0, 1.0, 4.0)
+    # Second base sample at duplicate t=10 (occ=1) pairs with 2nd X sample at t=10.
+    dup2 = align(xs, [(10.0, 0.0), (10.0, 0.0), (10.0, 0.0), (10.0, 0.0)], "hold", max_gap_ms=1.0)
+    assert dup2.xs == (1.0, 2.0, 3.0, 3.0) and dup2.dropped_count == 0
 
 
 def test_rows_join_skew_flags_and_typed_missing_row_issue() -> None:

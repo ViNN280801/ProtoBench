@@ -358,6 +358,8 @@ class PlotCanvas(QObject):
     def apply_settings(self, settings: PlotSettings) -> None:
         """Apply look, axes, legend and interaction flags immediately to pyqtgraph."""
         self.settings = settings
+        if self._live_alignment is not None and self._live_mode:
+            self._live_alignment.update_settings(settings)
         self._sync_secondary_box(settings.second_y_enabled)
         self._apply_axes_and_title(settings)
         self._apply_grid(settings)
