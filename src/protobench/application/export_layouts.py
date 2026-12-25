@@ -2,8 +2,8 @@
 
 Pure Python (stdlib, domain and public W29/W33 application APIs only, no Qt, no
 ``openpyxl``). Numeric cells are ``int``/``float`` (negatives never pass through the
-formula guard); text cells are ``str`` and receive the BOM-safe formula guard only
-when rendered to CSV (XLSX writer applies the identical guard on strings).
+formula guard); text cells are ``str`` and receive the BOM/NUL-safe formula guard
+when rendered to CSV (XLSX writer guards strings as inline strings).
 
 Schemas (canonical English headers independent of UI locale):
 - ``rows``: ``row, t_s, <series>, [t_<series>_s], ...`` (ES 6.4 exact header).
@@ -95,11 +95,23 @@ class AlignedTable:
         return iter(zip(*self.columns, strict=True))
 
 
+def _formula_risky(text: str) -> bool:
+    return text.startswith(("\t", "\r", "\n")) or text.lstrip().startswith(("=", "+", "-", "@"))
+
+
 def guard_formula_text(text: str) -> str:
-    """BOM-safe AD 6.7 text guard: strips leading U+FEFF and prefixes risky text."""
+    """BOM/NUL-safe AD 6.7 text guard: strips leading U+FEFF and prefixes risky text.
+
+    Leading NUL/BOM runs that spreadsheet importers skip before a formula trigger
+    are stripped before prefixing so a NUL byte cannot bypass the guard. Non-risky
+    text (including interior NULs and non-trigger control prefixes) is unchanged.
+    """
     cleaned = text.lstrip("\ufeff")
-    if cleaned.startswith(("\t", "\r", "\n")) or cleaned.lstrip().startswith(("=", "+", "-", "@")):
+    if _formula_risky(cleaned):
         return "'" + cleaned
+    bare = cleaned.lstrip("\x00\ufeff")
+    if bare != cleaned and _formula_risky(bare):
+        return "'" + bare
     return cleaned
 
 
@@ -560,7 +572,7 @@ def write_csv_rows(
             side_tmp = stack.enter_context(side_atomic)
         with open(tmp, "w", encoding=encoding, newline="") as f:
             writer = csv.writer(f, delimiter=delimiter, lineterminator="\r\n")
-            writer.writerow(list(header))
+            writer.writerow([guard_formula_text(h) for h in header])
             for row in rows:
                 if count % 256 == 0:
                     check_cancel(cancel_check)
