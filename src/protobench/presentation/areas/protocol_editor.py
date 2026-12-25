@@ -1020,9 +1020,18 @@ class ProtocolArea(QWidget):
             self.pending = False
             self.setEnabled(True)
 
-    def open_path(self, path: Path) -> bool:
-        """Open a saved protocol file without a file dialog, keeping unsaved prompts."""
-        if self._closed or self.recovery or not self._replace_allowed():
+    def confirm_replace_allowed(self) -> bool:
+        """Ask unsaved-draft confirmation without opening anything."""
+        return self._replace_allowed()
+
+    def open_path(self, path: Path, *, confirm: bool = True) -> bool:
+        """Open a saved protocol file without a file dialog.
+
+        With ``confirm=False`` unsaved prompts are skipped; callers must already
+        have confirmed replacement (for example via ``confirm_replace_allowed``),
+        so a Discard or Save choice is never prompted a second time.
+        """
+        if self._closed or self.recovery or (confirm and not self._replace_allowed()):
             return False
         self.stop_restore()
         draft = self.workspace.opened(path, False)

@@ -86,6 +86,8 @@ def photometer_connection_profile(name: str, port: int) -> ConnectionProfile:
 def photometer_protocol_draft(name: str, app_version: str) -> Draft:
     """Protocol editor draft matching the photometer simulator wire commands."""
     tree = photometer_protocol_tree(PH_PROTOCOL_ID, compatible=True)
+    byte_order = tree["defaults"].pop("byte_order", "big")
+    tree["protocol"]["byte_order"] = byte_order
     tree["protocol"]["name"] = name
     tree["app"]["version"] = app_version
     return Draft(tree)
@@ -149,22 +151,40 @@ def photometer_program_model(
     )
 
 
+_EXAMPLE_PROFILE_STEM = hashlib.sha256(b"protobench.example.photometer.profile.v1").hexdigest()[:32]
+
+
+def _example_profile_name(entries: list[ProfileEntry], own_path: Path, wanted: str) -> str:
+    taken = {e.profile.name.casefold() for e in entries if e.path != own_path}
+    if wanted.casefold() not in taken:
+        return wanted
+    candidate = f"{wanted} (example)"
+    suffix = 2
+    while candidate.casefold() in taken:
+        candidate = f"{wanted} (example {suffix})"
+        suffix += 1
+    return candidate
+
+
 def upsert_example_profile(
     files: ProfileFiles, profile: ConnectionProfile
 ) -> tuple[ProfileEntry, tuple[ProfileEntry, ...]]:
-    """Create or update the named profile in place, skipping identical writes.
+    """Create or update only the dedicated example profile path, skipping identical writes.
 
+    Identity is a deterministic managed filename, never the localized display name:
+    language switches reuse one entry and colliding user profiles are left untouched.
     Returns the saved entry and the fresh profile list. Raises the storage port's
     ``ProfileConflict``, ``ValueError`` or ``OSError`` on write or concurrency failure.
     """
     entries, _ = files.list_profiles()
-    wanted = profile.name.casefold()
-    existing = next((e for e in entries if e.profile.name.casefold() == wanted), None)
-    if existing is not None and existing.profile == profile:
+    path = files.new_path().parent / f"{_EXAMPLE_PROFILE_STEM}.json"
+    existing = next((e for e in entries if e.path == path), None)
+    name = _example_profile_name(entries, path, profile.name)
+    after = profile if name == profile.name else replace(profile, name=name)
+    if existing is not None and existing.profile == after:
         return existing, tuple(entries)
-    path = existing.path if existing is not None else files.new_path()
     before = existing.profile if existing is not None else None
-    files.change(path, before, profile)
+    files.change(path, before, after)
     fresh, _ = files.list_profiles()
     saved = next((e for e in fresh if e.path == path), None)
     if saved is None:

@@ -135,6 +135,7 @@ example_tooltip = "Start the photometer simulator on 127.0.0.1 and load its prof
 example_name = "Photometer simulator"
 example_program_name = "Photometer absorbance example"
 example_ready = "Profile, protocol and program loaded. The session is connected or connecting to 127.0.0.1:{port}. Press Run to measure absorbance."
+example_loaded_not_connected = "Profile, protocol and program loaded. The simulator listens on 127.0.0.1:{port}, but the session is not connected yet. Press \"Connect\" to connect, then Run to measure absorbance."
 example_unavailable = "The photometer simulator is unavailable in this build."
 example_failed = "Could not open the photometer simulator example: {reason}"
 

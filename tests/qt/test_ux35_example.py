@@ -305,9 +305,11 @@ def test_repeat_click_idempotency_reconnect_and_language_switch(
         assert tab.example_button.text() == "Open example: photometer simulator"
         tab.example_button.click()
         after_en, _ = ui_ctx.connection_files.list_profiles()
-        assert len(after_en) == 2
+        assert len(after_en) == 1
+        assert after_en[0].path == profile_path
+        assert after_en[0].profile.name == "Photometer simulator"
         tab.example_button.click()
-        assert len(ui_ctx.connection_files.list_profiles()[0]) == 2
+        assert len(ui_ctx.connection_files.list_profiles()[0]) == 1
         assert modal_guard == []
     finally:
         for tab in list(window._tab_of.values()):
@@ -463,7 +465,9 @@ def test_panel_without_channel_backend_still_loads_example(
     assert server.port > 0 and not server.closed
     assert tab.protocol.filename is not None
     assert tab.programs.editor.path is not None
-    assert tab.example_status_message == ui_ctx.t("start.example_ready", port=str(server.port))
+    assert tab.example_status_message == ui_ctx.t(
+        "start.example_loaded_not_connected", port=str(server.port)
+    )
 
     tab.shutdown()
     assert bool(server.closed) and bool(server.joined)
@@ -485,7 +489,7 @@ def test_open_path_and_program_refusal_cleanup_branches(
     assert factory is not None
 
     with monkeypatch.context() as m:
-        m.setattr(tab.protocol, "open_path", lambda path: False)
+        m.setattr(tab.protocol, "open_path", lambda path, *, confirm=True: False)
         assert tab.open_photometer_example() is False
         assert tab._example_server is None
         assert "protocol editor refused" in tab.example_status_message
@@ -535,7 +539,7 @@ def test_existing_server_survives_later_failure_and_disabled_connect(
 
     with monkeypatch.context() as m:
 
-        def empty_error(path: Path) -> bool:
+        def empty_error(path: Path, *, confirm: bool = True) -> bool:
             raise RuntimeError()
 
         m.setattr(tab.protocol, "open_path", empty_error)

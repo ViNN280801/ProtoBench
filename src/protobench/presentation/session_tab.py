@@ -6,6 +6,7 @@ The "where to start" card with language and theme (UX77) sits above the terminal
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QResizeEvent, QShortcut
@@ -276,15 +277,22 @@ class SessionTab(QWidget):
         if self._example_closed or factory is None or codec_factory is None or exp_files is None:
             self._report_example("start.example_unavailable", Level.ERROR)
             return False
+        if not self.programs.confirm_discard_changes():
+            return False
+        if not self.protocol.confirm_replace_allowed():
+            return False
         created = self._example_server is None
         try:
             server = self._example_server
             if server is None:
-                server = factory()
+                made = cast("ExampleServerPort | None", factory())
+                if made is None:
+                    raise RuntimeError("photometer server factory returned no server")
+                server = made
                 self._example_server = server
                 server.start()
             return self._finish_photometer_example(server, codec_factory(), exp_files)
-        except (OSError, ValueError, RuntimeError) as exc:
+        except Exception as exc:
             if created:
                 self._close_example_server()
             reason = str(exc) or type(exc).__name__
@@ -307,22 +315,34 @@ class SessionTab(QWidget):
             self._ctx.t("start.example_program_name"), self._ctx.version
         )
         ensure_program_file(codec, exp_files, model, program_path)
-        entry, all_entries = upsert_example_profile(self._ctx.connection_files, profile)
-        self.panel.set_profiles(list(all_entries))
-        if not self.protocol.open_path(protocol_path):
+        if not self.protocol.open_path(protocol_path, confirm=False):
             raise RuntimeError("protocol editor refused the example file")
         self.programs.set_file_services(codec, exp_files)
-        if not self.programs.open_from_path(program_path):
+        if not self.programs.open_from_path(program_path, discard=True):
             raise RuntimeError("program editor refused the example file")
+        entry, all_entries = upsert_example_profile(self._ctx.connection_files, profile)
+        self.panel.set_profiles(list(all_entries))
         self.panel.apply_draft(profile.channel, entry)
         channel = self.panel.channel
+        ready_to_run = False
         if channel is not None:
             if channel.state in (ChannelState.CLOSED, ChannelState.FAILED):
                 if self.panel.connect_button.isEnabled():
                     self.panel.connect_button.click()
+            ready_to_run = channel.state in (
+                ChannelState.OPEN,
+                ChannelState.OPENING,
+                ChannelState.RECONNECTING,
+            )
             self.programs.rebind_role(EXAMPLE_ROLE_ID, channel.session_id)
         self.work.setCurrentWidget(self.programs)
-        self._report_example("start.example_ready", Level.WARNING, port=str(port))
+        # Level has only ERROR and WARNING; show_status renders plain status-bar text for both.
+        if ready_to_run:
+            self._report_example("start.example_ready", Level.WARNING, port=str(port))
+        else:
+            self._report_example(
+                "start.example_loaded_not_connected", Level.WARNING, port=str(port)
+            )
         return True
 
     def retranslate(self) -> None:
