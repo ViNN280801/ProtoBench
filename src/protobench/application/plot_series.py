@@ -915,6 +915,8 @@ class LivePlotAlignment:
         self._d_cursor: dict[str, int] = {}
         self._d_samples: dict[str, list[Sample]] = {}
         self._d_extra_drops: dict[str, int] = {}
+        self._d_failed: set[str] = set()
+        self._d_issues: dict[str, tuple[Issue, ...]] = {}
         self._d_compiled: dict[str, tuple[Expression, Limits] | None] = {}
         self._d_curve_spec: dict[str, str] = {}
         self._d_curve_fed: dict[str, int] = {}
@@ -1109,20 +1111,39 @@ class LivePlotAlignment:
         base_name = self._d_base_name[sid]
         base_chunk = self._named_samples(base_name, role_source, y_map, x_map)
         self._d_base_samples[sid].extend(base_chunk)
+        if sid in self._d_failed:
+            return
         aligners = self._d_input_aligners[sid]
         others = self._d_other_names[sid]
-        if not others:
-            aligners[_SELF_GATE_KEY].push(x=base_chunk, y=base_chunk)
-            return
-        for name in others:
-            in_chunk = self._named_samples(name, role_source, y_map, x_map)
-            aligners[name].push(x=in_chunk, y=base_chunk)
+        try:
+            if not others:
+                aligners[_SELF_GATE_KEY].push(x=base_chunk, y=base_chunk)
+                return
+            for name in others:
+                in_chunk = self._named_samples(name, role_source, y_map, x_map)
+                aligners[name].push(x=in_chunk, y=base_chunk)
+        except AlignmentConfigError as exc:
+            self._fail_derived_spec(sid, exc.issues)
+
+    def _fail_derived_spec(self, sid: str, issues: tuple[Issue, ...]) -> None:
+        self._d_failed.add(sid)
+        self._d_issues[sid] = tuple(issues)
+        self._d_samples[sid].clear()
+        for cid, csid in self._d_curve_spec.items():
+            if csid == sid:
+                self._points[cid].clear()
+                self._skews[cid].clear()
+                self._d_curve_fed[cid] = 0
+                self._drops[cid] = len(self._d_base_samples[sid])
 
     def _advance_derived(self, curve_x_new: Mapping[str, list[Sample]]) -> None:
         for spec in self._settings.derived_series:
             sid = spec.id
             self._advance_one_derived(sid)
         for cid, sid in self._d_curve_spec.items():
+            if sid in self._d_failed:
+                self._drops[cid] = len(self._d_base_samples[sid])
+                continue
             produced = self._d_samples[sid]
             fed = self._d_curve_fed[cid]
             new_d = produced[fed:]
@@ -1181,9 +1202,15 @@ class LivePlotAlignment:
             before = aligner.output_count
             aligner.finalize()
             self._append_emitted(cid, aligner.points[before:], aligner.dropped_count)
-        for aligners in self._d_input_aligners.values():
+        for sid, aligners in self._d_input_aligners.items():
+            if sid in self._d_failed:
+                continue
             for a in aligners.values():
-                a.finalize()
+                try:
+                    a.finalize()
+                except AlignmentConfigError as exc:
+                    self._fail_derived_spec(sid, exc.issues)
+                    break
         self._advance_derived({})
         for cid, aligner in self._d_curve_aligners.items():
             before = aligner.output_count
@@ -1200,6 +1227,9 @@ class LivePlotAlignment:
 
     def skew_points(self, curve_id: str) -> tuple[tuple[float, float], ...]:
         return tuple(self._skews.get(curve_id, ()))
+
+    def derived_issues(self) -> dict[str, tuple[Issue, ...]]:
+        return dict(self._d_issues)
 
     def dropped_count(self, curve_id: str | None = None) -> int:
         if curve_id is not None:

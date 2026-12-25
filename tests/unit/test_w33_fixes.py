@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from collections.abc import Hashable, Iterable
 
 import pytest
@@ -14,6 +15,7 @@ from protobench.application.derived_series import (
     expression_identifiers,
 )
 from protobench.application.plot_series import (
+    LivePlotAlignment,
     compute_plot_alignment,
     plot_settings_from_document,
     role_series_from_document,
@@ -235,3 +237,48 @@ def test_r7_auto_resolves_rows_from_row_ids_and_doc_helpers() -> None:
     axes = {c.id: c.axis for c in ps.curves}
     assert axes.get("pa") == "right"
     assert any(spec.expression == "T * 2" for spec in ps.derived_series)
+
+
+def test_r9_live_derived_rows_missing_row_id_no_raise_and_recovers() -> None:
+    spec = DerivedSeriesSpec(
+        id="ratio",
+        expression="a / b",
+        base="a",
+        inputs=("a", "b"),
+        method="rows",
+    )
+    settings = PlotSettings(
+        curves=(CurveSettings(id="c1", field="ratio"),),
+        derived_series=(spec,),
+    )
+    live = LivePlotAlignment(settings)
+    live.push(
+        x={},
+        y={
+            "a": [Sample(10.0, 2.0, row_id=None), Sample(20.0, 4.0, row_id=None)],
+            "b": [Sample(10.0, 4.0, row_id=None), Sample(20.0, 8.0, row_id=None)],
+        },
+    )
+    live.finalize()
+    xs, ys = live.points("c1")
+    assert xs == () and ys == ()
+    assert live.dropped_count("c1") == 2
+    assert "ratio" in live.derived_issues()
+    assert live.derived_issues()["ratio"][0].code == "plots.err.missing_row_id"
+
+    fixed = PlotSettings(
+        curves=(CurveSettings(id="c1", field="ratio"),),
+        derived_series=(replace(spec, method="hold"),),
+    )
+    live.update_settings(fixed)
+    live.push(
+        x={},
+        y={
+            "a": [Sample(10.0, 2.0, row_id=None), Sample(20.0, 4.0, row_id=None)],
+            "b": [Sample(10.0, 4.0, row_id=None), Sample(20.0, 8.0, row_id=None)],
+        },
+    )
+    live.finalize()
+    assert live.derived_issues() == {}
+    xs2, ys2 = live.points("c1")
+    assert len(xs2) == 2 and ys2 == (0.5, 0.5)
