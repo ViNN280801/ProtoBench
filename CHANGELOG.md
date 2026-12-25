@@ -219,6 +219,11 @@ experiment programs and live plots. Image, CSV and XLSX plot exports are planned
 
 ### Security
 
+
+- Fixed attacker-confirmed editor open quadratic freezes and slow step-limit refusals, blinded safety
+  guards on non-finite monitor replies, unsolicited frame pump blocks and unbounded in-memory runner
+  frame journal, plot template HTML markup injection, quadratic live alignment pushes, uncapped
+  live plot and derived buffers past the points limit, and full history replay on look-only settings.
 - Expressions are read by an own lexer and Pratt parser and run by an own evaluator, never
   by `eval`, `exec` or Python's `ast`. There is no attribute access, names starting with `_`
   are refused, and every evaluation is bounded: 1000 characters, 256 nodes, depth 32, 64 KiB
