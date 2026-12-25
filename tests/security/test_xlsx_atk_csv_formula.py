@@ -74,7 +74,6 @@ def _formula_cells(xlsx_path: Path) -> dict[str, str]:
     return found
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-xlsx-export-1")
 def test_csv_nul_prefix_bypasses_formula_guard(tmp_path: Path) -> None:
     csv_cases = export_nul_csv_cases(tmp_path / "in")
     all_formulas: dict[str, dict[str, str]] = {}
@@ -93,7 +92,6 @@ def test_csv_nul_prefix_bypasses_formula_guard(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-xlsx-export-2")
 def test_csv_header_row_series_id_formula_injection(tmp_path: Path) -> None:
     csv_cases = export_header_csv_cases(tmp_path / "in_hdr")
     all_formulas: dict[str, dict[str, str]] = {}
