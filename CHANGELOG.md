@@ -228,6 +228,10 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Security
 
+- Export formula and lifecycle hardening (ATK-xlsx-export-1 to ATK-xlsx-export-4): leading NUL
+  runs can no longer bypass CSV formula guards in plot, run bundle and journal exports, CSV
+  header cells are guarded, plot export snapshots are taken off the GUI thread, and export
+  worker cleanup at exit no longer overrides non-zero process exit codes.
 
 - Fixed attacker-confirmed editor open quadratic freezes and slow step-limit refusals, blinded safety
   guards on non-finite monitor replies, unsolicited frame pump blocks and unbounded in-memory runner
