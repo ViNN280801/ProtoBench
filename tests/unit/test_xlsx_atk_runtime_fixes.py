@@ -24,8 +24,12 @@ _SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 
 def _run_exit_child(body: str, tmp_path: Path) -> tuple[int, float, str, str]:
+    # Match the application-wide SwitchIntervalPolicy scope from app.py so busy-spin
+    # worker threads cannot starve main-thread joins under CPython's 5 ms default.
     code = (
         "import sys, time, atexit\n"
+        "from protobench.application.transport.policy import SWITCH_INTERVAL_S\n"
+        "sys.setswitchinterval(SWITCH_INTERVAL_S)\n"
         "from pathlib import Path\n"
         "from PySide6.QtCore import QCoreApplication\n"
         "marker = Path(sys.argv[1])\n"
