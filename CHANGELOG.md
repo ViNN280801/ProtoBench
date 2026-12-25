@@ -13,8 +13,8 @@ tag, published builds). The version lives only in `pyproject.toml`.
 
 ## [0.1.0.0] - in development
 
-The current build includes channel connections, a terminal, a protocol editor and
-experiment programs. Live plots are planned.
+The current build includes channel connections, a terminal, a protocol editor,
+experiment programs and live plots. Image, CSV and XLSX plot exports are planned.
 
 ### Added
 
@@ -22,11 +22,23 @@ experiment programs. Live plots are planned.
   instant and skew checks, settle conditions with sample freshness, `wait_frame` frame
   subscriptions, drift-free monitors and guard actions; roles sharing one session without
   overlapping exchanges; safe dry runs and parameter edits while paused applied on resume.
+- Fault recovery and Hold controls: disconnect budgets and auto-reconnect for sessions
+  bound to a running experiment (restored afterwards), manual reconnect and rebind to
+  a compatible session with compatibility feedback, retry on the new session and
+  journal records naming both sessions, manual sends in Paused/Hold sharing the run
+  lease queue, parallel cleanup stage deadlines with `not reachable` and unsafe
+  outcomes, confirmed non-modal abandon of hanging cleanup, and emergency stop
+  cancelling active work before safety cleanup commands.
 - Live plot core with lazily loaded pyqtgraph: series from fields and safe expressions
   (including `-log10` formulas), stacked plots with shared X axis, optional second Y axis
   with warning, grid, fonts, legend, colour palette, markers and end labels, zoom, pan,
   cursor read-out, auto-scroll pause, plot templates saved to settings or JSON files,
   last-look restore after first paint and one-step undo in the settings panel.
+- Series alignment and combined plots: `rows`, `linear`, `hold` and `nearest` batch
+  and incremental alignment without extrapolation, gap and row-skew limits, derived
+  series evaluated with safe expressions, X-Y plots across series from different
+  roles, series binding by role, dropped-point counter, skew markers and overlay of
+  several runs on one plot.
 - Experiment tab for one-role programs with session binding table, step tree editor and
   properties, live run view with pause, single-step, Hold and operator prompts, fixed
   cleanup block and cleanup results, local undo scoped by run mode, and settings
