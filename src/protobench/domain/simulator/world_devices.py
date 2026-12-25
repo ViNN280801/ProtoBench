@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -62,6 +63,12 @@ class WorldDevice(Perfect):
         reply_delay_ns: int | None = None,
         measurement_delay_ns: int | None = None,
     ) -> None:
+        self._frame_meta: deque[tuple[int, str]] = deque()
+        self._tag_seq = 0
+        self._tag_cmd = ""
+        self._next_req_seq = 0
+        self.last_consumed_seqs: list[int] = []
+        self.produced_req_seq = 0
         super().__init__()
         self.world = world
         self.protocol = protocol
@@ -134,10 +141,83 @@ class WorldDevice(Perfect):
         if self.faults.gone:
             raise ConnectionError("simulated device gone")
 
+    @property
+    def queued_frames(self) -> int:
+        with self._dev_lock:
+            return len(self._frames)
+
+    @property
+    def head_queued_seq(self) -> int | None:
+        with self._dev_lock:
+            self._sync_meta_locked()
+            return self._frame_meta[0][0] if self._frame_meta else None
+
+    @property
+    def req_seq(self) -> int:
+        with self._dev_lock:
+            return self._next_req_seq
+
+    def has_queued_seq(self, seq: int) -> bool:
+        with self._dev_lock:
+            return any(s == seq for s, _cmd in self._frame_meta)
+
+    def add_response(self, data: bytes, ready_ns: int = 0, *, copies: int = 1) -> None:
+        with self._dev_lock:
+            super().add_response(data, ready_ns, copies=copies)
+            self._frame_meta.extend([(self._tag_seq, self._tag_cmd)] * copies)
+
+    def discard(self) -> None:
+        with self._dev_lock:
+            super().discard()
+            self._frame_meta.clear()
+            self._offset = 0
+            self._queued = 0
+
+    def produce(self, size: int, now_ns: int) -> Chunk | None:
+        with self._dev_lock:
+            self._sync_meta_locked()
+            item = super().produce(size, now_ns)
+            if item is not None:
+                if self._frame_meta:
+                    self.produced_req_seq = self._frame_meta[0][0]
+                else:
+                    self.produced_req_seq = 0
+                if item.frame_complete:
+                    self.outstanding = max(0, self.outstanding - 1)
+                    if self._frame_meta:
+                        self._frame_meta.popleft()
+                self._sync_meta_locked()
+            return item
+
+    def prune_expired_seqs(self, expired_seqs: set[int], keep: int = 32) -> int:
+        """Drop oldest queued frames of expired sequences above ``keep`` to bound RAM."""
+        with self._dev_lock:
+            self._sync_meta_locked()
+            items = list(self._frames)
+            metas = list(self._frame_meta)
+            eligible = [
+                i
+                for i, (seq, _cmd) in enumerate(metas)
+                if seq in expired_seqs and not (i == 0 and self._offset != 0)
+            ]
+            excess = max(0, len(eligible) - max(0, keep))
+            if excess <= 0:
+                return 0
+            drop_idx = set(eligible[:excess])
+            self._frames = deque(f for i, f in enumerate(items) if i not in drop_idx)
+            self._frame_meta = deque(m for i, m in enumerate(metas) if i not in drop_idx)
+            self._queued = sum(len(d) for _r, d in self._frames) - self._offset
+            return excess
+
+    def _sync_meta_locked(self) -> None:
+        while len(self._frame_meta) > len(self._frames):
+            self._frame_meta.popleft()
+
     def disconnect(self) -> None:
         with self._dev_lock:
             self._rx.clear()
             super().disconnect()
+            self._sync_meta_locked()
 
     def reset(self) -> None:
         with self._dev_lock:
@@ -145,15 +225,9 @@ class WorldDevice(Perfect):
             self._rx.clear()
             self.outstanding = 0
 
-    def produce(self, size: int, now_ns: int) -> Chunk | None:
-        with self._dev_lock:
-            item = super().produce(size, now_ns)
-            if item is not None and item.frame_complete:
-                self.outstanding = max(0, self.outstanding - 1)
-            return item
-
     def consume(self, data: bytes, now_ns: int, ready_ns: int = 0) -> None:
         with self._dev_lock:
+            self.last_consumed_seqs = []
             self.check(now_ns)
             self._rx.extend(data)
             for _ in range(1024):
@@ -172,6 +246,9 @@ class WorldDevice(Perfect):
 
     def _accept_frame(self, frame: bytes, now_ns: int, ready_ns: int) -> None:
         name = self._cmd_by_code[frame[0]]
+        self._next_req_seq += 1
+        seq = self._next_req_seq
+        self.last_consumed_seqs.append(seq)
         w_now = self._world_now(now_ns)
         self.command_log.append(name)
         self.wire_frames.append(frame)
@@ -181,7 +258,13 @@ class WorldDevice(Perfect):
         if values is None:
             return
         wire_reply = self._encode_reply(name, values)
-        self.add_response(wire_reply, max(now_ns, ready_ns) + delay_ns)
+        self._tag_seq = seq
+        self._tag_cmd = name
+        try:
+            self.add_response(wire_reply, max(now_ns, ready_ns) + delay_ns)
+        finally:
+            self._tag_seq = 0
+            self._tag_cmd = ""
         self.outstanding += 1
         self.max_outstanding = max(self.max_outstanding, self.outstanding)
 

@@ -180,9 +180,18 @@ def test_w30_t8_guard_runaway_96_emergency_stop_bound() -> None:
 
     cross_ns = rig.world.runaway_reached_ns
     assert cross_ns is not None and svc.runner is not None
+    guard_entries = [
+        e
+        for e in svc.runner.journal
+        if e.kind == "guard" and e.step_id == "g96" and e.detail == "emergency_stop"
+    ]
+    assert guard_entries, [(e.kind, e.step_id, e.detail) for e in svc.runner.journal]
+    guard_journal = guard_entries[0]
     stop_journal = next(
         e for e in svc.runner.journal if e.kind == "state" and e.detail == "stopping"
     )
+    assert guard_journal.run_ns <= stop_journal.run_ns
+    assert 0 <= (t0 + guard_journal.run_ns) - cross_ns <= (period_ms + timeout_ms) * NS
     stop_abs_ns = t0 + stop_journal.run_ns
     budget_ns = (period_ms + timeout_ms) * NS
     elapsed_ns = stop_abs_ns - cross_ns
@@ -627,7 +636,7 @@ def test_w30_t13_crash_sigkill_journal_recovery_and_export(tmp_path: Path) -> No
             proc.stderr.close()
     wall_s = time.perf_counter() - wall0
 
-    assert proc.returncode != 0
+    assert proc.returncode == -9
     scanner = RecoveryScanner(tmp_path)
     recoverable = scanner.recoverable_runs()
     assert [r.run_id for r in recoverable] == [run_id]

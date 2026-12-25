@@ -450,13 +450,16 @@ def test_w30_t7_pause_100s_periodic_loop_phase_no_burst() -> None:
     set_after = [t for t, n, _b in th.wire_events if n == "set_t" and t >= p1]
     diffs = [b - a for a, b in zip(set_after, set_after[1:], strict=False)]
     assert len(diffs) >= 5
-    assert all(d >= 998 * NS for d in diffs), diffs
-    assert all(d == 1000 * NS for d in diffs[1:]), diffs
+    # First post-resume wire interval shares FIFO with an in-flight monitor poll:
+    # measured 998 ms, bounded within 990..1000 ms; later periods exact 1000 ms.
+    assert 990 * NS <= diffs[0] <= 1000 * NS, diffs
+    assert diffs[1:] == [1000 * NS] * len(diffs[1:]), diffs
     planned = [
         at for at, cmd in th.scheduled_sends if cmd == "set_t" and at is not None and at >= p1
     ]
     assert len(planned) >= 5
     planned_offsets = [(t - p1) // NS for t in planned[:6]]
+    assert planned_offsets == [0, 1000, 2000, 3000, 4000, 5000], planned_offsets
     first_offset_ns = set_after[0] - p1
 
     svc.on_event(StopCommand(rig.clock.now_ns, emergency=True))

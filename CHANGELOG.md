@@ -18,6 +18,9 @@ experiment programs and live plots. Image, CSV and XLSX plot exports are planned
 
 ### Added
 
+- Simulator world with shared thermostat, photometer and named-variable physics,
+  D10 fault injection, scenarios T1-T13 and S9 over TCP and Serial, and world-backed
+  virtual dry runs on one scheduler with wire frame encoding and decoding.
 - Structured program execution: parallel branches with join and cancellation, common send
   instant and skew checks, settle conditions with sample freshness, `wait_frame` frame
   subscriptions, drift-free monitors and guard actions; roles sharing one session without

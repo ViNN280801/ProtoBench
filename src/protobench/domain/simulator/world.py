@@ -129,8 +129,25 @@ class SimulatorWorld:
             return self._variables.get(name, default)
 
     def set_variable(self, name: str, value: Value) -> None:
+        """Write a named variable; canonical world keys update physics state directly.
+
+        Canonical keys ``bath_temp_c``, ``thermostat_setpoint_c`` and
+        ``thermostat_heater_on`` are backed by the live world state so writes take
+        effect immediately for temperature reads, relaxation and photometer ``A(T)``.
+        """
         with self._lock:
-            self._variables[name] = value
+            if name == "bath_temp_c":
+                self._advance_locked(max(self._now_ns, self._now()))
+                self._temp_c = float(value)
+                self._variables[name] = self._temp_c
+            elif name == "thermostat_setpoint_c":
+                self.setpoint_c = float(value)
+                self._variables[name] = self.setpoint_c
+            elif name == "thermostat_heater_on":
+                self.heater_on = bool(value)
+                self._variables[name] = self.heater_on
+            else:
+                self._variables[name] = value
 
     def read_variable(self, name: str) -> Value | None:
         return self.get_variable(name)
@@ -160,15 +177,42 @@ class SimulatorWorld:
                     self._runaway_reached_ns = self._runaway_start_ns + total
                     self._temp_c = self._runaway_target_c
             else:
-                factor = math.exp(-dt_s / self.config.tau_s)
-                eff_target = self.setpoint_c + self._overshoot_c
-                self._temp_c = eff_target + (self._temp_c - eff_target) * factor
+                self._temp_c = self._temperature_from(
+                    self._temp_c, self.setpoint_c, self._overshoot_c, dt_s
+                )
             self._overshoot_c *= math.exp(-dt_s / self.config.overshoot_tau_s)
             self._now_ns = t_ns
         self._sync_variables_locked()
 
+    def _temperature_from(
+        self, temp_c: float, setpoint_c: float, overshoot_drive: float, dt_s: float
+    ) -> float:
+        """Exact linear ODE solution over ``dt_s`` for first-order bath + decaying drive.
+
+        ``dT/dt = (setpoint + B*exp(-t/tau_o) - T)/tau`` has closed-form solution
+        ``T(t) = setpoint + (T0 - setpoint)*e1 + B*tau_o/(tau_o - tau)*(eo - e1)``
+        with ``T(0) = T0`` (continuous at setpoint change, zero initial jump) and
+        semi-group step invariance across arbitrary ``dt`` partitions. The returned
+        temperature already contains the transient overshoot contribution once.
+        """
+        if dt_s <= 0:
+            return temp_c
+        tau = self.config.tau_s
+        tau_o = self.config.overshoot_tau_s
+        e1 = math.exp(-dt_s / tau)
+        eo = math.exp(-dt_s / tau_o)
+        if abs(tau_o - tau) <= 1e-12 * max(tau, tau_o):
+            term = (dt_s / tau) * e1
+        else:
+            term = (tau_o / (tau_o - tau)) * (eo - e1)
+        return setpoint_c + (temp_c - setpoint_c) * e1 + overshoot_drive * term
+
     def temperature_at(self, t_ns: int) -> float:
-        """Pure noiseless preview at ``t_ns >= now`` without consuming RNG draws."""
+        """Pure noiseless preview at ``t_ns >= now`` without advancing or RNG draws.
+
+        ``temperature_at``, ``temp_c`` and ``read_temperature`` share one canonical
+        temperature state; noise is drawn only in ``read_temperature``.
+        """
         with self._lock:
             if t_ns < self._now_ns:
                 raise ValueError("preview time precedes world clock")
@@ -180,9 +224,7 @@ class SimulatorWorld:
                     self._runaway_from_c
                     + (self._runaway_target_c - self._runaway_from_c) * progress
                 )
-            factor = math.exp(-dt_s / self.config.tau_s)
-            eff_target = self.setpoint_c + self._overshoot_c
-            return eff_target + (self._temp_c - eff_target) * factor
+            return self._temperature_from(self._temp_c, self.setpoint_c, self._overshoot_c, dt_s)
 
     def set_setpoint(self, target_c: float, at_ns: int | None = None) -> float:
         with self._lock:
@@ -191,7 +233,7 @@ class SimulatorWorld:
             self.heater_on = True
             self._runaway_active = False
             self._runaway_reached_ns = None
-            self._overshoot_c += self.config.overshoot_c
+            self._overshoot_c = float(self.config.overshoot_c)
             self._sync_variables_locked()
             return self._temp_c
 
@@ -256,7 +298,7 @@ class SimulatorWorld:
                 self._osc_seq += 1
                 osc = amp if self._osc_seq % 2 == 1 else -amp
                 return self.setpoint_c + osc + noise
-            value = self._temp_c + self._overshoot_c + noise
+            value = self._temp_c + noise
             if self._runaway_active:
                 if self._temp_c >= self._runaway_target_c:
                     return max(self._runaway_target_c, value)

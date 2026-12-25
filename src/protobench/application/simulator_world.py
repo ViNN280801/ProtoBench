@@ -38,7 +38,7 @@ from protobench.domain.program.runner import (
 from protobench.domain.receive import ResponsePlan
 from protobench.domain.receive.framer import ResponseFramer
 from protobench.domain.resolve.resolver import NO_OVERRIDES, resolve
-from protobench.domain.simulator.device import Link
+from protobench.domain.simulator.device import Faults, Link
 from protobench.domain.simulator.scheduler import Scheduler
 from protobench.domain.simulator.world import SimulatorWorld, WorldConfig
 from protobench.domain.simulator.world_devices import DeviceKind, WorldDevice, WorldDeviceFaults
@@ -49,7 +49,7 @@ from protobench.domain.simulator.world_protocol import (
     spectro_protocol,
     thermostat_protocol,
 )
-from protobench.domain.transport import Chunk, ControlOp, TxStatus
+from protobench.domain.transport import Chunk, ControlOp, LateResponse, TxStatus
 
 NS_PER_MS = 1_000_000
 _DOWN_STATES = frozenset({"reconnecting", "failed", "stuck", "closed"})
@@ -109,24 +109,119 @@ class SchedulerTimer:
         return sum(1 for t in self._tokens if not t.cancelled)
 
 
+class _WorldLink(Link):
+    def update_faults(self, faults: Faults) -> None:
+        self._faults = faults
+
+
 class WorldBackend:
-    """Worker-free ``Backend`` over a world ``Device`` and shared ``Scheduler``."""
+    """Worker-free ``Backend`` over a world ``Device`` with per-request correlation.
+
+    Every request frame accepted by ``WorldDevice`` gets a monotonic ``req_seq`` that
+    tags its queued wire reply on the transport envelope only: ``write`` still sends
+    raw ``frame_engine.build_frame`` bytes and ``read`` returns raw device wire bytes.
+    Chunks belonging to expired or non-active sequences are never returned to the
+    active caller; they are collected to whole frames and emitted as ``LateResponse``.
+    """
 
     def __init__(self, device: WorldDevice, scheduler: Scheduler) -> None:
         self.device = device
         self.scheduler = scheduler
         self._origin = 0
-        self._link: Link | None = None
+        self._link: _WorldLink | None = None
         self._cancelled = False
         self.is_open = False
         self.last_control: ControlOp | None = None
+        self.last_write_seq = 0
+        self._active_seq: int | None = None
+        self._explicit_active = False
+        self._expired_seqs: set[int] = set()
+        self._expired_order: list[int] = []
+        self._late_buf: dict[int, bytearray] = {}
+        self.late_events: list[LateResponse] = []
+        self.on_late_response: Callable[[LateResponse], None] | None = None
+
+    @property
+    def active_seq(self) -> int | None:
+        return self._active_seq
+
+    @active_seq.setter
+    def active_seq(self, value: int | None) -> None:
+        self._active_seq = value
+        self._explicit_active = True
+
+    @property
+    def has_late_buffered(self) -> bool:
+        return bool(self._late_buf)
+
+    def set_active(self, seq: int | None) -> None:
+        self._active_seq = seq
+        self._explicit_active = True
+
+    def clear_active(self, seq: int) -> None:
+        if self._active_seq == seq:
+            self._active_seq = None
+
+    def expire_request(self, seq: int) -> None:
+        if seq <= 0 or seq in self._expired_seqs:
+            return
+        self._expired_seqs.add(seq)
+        self._expired_order.append(seq)
+        while len(self._expired_order) > 256:
+            old = self._expired_order.pop(0)
+            if old not in self._late_buf:
+                self._expired_seqs.discard(old)
+
+    def reset_correlation(self) -> None:
+        self._active_seq = None
+        self._expired_seqs.clear()
+        self._expired_order.clear()
+        self._late_buf.clear()
+
+    def clear_late_buffers(self) -> None:
+        self._late_buf.clear()
+
+    def refresh_faults(self) -> None:
+        if self._link is not None:
+            self._link.update_faults(self.device.link_faults())
+
+    def prune_device_late(self, keep: int = 32) -> int:
+        return self.device.prune_expired_seqs(self._expired_seqs, keep)
+
+    def _accepts_seq(self, seq: int) -> bool:
+        if seq == 0:
+            return True
+        if seq in self._expired_seqs:
+            return False
+        if self._explicit_active:
+            return seq == self._active_seq
+        return seq == self.last_write_seq
+
+    def _handle_late_chunk(self, seq: int, chunk: Chunk) -> bool:
+        buf = self._late_buf.setdefault(seq, bytearray())
+        buf.extend(chunk.data)
+        if not chunk.frame_complete:
+            return False
+        wire = bytes(self._late_buf.pop(seq, bytearray()))
+        ev = LateResponse(seq, self.scheduler.monotonic_ns(), wire)
+        self.late_events.append(ev)
+        if len(self.late_events) > 2048:
+            del self.late_events[:512]
+        cb = self.on_late_response
+        if cb is not None:
+            cb(ev)
+        if not self.device.has_queued_seq(seq) and seq not in self._late_buf:
+            if len(self._expired_order) > 128 and seq in self._expired_seqs:
+                self._expired_seqs.discard(seq)
+        return True
 
     def open(self) -> None:
         self._origin = self.scheduler.monotonic_ns()
-        self._link = Link(self.device, self.device.link_faults())
+        self._link = _WorldLink(self.device, self.device.link_faults())
         self._link.open(0)
         self._cancelled = False
         self.is_open = True
+        self.reset_correlation()
 
     def _elapsed(self) -> int:
         if not self.is_open or self._link is None:
@@ -139,7 +234,11 @@ class WorldBackend:
         if math.isfinite(timeout_s) and timeout_s < 0:
             raise ValueError("invalid write timeout")
         assert self._link is not None
-        return self._link.write(data, self._elapsed(), stream=False)
+        self.refresh_faults()
+        n = self._link.write(data, self._elapsed(), stream=False)
+        if self.device.last_consumed_seqs:
+            self.last_write_seq = self.device.last_consumed_seqs[-1]
+        return n
 
     def read(self, max_bytes: int, timeout_s: float) -> Chunk | None:
         if max_bytes < 1 or (math.isfinite(timeout_s) and timeout_s < 0):
@@ -147,7 +246,36 @@ class WorldBackend:
         if self._cancelled:
             raise InterruptedError("world backend cancelled")
         assert self._link is not None
-        return self._link.read(max_bytes, self._elapsed())
+        for _ in range(128):
+            chunk = self._link.read(max_bytes, self._elapsed())
+            if chunk is None:
+                return None
+            seq = self.device.produced_req_seq
+            if self._accepts_seq(seq):
+                return chunk
+            self._handle_late_chunk(seq, chunk)
+        return None
+
+    def drain_late(self, max_chunks: int = 128) -> int:
+        """Deliver and emit ready non-active/late frames without touching active bytes."""
+        if not self.is_open or self._link is None or self._cancelled:
+            return 0
+        completed = 0
+        for _ in range(max_chunks):
+            head = self.device.head_queued_seq
+            if head is None:
+                if self._late_buf:
+                    self._late_buf.clear()
+                break
+            if self._accepts_seq(head):
+                break
+            chunk = self._link.read(4096, self._elapsed())
+            if chunk is None:
+                break
+            seq = self.device.produced_req_seq
+            if self._handle_late_chunk(seq, chunk):
+                completed += 1
+        return completed
 
     def control(self, op: ControlOp) -> None:
         self.last_control = op
@@ -160,6 +288,7 @@ class WorldBackend:
             self._link.close()
         self.is_open = False
         self._cancelled = False
+        self.reset_correlation()
 
 
 class WorldTxHandle:
@@ -247,6 +376,7 @@ class _Exchange:
     at_ns: int
     deadline_ns: int = 0
     sent_ns: int = 0
+    req_seq: int = 0
 
 
 class WorldVirtualSession:
@@ -289,13 +419,32 @@ class WorldVirtualSession:
         self.read_at_ns: list[int | None] = []
         self.intervals: list[tuple[int, int, int]] = []
         self.txs: list[WorldTxHandle] = []
+        self.late_responses: list[LateResponse] = []
+        self.late_count = 0
+        self._late_drain_scheduled = False
+        self._seq_to_tx_id: dict[int, int] = {}
         self._queue: deque[_Exchange] = deque()
         self._active: _Exchange | None = None
         self._tx_seq = 0
         self._state_listeners: list[Callable[[str], None]] = []
         self._frame_listeners: list[Callable[[object], None]] = []
+        wb.on_late_response = self._on_late_response
         self._backend_open()
         self.link_state = "open"
+
+    @property
+    def raw_backend(self) -> WorldBackend:
+        return self._raw_backend
+
+    def _on_late_response(self, ev: LateResponse) -> None:
+        tx_id = self._seq_to_tx_id.get(ev.tx_id, ev.tx_id)
+        mapped = LateResponse(tx_id, ev.t_ns, ev.data)
+        self.late_responses.append(mapped)
+        if len(self.late_responses) > 1024:
+            del self.late_responses[:256]
+        self.late_count += 1
+        for cb in tuple(self._frame_listeners):
+            cb(mapped)
 
     def _backend_open(self) -> None:
         wb = self._raw_backend
@@ -348,6 +497,7 @@ class WorldVirtualSession:
             self._queue.clear()
             self._active = None
             self.outstanding = 0
+            self.device.discard()
             wb = self._raw_backend
             wb.close()
         for cb in tuple(self._state_listeners):
@@ -425,10 +575,17 @@ class WorldVirtualSession:
         self.cancelled_ids.append(tx.tx_id)
         self._queue = deque(ex for ex in self._queue if ex.tx is not tx)
         if self._active is not None and self._active.tx is tx:
+            ex = self._active
             self.device.discard()
+            if ex.req_seq:
+                self._raw_backend.expire_request(ex.req_seq)
+            self._raw_backend.clear_active(ex.req_seq)
+            self._raw_backend.clear_late_buffers()
             self._active = None
             self.outstanding = max(0, self.outstanding - 1)
         self._pump()
+        if self.device.queued_frames > 0:
+            self._schedule_late_drain()
 
     def _pump(self) -> None:
         if self._active is not None or self.released:
@@ -456,6 +613,12 @@ class WorldVirtualSession:
             return
         self._active = ex
         ex.sent_ns = now
+        ex.req_seq = self._raw_backend.last_write_seq
+        self._raw_backend.set_active(ex.req_seq)
+        self._seq_to_tx_id[ex.req_seq] = ex.tx.tx_id
+        if len(self._seq_to_tx_id) > 1024:
+            oldest = next(iter(self._seq_to_tx_id))
+            self._seq_to_tx_id.pop(oldest, None)
         ex.deadline_ns = now + ex.timeout_ms * NS_PER_MS
         ex.tx.mark_sent(now)
         self.sent_order.append(ex.command_id)
@@ -467,6 +630,22 @@ class WorldVirtualSession:
             return
         self._timer.call_at(ex.deadline_ns, lambda: self._on_timeout(ex))
         self._timer.call_at(now + self.poll_step_ns, lambda: self._poll(ex))
+
+    def _schedule_late_drain(self) -> None:
+        if self._late_drain_scheduled or self.released or self.link_state != "open":
+            return
+        if self.device.queued_frames <= 0 and not self._raw_backend.has_late_buffered:
+            return
+        self._late_drain_scheduled = True
+        interval = max(self.poll_step_ns, NS_PER_MS)
+        self._timer.call_at(self._clock.monotonic_ns() + interval, self._drain_late)
+
+    def _drain_late(self) -> None:
+        self._late_drain_scheduled = False
+        if self.released or self.link_state != "open" or not self._raw_backend.is_open:
+            return
+        self._raw_backend.drain_late()
+        self._schedule_late_drain()
 
     def _lose_link(self, now: int) -> None:
         wb = self._raw_backend
@@ -519,12 +698,17 @@ class WorldVirtualSession:
         if ex.tx.done:
             return
         now = self._clock.monotonic_ns() if finish_ns is None else finish_ns
+        if ex.req_seq:
+            self._raw_backend.expire_request(ex.req_seq)
+        self._raw_backend.clear_active(ex.req_seq)
         if self._active is ex:
             self._active = None
         self.outstanding = max(0, self.outstanding - 1)
         self.intervals.append((ex.sent_ns, now, ex.tx.tx_id))
         ex.tx.finish(status, values, error, now)
+        self._raw_backend.prune_device_late(keep=32)
         self._pump()
+        self._schedule_late_drain()
 
     def release(self) -> None:
         if self.released:
@@ -537,6 +721,7 @@ class WorldVirtualSession:
         self.outstanding = 0
         for ex in pending:
             ex.tx.finish(TxStatus.CANCELLED, {}, "cancelled", now)
+        self.device.discard()
         wb = self._raw_backend
         wb.close()
 

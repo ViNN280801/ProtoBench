@@ -252,19 +252,25 @@ def test_fault_injection_and_recovery_oracles(
     gap_ns=st.integers(0, 1_000_000),
     target=st.integers(20, 60),
     seed=st.integers(0, 10_000),
+    trickle_late_ratio=st.floats(0.0, 0.2, allow_nan=False, allow_infinity=False),
 )
-@example(chunk_size=1, gap_ns=500_000, target=25, seed=7)
-@example(chunk_size=6, gap_ns=0, target=40, seed=8)
+@example(chunk_size=1, gap_ns=500_000, target=25, seed=7, trickle_late_ratio=0.0)
+@example(chunk_size=6, gap_ns=0, target=40, seed=8, trickle_late_ratio=0.2)
 def test_d10_trickle_frame_reassembly_and_named_variables(
-    chunk_size: int, gap_ns: int, target: int, seed: int
+    chunk_size: int,
+    gap_ns: int,
+    target: int,
+    seed: int,
+    trickle_late_ratio: float,
 ) -> None:
+    timeout_ms = 2000
     rig = VirtualWorldRig(
         config=WorldConfig(start_temp_c=float(target), thermostat_noise_c=0.0, seed=seed)
     )
     faults = WorldDeviceFaults(
         trickle_chunk_size=chunk_size,
         trickle_gap_ns=gap_ns,
-        late_reply_ns=500_000,
+        late_reply_ns=int(round(timeout_ms * trickle_late_ratio * 1_000_000)),
     )
     th = rig.add_thermostat("s_th", faults=faults)
     for i in range(8):
@@ -273,8 +279,8 @@ def test_d10_trickle_frame_reassembly_and_named_variables(
         rig.world.set_variable(name, value)
         assert rig.world.read_variable(name) == value
 
-    t_a = _wtx(th.send("read_t", {}, timeout_ms=2000))
-    t_b = _wtx(th.send("read_t", {}, timeout_ms=2000))
+    t_a = _wtx(th.send("read_t", {}, timeout_ms=timeout_ms))
+    t_b = _wtx(th.send("read_t", {}, timeout_ms=timeout_ms))
     assert rig.pump_until(lambda: t_a.done and t_b.done, timeout_ms=5000)
     assert t_a.status is TxStatus.ANSWERED and t_b.status is TxStatus.ANSWERED
     assert _f(t_a.values["T"]) == float(target)
@@ -395,3 +401,119 @@ def test_dry_run_scaled_journal_and_physics_invariance(
 
     wall_ratio = s.virtual_elapsed_ns / max(1, s.wall_elapsed_ns)
     assert abs(wall_ratio - scale) / scale < 0.05, (wall_ratio, scale)
+
+
+@given(
+    seed=st.integers(0, 100_000),
+    timeout_ms=st.integers(30, 120),
+    late_ratio=st.one_of(
+        st.just(0.0),
+        st.floats(0.1, 4.0, allow_nan=False, allow_infinity=False),
+    ),
+    sp_up=st.integers(45, 90),
+    sp_down=st.integers(15, 30),
+    gap_ms=st.integers(0, 50),
+    chunk_size=st.integers(1, 6),
+)
+@example(
+    seed=1,
+    timeout_ms=50,
+    late_ratio=6.0,  # 50 ms timeout, 300 ms late_reply_ns shifted-read repro
+    sp_up=85,
+    sp_down=20,
+    gap_ms=10,
+    chunk_size=6,
+)
+@example(
+    seed=7,
+    timeout_ms=50,
+    late_ratio=0.0,
+    sp_up=70,
+    sp_down=25,
+    gap_ms=15,
+    chunk_size=3,
+)
+def test_d10_late_reply_never_cross_attributed(
+    seed: int,
+    timeout_ms: int,
+    late_ratio: float,
+    sp_up: int,
+    sp_down: int,
+    gap_ms: int,
+    chunk_size: int,
+) -> None:
+    late_reply_ns = int(round(timeout_ms * late_ratio * 1_000_000))
+    cfg = WorldConfig(
+        start_temp_c=20.0,
+        tau_s=0.2,
+        thermostat_noise_c=0.0,
+        photometer_noise=0.0,
+        thermostat_reply_delay_ms=1,
+        seed=seed,
+    )
+    rig = VirtualWorldRig(config=cfg)
+    th = rig.add_thermostat(
+        "s_th",
+        faults=WorldDeviceFaults(
+            late_reply_ns=late_reply_ns,
+            trickle_chunk_size=chunk_size,
+            trickle_gap_ns=200_000 if chunk_size < 6 else 0,
+        ),
+    )
+    ref = SimulatorWorld(
+        WorldConfig(
+            start_temp_c=cfg.start_temp_c,
+            tau_s=cfg.tau_s,
+            thermostat_noise_c=0.0,
+            photometer_noise=0.0,
+            seed=seed,
+        )
+    )
+    ref.advance_to(rig.clock.now_ns)
+
+    completed_expected: dict[int, float] = {}
+    timeouts: list[WorldTxHandle] = []
+    txs: list[WorldTxHandle] = []
+    for idx, sp in enumerate([sp_up, sp_down, sp_up]):
+        now = rig.clock.now_ns
+        rig.world.set_setpoint(float(sp), at_ns=now)
+        ref.set_setpoint(float(sp), at_ns=now)
+        target_t = now + gap_ms * 1_000_000
+        rig.advance_to(target_t)
+        ref.advance_to(target_t)
+        cmd = "read_t" if idx != 1 else "set_t"
+        params = {} if cmd == "read_t" else {"target": sp}
+        tx = _wtx(th.send(cmd, params, timeout_ms=timeout_ms))
+        assert tx.sent_at_ns is not None
+        expected_at_sent = ref.temperature_at(tx.sent_at_ns)
+        completed_expected[tx.tx_id] = expected_at_sent
+        txs.append(tx)
+        assert rig.pump_until(partial(_tx_done, tx), timeout_ms=max(2000, timeout_ms * 20))
+        assert tx.done
+        if tx.status is TxStatus.TIMEOUT:
+            timeouts.append(tx)
+        else:
+            assert tx.status is TxStatus.ANSWERED
+            t_val = _f(tx.values["T"])
+            assert abs(t_val - expected_at_sent) < 0.02, (
+                idx,
+                t_val,
+                expected_at_sent,
+                timeout_ms,
+                late_reply_ns,
+            )
+
+    assert rig.pump_until(
+        lambda: th.device.queued_frames == 0 and not th.raw_backend.has_late_buffered,
+        timeout_ms=10_000,
+    )
+    assert th.device.queued_frames == 0
+    timed_out_ids = {t.tx_id for t in timeouts}
+    assert {ev.tx_id for ev in th.late_responses} == timed_out_ids
+    assert len(th.late_responses) == len(timeouts)
+    for tx in txs:
+        if tx.status is TxStatus.ANSWERED:
+            assert abs(_f(tx.values["T"]) - completed_expected[tx.tx_id]) < 0.02
+        else:
+            assert tx.values == {}
+    rig.close()
