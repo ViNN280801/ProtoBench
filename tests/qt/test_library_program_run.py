@@ -385,3 +385,244 @@ def test_flow_a_discard_cancel_materializes_and_changes_nothing(
         assert _lib_snapshot(lib_root) == lib_snapshot
     finally:
         _shutdown_window(qtbot, window)
+
+
+def _open_program_via_mouse(tab: SessionTab, program_key: str) -> None:
+    prog = tab.programs
+    tab.work.setCurrentWidget(prog)
+    QApplication.processEvents()
+    _click_entry_in_dialog(program_key)
+    QTest.mouseClick(prog.library_programs_button, Qt.MouseButton.LeftButton)
+
+
+def _open_user_tcp_channel(
+    window: MainWindow, qtbot: QtBot, ui_ctx: UiContext, port: int
+) -> tuple[SessionTab, Any]:
+    session = window.new_session()
+    assert session is not None
+    tab = window.tab_for(session)
+    _configure_tcp_client(tab, ui_ctx, port)
+    ch = tab.panel.channel
+    assert ch is not None
+    QTest.mouseClick(tab.panel.connect_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: ch.state is ChannelState.OPEN, timeout=5000)
+    window._sync_program_sessions()
+    return tab, ch
+
+
+def test_pending_auto_target_keeps_manual_rebind_after_target_opens(
+    qtbot: QtBot,
+    ui_ctx: UiContext,
+    run_bundle: tuple[EditorFiles, Path, Any],
+    modal_guard: list[tuple[Any, ...]],
+) -> None:
+    _files, _lib_root, _entries = run_bundle
+    srv1 = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    srv2 = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    srv1.start()
+    srv2.start()
+    window = _make_window(qtbot, ui_ctx)
+    try:
+        cur_session = window.sessions.current()
+        assert cur_session is not None
+        origin = window.tab_for(cur_session)
+        assert origin.panel.channel is not None
+        assert origin.panel.channel.state is ChannelState.CLOSED
+        _open_program_via_mouse(origin, "prog_simple")
+
+        prog = origin.programs
+        origin_sid = origin.session.id
+        assert origin.panel.channel.state is ChannelState.CLOSED
+        assert origin_sid in window._library_role_targets
+
+        _user_tab, ch_user = _open_user_tcp_channel(window, qtbot, ui_ctx, srv2.port)
+        assert ch_user.session_id in prog._handles
+
+        assert prog.rebind_role("meter", ch_user.session_id) is True
+        assert prog.bindings().get("meter") == ch_user.session_id
+        window._sync_program_sessions()
+        window._sync_program_sessions()
+        assert prog.bindings().get("meter") == ch_user.session_id
+
+        # Auto-target channel opens later and several session syncs run.
+        _configure_tcp_client(origin, ui_ctx, srv1.port)
+        ch_target = origin.panel.channel
+        assert ch_target is not None
+        QTest.mouseClick(origin.panel.connect_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: ch_target.state is ChannelState.OPEN, timeout=5000)
+        for _ in range(3):
+            window._sync_program_sessions()
+            QApplication.processEvents()
+
+        assert ch_target.session_id in prog._handles
+        assert prog.bindings().get("meter") == ch_user.session_id
+        assert origin_sid not in window._library_role_targets
+        assert modal_guard == []
+    finally:
+        _shutdown_window(qtbot, window)
+        srv1.close()
+        srv2.close()
+
+
+def test_auto_bound_role_keeps_manual_rebind_via_binding_panel(
+    qtbot: QtBot,
+    ui_ctx: UiContext,
+    run_bundle: tuple[EditorFiles, Path, Any],
+    modal_guard: list[tuple[Any, ...]],
+) -> None:
+    _files, _lib_root, _entries = run_bundle
+    srv1 = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    srv2 = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    srv1.start()
+    srv2.start()
+    window = _make_window(qtbot, ui_ctx)
+    try:
+        session = window.sessions.current()
+        assert session is not None
+        origin = window.tab_for(session)
+        _configure_tcp_client(origin, ui_ctx, srv1.port)
+        ch1 = origin.panel.channel
+        assert ch1 is not None
+
+        _open_program_via_mouse(origin, "prog_simple")
+        prog = origin.programs
+        origin_sid = origin.session.id
+        qtbot.waitUntil(lambda: ch1.state is ChannelState.OPEN, timeout=5000)
+        qtbot.waitUntil(lambda: prog.bindings().get("meter") == ch1.session_id, timeout=5000)
+        assert ch1.session_id in prog._handles
+
+        _user_tab, ch2 = _open_user_tcp_channel(window, qtbot, ui_ctx, srv2.port)
+        assert ch2.session_id in prog._handles
+
+        prog._on_binding_panel_changed("meter", ch2.session_id)
+        assert prog.bindings().get("meter") == ch2.session_id
+        for _ in range(3):
+            window._sync_program_sessions()
+            QApplication.processEvents()
+
+        assert prog.bindings().get("meter") == ch2.session_id
+        assert origin_sid not in window._library_role_targets
+        assert modal_guard == []
+    finally:
+        _shutdown_window(qtbot, window)
+        srv1.close()
+        srv2.close()
+
+
+def test_manual_rebind_cancels_only_that_roles_pending_auto_target(
+    qtbot: QtBot,
+    ui_ctx: UiContext,
+    run_bundle: tuple[EditorFiles, Path, Any],
+    modal_guard: list[tuple[Any, ...]],
+) -> None:
+    _files, _lib_root, _entries = run_bundle
+    srv1 = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    srv2 = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    srv_user = PhotometerExampleServer(reply_delay_ms=2, measurement_delay_ms=2)
+    for srv in (srv1, srv2, srv_user):
+        srv.start()
+    window = _make_window(qtbot, ui_ctx)
+    try:
+        session = window.sessions.current()
+        assert session is not None
+        origin = window.tab_for(session)
+        _open_program_via_mouse(origin, "prog_dual")
+
+        origin_sid = origin.session.id
+        prog = origin.programs
+        pending = window._library_role_targets.get(origin_sid)
+        assert pending is not None
+        assert set(pending[1]) == {"r_alpha", "r_beta"}
+        assert origin.panel.channel is not None
+        assert origin.panel.channel.state is ChannelState.CLOSED
+
+        _user_tab, ch_user = _open_user_tcp_channel(window, qtbot, ui_ctx, srv_user.port)
+        assert prog.rebind_role("r_alpha", ch_user.session_id) is True
+        after_manual = window._library_role_targets.get(origin_sid)
+        assert after_manual is not None and set(after_manual[1]) == {"r_beta"}
+
+        # Open both auto-target channels; role 1 must stay on user choice, role 2 auto-binds.
+        _configure_tcp_client(origin, ui_ctx, srv1.port)
+        ch_target_a = origin.panel.channel
+        assert ch_target_a is not None
+        QTest.mouseClick(origin.panel.connect_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: ch_target_a.state is ChannelState.OPEN, timeout=5000)
+
+        other_session = next(
+            s for s in window.sessions.sessions if s.id not in (origin_sid, _user_tab.session.id)
+        )
+        other_tab = window.tab_for(other_session)
+        _configure_tcp_client(other_tab, ui_ctx, srv2.port)
+        ch_target_b = other_tab.panel.channel
+        assert ch_target_b is not None
+        QTest.mouseClick(other_tab.panel.connect_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: ch_target_b.state is ChannelState.OPEN, timeout=5000)
+
+        qtbot.waitUntil(
+            lambda: (
+                ch_target_b.session_id in prog._handles
+                and prog.bindings().get("r_beta") == ch_target_b.session_id
+            ),
+            timeout=5000,
+        )
+        for _ in range(3):
+            window._sync_program_sessions()
+            QApplication.processEvents()
+
+        assert prog.bindings().get("r_alpha") == ch_user.session_id
+        assert prog.bindings().get("r_beta") == ch_target_b.session_id
+        assert origin_sid not in window._library_role_targets
+        assert modal_guard == []
+    finally:
+        _shutdown_window(qtbot, window)
+        for srv in (srv1, srv2, srv_user):
+            srv.close()
+
+
+def test_stale_library_role_targets_pruned_on_program_replace_and_missing_tab(
+    qtbot: QtBot,
+    ui_ctx: UiContext,
+    run_bundle: tuple[EditorFiles, Path, Any],
+    modal_guard: list[tuple[Any, ...]],
+    tmp_path: Path,
+) -> None:
+    from protobench.infrastructure.formats import ExperimentCodec
+
+    _files, _lib_root, _entries = run_bundle
+    window = _make_window(qtbot, ui_ctx)
+    try:
+        cur_session = window.sessions.current()
+        assert cur_session is not None
+        origin = window.tab_for(cur_session)
+        _open_program_via_mouse(origin, "prog_simple")
+        origin_sid = origin.session.id
+        assert origin_sid in window._library_role_targets
+
+        other_model = ExperimentDocument(
+            id="prog_other_local",
+            name="Other local program",
+            app_version="0.1.0.0",
+            roles=(
+                Role(
+                    "other_role",
+                    ProtocolRef(id="proto_alpha", version="2024-01-15", file="proto_alpha.json"),
+                    response_timeout_ms=1000,
+                ),
+            ),
+            program=(LogStep(id="l_only", message="nothing sent"),),
+        )
+        codec = ExperimentCodec(lazy.load)
+        other_path = tmp_path / "other_local.json"
+        other_path.write_bytes(codec.encode(codec.from_model(other_model)))
+        assert origin.programs.open_from_path(other_path, discard=True) is True
+        assert origin_sid not in window._library_role_targets
+
+        # A stale entry whose origin tab or model no longer matches is dropped on sync.
+        window._library_role_targets["s_missing_origin"] = (other_model, {"x": "y"})
+        window._library_role_targets[origin_sid] = (other_model, {"stale_role": "s1"})
+        window._sync_program_sessions()
+        assert "s_missing_origin" not in window._library_role_targets
+        assert origin_sid not in window._library_role_targets
+        assert modal_guard == []
+    finally:
+        _shutdown_window(qtbot, window)

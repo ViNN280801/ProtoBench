@@ -514,6 +514,9 @@ class MainWindow(QMainWindow):
         tab.programs.editor_changed.connect(self._sync_program_sessions)
         tab.programs.library_run_guard = tab.protocol.confirm_replace_allowed
         tab.programs.library_run_copy_opened.connect(partial(self._on_library_run_copy, origin=tab))
+        tab.programs.binding_rebound.connect(
+            partial(self._on_library_role_manual_rebind, origin_sid=session.id)
+        )
         self._program_unsubs.setdefault(session.id, [])
         session.document.subscribe(lambda: self._on_session_changed(session))
         return tab
@@ -561,11 +564,26 @@ class MainWindow(QMainWindow):
             choices.append(SessionChoice(handle.session_id, session.name, "", kind_text))
         for sid, session_tab in self._tab_of.items():
             area = session_tab.programs
-            area.set_handles(handles, self._program_bindings_for(area, sid, handles, own_handle))
+            bindings = self._program_bindings_for(area, sid, handles, own_handle)
+            area.set_handles(handles, self._pending_library_bindings(area, bindings))
             area.set_session_choices(choices)
             names_cb, ids_cb = self._command_providers(area, handles)
             area.set_command_callbacks(names_cb, ids_cb)
         self._apply_library_role_targets(handles, own_handle)
+
+    def _pending_library_bindings(
+        self, area: ProgramsArea, bindings: dict[str, str]
+    ) -> dict[str, str]:
+        for origin_sid, (model, targets) in self._library_role_targets.items():
+            session_tab = self._tab_of.get(origin_sid)
+            if (
+                session_tab is not None
+                and session_tab.programs is area
+                and area.editor.model is model
+            ):
+                for role_id in targets:
+                    bindings[role_id] = ""
+        return bindings
 
     def _on_library_run_copy(
         self, materialized: MaterializedProgram, *, origin: SessionTab
@@ -596,7 +614,7 @@ class MainWindow(QMainWindow):
             )
             if not self._ensure_library_channel_connecting(target_tab):
                 channels_ready = False
-        self._library_role_targets[origin.session.id] = (model, targets)
+        self._library_role_targets[origin.session.id] = (model, dict(targets))
         self._sync_program_sessions()
         origin.work.setCurrentWidget(origin.programs)
         for index, session in enumerate(self.sessions.sessions):
@@ -630,6 +648,17 @@ class MainWindow(QMainWindow):
             ChannelState.RECONNECTING,
         )
 
+    def _on_library_role_manual_rebind(
+        self, role_id: str, _session_id: str, *, origin_sid: str
+    ) -> None:
+        entry = self._library_role_targets.get(origin_sid)
+        if entry is None:
+            return
+        targets = entry[1]
+        targets.pop(role_id, None)
+        if not targets:
+            self._library_role_targets.pop(origin_sid, None)
+
     def _apply_library_role_targets(
         self,
         handles: dict[str, ChannelSessionHandle],
@@ -638,16 +667,19 @@ class MainWindow(QMainWindow):
         for origin_sid, (model, targets) in tuple(self._library_role_targets.items()):
             session_tab = self._tab_of.get(origin_sid)
             if session_tab is None or session_tab.programs.editor.model is not model:
+                self._library_role_targets.pop(origin_sid, None)
                 continue
             area = session_tab.programs
-            for role_id, target_session_id in targets.items():
-                current = area.bindings()
+            current = area.bindings()
+            for role_id, target_session_id in tuple(targets.items()):
                 target_sid = own_handle.get(target_session_id, "")
-                if target_sid and target_sid in handles:
-                    if current.get(role_id) != target_sid:
-                        area.rebind_role(role_id, target_sid)
-                elif role_id in current:
-                    area.rebind_role(role_id, "")
+                if not target_sid or target_sid not in handles:
+                    continue
+                targets.pop(role_id, None)
+                if current.get(role_id) != target_sid:
+                    area.rebind_role(role_id, target_sid)
+            if not targets:
+                self._library_role_targets.pop(origin_sid, None)
 
     @staticmethod
     def _program_bindings_for(
