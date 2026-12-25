@@ -481,7 +481,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer
 from protobench.app import build
-from protobench.domain.plot_settings import PlotSettings
+from protobench.domain.plot_settings import CurveSettings, PlotSettings
 from protobench.presentation.areas.plots import PlotsArea
 
 out_dir = Path(sys.argv[1])
@@ -491,8 +491,7 @@ ctx = build(app, ini)
 area = PlotsArea(ctx)
 area.resize(800, 600)
 area.show()
-area.add_plot_widget(PlotSettings())
-area.ingest_series_samples([(i * 0.05, {"I": 1.0 + i * 0.1}) for i in range(50)])
+area.add_plot_widget(PlotSettings(curves=(CurveSettings(id="I", title="I", field="I"),)))
 area.flush()
 
 def on_fail(e):

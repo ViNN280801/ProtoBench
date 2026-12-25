@@ -560,15 +560,15 @@ def export_plot_data(
     """Export full stored plot buffers to CSV or XLSX.
 
     By default refuses an empty plot source (no series or zero points) with
-    ``ValueError``; ``allow_empty=True`` explicitly permits a clean empty table for
-    callers (such as the dialog on an existing empty plot canvas) that opt in.
+    ``ValueError``. A source with zero series is always refused; ``allow_empty=True``
+    permits only zero points on a non-empty series list with well-formed headers.
     """
     opts = (options or ExportOptions()).validated()
     if format not in ("csv", "xlsx"):
         raise ValueError("unsupported data format")
     series_ids = source.ordered_ids()
     count_samples = sum(len(source.series.get(sid, ())) for sid in series_ids)
-    if not allow_empty and (not series_ids or count_samples == 0):
+    if not series_ids or (not allow_empty and count_samples == 0):
         raise ValueError("plot export source has no data points")
     run_id = source.title or "plot"
     header_json = json.dumps(

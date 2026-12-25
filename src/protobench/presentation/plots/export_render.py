@@ -20,6 +20,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import atexit
 import importlib
+import os
+import sys
 import time
 import threading
 from pathlib import Path
@@ -151,20 +153,29 @@ JobFn = Callable[[Callable[[int, int], None], Callable[[], bool]], ExportSummary
 
 
 _LIVE_EXPORT_THREADS: set[ExportThread] = set()
+_EXIT_JOIN_BUDGET_S = 1.5
 
 
 def _join_live_threads_at_exit() -> None:
-    """Interpreter-exit safety net: never leave a running QThread to be GC-destroyed."""
-    deadline = time.monotonic() + 20.0
+    """Join cancellable workers briefly; hard-exit if a live QThread would be GC-destroyed."""
     for w in list(_LIVE_EXPORT_THREADS):
         if shiboken6.isValid(w) and w.isRunning():
             w.cancel()
+    deadline = time.monotonic() + _EXIT_JOIN_BUDGET_S
     for w in list(_LIVE_EXPORT_THREADS):
         if shiboken6.isValid(w) and w.isRunning():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             w.wait(int(remaining * 1000))
+    if any(shiboken6.isValid(w) and w.isRunning() for w in list(_LIVE_EXPORT_THREADS)):
+        # GC-destroying a running QThread raises SIGABRT; exit without running destructors.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:
+                pass
+        os._exit(0)
 
 
 class ExportThread(QThread):
