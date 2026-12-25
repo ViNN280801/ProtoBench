@@ -387,3 +387,217 @@ def test_journaled_service_streams_every_frame_once_across_journal_eviction(
     assert len(set(seqs)) == nframes
     assert seqs == sorted(seqs)
     assert set(seqs) == set(range(base_seq, base_seq + nframes))
+
+
+def _poll_values(r: ProgramRunner, values: Mapping[str, Value], advance_ms: int = 100) -> None:
+    now = r._now_ns + advance_ms * MS
+    r.on_event(TimerEvent(now))
+    ms = r._monitors[0]
+    assert ms.req_id is not None
+    rid = ms.req_id
+    r.on_event(
+        TxDoneEvent(
+            rid,
+            TxOutcome.ANSWERED,
+            at_ns=now,
+            values=dict(values),
+            received_at_ns=now,
+        )
+    )
+
+
+def test_r1_spaced_mixed_reply_fresh_guard_series_no_false_stale() -> None:
+    r = _boot(_doc())
+    now1 = T0 + 100 * MS
+    r.on_event(TimerEvent(now1))
+    rid1 = r._monitors[0].req_id
+    assert rid1 is not None
+    r.on_event(
+        TxDoneEvent(rid1, TxOutcome.ANSWERED, at_ns=now1, values={"f1": 1.0}, received_at_ns=now1)
+    )
+    assert r.state is RunState.RUNNING
+
+    now2 = now1 + 250 * MS
+    r.on_event(ValueEvent({}, at_ns=now2))
+    r._now_ns = now2
+    ms = r._monitors[0]
+    assert ms.req_id is not None
+    rid2 = ms.req_id
+    before_reply_seq = r._journal_seq
+    r.on_event(
+        TxDoneEvent(
+            rid2,
+            TxOutcome.ANSWERED,
+            at_ns=now2,
+            values={"f1": 1.0, "f2": float("nan")},
+            received_at_ns=now2,
+        )
+    )
+    post_reply = [e for e in r.journal if e.seq >= before_reply_seq]
+    assert not any(e.kind == "guard_fault" for e in post_reply)
+    assert r._series_samples["s1"][-1][0] == now2
+    assert r._guard_last_sample_ns["g1"] == now2
+    st: RunState = r.state
+    assert st is RunState.RUNNING
+
+
+def test_r1_sustained_mixed_unrelated_nan_over_window_zero_guard_stale_running() -> None:
+    r = _boot(_doc(max_misses=3))
+    for _ in range(8):
+        _poll_values(r, {"f1": 1.0, "f2": float("inf")}, advance_ms=100)
+    assert r.state is RunState.RUNNING
+    gf_details = [e for e in r.journal if e.kind == "guard_fault"]
+    assert gf_details == []
+    assert r.last_error is None or dict(r.last_error.args).get("status") != "guard_stale"
+    assert sum(1 for e in r.journal if e.kind == "monitor_miss") > 0
+    _poll_values(r, {"f1": 20.0, "f2": float("nan")}, advance_ms=100)
+    st_after_hi: RunState = r.state
+    assert st_after_hi is not RunState.RUNNING
+    assert any(e.kind == "guard" and e.step_id == "g1" for e in r.journal)
+
+
+def test_r1_string_guard_unrelated_nan_fresh_input_no_stale() -> None:
+    doc = _doc(guards=(Guard(id="gs", when="r1.cmdA.state != 'OPEN'", action=GuardAction.STOP),))
+    r = _boot(doc)
+    for _ in range(6):
+        _poll_values(r, {"state": "OPEN", "extra": float("nan")}, advance_ms=100)
+    assert r.state is RunState.RUNNING
+    assert [e for e in r.journal if e.kind == "guard_fault"] == []
+
+
+def test_r1_guard_own_field_nan_not_masked_by_fresh_other_field() -> None:
+    r = _boot(_doc())
+    _poll_values(r, {"f1": float("nan"), "f2": 1.0})
+    assert r.state is not RunState.RUNNING
+    assert any(e.kind == "guard_fault" and e.step_id == "g1" for e in r.journal)
+
+
+def _derived_doc() -> ExperimentDocument:
+    return ExperimentDocument(
+        id="exp_der",
+        name="der",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        series=(
+            Series(id="s1", source=SeriesSource("r1", "cmdA", "f1")),
+            Series(id="s_der", expression="s1 * 2"),
+        ),
+        guards=(Guard(id="gd", when="s_der > 10", action=GuardAction.STOP),),
+        monitors=(
+            Monitor(
+                id="m1",
+                send=SendSpec(role="r1", command="cmdA"),
+                period_ms=100,
+                max_misses=3,
+            ),
+        ),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+
+
+def test_r4_indirect_expression_guard_immediate_guard_nonfinite() -> None:
+    r = _boot(_derived_doc())
+    _poll_values(r, {"f1": float("nan")})
+    assert r.state is not RunState.RUNNING
+    gf = [e for e in r.journal if e.kind == "guard_fault" and e.step_id == "gd"]
+    assert gf
+    assert r.last_error is not None
+    assert dict(r.last_error.args).get("status") == "guard_nonfinite"
+
+
+def _jps_with_writer(
+    tmp_path: Path, tag: str
+) -> tuple[FakeClock, FakeTimer, RunJournalWriter, JournaledProgramService, ProgramRunner]:
+    clock = FakeClock(T0)
+    timer = FakeTimer(clock)
+    header = JournalHeader(
+        run_id=f"run-{tag}",
+        t0_mono_ns=clock.monotonic_ns(),
+        started_wall_ns=1_700_000_000_000_000_000,
+        experiment_snapshot={"id": "flood_unit"},
+        experiment_digest="c" * 64,
+        bindings={},
+    )
+    writer = RunJournalWriter.create(
+        tmp_path / tag, header=header, clock=_ClockAdapter(clock), flush_interval_s=0.05
+    )
+    jps = JournaledProgramService(clock, timer, writer)
+    doc = ExperimentDocument(
+        id="flood_unit",
+        name="flood_unit",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+    jps.start(doc, {"r1": "sess"}, {"sess": _ProtoHandle("sess")})
+    runner = jps.runner
+    assert runner is not None
+    return clock, timer, writer, jps, runner
+
+
+def _disk_frame_seqs(writer: RunJournalWriter) -> list[int]:
+    res = read_journal(writer.layout.journal)
+    out: list[int] = []
+    for rec in res.records:
+        if rec.data.get("runner_kind") == "frame":
+            rs = rec.data["runner_seq"]
+            assert isinstance(rs, int)
+            out.append(rs)
+    return out
+
+
+def test_r2_three_direct_jps_pump_calls_persist_all_36864_frames(tmp_path: Path) -> None:
+    _clock, _timer, writer, jps, runner = _jps_with_writer(tmp_path, "d2direct")
+    base_seq = runner._journal_seq
+    for b in range(3):
+        for k in range(12_288):
+            idx = b * 12_288 + k
+            jps._service._frame_inbox.put(
+                FrameEvent("sess", "cmdA", {"tag": idx}, at_ns=T0 + idx, role="r1")
+            )
+        jps.pump()
+        assert jps._last_runner_seq > base_seq
+    jps.on_event(TimerEvent(_clock.monotonic_ns()))
+    jps.close()
+    assert writer.close(timeout_s=10.0)
+    seqs = _disk_frame_seqs(writer)
+    expected = set(range(base_seq, base_seq + 36_864))
+    assert len(seqs) == 36_864
+    assert len(set(seqs)) == 36_864
+    assert seqs == sorted(seqs)
+    assert set(seqs) == expected
+
+
+def test_r2_bypassed_inner_pump_watermark_protects_unacked_frames(tmp_path: Path) -> None:
+    clock, _timer, writer, jps, runner = _jps_with_writer(tmp_path, "bypass")
+    base_seq = runner._journal_seq
+    value_event_seqs: set[int] = set()
+    for b in range(3):
+        for k in range(13_500):
+            idx = b * 13_500 + k
+            jps._service._frame_inbox.put(
+                FrameEvent("sess", "cmdA", {"tag": idx}, at_ns=T0 + idx, role="r1")
+            )
+        jps._service.pump()
+        runner.on_event(ValueEvent({"marker": b}, at_ns=T0 + b))
+        value_event_seqs.add(runner._journal_seq - 1)
+    acked_before = runner._journal_acked_seq
+    assert acked_before == base_seq - 1
+    mem_frame_seqs = {e.seq for e in runner.journal if e.kind == "frame"}
+    appended_frame_seqs = {
+        i for i in range(base_seq, runner._journal_seq) if i not in value_event_seqs
+    }
+    assert len(appended_frame_seqs) == 36_864
+    assert appended_frame_seqs.issubset(mem_frame_seqs), (
+        f"unacked frames evicted: {len(appended_frame_seqs - mem_frame_seqs)}"
+    )
+    jps.on_event(TimerEvent(clock.monotonic_ns()))
+    jps.close()
+    assert writer.close(timeout_s=10.0)
+    seqs = _disk_frame_seqs(writer)
+    assert len(seqs) == 36_864
+    assert set(seqs) == appended_frame_seqs
+    assert seqs == sorted(seqs)
+    res = read_journal(writer.layout.journal)
+    values_recs = [r for r in res.records if r.data.get("runner_kind") == "values"]
+    assert len(values_recs) == 3

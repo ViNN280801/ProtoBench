@@ -1255,12 +1255,33 @@ class JournaledProgramService:
         self._after_driver_turn()
         return ok, issues
 
-    def __getattr__(self, name: str) -> Any:
+    def pump(self) -> None:
         try:
-            service = self.__dict__["_service"]
-        except KeyError:
-            raise AttributeError(name) from None
-        return getattr(service, name)
+            self._service.pump()
+        finally:
+            self._after_driver_turn()
+
+    def reconnect_session_for_role(self, role_id: str) -> bool:
+        try:
+            return self._service.reconnect_session_for_role(role_id)
+        finally:
+            self._after_driver_turn()
+
+    def __getattr__(self, name: str) -> Any:
+        service = self.__dict__.get("_service")
+        if service is None:
+            raise AttributeError(name)
+        attr = getattr(service, name)
+        if not callable(attr):
+            return attr
+
+        def _delegated(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return attr(*args, **kwargs)
+            finally:
+                self._after_driver_turn()
+
+        return _delegated
 
     def on_event(self, event: RunEvent) -> None:
         self._record_operator_event(event)
@@ -1333,6 +1354,9 @@ class JournaledProgramService:
                 self._journal.record_event("cleanup", data, run_ns=r_ns)
             else:
                 self._journal.record_event("event", data, run_ns=r_ns)
+        ack = getattr(runner, "acknowledge_journal", None)
+        if callable(ack):
+            ack(self._last_runner_seq)
 
     def _pop_send_hint(self, session_id: str, command_id: str, at_ns: int | None) -> _SendHint:
         with self._lock:

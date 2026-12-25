@@ -15,6 +15,8 @@ from hypothesis import strategies as st
 from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
 from protobench.application.programs import _FRAME_DRAIN_MAX_PER_TURN, ProgramService
+from protobench.domain.expr import Value
+
 from protobench.domain.model.experiment import (
     ExperimentDocument,
     FaultAction,
@@ -213,3 +215,163 @@ def test_frame_flood_budget_fifo_journal_cap_and_stop_oracle(
                 <= MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK
             )
     assert len(delivered) <= next_tag
+
+
+def _mixed_doc(derived: bool) -> ExperimentDocument:
+    series = [Series(id="s1", source=SeriesSource("r1", "cmdA", "f1"))]
+    when = "s1 > 10"
+    if derived:
+        series.append(Series(id="s_der", expression="s1 * 2"))
+        when = "s_der > 10"
+    return ExperimentDocument(
+        id="fuzz_r1r4",
+        name="fuzz_r1r4",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        series=tuple(series),
+        guards=(Guard(id="g1", when=when, action=GuardAction.STOP),),
+        monitors=(
+            Monitor(
+                id="m1",
+                send=SendSpec(role="r1", command="cmdA"),
+                period_ms=100,
+                max_misses=3,
+            ),
+        ),
+        fault_policy=FaultPolicy(on_step_error=FaultAction.HOLD, hold_timeout_ms=5000),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+
+
+@example(labels=["mixed", "mixed", "mixed", "mixed", "clean"], derived=False)
+@example(labels=["guard_nan", "mixed"], derived=True)
+@given(
+    labels=st.lists(
+        st.sampled_from(["clean", "mixed", "guard_nan", "timeout"]),
+        min_size=1,
+        max_size=20,
+    ),
+    derived=st.booleans(),
+)
+def test_r1_r4_mixed_freshness_and_derived_nonfinite_oracle(
+    labels: list[str], derived: bool
+) -> None:
+    r = ProgramRunner.start(
+        _mixed_doc(derived),
+        {"sess": ProtocolPin(default_timeout_ms=200)},
+        T0,
+        bindings={"r1": "sess"},
+    )
+    ms = r._monitors[0]
+    for label in labels:
+        now = r._now_ns + 100 * MS
+        r.on_event(TimerEvent(now))
+        state_before = r.state
+        req_id = ms.req_id
+        before_seq = r._journal_seq
+        if req_id is not None:
+            if label == "timeout":
+                r.on_event(TxDoneEvent(req_id, TxOutcome.TIMEOUT, at_ns=now))
+            else:
+                if label == "clean":
+                    vals: dict[str, Value] = {"f1": 1.0, "f2": 2.0}
+                elif label == "mixed":
+                    vals = {"f1": 1.0, "f2": float("nan")}
+                else:
+                    vals = {"f1": float("nan"), "f2": 1.0}
+                r.on_event(
+                    TxDoneEvent(
+                        req_id,
+                        TxOutcome.ANSWERED,
+                        at_ns=now,
+                        values=vals,
+                        received_at_ns=now,
+                    )
+                )
+            new_entries = [e for e in r.journal if e.seq >= before_seq]
+            new_kinds = [e.kind for e in new_entries]
+            if state_before is RunState.RUNNING:
+                if label in ("clean", "mixed"):
+                    assert r.state is RunState.RUNNING
+                    assert "guard_fault" not in new_kinds
+                elif label == "guard_nan":
+                    assert r.state is not RunState.RUNNING
+                    assert "guard_fault" in new_kinds
+        seqs = [e.seq for e in r.journal]
+        assert seqs == list(range(len(seqs)))
+        if r.state is RunState.FINISHED:
+            break
+
+
+@example(bursts=[40_000, 14_000], do_sync_flags=False, sync_mode=2)
+@example(bursts=[13_000, 13_000, 13_000], do_sync_flags=True, sync_mode=3)
+@given(
+    bursts=st.lists(st.integers(0, 1200), min_size=1, max_size=4),
+    do_sync_flags=st.booleans(),
+    sync_mode=st.integers(0, 3),
+)
+def test_watermark_unacked_frames_never_evicted_and_fifo_oracle(
+    bursts: list[int], do_sync_flags: bool, sync_mode: int
+) -> None:
+    clock = FakeClock(T0)
+    timer = FakeTimer(clock)
+    svc = ProgramService(clock, timer)
+    doc = ExperimentDocument(
+        id="fuzz_wm",
+        name="fuzz_wm",
+        app_version="0.1.0.0",
+        roles=(Role(id="r1", response_timeout_ms=200),),
+        program=(WaitStep(id="w1", duration_ms=3_600_000),),
+    )
+    svc.start(doc, {"r1": "sess"}, {"sess": _FuzzHandle("sess")})
+    runner = svc.runner
+    assert runner is not None
+    runner.acknowledge_journal(runner._journal_seq - 1)
+    unacked: set[int] = set()
+    prev_max_seq = runner._journal_seq - 1
+    total_tags = [0]
+    delivered: list[int] = []
+    orig_on_event = runner.on_event
+
+    def recording_on_event(ev: RunEvent) -> None:
+        if isinstance(ev, FrameEvent):
+            delivered.append(int(ev.values["tag"]))
+        orig_on_event(ev)
+
+    try:
+        with patch.object(runner, "on_event", side_effect=recording_on_event):
+            for b, count in enumerate(bursts):
+                next_tag = total_tags[0]
+                for k in range(count):
+                    svc._frame_inbox.put(
+                        FrameEvent(
+                            "sess", "cmdA", {"tag": next_tag + k}, at_ns=clock.now_ns, role="r1"
+                        )
+                    )
+                total_tags[0] += count
+                svc.pump()
+                for e in runner.journal:
+                    if e.seq > prev_max_seq and e.kind == "frame":
+                        unacked.add(e.seq)
+                if runner._journal_seq:
+                    prev_max_seq = max(prev_max_seq, runner._journal_seq - 1)
+                do_ack = (
+                    sync_mode == 1
+                    or (sync_mode == 0 and b % 2 == 1)
+                    or (sync_mode == 2 and do_sync_flags)
+                    or (sync_mode == 3 and (b % 2 == 0 or do_sync_flags))
+                )
+                if do_ack:
+                    ack_to = runner._journal_seq - 1
+                    runner.acknowledge_journal(ack_to)
+                    unacked = {s for s in unacked if s > ack_to}
+                ret_seqs = [e.seq for e in runner.journal]
+                assert all(y > x for x, y in zip(ret_seqs, ret_seqs[1:], strict=False))
+                ret_set = set(ret_seqs)
+                assert unacked.issubset(ret_set)
+                if not unacked:
+                    frame_ret = sum(1 for e in runner.journal if e.kind == "frame")
+                    assert frame_ret <= MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK
+        assert delivered == list(range(len(delivered))) and len(delivered) <= total_tags[0]
+    finally:
+        svc.close()

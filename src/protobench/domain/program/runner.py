@@ -1325,6 +1325,9 @@ class ProgramRunner:
         self._journal: list[JournalEntry] = []
         self._journal_seq = 0
         self._frame_journal_count = 0
+        self._journal_acked_seq = -1
+        self._journal_sync_attached = False
+        self._guard_last_sample_ns: dict[str, int] = {}
         self._guard_dep_keys: frozenset[str] = frozenset()
         self._guard_series_by_cmd: dict[tuple[str, str], dict[str, frozenset[str]]] = {}
         self._monitor_guard_fields: dict[int, tuple[tuple[str, frozenset[str]], ...]] = {}
@@ -1463,6 +1466,12 @@ class ProgramRunner:
     @property
     def journal(self) -> tuple[JournalEntry, ...]:
         return tuple(self._journal)
+
+    def acknowledge_journal(self, up_to_seq: int) -> None:
+        self._journal_sync_attached = True
+        self._journal_acked_seq = max(self._journal_acked_seq, up_to_seq)
+        if self._frame_journal_count > MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK:
+            self._compact_frame_journal()
 
     @property
     def verdicts(self) -> Mapping[str, CleanupVerdict]:
@@ -1688,15 +1697,26 @@ class ProgramRunner:
         if kind == "frame":
             self._frame_journal_count += 1
             if self._frame_journal_count > MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK:
-                drop = self._frame_journal_count - MAX_FRAME_JOURNAL_ENTRIES
-                kept: list[JournalEntry] = []
-                for entry in self._journal:
-                    if drop and entry.kind == "frame":
-                        drop -= 1
-                        continue
-                    kept.append(entry)
-                self._journal = kept
-                self._frame_journal_count = MAX_FRAME_JOURNAL_ENTRIES
+                self._compact_frame_journal()
+
+    def _compact_frame_journal(self) -> None:
+        target_drop = self._frame_journal_count - MAX_FRAME_JOURNAL_ENTRIES
+        acked = self._journal_acked_seq
+        check_watermark = self._journal_sync_attached
+        kept: list[JournalEntry] = []
+        dropped = 0
+        for entry in self._journal:
+            if (
+                dropped < target_drop
+                and entry.kind == "frame"
+                and (not check_watermark or entry.seq <= acked)
+            ):
+                dropped += 1
+                continue
+            kept.append(entry)
+        if dropped:
+            self._journal = kept
+            self._frame_journal_count -= dropped
 
     def _emit_log(self, iss: Issue, now: int, step: Step | None = None) -> None:
         self._queue.append(
@@ -4252,8 +4272,9 @@ class ProgramRunner:
                     except ExprError:
                         names = set()
             names_by_guard[g.id] = frozenset(names)
+            dep = self._guard_series_dep_names(names)
             self._guard_monitors[g.id] = tuple(
-                ms for ms in self._monitors if self._guard_matches_monitor(names, ms)
+                ms for ms in self._monitors if self._guard_matches_monitor(dep, ms)
             )
         self._build_guard_input_caches(names_by_guard)
 
@@ -4308,18 +4329,21 @@ class ProgramRunner:
                 fmap.setdefault(src.field, set()).add(ser.id)
         mon_guard_fields: dict[int, list[tuple[str, frozenset[str]]]] = {}
         for g_id, names in names_by_guard.items():
+            self._guard_last_sample_ns.setdefault(g_id, self._now_ns)
+            g_deps = self._guard_series_dep_names(set(names))
             for ms in self._guard_monitors.get(g_id, ()):
                 prefix = f"{ms.spec.send.role}.{ms.spec.send.command}."
-                fields: set[str] = {n[len(prefix) :] for n in names if n.startswith(prefix)}
+                fields: set[str] = {n[len(prefix) :] for n in g_deps if n.startswith(prefix)}
                 for ser in self._series_by_id.values():
                     if (
-                        ser.id in names
+                        ser.id in g_deps
                         and ser.source is not None
                         and ser.source.role == ms.spec.send.role
                         and ser.source.command == ms.spec.send.command
                     ):
                         fields.add(ser.source.field)
-                mon_guard_fields.setdefault(id(ms), []).append((g_id, frozenset(fields)))
+                if fields:
+                    mon_guard_fields.setdefault(id(ms), []).append((g_id, frozenset(fields)))
         self._guard_dep_keys = frozenset(dep_names)
         self._guard_series_by_cmd = {
             key: {f: frozenset(ids) for f, ids in fmap.items()}
@@ -4498,53 +4522,78 @@ class ProgramRunner:
         if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
             return
         if event.status is TxOutcome.ANSWERED:
-            sample_t = event.received_at_ns or event.at_ns or now
-            nonfinite_fields = {
-                k
-                for k, v in event.values.items()
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(v)
-            }
-            if not nonfinite_fields:
-                for g_id, _fields in self._monitor_guard_fields.get(id(ms), ()):
-                    self._guard_nonfinite_seen.discard(g_id)
-                ms.misses = 0
-                ms.last_sample_ns = sample_t
-                self._record_response_values_with_t(
-                    role_id=ms.spec.send.role,
-                    command=ms.spec.send.command,
-                    values=event.values,
-                    sample_t=sample_t,
-                )
-                self._journal_entry(
-                    "monitor_ok", step_id=ms.spec.id, role=ms.spec.send.role, detail=str(ms.misses)
-                )
-                self._check_guards(now)
-            else:
-                self._record_response_values_with_t(
-                    role_id=ms.spec.send.role,
-                    command=ms.spec.send.command,
-                    values=event.values,
-                    sample_t=sample_t,
-                )
-                bad_guards = [
-                    g_id
-                    for g_id, fields in self._monitor_guard_fields.get(id(ms), ())
-                    if fields & nonfinite_fields and g_id not in self._guard_nonfinite_seen
-                ]
-                for g_id in bad_guards:
-                    self._guard_nonfinite_seen.add(g_id)
-                    if self._cleanup_started or self._state in (
-                        RunState.STOPPING,
-                        RunState.FINISHED,
-                        RunState.HOLD,
-                    ):
-                        continue
-                    self._guard_cannot_see(g_id, ms.spec.id, now, status="guard_nonfinite")
-                self._monitor_miss(ms, now)
-                if not self._is_stopped_or_cleaning():
-                    self._check_guards(now)
+            self._ev_monitor_answer(
+                ms, event.values, event.received_at_ns or event.at_ns or now, now
+            )
         elif event.status is TxOutcome.TIMEOUT or event.status is TxOutcome.ERROR:
             self._monitor_miss(ms, now)
+
+    def _ev_monitor_answer(
+        self, ms: _MonitorState, values: Mapping[str, Value], sample_t: int, now: int
+    ) -> None:
+        nonfinite_fields = {
+            k
+            for k, v in values.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(v)
+        }
+        watched = self._monitor_guard_fields.get(id(ms), ())
+        valid_fields = set(values) - nonfinite_fields
+        if not nonfinite_fields:
+            for g_id, _fields in watched:
+                self._guard_nonfinite_seen.discard(g_id)
+                self._guard_last_sample_ns[g_id] = max(
+                    self._guard_last_sample_ns.get(g_id, sample_t), sample_t
+                )
+            ms.misses = 0
+            ms.last_sample_ns = sample_t
+            self._record_response_values_with_t(
+                role_id=ms.spec.send.role,
+                command=ms.spec.send.command,
+                values=values,
+                sample_t=sample_t,
+            )
+            self._journal_entry(
+                "monitor_ok", step_id=ms.spec.id, role=ms.spec.send.role, detail=str(ms.misses)
+            )
+            self._check_guards(now)
+            return
+        for g_id, fields in watched:
+            if fields & valid_fields and not fields & nonfinite_fields:
+                self._guard_last_sample_ns[g_id] = max(
+                    self._guard_last_sample_ns.get(g_id, sample_t), sample_t
+                )
+        self._record_response_values_with_t(
+            role_id=ms.spec.send.role,
+            command=ms.spec.send.command,
+            values=values,
+            sample_t=sample_t,
+        )
+        bad_guards = [
+            g_id
+            for g_id, fields in watched
+            if fields & nonfinite_fields and g_id not in self._guard_nonfinite_seen
+        ]
+        for g_id in bad_guards:
+            self._guard_nonfinite_seen.add(g_id)
+            if self._cleanup_started or self._state in (
+                RunState.STOPPING,
+                RunState.FINISHED,
+                RunState.HOLD,
+            ):
+                continue
+            self._guard_cannot_see(g_id, ms.spec.id, now, status="guard_nonfinite")
+        if valid_fields:
+            ms.misses += 1
+            self._journal_entry(
+                "monitor_miss",
+                step_id=ms.spec.id,
+                role=ms.spec.send.role,
+                detail=str(ms.misses),
+            )
+        else:
+            self._monitor_miss(ms, now)
+        if not self._is_stopped_or_cleaning():
+            self._check_guards(now)
 
     def _eval_guard_newly_true(self, now: int) -> list[tuple[int, int, Guard]]:
         scope = self._scope()
@@ -4590,7 +4639,8 @@ class ProgramRunner:
             for ms in mons:
                 period_ns = ms.spec.period_ms * NS_PER_MS
                 limit_ns = max(1, ms.spec.max_misses) * period_ns
-                if now - ms.last_sample_ns > limit_ns:
+                last_t = self._guard_last_sample_ns.get(g.id, ms.last_sample_ns)
+                if now - last_t > limit_ns:
                     self._guard_cannot_see(g.id, ms.spec.id, now, status="guard_stale")
                     return
 
