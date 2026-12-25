@@ -4560,6 +4560,15 @@ class DryRunResult:
     wall_elapsed_ns: int
 
 
+@dataclass(frozen=True, slots=True)
+class DryRunReply:
+    values: Mapping[str, Value]
+    delay_ns: int | None = None
+
+
+type DryRunResponder = Callable[[str, str, Mapping[str, Value], int], DryRunReply | None]
+
+
 class DryRunDriver:
     """Deterministic virtual-time scheduler for dry runs without worker threads (A69).
 
@@ -4578,6 +4587,7 @@ class DryRunDriver:
         latency_ms: int = 5,
         prompt_answer: Value = True,
         max_ticks: int = 200_000,
+        responder: DryRunResponder | None = None,
     ) -> None:
         if time_scale <= 0:
             raise ValueError("time_scale must be positive")
@@ -4588,8 +4598,11 @@ class DryRunDriver:
         self.latency_ns = latency_ms * NS_PER_MS
         self.prompt_answer = prompt_answer
         self.max_ticks = max_ticks
+        self.responder = responder
+        self.records: list[Record] = []
         self.wall_ns = 0
         self._pending: list[tuple[int, int, SendAt]] = []
+        self._reply_values: dict[int, dict[str, Value]] = {}
         self._fields_by_cmd: dict[tuple[str, str], dict[str, Value]] = {}
         runner_any: Any = cast("Any", self.runner)
         for ser in runner_any._series_by_id.values():
@@ -4633,6 +4646,7 @@ class DryRunDriver:
         latency_ms: int = 5,
         prompt_answer: Value = True,
         max_ticks: int = 200_000,
+        responder: DryRunResponder | None = None,
     ) -> DryRunResult:
         if time_scale <= 0:
             raise ValueError(issue("program.error.time_scale", scale=time_scale).code)
@@ -4647,6 +4661,7 @@ class DryRunDriver:
             latency_ms=latency_ms,
             prompt_answer=prompt_answer,
             max_ticks=max_ticks,
+            responder=responder,
         )
         return driver.run()
 
@@ -4659,7 +4674,24 @@ class DryRunDriver:
                 if isinstance(action, SendAt):
                     sent_at = max(self.clock_ns, action.at_ns or self.clock_ns)
                     if action.expect_response:
-                        self._pending.append((sent_at + self.latency_ns, action.request_id, action))
+                        if self.responder is None:
+                            self._pending.append(
+                                (sent_at + self.latency_ns, action.request_id, action)
+                            )
+                        else:
+                            reply = self.responder(
+                                action.role, action.command_id, action.params, sent_at
+                            )
+                            if reply is not None:
+                                delay = (
+                                    self.latency_ns
+                                    if reply.delay_ns is None
+                                    else max(0, reply.delay_ns)
+                                )
+                                self._pending.append((sent_at + delay, action.request_id, action))
+                                self._reply_values[action.request_id] = dict(reply.values)
+                elif isinstance(action, Record):
+                    self.records.append(action)
                 elif isinstance(action, Prompt):
                     self.runner.on_event(
                         PromptAnswerEvent(action.prompt_id, self.prompt_answer, self.clock_ns)
@@ -4675,7 +4707,9 @@ class DryRunDriver:
             act = item[2]
             same_session = act.session_id == action.session_id
             match_req = action.request_id is None or action.request_id == act.request_id
-            if not (same_session and match_req):
+            if same_session and match_req:
+                self._reply_values.pop(act.request_id, None)
+            else:
                 kept.append(item)
         self._pending = kept
 
@@ -4703,8 +4737,11 @@ class DryRunDriver:
             due = sorted((t, rid, a) for t, rid, a in self._pending if t <= self.clock_ns)
             for due_ns, rid, _act in due:
                 self._pending.remove((due_ns, rid, _act))
-                vals: dict[str, Value] = {"ok": 1}
-                vals.update(self._fields_by_cmd.get((_act.role, _act.command_id), {}))
+                if self.responder is None:
+                    vals: dict[str, Value] = {"ok": 1}
+                    vals.update(self._fields_by_cmd.get((_act.role, _act.command_id), {}))
+                else:
+                    vals = dict(self._reply_values.pop(rid, {}))
                 self.runner.on_event(
                     TxDoneEvent(rid, TxOutcome.ANSWERED, at_ns=due_ns, values=vals)
                 )
