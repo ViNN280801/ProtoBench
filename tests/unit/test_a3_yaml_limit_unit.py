@@ -285,7 +285,7 @@ def test_non_utf8_binary_garbage_and_oversized_never_raise() -> None:
     assert yaml_step_limit_issue(oversized) is None
 
 
-def test_early_step_limit_issue_handles_yaml_yml_fifo_and_json(
+def test_early_step_limit_issue_handles_yaml_yml_and_json(
     tmp_path: Path,
 ) -> None:
     for suffix in (".yaml", ".yml", ".YAML"):
@@ -297,12 +297,6 @@ def test_early_step_limit_issue_handles_yaml_yml_fifo_and_json(
     small = tmp_path / "small.yaml"
     small.write_bytes(_attacker_bytes(10))
     assert _early_step_limit_issue(small) is None
-
-    fifo = tmp_path / "pipe.yaml"
-    os.mkfifo(fifo)
-    t0 = time.perf_counter()
-    assert _early_step_limit_issue(fifo) is None
-    assert (time.perf_counter() - t0) * 1000.0 < 200.0
 
     directory = tmp_path / "dir.yaml"
     directory.mkdir()
@@ -326,17 +320,60 @@ def test_early_step_limit_issue_handles_yaml_yml_fifo_and_json(
     assert jfound == json_step_limit_issue(jpath.read_bytes())
 
 
-def test_quoted_multiline_fake_program_not_false_refused() -> None:
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes")
+def test_early_step_limit_issue_does_not_block_on_fifo(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe.yaml"
+    mkfifo = getattr(os, "mkfifo", None)
+    assert mkfifo is not None
+    mkfifo(fifo)
+    t0 = time.perf_counter()
+    assert _early_step_limit_issue(fifo) is None
+    assert (time.perf_counter() - t0) * 1000.0 < 200.0
+
+
+def test_regular_file_without_nonblock_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "windows.yaml"
+    path.write_bytes(_attacker_bytes(MAX_STEPS + 1))
+    monkeypatch.delattr(os, "O_NONBLOCK", raising=False)
+    found = _early_step_limit_issue(path)
+    assert found is not None and found.code == "experiment.limit"
+
+
+def test_unusual_indentation_falls_back_to_full_parser() -> None:
+    raw = b"program:\n" + (b" " * 128 + b"- id: w\n") * (MAX_STEPS + 1)
+    assert yaml_step_limit_issue(raw) is None
+
+
+@pytest.mark.parametrize(
+    "real_program",
+    [
+        "program:\n- id: real0\n  kind: log\n  message: m\n",
+        "program: [{id: real0, kind: log, message: m}]\n",
+        '"program":\n- id: real0\n  kind: log\n  message: m\n',
+    ],
+)
+def test_quoted_multiline_fake_program_not_false_refused(real_program: str) -> None:
     fake = "".join(f"- id: fake{i}\n  kind: log\n" for i in range(MAX_STEPS + 1))
     text = (
         "format: protobench.experiment\nformat_version: 1\napp: {version: 0.1.0.0}\n"
         'id: q\nname: q\ndescription: "start\nprogram:\n' + fake + '\n"\n'
-        "roles:\n- id: r1\n  protocol: {id: p1}\n"
-        "program:\n- id: real0\n  kind: log\n  message: m\n"
+        "roles:\n- id: r1\n  protocol: {id: p1}\n" + real_program
     )
     raw = text.encode("utf-8")
     codec = ExperimentCodec(importlib.import_module)
     doc = codec.decode(raw, "yaml")
+    assert len(doc.experiment.program) == 1
+    assert yaml_step_limit_issue(raw) is None
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_multiline_message_containing_item_markers_is_one_step(quote: str) -> None:
+    fake = "- id: fake\n" * MAX_STEPS
+    body = f"- id: real\n  kind: log\n  message: {quote}start\n{fake}end{quote}\n"
+    raw = (_ATTACK_HEADER + body).encode()
+    doc = ExperimentCodec(importlib.import_module).decode(raw, "yaml")
     assert len(doc.experiment.program) == 1
     assert yaml_step_limit_issue(raw) is None
 

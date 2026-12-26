@@ -127,7 +127,8 @@ def _early_step_limit_issue(path: Path) -> Issue | None:
         return None
     fd = -1
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JSON_BYTES:
             return None

@@ -151,7 +151,8 @@ def json_step_limit_issue(data: bytes) -> Issue | None:
 
 
 _YAML_PROGRAM_RE = re.compile(r"(?m)^program:[ \t]*(?:#[^\n]*)?(?:\r?\n|\Z)")
-_YAML_FIRST_ITEM_RE = re.compile(r"(?m)^([ ]*)-(?=[ \t\r]|$)")
+_YAML_FIRST_LINE_RE = re.compile(r"(?m)^[ \t]*[^# \t\r\n]")
+_YAML_FIRST_ITEM_RE = re.compile(r"(?m)^([ ]{0,64})-(?=[ \t\r]|$)")
 
 
 @lru_cache(maxsize=64)
@@ -166,27 +167,27 @@ def _yaml_end_re(indent: int) -> re.Pattern[str]:
 def _yaml_item_res(indent: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
     prefix = r"(?m)^" + " " * indent
     marker = re.compile(prefix + r"-(?=[ \t\r]|$)")
-    key = r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|'[^'\n]+'|\"[^\"\n]+\")"
+    key = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
     valid = re.compile(prefix + r"-(?:[ \t]+" + key + r":(?=[ \t\r]|$)|(?=[ \t]*(?:#|$)))")
     return marker, valid
 
 
 def _yaml_direct_item_count(text: str, start: int) -> int | None:
-    first = _YAML_FIRST_ITEM_RE.search(text, start)
-    if first is None:
+    line = _YAML_FIRST_LINE_RE.search(text, start)
+    if line is None:
         return 0
-    for line in text[start : first.start()].split("\n"):
-        stripped = line.strip(" \t\r")
-        if stripped and not stripped.startswith("#"):
-            return None
+    # Bound the indent before creating or caching indent-specific patterns.
+    first = _YAML_FIRST_ITEM_RE.match(text, line.start())
+    if first is None:
+        return None
     indent = len(first.group(1))
     end_match = _yaml_end_re(indent).search(text, first.start())
     end = end_match.start() if end_match is not None else len(text)
     markers, valid_items = _yaml_item_res(indent)
-    count = len(markers.findall(text, first.start(), end))
+    count = sum(1 for _ in markers.finditer(text, first.start(), end))
     if count <= MAX_STEPS:
         return count
-    if len(valid_items.findall(text, first.start(), end)) != count:
+    if sum(1 for _ in valid_items.finditer(text, first.start(), end)) != count:
         return None
     return count
 
@@ -205,6 +206,10 @@ def yaml_step_limit_issue(data: bytes) -> Issue | None:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
+        return None
+    # A quoted scalar may span unindented lines that look like keys or items.
+    # Leave those documents to the full parser, including quoted keys.
+    if "'" in text or '"' in text:
         return None
     match = _YAML_PROGRAM_RE.search(text)
     if match is None or _YAML_PROGRAM_RE.search(text, match.end()) is not None:
