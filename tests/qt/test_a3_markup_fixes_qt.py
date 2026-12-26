@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel
 
@@ -11,7 +12,6 @@ from protobench.presentation.connection.connection_panel import (
     SECOND_LINE_ROLE,
     DeviceComboModel,
 )
-from protobench.presentation.connection.device_text import escape_tooltip
 from protobench.presentation.context import UiContext
 from security.a3_widgets import (
     TOKEN,
@@ -26,6 +26,14 @@ from security.make_a3_program_markup import (
     prompt_step_tooltip,
     start_to_prompt,
 )
+
+
+def _assert_visible_text(tip: str, expected: str) -> None:
+    label = QLabel()
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByKeyboard)
+    label.setText(tip)
+    label.setSelection(0, len(expected))
+    assert label.selectedText().replace("\u2029", "\n") == expected
 
 
 def test_prompt_banner_plain_text_literal_and_plain_message(
@@ -75,28 +83,35 @@ def test_step_tooltip_escaped_nonempty_issue_escaped_display_plain(
         assert isinstance(raw_display, str)
         assert f"<font color='#ff0000'>{TOKEN}</font>" in raw_display
         assert "&lt;" not in raw_display
+        _assert_visible_text(tip, f"{raw_display}\n<b>issue</b>")
     finally:
         close_area(qapp, area)
 
 
-def test_combo_second_line_raw_tooltip_escaped_literal(qapp: QApplication) -> None:
+@pytest.mark.parametrize(
+    "second",
+    [
+        "no own name - SN <font color='#ff0000'>QZLEG7</font>",
+        f"S/N A&B {TOKEN}",
+        f"It's > 2 {TOKEN}",
+        f"line 1\nline 2 < 3  &  4 {TOKEN}",
+        f"plain serial number {TOKEN}",
+    ],
+)
+def test_combo_second_line_raw_tooltip_escaped_literal(qapp: QApplication, second: str) -> None:
     combo = QComboBox()
-    label = QLabel(combo)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    second = "no own name - SN <font color='#ff0000'>QZLEG7</font>"
     main = "Main <b>title</b>"
     try:
         model = DeviceComboModel(combo)
         model.set_rows((("id-1", main, second, True, True),))
         idx = model.index(0, 0)
         tip = model.data(idx, int(Qt.ItemDataRole.ToolTipRole))
-        assert tip == escape_tooltip(second)
         assert isinstance(tip, str)
         assert model.data(idx, SECOND_LINE_ROLE) == second
         assert model.data(idx, int(Qt.ItemDataRole.DisplayRole)) == main
         results = tooltip_red_pixels(tip, combo)
         assert results is not None and results and all(r == 0 for r in results)
-        assert html.unescape(tip) == second
+        _assert_visible_text(tip, second)
     finally:
         combo.deleteLater()
         QApplication.processEvents()

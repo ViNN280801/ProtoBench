@@ -109,8 +109,8 @@ from protobench.domain.transport import (
 )
 from protobench.presentation.connection.device_text import (
     entry_lines,
-    escape_tooltip,
     key_text,
+    literal_tooltip,
 )
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 from protobench.presentation.connection.network_settings_panel import NetworkAdvancedSettings
@@ -172,7 +172,7 @@ class DeviceComboModel(QAbstractListModel):
         if role == Qt.ItemDataRole.UserRole:
             return identity
         if role == Qt.ItemDataRole.ToolTipRole:
-            return escape_tooltip(second)
+            return literal_tooltip(second)
         if role == SECOND_LINE_ROLE:
             return second
         if role == Qt.ItemDataRole.ForegroundRole and not present:

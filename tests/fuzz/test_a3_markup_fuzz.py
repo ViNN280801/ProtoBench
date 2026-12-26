@@ -53,6 +53,15 @@ def _assert_single_escaped_literal(escaped: str, raw: str) -> None:
     assert "".join(parser.data) == raw
 
 
+def _assert_literal_tooltip(tip: str, raw: str) -> None:
+    escaped = html.escape(raw, quote=True)
+    if escaped == raw:
+        assert tip == raw
+    else:
+        assert tip == f'<span style="white-space: pre-wrap">{escaped}</span>'
+    _assert_single_escaped_literal(escaped, raw)
+
+
 def _t(key: str, /, **kw: object) -> str:
     if "message" in kw:
         return str(kw["message"])
@@ -100,8 +109,7 @@ def test_step_model_tooltip_escapes_summary_and_issue_once(message: str, issue: 
     tip = model.data(idx, Qt.ItemDataRole.ToolTipRole)
     assert isinstance(tip, str)
     expected = f"{message}\n{issue}" if issue else message
-    assert tip == escape_tooltip(expected)
-    _assert_single_escaped_literal(tip, expected)
+    _assert_literal_tooltip(tip, expected)
     assert model.data(idx, Qt.ItemDataRole.DisplayRole) == message
 
     branch_index = model.index_of_step("if1", 0)
@@ -113,8 +121,7 @@ def test_step_model_tooltip_escapes_summary_and_issue_once(message: str, issue: 
     group_col1 = model.data(model.index(0, 1, branch_index), Qt.ItemDataRole.DisplayRole)
     group_display = group_col2 or group_col1
     assert isinstance(group_tip, str) and isinstance(group_display, str)
-    assert group_tip == escape_tooltip(group_display)
-    _assert_single_escaped_literal(group_tip, group_display)
+    _assert_literal_tooltip(group_tip, group_display)
 
 
 @given(second=_TEXT, main=_TEXT)
@@ -132,7 +139,6 @@ def test_device_combo_tooltip_escaped_second_line_raw(second: str, main: str) ->
     idx = model.index(0, 0)
     tip = model.data(idx, int(Qt.ItemDataRole.ToolTipRole))
     assert isinstance(tip, str)
-    assert tip == escape_tooltip(second)
-    _assert_single_escaped_literal(tip, second)
+    _assert_literal_tooltip(tip, second)
     assert model.data(idx, SECOND_LINE_ROLE) == second
     assert model.data(idx, int(Qt.ItemDataRole.DisplayRole)) == main

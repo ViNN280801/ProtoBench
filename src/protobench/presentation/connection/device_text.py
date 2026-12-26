@@ -62,8 +62,16 @@ def group_text(ctx: UiContext, prop: Prop) -> str:
 
 
 def escape_tooltip(text: str) -> str:
-    """Escape device or file text so an AutoText tooltip renders it literally once."""
+    """Escape device or file text for an HTML text node."""
     return html.escape(text, quote=True)
+
+
+def literal_tooltip(text: str) -> str:
+    """Keep plain text untouched and make Qt decode escaped entities exactly once."""
+    escaped = escape_tooltip(text)
+    if escaped == text:
+        return text
+    return f'<span style="white-space: pre-wrap">{escaped}</span>'
 
 
 def value_text(ctx: UiContext, prop: Prop) -> str:
