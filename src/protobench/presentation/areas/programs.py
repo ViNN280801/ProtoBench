@@ -49,6 +49,7 @@ from protobench.application.experiment_editor_run import ProgramRunController
 from protobench.application.experiment_open_index import (
     MAX_JSON_BYTES,
     json_step_limit_issue,
+    yaml_step_limit_issue,
 )
 from protobench.application.ports import Clock, SessionHandle, Timer
 from protobench.domain.expr import Value
@@ -121,7 +122,8 @@ _ADD_KIND_ORDER: tuple[StepKind, ...] = (
 
 
 def _early_step_limit_issue(path: Path) -> Issue | None:
-    if path.suffix.lower() != ".json":
+    suffix = path.suffix.lower()
+    if suffix not in (".json", ".yaml", ".yml"):
         return None
     fd = -1
     try:
@@ -137,7 +139,9 @@ def _early_step_limit_issue(path: Path) -> Issue | None:
     finally:
         if fd >= 0:
             os.close(fd)
-    return json_step_limit_issue(data)
+    if suffix == ".json":
+        return json_step_limit_issue(data)
+    return yaml_step_limit_issue(data)
 
 
 class _AreaShutdownGuard(QObject):
