@@ -20,6 +20,7 @@ from protobench.domain.model.experiment import (
     SendStep,
     Step,
 )
+from protobench.presentation.connection.device_text import escape_tooltip
 from protobench.presentation.program_tab.labels import (
     KIND_KEYS,
     TFunc,
@@ -347,10 +348,11 @@ class StepTreeModel(QAbstractItemModel):
 
     def _tooltip(self, node: _Node) -> str:
         if node.step is None:
-            return self._display(node, 2) or self._display(node, 1)
+            return escape_tooltip(self._display(node, 2) or self._display(node, 1))
         tip = step_summary(node.step, self._t)
         issue_text = self._issues.get(node.step.id)
-        return f"{tip}\n{issue_text}" if issue_text else tip
+        text = f"{tip}\n{issue_text}" if issue_text else tip
+        return escape_tooltip(text)
 
     def _font_for(self, node: _Node) -> QFont | None:
         if node.step is not None and node.step.id == self._current_id:

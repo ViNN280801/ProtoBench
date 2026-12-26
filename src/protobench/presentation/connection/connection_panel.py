@@ -107,7 +107,11 @@ from protobench.domain.transport import (
     StateChanged,
     TlsNegotiatedChanged,
 )
-from protobench.presentation.connection.device_text import entry_lines, key_text
+from protobench.presentation.connection.device_text import (
+    entry_lines,
+    escape_tooltip,
+    key_text,
+)
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 from protobench.presentation.connection.network_settings_panel import NetworkAdvancedSettings
 from protobench.presentation.connection.serial_settings_panel import SerialAdvancedSettings
@@ -167,7 +171,9 @@ class DeviceComboModel(QAbstractListModel):
             return main
         if role == Qt.ItemDataRole.UserRole:
             return identity
-        if role in (SECOND_LINE_ROLE, Qt.ItemDataRole.ToolTipRole):
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return escape_tooltip(second)
+        if role == SECOND_LINE_ROLE:
             return second
         if role == Qt.ItemDataRole.ForegroundRole and not present:
             return self._combo.palette().color(

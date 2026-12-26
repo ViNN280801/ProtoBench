@@ -48,9 +48,6 @@ def _tooltip_red_count(info: DeviceInfo, ctx: UiContext) -> tuple[int, str]:
         QApplication.processEvents()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="ATK-usb-serial-1: USB serial string renders HTML in tooltip"
-)
 def test_usb_serial_combo_tooltip_renders_literal_not_html(
     qapp: QApplication, ui_ctx: UiContext
 ) -> None:
@@ -61,9 +58,6 @@ def test_usb_serial_combo_tooltip_renders_literal_not_html(
     )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="ATK-hid-serial-1: HID serial string renders HTML in tooltip"
-)
 def test_hid_serial_combo_tooltip_renders_literal_not_html(
     qapp: QApplication, ui_ctx: UiContext
 ) -> None:

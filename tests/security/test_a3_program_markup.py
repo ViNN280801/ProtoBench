@@ -31,7 +31,6 @@ from protobench.presentation.context import UiContext
 pytestmark = pytest.mark.security
 
 
-@pytest.mark.xfail(strict=True, reason="ATK-prog-prompt-1: prompt message HTML rendered in banner")
 def test_program_prompt_message_renders_literal_not_html(
     qapp: QApplication, ui_ctx: UiContext
 ) -> None:
@@ -53,9 +52,6 @@ def test_program_prompt_message_renders_literal_not_html(
         close_area(qapp, area)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="ATK-step-tooltip-1: program step tooltip renders HTML markup"
-)
 def test_program_step_tooltip_renders_literal_not_html(
     qapp: QApplication, ui_ctx: UiContext
 ) -> None:
