@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 import os
 import shiboken6
 import stat
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QModelIndex, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -54,7 +55,7 @@ from protobench.application.experiment_open_index import (
 from protobench.application.ports import Clock, SessionHandle, Timer
 from protobench.domain.expr import Value
 from protobench.application.program_defaults import add_w27_default_step
-from protobench.application.programs import PerfCounterClock
+from protobench.application.programs import ChannelSessionHandle, PerfCounterClock
 from protobench.application.settings.app_keys import (
     PROGRAM_FOLLOW,
     PROGRAM_LAST_PATH,
@@ -62,6 +63,7 @@ from protobench.application.settings.app_keys import (
 )
 from protobench.domain.formats.document import FormatError
 from protobench.domain.model.experiment import (
+    ExperimentDocument,
     FaultAction,
     LoopStep,
     OnError,
@@ -75,8 +77,9 @@ from protobench.domain.program.runner import (
     RunOutcome,
     RunState,
     RunnerPreflightError,
+    pin_from_snapshot,
 )
-from protobench.domain.validation import Issue, Level
+from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.program_tab.labels import (
@@ -103,6 +106,28 @@ from protobench.presentation.program_tab.step_model import (
     StepTreeModel,
 )
 from protobench.presentation.undo_qt import QtHistory
+
+if TYPE_CHECKING:
+    from protobench.application.run_recording import RunCoordinator, RunRecordingJob
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingStart:
+    job: RunRecordingJob
+    document: ExperimentDocument
+    bindings: dict[str, str]
+    handles: dict[str, SessionHandle]
+    snapshots: dict[str, object]
+
+    def matches(self, sid: str, current: SessionHandle | None) -> bool:
+        if current is None:
+            return False
+        original = self.handles[sid]
+        same = current is original or (
+            isinstance(original, ChannelSessionHandle) and original.same_channel(current)
+        )
+        return same and current.protocol() == self.snapshots[sid]
+
 
 VARIABLE_COLUMNS = ("name", "value", "unit", "updated")
 RUN_BUTTONS = (("run", "run"), ("pause", "pause"), ("stop", "stop"), ("step", "step"))
@@ -198,6 +223,7 @@ class ProgramsArea(QWidget):
     editor_changed = Signal()
     binding_rebound = Signal(str, str)
     library_run_copy_opened = Signal(object)
+    recording_started = Signal(object, object)
 
     def __init__(
         self,
@@ -265,6 +291,9 @@ class ProgramsArea(QWidget):
         self._close_cleanup: _CloseCleanup | None = None
         self._abandon_box: Any = None
         self._shut_down = False
+        self._closing = False
+        self._pending: _PendingStart | None = None
+        self._recording: RunRecordingJob | None = None
         self._connected_stacks: list[QUndoStack] = []
         self._unsub_doc: Callable[[], None] | None = None
         self._unsub_lang: Callable[[], None] | None = None
@@ -440,6 +469,7 @@ class ProgramsArea(QWidget):
         self.problem_banner.setProperty("role", "banner")
         problem_layout = QHBoxLayout(self.problem_banner)
         self.problem_label = QLabel(self.problem_banner)
+        self.problem_label.setTextFormat(Qt.TextFormat.PlainText)
         self.problem_label.setWordWrap(True)
         self.problem_dismiss = QToolButton(self.problem_banner)
         self.problem_dismiss.setObjectName("programs_problem_dismiss")
@@ -603,6 +633,7 @@ class ProgramsArea(QWidget):
         props_box.setMinimumWidth(em * 20)
 
         self.status_note = QLabel(self)
+        self.status_note.setTextFormat(Qt.TextFormat.PlainText)
         self.status_note.setWordWrap(True)
         self.status_note.setProperty("role", "muted")
         self.status_note.setText("")
@@ -841,6 +872,7 @@ class ProgramsArea(QWidget):
         self._handles = dict(handles)
         if bindings is not None:
             self._bindings = dict(bindings)
+        self._cancel_if_stale()
         self._refresh_binding_panel()
         self._update_buttons()
 
@@ -857,6 +889,7 @@ class ProgramsArea(QWidget):
 
     def set_bindings(self, bindings: Mapping[str, str]) -> None:
         self._bindings = dict(bindings)
+        self._cancel_if_stale()
         self._refresh_binding_panel()
         self._update_buttons()
 
@@ -886,12 +919,7 @@ class ProgramsArea(QWidget):
         return self._editor.preflight_issues(bindings=self._bindings)
 
     def rebind_role(self, role_id: str, session_id: str) -> bool:
-        if self.controller.state in (
-            RunState.RUNNING,
-            RunState.PAUSED,
-            RunState.HOLD,
-            RunState.STOPPING,
-        ):
+        if self.active or self._closing:
             return False
         if session_id:
             self._bindings[role_id] = session_id
@@ -944,8 +972,18 @@ class ProgramsArea(QWidget):
             self._refresh_all()
         return ok
 
-    def start_run(self) -> bool:
+    @property
+    def active(self) -> bool:
         if self._shut_down:
+            return False
+        return (
+            self._pending is not None
+            or self._recording is not None
+            or self.controller.state not in (RunState.IDLE, RunState.FINISHED)
+        )
+
+    def start_run(self) -> bool:
+        if self._shut_down or self._closing or self._pending is not None:
             return False
         state = self.controller.state
         if state is RunState.PAUSED:
@@ -958,7 +996,7 @@ class ProgramsArea(QWidget):
             self._refresh_all()
             self.tab_status_changed.emit()
             return ok
-        if state not in (RunState.IDLE, RunState.FINISHED):
+        if self.active:
             return False
         self.cleanup_panel.acknowledge()
         self._clear_problem()
@@ -981,6 +1019,8 @@ class ProgramsArea(QWidget):
         if not handles:
             self._show_problem_key("programs.no_handles_reason")
             return False
+        if self._ctx.runs is not None:
+            return self._prepare_recording(self._ctx.runs)
         ok = self.controller.start(self._editor.model, self._bindings, handles, dry_run=False)
         if not ok:
             self._show_preflight_issues(self.controller.preflight_issues)
@@ -988,11 +1028,120 @@ class ProgramsArea(QWidget):
             return False
         return self._after_run_started()
 
+    def _prepare_recording(self, runs: RunCoordinator) -> bool:
+        document = self._editor.model
+        bindings = dict(self._bindings)
+        handles = {
+            sid: handle
+            for rid, sid in bindings.items()
+            if (handle := self._handles.get(sid) or self._handles.get(rid)) is not None
+        }
+        snapshots = {sid: h.protocol() for sid, h in handles.items()}
+        pins = {sid: pin_from_snapshot(obj) for sid, obj in snapshots.items()}
+        problems = self._editor.preflight_issues(bindings, pins)
+        if problems:
+            self._show_preflight_issues(problems)
+            return False
+        try:
+            job = runs.prepare(document, bindings, handles, clock=self._clock)
+        except (OSError, RuntimeError, ValueError) as exc:
+            code = exc.errno if isinstance(exc, OSError) else 0
+            self._recording_failed(issue("journal.error.writer_failed", errno=code or 0))
+            return False
+        self._pending = _PendingStart(job, document, bindings, handles, snapshots)
+        self._set_status("programs.recording.preparing")
+        self._ui_timer.start(50)
+        self._refresh_all()
+        self.tab_status_changed.emit()
+        return True
+
+    def _cancel_if_stale(self) -> None:
+        pending = self._pending
+        if pending is None:
+            return
+        if (
+            self._editor.model is not pending.document
+            or self._bindings != pending.bindings
+            or any(
+                not pending.matches(sid, self._handles.get(sid) or self._handles.get(role))
+                for role, sid in pending.bindings.items()
+                if sid in pending.handles
+            )
+        ):
+            self._cancel_start()
+            self._show_problem_key("programs.recording.stale")
+
+    def _cancel_start(self) -> None:
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        pending.job.cancel()
+        self._ui_timer.stop()
+        self._set_status("programs.recording.cancelled")
+        self._refresh_all()
+        self.tab_status_changed.emit()
+
+    def _poll_start(self) -> None:
+        self._cancel_if_stale()
+        pending = self._pending
+        if pending is None or not pending.job.ready:
+            return
+        self._pending = None
+        self._ui_timer.stop()
+        job = pending.job
+        problem = job.problem
+        if problem is not None:
+            job.cancel()
+            self._recording_failed(problem)
+        elif self.controller.start(
+            pending.document, pending.bindings, pending.handles, recording=job
+        ):
+            self._recording = job
+            self._status_pair = None
+            self.recording_started.emit(pending.document, job)
+            self._after_run_started()
+            self._poll_recording()
+            return
+        else:
+            self._status_pair = None
+            self._show_preflight_issues(self.controller.preflight_issues)
+        self._refresh_all()
+        self.tab_status_changed.emit()
+
+    def _recording_failed(self, problem: Issue) -> None:
+        self._status_pair = None
+        self._render_status()
+        self._problem_info = ("recording", problem)
+        self._render_problem()
+        self.problem_banner.setVisible(True)
+        self._sync_banners_visibility()
+
+    def _poll_recording(self) -> None:
+        job = self._recording
+        if job is None:
+            return
+        finished = job.finished
+        problem = job.problem
+        if problem is not None and self._problem_info != ("recording", problem):
+            self._recording_failed(problem)
+        if self.controller.state is not RunState.FINISHED:
+            return
+        if not finished:
+            if problem is None:
+                self._set_status("programs.recording.finishing")
+            return
+        self._recording = None
+        self._ui_timer.stop()
+        if problem is None:
+            self._set_status("programs.recording.saved", run_id=job.run_id)
+        self._refresh_all()
+        self.tab_status_changed.emit()
+
     def _after_run_started(self) -> bool:
         self._ran_once = True
         self._prompt_attention = False
         self._hold_since_ns = None
-        self._ui_timer.start()
+        self._ui_timer.start(250)
         self._refresh_all()
         self.tab_status_changed.emit()
         return True
@@ -1069,6 +1218,9 @@ class ProgramsArea(QWidget):
         kind = self._problem_info[0]
         if kind == "key":
             self.problem_label.setText(self._ctx.t(self._problem_info[1], **self._problem_info[2]))
+        elif kind == "recording":
+            reason = self._ctx.issue_text(self._problem_info[1])
+            self.problem_label.setText(self._ctx.t("programs.recording.failed", reason=reason))
         elif kind == "issues":
             _tag, issues, count = self._problem_info
             head = self._ctx.t("programs.plural.preflight_errors", count=count)
@@ -1166,6 +1318,8 @@ class ProgramsArea(QWidget):
         return False
 
     def open_from_path(self, path: Path, *, discard: bool = False) -> bool:
+        if self.active or self._closing:
+            return False
         if self._codec is None or self._files is None:
             self._show_problem_key("programs.file.no_services")
             return False
@@ -1322,20 +1476,31 @@ class ProgramsArea(QWidget):
         parts: list[str] = []
         if self.controller.prompts or self._prompt_attention:
             parts.append(t("programs.tab.prompt_suffix"))
-        state = self.controller.state
         is_dry = self.controller.dry_run or self._dry_run_completed
-        if state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD, RunState.STOPPING):
+        if self.active:
             parts.append(t("programs.tab.run_suffix"))
-            if is_dry:
+            if is_dry and self._pending is None:
                 parts.append(t("programs.tab.dry_suffix"))
         elif is_dry and self._last_dry_result is not None and self.dry_run.isChecked():
             parts.append(t("programs.tab.dry_suffix"))
         return "".join(parts)
 
+    def request_shutdown(self) -> None:
+        """Allow cleanup timers to run while the window drains all sessions."""
+        if self._closing or self._shut_down:
+            return
+        self._closing = True
+        self._cancel_start()
+        self.controller.close()
+
     def shutdown(self) -> None:
         if self._shut_down:
             return
         self._shut_down = True
+        self._recording = None
+        if self._pending is not None:
+            self._pending.job.cancel()
+            self._pending = None
         self._shutdown_guard.disarm()
         self._disconnect_stack_signals()
         if shiboken6.isValid(self._ui_timer):
@@ -1358,7 +1523,7 @@ class ProgramsArea(QWidget):
         if not shiboken6.isValid(self._qt_timer):
             self.controller.force_release_handles()
             return
-        if self.controller.state in (RunState.IDLE, RunState.FINISHED):
+        if self._closing or self.controller.state in (RunState.IDLE, RunState.FINISHED):
             self.controller.force_release_handles()
             self._qt_timer.close()
             return
@@ -1388,10 +1553,16 @@ class ProgramsArea(QWidget):
         self._refresh_all()
 
     def _on_stop_button(self) -> None:
+        if self._pending is not None:
+            self._cancel_start()
+            return
         self.controller.stop(emergency=False)
         self._refresh_all()
 
     def _on_emergency_button(self) -> None:
+        if self._pending is not None:
+            self._cancel_start()
+            return
         self.controller.stop(emergency=True)
         self._refresh_all()
 
@@ -1408,6 +1579,10 @@ class ProgramsArea(QWidget):
     def _on_ui_tick(self) -> None:
         if self._shut_down:
             return
+        if self._pending is not None:
+            self._poll_start()
+            return
+        self._poll_recording()
         self.controller.refresh()
         self._refresh_run_ui()
         self._refresh_hold()
@@ -1437,8 +1612,10 @@ class ProgramsArea(QWidget):
             self.cleanup_panel.show_progress(stage, total, self.controller.verdicts)
         changed = state is not self._last_state
         self._last_state = state
-        if state in (RunState.IDLE, RunState.FINISHED):
+        if not self.active:
             self._ui_timer.stop()
+        elif self._recording is not None and state is RunState.FINISHED:
+            self._ui_timer.start(50)
         self._refresh_run_warnings()
         self._refresh_run_ui()
         self._refresh_hold()
@@ -1588,7 +1765,8 @@ class ProgramsArea(QWidget):
 
     def _sync_edit_mode(self) -> None:
         state = self.controller.state
-        if state in (RunState.RUNNING, RunState.HOLD, RunState.STOPPING):
+        locked = state in (RunState.RUNNING, RunState.HOLD, RunState.STOPPING)
+        if self._pending is not None or locked:
             self._editor.set_edit_mode(EditMode.LOCKED)
         elif state is RunState.PAUSED:
             self._editor.set_edit_mode(EditMode.PARAMS_ONLY)
@@ -1659,14 +1837,18 @@ class ProgramsArea(QWidget):
         has_steps = bool(self._editor.model.program)
         run_b = self.buttons["run"]
         run_b.setEnabled(
-            state is RunState.PAUSED or (state in (RunState.IDLE, RunState.FINISHED) and has_steps)
+            not self._closing and (state is RunState.PAUSED or (not self.active and has_steps))
         )
+        self.dry_run.setEnabled(not self.active)
         self.buttons["pause"].setEnabled(state is RunState.RUNNING)
         self.buttons["step"].setEnabled(state is RunState.PAUSED)
-        self.buttons["stop"].setEnabled(state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD))
+        self.buttons["stop"].setEnabled(
+            self._pending is not None or state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD)
+        )
         self.abandon_button.setEnabled(state is RunState.STOPPING)
         self.emergency_button.setEnabled(
-            state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD, RunState.STOPPING)
+            self._pending is not None
+            or state in (RunState.RUNNING, RunState.PAUSED, RunState.HOLD, RunState.STOPPING)
         )
         free = self._editor.can_edit_structure()
         has_sel = self._selected_step_id is not None and not self._selected_fixed
@@ -1677,7 +1859,7 @@ class ProgramsArea(QWidget):
         self.move_down.setEnabled(free and has_sel)
         self.undo_button.setEnabled(self._editor.can_undo())
         self.redo_button.setEnabled(self._editor.can_redo())
-        self.open_button.setEnabled(state in (RunState.IDLE, RunState.FINISHED))
+        self.open_button.setEnabled(not self.active)
         self.save_button.setEnabled(free)
         self.save_as_button.setEnabled(free)
 
@@ -1784,7 +1966,7 @@ class ProgramsArea(QWidget):
 
     def _refresh_binding_panel(self) -> None:
         role_states = {r.id: self.controller.role_state(r.id) for r in self._editor.model.roles}
-        locked = self.controller.state not in (RunState.IDLE, RunState.FINISHED)
+        locked = self.active
         self.binding_panel.set_state(
             self._editor.model,
             self._bindings,
@@ -1795,9 +1977,7 @@ class ProgramsArea(QWidget):
 
     def _refresh_binding_states(self) -> None:
         role_states = {r.id: self.controller.role_state(r.id) for r in self._editor.model.roles}
-        self.binding_panel.update_states(
-            role_states, self.controller.state not in (RunState.IDLE, RunState.FINISHED)
-        )
+        self.binding_panel.update_states(role_states, self.active)
 
     def _refresh_vars_table(self) -> None:
         live: Mapping[str, Value] = (

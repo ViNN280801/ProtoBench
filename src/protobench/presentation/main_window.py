@@ -8,7 +8,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -63,10 +63,24 @@ from protobench.presentation.settings_window import PathLabel
 from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
 
 if TYPE_CHECKING:
+    from protobench.presentation.run_history import RunHistory
     from protobench.presentation.settings_window import ProfileActions
 
 _log = logging.getLogger(__name__)
 MIN_SIZE = QSize(960, 600)  # UX16
+
+
+def _drain_until(done: Callable[[], bool], timeout_ms: int) -> None:
+    """Keep processing controller timers under a single deadline for all tabs."""
+    if done():
+        return
+    loop = QEventLoop()
+    poll = QTimer(loop)
+    poll.timeout.connect(lambda: loop.quit() if done() else None)
+    poll.start(10)
+    QTimer.singleShot(timeout_ms, loop, loop.quit)
+    loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+    poll.stop()
 
 
 def _action_shortcuts(actions: ActionManager, action_id: str) -> list[QKeySequence]:
@@ -179,6 +193,9 @@ class MainWindow(QMainWindow):
         self._menus: dict[str, QMenu] = {}
         self._theme_group = QActionGroup(self)
         self._language_group = QActionGroup(self)
+        self._run_history: RunHistory | None = None
+        self.run_logs = QAction(self)
+        self.run_logs.setEnabled(False)
         self._build_menus()
         self._connect()
         self._undo_filter = UndoShortcutFilter(
@@ -192,6 +209,8 @@ class MainWindow(QMainWindow):
             self.destroyed.connect(lambda: app.removeEventFilter(filt))
         self._restore()
         self.first_painted.connect(self._schedule_protocols)
+        if ctx.runs is not None:
+            self.first_painted.connect(self._start_run_history, Qt.ConnectionType.QueuedConnection)
         self.layouts.restore()
         if ctx.settings.get(monitor.COLLAPSED):
             self.exchange.collapse_panel()
@@ -201,6 +220,16 @@ class MainWindow(QMainWindow):
     def _load_shortcuts(self) -> ShortcutMap:
         defaults = {s.id: default_keys(s) for s in self.ctx.action_specs}
         return load_shortcuts(self.ctx.settings, self.ctx.action_specs, defaults, normalise)
+
+    def _start_run_history(self) -> None:
+        if self._closing_confirmed or self.ctx.runs is None or self._run_history is not None:
+            return
+        from protobench.presentation.run_history import RunHistory
+
+        self._run_history = RunHistory(self.ctx, self.ctx.runs, self.show_status, self)
+        self.run_logs.triggered.connect(self._run_history.show_logs)
+        self.run_logs.setEnabled(True)
+        self._run_history.scan_on_startup()
 
     def _build_menus(self) -> None:
         bar = self.menuBar()
@@ -216,6 +245,8 @@ class MainWindow(QMainWindow):
         m["file"].addActions([a[key] for key in _PROTOCOL_ACTIONS])
         m["file"].addSeparator()
         m["file"].addAction(a["session_profiles"])
+        if self.ctx.runs is not None:
+            m["file"].addAction(self.run_logs)
         m["file"].addSeparator()
         m["file"].addAction(a["file_exit"])
         m["edit"].addActions([a["edit_undo"], a["edit_redo"]])
@@ -348,6 +379,8 @@ class MainWindow(QMainWindow):
         Existing tabs and their unsaved edits stay untouched; new sessions keep their
         channels closed. Never raises back into the IPC callback.
         """
+        if self._closing_confirmed:
+            return
         try:
             self._activate_from_launch()
             if request.get("type") == "open_session":
@@ -961,6 +994,9 @@ class MainWindow(QMainWindow):
         """Every text of the window in the current language."""
         t = self.ctx.t
         self.setWindowTitle(t("app.name"))
+        self.run_logs.setText(t("run_history.action"))
+        if self._run_history is not None:
+            self._run_history.retranslate()
         for name, menu in self._menus.items():
             menu.setTitle(t(f"menu.{name}"))
         self._theme_menu.setTitle(t("menu.theme"))
@@ -1324,8 +1360,19 @@ class MainWindow(QMainWindow):
         self._closing_confirmed = True
         # The bridge joins discovery and flushes aliases before the final settings sync.
         self._rate_timer.stop()
-        for tab in self._tab_of.values():
+        if self._run_history is not None:
+            self._run_history.shutdown()
+        tabs = tuple(self._tab_of.values())
+        for tab in tabs:
+            tab.programs.request_shutdown()
+        _drain_until(lambda: not any(tab.programs.active for tab in tabs), 800)
+        for tab in tabs:
             tab.programs.shutdown()
+        runs = self.ctx.runs
+        if runs is not None:
+            runs.shutdown()
+            _drain_until(lambda: runs.wait(0.0), 250)
+        for tab in tabs:
             tab.shutdown()
         self._capture_close_failed = not self.exchange.capture.close_sessions(set())
         self.bridge.stop()

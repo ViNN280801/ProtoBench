@@ -180,6 +180,14 @@ class ChannelSessionHandle:
     def protocol(self) -> object:
         return self._default_protocol
 
+    def same_channel(self, other: SessionHandle) -> bool:
+        """Compare refreshed adapters without transferring an active lease."""
+        return (
+            isinstance(other, ChannelSessionHandle)
+            and self._session is other._session
+            and self._owner == other._owner
+        )
+
     def _lease_for_run(self) -> Lease:
         lease = self._lease
         if lease is None or lease.released:
@@ -522,17 +530,15 @@ class ProgramService:
         return StopCommand(self._clock.monotonic_ns())
 
     def close(self) -> None:
-        """Bounded non-blocking close: request stop with cleanup; abandon active timers.
-
-        Never blocks or sleeps. If still running program steps, initiates a graceful
-        stop (emergency cancel of pending program transactions via runner actions) and
-        runs cleanup via timers; a finished run simply releases its timer handle.
-        """
+        """Request a graceful stop without blocking the driving thread."""
         if self._runner is not None and self._runner.state is not RunState.FINISHED:
-            self.on_event(self._local_stop_command())
+            if self._runner.state is not RunState.STOPPING:
+                self.on_event(self._local_stop_command())
+            # Cleanup waits and deadlines use the timer armed by the stop command.
+            # The Done action cancels it and releases the handles.
+            return
         self._cancel_period_timer()
-        if self._runner is None or self._runner.state is RunState.FINISHED:
-            self._release_handles()
+        self._release_handles()
 
     def _require_runner(self) -> ProgramRunner:
         if self._runner is None:

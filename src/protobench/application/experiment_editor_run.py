@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle, TransactionHandle
 from protobench.application.programs import ProgramService
@@ -45,6 +46,10 @@ from protobench.domain.program.runner import (
     normalize_bindings,
 )
 from protobench.domain.validation import Issue, issue
+
+if TYPE_CHECKING:
+    from protobench.application.run_journal import JournaledProgramService
+    from protobench.application.run_recording import RunRecordingJob
 
 NS_PER_MS = 1_000_000
 
@@ -155,8 +160,11 @@ class ProgramRunController:
         self._on_change = on_change
         self._on_prompt = on_prompt
         self._timer = _CallbackTimer(timer, self)
-        factory = service_factory or _default_service_factory
-        self._service = factory(clock, self._timer, self._on_action)
+        self._factory = service_factory or _default_service_factory
+        self._service: ProgramService | JournaledProgramService = self._factory(
+            clock, self._timer, self._on_action
+        )
+        self._recording: RunRecordingJob | None = None
         self._preflight_issues: tuple[Issue, ...] = ()
         self._dry_run = False
         self._track = _Track()
@@ -174,7 +182,7 @@ class ProgramRunController:
         self._on_prompt = on_prompt
 
     @property
-    def service(self) -> ProgramService:
+    def service(self) -> ProgramService | JournaledProgramService:
         return self._service
 
     @property
@@ -312,13 +320,50 @@ class ProgramRunController:
         handles: Mapping[str, SessionHandle],
         *,
         dry_run: bool = False,
+        recording: RunRecordingJob | None = None,
     ) -> bool:
-        if self._service.state not in (RunState.IDLE, RunState.FINISHED) or not handles:
+        if (
+            self._service.state not in (RunState.IDLE, RunState.FINISHED)
+            or not handles
+            or (dry_run and recording is not None)
+        ):
+            if recording is not None and recording is not self._recording:
+                recording.cancel()
+            return False
+        if not self._select_service(document, bindings, handles, recording):
             return False
         self._close_requested = False
         self._warnings = []
         self._warning_keys = set()
         bmap = normalize_bindings(dict(bindings))
+        self._track = self._new_track(document)
+        try:
+            self._service.start(document, bmap, dict(handles))
+        except RunnerPreflightError as exc:
+            self._preflight_issues = tuple(exc.issues)
+        except SessionStateError as exc:
+            self._preflight_issues = (issue(exc.message_key or "channel.error.session_busy"),)
+        except Exception:
+            if recording is not None:
+                recording.cancel()
+            raise
+        else:
+            self._preflight_issues = (
+                tuple(self._service.preflight_issues) if self._service.runner is None else ()
+            )
+        if self._preflight_issues:
+            if recording is not None:
+                recording.reject()
+            self._track = _Track()
+            self._notify()
+            return False
+        self._active_handles = dict(handles)
+        self._preflight_issues = ()
+        self._dry_run = dry_run
+        self.after_async()
+        return True
+
+    def _new_track(self, document: ExperimentDocument) -> _Track:
         totals: dict[str, int | None] = {}
         leaf_ancestors: dict[str, tuple[str, ...]] = {}
         all_stack: list[tuple[Step, tuple[str, ...]]] = [
@@ -337,34 +382,30 @@ class ProgramRunController:
             elif isinstance(step, ParallelStep):
                 for branch in step.branches:
                     all_stack.extend((c, child_anc) for c in reversed(branch.steps))
-        self._track = _Track(
+        return _Track(
             started_ns=self._clock.monotonic_ns(),
             loop_ancestors=leaf_ancestors,
             loop_totals=totals,
             role_ids={r.id for r in document.roles},
             planned_ns=_estimate_ns(document.program),
         )
-        try:
-            self._service.start(document, bmap, dict(handles))
-        except RunnerPreflightError as exc:
-            self._track = _Track()
-            self._preflight_issues = tuple(exc.issues)
-            self._notify()
-            return False
-        except SessionStateError as exc:
-            self._track = _Track()
-            self._preflight_issues = (issue(exc.message_key or "channel.error.session_busy"),)
-            self._notify()
-            return False
-        if self._service.runner is None and self._service.preflight_issues:
-            self._track = _Track()
-            self._preflight_issues = tuple(self._service.preflight_issues)
-            self._notify()
-            return False
-        self._active_handles = dict(handles)
-        self._preflight_issues = ()
-        self._dry_run = dry_run
-        self.after_async()
+
+    def _select_service(
+        self,
+        document: ExperimentDocument,
+        bindings: Mapping[str, str],
+        handles: Mapping[str, SessionHandle],
+        recording: RunRecordingJob | None,
+    ) -> bool:
+        if recording is not None:
+            adapter = recording.attach(document, bindings, handles, self._timer, self._on_action)
+            if adapter is None:
+                self._preflight_issues = (recording.problem or issue("programs.recording.stale"),)
+                return False
+            self._service = adapter
+        elif self._recording is not None:
+            self._service = self._factory(self._clock, self._timer, self._on_action)
+        self._recording = recording
         return True
 
     def pause(self) -> bool:
@@ -493,6 +534,8 @@ class ProgramRunController:
         self.after_async()
 
     def force_release_handles(self) -> None:
+        if self._recording is not None:
+            self._recording.cancel()
         handles = list(self._active_handles.values())
         self._active_handles.clear()
         for handle in handles:

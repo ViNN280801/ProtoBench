@@ -55,7 +55,7 @@ This manual describes what the program actually does in this build. Button capti
   - [6.7 Run, pause, hold, and stop lifecycle](#sec-run-lifecycle)
   - [6.8 Role cleanup and safe state](#sec-cleanup)
   - [6.9 Trial run and time scale](#sec-dry-run)
-  - [6.10 Run journal and recovery: UI status](#sec-journal-status)
+  - [6.10 Run logs and recovery](#sec-journal-status)
 - [7. Plots](#sec-plots)
   - [7.1 Plot area and settings panel](#sec-plots-area)
   - [7.2 Series, X axis, and derived series expressions](#sec-plot-series)
@@ -191,7 +191,7 @@ A typical bench session follows a safe sequence in which nothing reaches the ins
 3. **Verify one command manually or in the editor.** In `Terminal` choose `HEX`, enter the frame bytes (you can copy them from `Frame HEX` in the protocol editor) and press `Send`, or press `Enter` in the input field. Inspect TX and RX in the bottom `Exchange` dock and read the detail pane `Record decoding` on the right of the log. Remember: raw bytes sent manually from the terminal do not carry a per-command `ReceivePlan`, so the log shows their transport details (`{n} B` chunk summary and `Protocol decoding is unavailable. Only transport details are shown.`) rather than a command-matched decoded header. For a full decoded request/response pair, run the command through a program `Send command` step.
 4. **Prepare and bind an experiment.** Open a program file with `Open...` on the `Program` area, check `Role bindings` so every role points to an open session with `Compatible` in the `Compatibility` column. If roles show `No session bound`, select the correct session in the role's `Session` combo.
 5. **Test logic without hardware first.** Enable `Trial run on the simulator` and press `Run` in the `Program` area to run the document on virtual clocks. Understand what this does in the current build (Section 6.9): it runs a deterministic `DryRunDriver` logic simulation, not network frames against a device server. For real frame exchange against a simulated instrument, connect a `TCP client` session to the photometer example server or to your own simulator server from Chapter 5.
-6. **Capture results.** Before pressing `Run` for a real measurement, press `Start capture` in the `Exchange` dock (or `Session` -> `Start capture`) in `JSON Lines` or `CSV` format so every frame and event is written to disk independently of screen filters. Use `Program` area buttons `Run`, `Pause`, `Resume`, `Stop`, `Emergency stop`, and `Step` rather than the global skeleton shortcuts (`F5`, `F6`, `Shift+F5`, `F10`) which are not wired to the runner in this build (Section 9.6).
+6. **Save results.** Each real run creates a log. Use `File` -> `Run logs...` to export the measurements (Section 6.10). For a separate trace of the bytes sent and received, choose `Start capture` in `Exchange` before pressing `Run`. Use `Program` area buttons `Run`, `Pause`, `Resume`, `Stop`, `Emergency stop`, and `Step` rather than the global skeleton shortcuts (`F5`, `F6`, `Shift+F5`, `F10`) which are not wired to the runner in this build (Section 9.6).
 7. **Finish safely.** Always let the cleanup block run. If the `Cleanup result` card reports `device unreachable` or `failed` for any role, physically check and make safe lamps, heaters, valves, and actuators before pressing `Acknowledge` (Section 6.8).
 
 <a id="sec-editions"></a>
@@ -1467,7 +1467,7 @@ Roles (`Role`). Each role is one instrument's logical slot in the experiment. Fi
   - `digest` (canonical protocol sha256, 64 lowercase hex characters, pinning protocol content at save time);
 - `profile` - optional connection-profile name hint;
 - `response_timeout_ms` - role response timeout in ms (default `None`, then timeout comes from protocol/command). Fallback timeout for steps without an explicit `Step timeout, ms`;
-- `sample_time` - timestamp assignment for recorded samples (`SampleTime`): `mid` (default - midpoint between request send and response receipt, best compromise for slow links), `tx` (send instant), or `rx` (receipt instant);
+- The role setting `sample_time` accepts `mid` (default, halfway between sending the request and receiving the response), `tx` (request sent) and `rx` (response received). For `source` fields, the run log currently uses the response receipt time for all three settings.
 - `cleanup` - optional `CleanupBlock` for safe shutdown (`deadline_ms` default `5000`, `stage` default `1`, `steps` list).
 
 Behaviour of references when opening a program file: opening a program never opens channels or sends commands. Relative `protocol.file` resolves relative to the program file location. If the file at that relative path is unavailable, lookup by known `id` in a known protocol library is attempted when a library exists (with ambiguity resolution); in the Client build there is no library fallback - place the protocol file beside the program under the specified `file` name. Mismatches in `id`, `version`, or `digest` against the session's actual protocol produce `Level.WARNING` findings; missing required commands, parameters, or response fields, or parameter type mismatches, produce blocking `Level.ERROR` findings (Section 6.6).
@@ -1575,7 +1575,7 @@ Parameters of each step kind (visible panel fields plus JSON-only model fields):
    - Variable must be declared in `variables` (else `program.error.unknown_variable`), and result type must match declared `VariableType` (`float`, `int`, `bool`, `string`; `bool` is not accepted as `int` under strict type check) - otherwise `program.error.variable_type`. Stored in runner `_vars` scope, immediately visible to subsequent expressions by variable name.
 6. **`record` - `Plot point` (`RecordStep`).**
    - Panel: `Series` (combo of series ID from document `series`; in JSON `series` is a list of up to `64` series IDs per step `MAX_RECORD_SERIES = 64`, simplified panel combo picks one series). Adding a `record` step when no series exist creates a series with placeholder expression `"0"` referenced by the step.
-   - Meaning: emits a `Record` action bound by role `sample_time` to record point(s) of listed series. For `source` series (`role`, `command`, `field`), value comes from the fresh response field cached from command exchange. Runner records the step in its semantic journal; automatic delivery of these live points into `PlotsArea` on screen is not yet wired in `MainWindow` via `SampleSink` (honest status in 7.1 and 6.10).
+   - A `source` series takes its value from the latest matching response field (`role`, `command`, `field`). The run log timestamps the measurement when the response arrives, regardless of the role's `sample_time` setting. During a real run, ProtoBench logs the `Record` step and updates matching time-axis plots in the same session (Sections 6.10 and 7.1).
 7. **`prompt` - `Operator prompt` (`PromptStep`).**
    - Panel: `Message` (`message` text) and `Step timeout, ms`. Remaining fields are set in JSON `PromptStep`: `mode` (`info`, `confirm`, `input`; default `info`), `variable` (variable ID storing operator answer; `""` for info prompt without variable write), `timeout_ms` (own operator-response timeout in ms; when omitted no countdown runs and prompt waits for a human indefinitely), and `on_timeout` (`"continue"`, `"hold"`, or `"stop"`; when omitted runner uses `continue`).
    - Operator sees banner `Operator prompt`, tab suffix ` [operator prompt]`, prompt text and context `Step {step}`. With several parallel prompts awaiting answers simultaneously, selector `Pending prompts ({count})` switches which prompt is displayed. With a deadline, countdown `Response timeout: {seconds} s` is shown.
@@ -1938,23 +1938,28 @@ Time-scale parameter `time_scale` is Python-API only (no GUI slider/field for it
 
 For custom trial responses from Python (realistic field values or simulating device silence to test hold/retry branches), pass `responder` of type `DryRunResponder`: `responder(role, command_id, params, sent_at_ns) -> DryRunReply | None` returning `DryRunReply(values={...}, delay_ns=...)` with field values and optional delay in ns (`None` delay uses default `latency_ms`). Key testing technique: returning `None` from `responder` enqueues NO simulated reply for that request - modelling instrument SILENCE so driver reaches virtual step timeout and exercises `retries` and `on_error` / `HOLD` on pure virtual time.
 
-### 6.10 Run journal and recovery: UI status
+### 6.10 Run logs and recovery
 
 <a id="sec-journal-status"></a>
-Wave W29 built a complete file-based run-journal core, crash-resilient reader, and run exporter. On current master this core is tested in backend and tests but is NOT wired to the main window's real run button or startup scan. Below we separate clearly what the core does today (and how to use it from Python on run folders produced by hosts/APIs) and what the GUI does NOT do now.
+Press `Run` on the `Program` tab to start a real run. ProtoBench prepares its log before sending commands. If preparation fails, check the message on the tab, available disk space and write permissions. Pausing and resuming a run keeps the same log. Wait for `Run log saved` and the run ID before exporting. `Trial run on the simulator` creates no log or live plot samples.
 
-Current UI wiring status (verified by source search across `src/protobench/presentation`):
+ProtoBench groups logs by the path to the settings file. If you use `--settings-file`, reopen the same profile to find its runs. Each run has its own folder.
 
-- `ProgramsArea` and its `ProgramRunController` call plain `ProgramService` directly on `Run` (run engine W26 predates journal W29). `JournaledProgramService` from `application/run_journal.py` is NOT composed into the window's run pipeline. So a normal run started from `Program` tab does NOT automatically create a run folder with `journal.jsonl` and `run.json` on disk (neither in working directory nor in a `data_root`).
-- `RecoveryScanner` and `RunRecording` (`infrastructure/run_recording.py`) and `export_run` / `read_journal` (`application/run_journal_recovery.py`) are not called from any module in `presentation/`. Consequently, **restarting the program after a power failure or crash does NOT show a dialog offering to recover/export interrupted runs** and does not scan a data folder on startup. Do not look for such a popup in this build.
-- Also not wired is the reverse sample pipeline from `RunRecording` as `SampleSink` into `SeriesStore` for automatic live plot curves from programs (`JournaledProgramService` + `RunRecording` + `RecoveryScanner` integration is documented backlog). In the window you observe live progress via the step tree, `Variables` table, status labels, and `Exchange` log entries. The `Exchange` log and manual capture (`Start capture`) on a session DO write to disk today independently of the absent run journal - that is the reliable way to record GUI runs on disk now.
+- Windows uses `%LOCALAPPDATA%/ProtoBench/runs/<profile>/<run_id>`.
+- Linux uses `$XDG_DATA_HOME/ProtoBench/runs/<profile>/<run_id>`. The default base folder is `~/.local/share`.
 
-What the verified W29 core provides to engineers and Python hosts (when run folders exist): runs conducted via API/host with `RunJournalWriter` / `JournaledProgramService` and `RunRecording` under `data_root` produce a per-run folder named by `run_id` (validated against strict safe-character pattern; bad characters and traversal paths rejected with `journal.error.run_id_invalid` / `journal.error.path_escape` - run path outside data folder). Protected file names (`PROTECTED_RUN_FILENAMES` in `export_common.py`) are never overwritten by exports:
+The folder contains `journal.jsonl` with the experiment snapshot, events and measurements, `run.json` with run metadata and `recording.csv` with sample values and times. For a separate trace of the raw exchange, use `Start capture` in `Exchange`.
 
-- `journal.jsonl` (`JOURNAL_FILENAME`) - JSON Lines journal with sequential `seq`, run `header` (`run_id` and monotonic start time anchor `t0_mono_ns` in ns), events, measurement `samples`, and final completion record (status/outcome and `dropped_samples`);
-- `run.json` (`MANIFEST_FILENAME`) - run manifest/description with format, version, identifier, and statistics;
-- `recording.csv` (`RECORDING_FILENAME`) - full streaming sample records with times and values from which complete `long` table is built;
-- `experiment.json` (snapshot of experiment document for the run) and `raw_capture.jsonl` (raw wire frame capture when raw recording enabled). `RunRecording` durability settings: buffer flush interval `flush_interval_s` default `0.25` s, pending sample queue cap `50000`, raw byte queue cap `16` MiB; `RecordingStats` exposes `samples_enqueued`, `samples_written`, `samples_dropped`, `durable_samples`, and disk `error` (queue overflows are counted in `samples_dropped`/`dropped` rather than corrupting already flushed segments).
+In `Exchange`, the `Save` button (tooltip `Save the log to a file`) saves the visible exchange records. To export measurements and events from a program run, use `File` -> `Run logs...`.
+
+**Export a saved or interrupted run**
+
+1. Open `File` -> `Run logs...`. After startup, ProtoBench checks this profile in the background and opens the window automatically if it finds interrupted runs. You can close it and return later. ProtoBench never restarts the program or deletes the source log during recovery.
+2. Select a run by its ID and start time. Interrupted runs appear first. Runs still recording or saving stay hidden. Choose `Refresh` after saving finishes.
+3. Choose `Export...` and select a parent folder outside the run storage folder. ProtoBench creates a subfolder named after the run ID. If it already exists, choose a different parent folder.
+4. Wait for the result before closing ProtoBench. The export contains `rows.csv` and `long.csv` (UTF-8, comma separator), `run.json`, `experiment.json` and `journal.jsonl`. If the log was interrupted or damaged, check the recovery details in `run.json` for missing records. The original files stay in place.
+
+**Read saved logs from Python**
 
 `RecoveryScanner` and `read_journal` for reading and finding interrupted runs:
 
@@ -1974,6 +1979,7 @@ export_run(
     *,
     data_root=None,
     dest_dir=None,
+    new_dest_only=False,
     delimiter=",",
     bom=False,
     include_value_times=True,
@@ -1985,35 +1991,28 @@ It runs file operations synchronously in the calling thread (call from a worker 
 
 - live `journal.jsonl` and `run.json` in source run folder are NEVER modified; symlinks in source or destination path are rejected (`ValueError` with path-escape key);
 - destination folder is validated against allowed `data_root` containment (cannot export one run inside another run's folder or over another `data_root`, cannot overwrite unrelated protected files);
-- writes full export bundle into separate destination folder: `rows.csv` (`rows` layout per series with value-time columns when `include_value_times=True`, chosen `delimiter` from `,`, `;`, or tab, and UTF-8 BOM when `bom=True`), `long.csv` (`long` layout taking full samples from `recording.csv` or falling back to journal sample records when `recording.csv` absent), `run.json` metadata file (`meta` with format tag, version, `run_id`, alignment/column header info, `counts` and total `dropped_samples`, `outcome`, `clean_finished`, `cleanup` data, `unsafe_roles` list, and `recovery` details), plus companion bundle files (`experiment.json` snapshot and copy of run journal) moved after successful preparation;
-- returns `ExportBundle` with list of written file paths (`paths`/`folder`), row count and `dropped_samples` counts, `clean_finished` flag, and `issues` tuple (any journal recovery gaps or damage found are disclosed in summary and metadata, never hidden).
+- `long.csv` combines the measurements in `recording.csv` and the journal. Each matching sample appears once. If the CSV stops early, the journal can supply the remaining measurements. Genuine repeated measurements are preserved.
+- In `run.json`, `dropped_samples` counts drops reported by both writers. A sample dropped by one writer may still be present in the other file. When the export fills a gap or the CSV writer reports drops, the `recovery` section separates `journal_dropped_samples` and `csv_dropped_samples` and shows the number of measurements restored from the journal in `samples_from_journal`.
+- The returned `ExportBundle` includes file paths, row and sample counts, `clean_finished`, `dropped_samples`, `samples_from_journal` and reading issues.
 
-Runnable Python script to find and export existing run folders (for example created by a Python host with `RunRecording`) in a separate process while ProtoBench window keeps running:
+To export interrupted runs from Python, set `data_root` to a folder of inactive runs. The example uses `new_dest_only=True` to preserve existing exports.
 
 ```python
 from pathlib import Path
-from protobench.infrastructure.run_recording import RecoveryScanner
-from protobench.application.run_journal_recovery import export_run
+from protobench.application.run_journal_recovery import RecoveryScanner, export_run
 
-data_root = Path("/tmp/pb_run_data")
-out_root = Path("/tmp/pb_run_exports")
+data_root = Path("run_data")
+out_root = Path("run_exports")
 out_root.mkdir(parents=True, exist_ok=True)
 
 scanner = RecoveryScanner(data_root)
 for summary in scanner.recoverable_runs():
     dest = out_root / summary.run_id
-    bundle = export_run(summary, data_root=data_root, dest_dir=dest, delimiter=",", bom=False)
+    bundle = export_run(summary, data_root=data_root, dest_dir=dest, new_dest_only=True)
     print(f"exported run_id={summary.run_id} clean={bundle.clean_finished} dropped={bundle.dropped_samples} issues={len(bundle.issues)}")
 ```
 
-If `scanner.recoverable_runs()` returns nothing for a known run folder containing `journal.jsonl`, pass the folder directly: `export_run(Path("/tmp/pb_run_data/my_run_id"), dest_dir=Path("/tmp/export_one"))` (`export_run` docstring states it writes a complete export bundle for both a clean finished run and a recovered interrupted run). Or iterate `data_root.iterdir()` checking for `journal.jsonl` and call `export_run(run_dir, dest_dir=...)` for each run directory without filtering by `recoverable_runs()`.
-
-How to record run results from the GUI window today (all of these work in the current build):
-
-1. Before pressing `Run` on `Program`, click `Start capture` in bottom `Exchange` dock (or `Session` -> `Start capture`), choosing `JSON Lines` (hex bytes plus metadata without table truncation) and/or `CSV`. File capture writes independently of scrolling, filters, and on-screen row limits and does not drop frames under heavy load.
-2. Keep `Variables` table on `Program` tab visible for live variable values, and follow `Progress` column and `Ready`/`Running`/`Hold` status.
-3. After completion or stop, press `Stop capture` and `Open folder` for capture files: you have a complete chronological trace of TX/RX bytes and session events on disk, not just visible screen rows. With protocol response layouts loaded, program transactions pass through `ResponsePlan` so the `Decoded` column shows decoded fields (such as `lamp_off: A=0, status=0`), which can also be saved from the displayed log view using the icon-only Exchange dock save button (accessible name `Save` (`exchange.save`), tooltip `Save the log to a file` (`exchange.save_tip`)).
-4. Do not try to send manual commands from the same channel's terminal while a program is running (even paused) - stop the program cleanly first and run a control read from terminal after lease release.
+For a completed run, pass its folder directly to `export_run`. For example, `export_run(Path("run_data/my_run_id"), dest_dir=Path("run_exports/my_run_id"), new_dest_only=True)`. Only export a run after its writer has stopped.
 
 <a id="sec-plots"></a>
 ## 7. Plots
@@ -2025,7 +2024,7 @@ The plots area opens on the `Plots` work tab (`Alt+4` or `View` -> `Plots`). The
 
 Top button row of `Plots` area:
 
-- `Plot` (`plots.add`, tooltip `Add a plot` - adds a new plot canvas with default settings via `add_default_plot`). Multiple added canvases stack vertically and share the X axis of the first plot (UX65 contract) while each has its own series controller and appearance settings. A fresh canvas gets default series `Signal` (`plots.default_series`) and title `Current plot` (`plots.default_title`).
+- `Plot` (tooltip `Add a plot`) adds a canvas. With no recorded series, it starts with `Signal` and the title `Current plot`. Additional canvases stack vertically and share the X axis.
 - `Export` (`plots.export`, tooltip `Export image, data or plot template` - opens modal `Plot export` dialog). On master this button is enabled (`self.export.setEnabled(True)`) and connected to `open_export_dialog`.
 - `Cursor` (`plots.cursor`, checkable `check box`) - enables cursor value readout on the plot. When active, a readout line in format `t = {x}, y = {y}` (`plots.cursor_values`) shows coordinates along X (time or series-X value in X-Y mode) and Y.
 - `Follow` (`plots.follow`, tooltip `Resume auto-scroll to the latest points` - button `plots.follow`) - resumes auto-scrolling to the newest tail after you dragged or wheeled back into earlier data. Distinct from `Auto-scroll` checkbox in the right settings panel (`lbl_auto_scroll`): toolbar `Follow` is a one-click jump-to-tail-and-follow command, whereas the checkbox edits model property `auto_scroll` and auto-scroll window in seconds.
@@ -2047,12 +2046,9 @@ Structure of right settings panel (`PlotSettingsPanel` in `presentation/plots/pa
 
 Below the appearance sections is also the binding and alignment group `Alignment and series binding` (`sec_alignment`) with fields for role, X source, Y series, alignment method, max gap and row skew limits, and `Apply series binding` button (`plots.apply_binding`).
 
-Honest status of live data feed from program to plots in this build. Data-ingest methods on `PlotsArea` are fully implemented: `ingest_values(series_id, values)` for `(t, value)` pairs, `ingest_series_samples(...)` for sample dicts, `pull_from_store(store, key, series_id, ...)` for reading `SeriesStore`, and `add_aligned_plot(settings, data)` for batch aligned runs. The canvas updates through `PlotSeriesController` and draws curves in current theme colours (`series_1..series_8` theme tokens keep curves readable in all 9 themes).
+**Live measurements.** After a real run starts, open `Plots` in the same session and press `Plot`. Each new plot selects the next program series in document order. Existing time-axis curves receive numeric samples when their role and series ID match. Time is measured in seconds from the start of the log. The next real run clears the previous buffers for bound curves. Export a previous run through `File` -> `Run logs...` (Section 6.10).
 
-However, in the main window (`MainWindow`) there are no calls that take `Record` marks or samples from `ProgramRunController` and pass them into `tab.plots.ingest_values` or `pull_from_store` during a GUI program run (verified by source search of `main_window.py`). This is the same open W29 end-to-end wiring task (`SampleSink`/`RunRecording` -> `SeriesStore` -> `PlotsArea`) described in 6.10. Practical consequences:
-
-- You CAN open `Plots` immediately: press `Plot` or `Add series` on empty card - a working canvas appears with axes, grid, title, and default `Signal` legend, and all appearance, axis, template, and `Export` settings work. You can save/apply/export a plot template in advance.
-- When you run a program on `Program` in the standard window, monitor values meanwhile in the `Variables` table on `Program` tab, the `Decoded` column of `Exchange` (for commands with described responses yielding fields like `A`), and `Start capture` recording to disk. Live curves from `Plot point` steps appear automatically on this canvas once `SampleSink` wiring lands in a build, or today when fed from your own Python host calling `ingest_values` / `pull_from_store` / `add_aligned_plot` on `PlotsArea`.
+To check a missing curve, verify the role, series and `Plot point` step in the program. Inspect the `Variables` table and the `Decoded` column of `Exchange` for incoming values.
 
 Below is a plot canvas with open axes/grid settings panel in `Dark` theme:
 
@@ -2177,7 +2173,7 @@ X-Y plots between roles and multi-run overlays (`run overlays`). Method `add_ali
 - in X-Y overlay mode (when `x_series` given), X of each run is aligned ONLY to the base Y series of THAT SAME run (`within the same run` docstring contract) - impossible to pair time of run 1 with Y value from run 3;
 - overlay model created with `auto_scroll=False` so historical comparison does not auto-scroll, alignment method from `method`, and title `title` or default.
 
-While automatic GUI sample feed from runs into `PlotsArea` is not wired (7.1), overlay and batch methods are available from `PlotsArea` Python API and `SeriesStore` integration tests, and their alignment parameters, marker styles, and palette choices can be configured and saved in a plot template right in the window.
+Overlay and batch operations are available through the `PlotsArea` Python API. For live time-axis curves, see Section 7.1.
 
 ### 7.5 Plot templates
 
@@ -2216,7 +2212,7 @@ To transfer a template between computers use export to a `.json` file and `Load 
 ### 8.1 The export dialog and its segments
 
 <a id="sec-export-dialog"></a>
-Export dialog opens from the `Export` button in top row of `Plots` area (`plots.export`, `objectName` `plots_export`). Modal window title is `Plot export` (`plots.export_dialog_title`). The `ExportDialog` component supports two data sources (`source_preset`): plot from `Plots` area (`source_preset="plot"`, standard opening from plot toolbar) and export of a saved run journal (`source_preset="run"` with `run_dir` run folder - used when opening dialog for a run journal via Python API or future window hook). Segment names below match `presentation/plots/export_dialog.py` on master.
+Open `Plot export` with `Export` at the top of `Plots` to save data from the plot. The dialog can also be opened from Python for a saved run folder (`source_preset="run"` and `run_dir`). To export a saved run directly in ProtoBench, use `File` -> `Run logs...` as described in Section 6.10.
 
 First form row is label `What` (`plots.export_what_label`) and three mutually exclusive toggle buttons (`setCheckable` in exclusive auto-group, so active segment stays highlighted and you cannot select two at once). Three segments in fixed order:
 
@@ -2849,7 +2845,7 @@ Plots, export, and spreadsheet issues:
 
 | Symptom or UI text (EN) | Likely cause | Remedy |
 | --- | --- | --- |
-| After pressing `Run` in program no curve draws on `Plots` although program runs and replies appear in `Exchange` | Automatic feed from program measurements into `SeriesStore`/`PlotsArea` via `SampleSink` is not wired in `MainWindow` on current master (Section 7.1 and 6.10). Canvas and settings themselves work fully. | Monitor values meanwhile in `Variables` table and `Decoded` column of `Exchange`, and record stream with `Start capture` in `JSON Lines`/`CSV`. To plot from those saved records use spreadsheet or plotting script (Python matplotlib/pyqtgraph on open CSV/JSONL), or feed points from your own Python app via `PlotsArea.ingest_values` / `pull_from_store`. |
+| A program is running but no curve appears in `Plots`. | No time-axis plot is bound to a matching numeric series, the program has yet to record a value, or a simulator trial is running. | Open `Plots` in the same session and press `Plot`. Check the series ID, role and `Plot point` step (Section 7.1). |
 | Empty plot with `No series` (`plots.empty.title`) and no curve button, or `There are no plots yet` on image export | No canvas created yet in plot area (empty state). | Click `Add series` on empty card or `Plot` on toolbar - canvas with default series appears and enables styling and image export. Tabular export from live plot panel also requires at least one canvas (`has_canvases`). |
 | Alignment error missing `row_id` or `Unknown alignment method or invalid alignment parameter` (`plots.err.bad_alignment`) | `By row (rows)` chosen while points arrive without `row_id` (plain time samples carry no `row_id`), or negative/`NaN` `max_gap_ms`/`max_row_skew_ms`. | For ordinary time streams from different channels choose `Linear interpolation (linear)`, `Previous value (hold)`, `Nearest value (nearest)`, or `Auto (rows or linear)` with `Same record step (rows auto)` unchecked. Use `rows` only with sources genuinely tagged by one record step carrying `row_id`. Keep `Max gap (ms)` non-negative finite number. |
 | Many gaps on plot or large `Dropped points: {count}` with `linear`/`hold`/`nearest` | Role series sampled with large phase offset and `Max gap (ms)` too small (default `Auto` = 3x larger nominal period is tight on jittery network), or points outside shorter X series lifetime (no extrapolation ever). | Check real sampling periods and set explicit `Max gap (ms)` slightly above normal spacing (e.g. 3-5x median interval for network jitter, still physically meaningful so real outages are not bridged). Tail gaps after end of shorter series are normal. With `hold` verify holding previous value across gap is physically valid (for instantaneous events prefer `nearest` or `linear`). |
@@ -3321,7 +3317,7 @@ What each element does:
 | Series `temp_c` | Title `"Temperature"`, unit `"C"`, value source `SeriesSource`: role `meter`, command `read_temp`, response field `temp` (decoded value of `temp` after `0.1` scaling from protocol). |
 | Top-level step `Loop` (`kind`: `"loop"`) | `id` = `"scan_loop"`, `count` = `4` (four passes), `period_ms` = `200` ms (iteration start period grid), `index` = `"idx"` (local iteration index `0, 1, 2, 3`), with 3 child steps in `steps`. Shown in program tree as expandable node with children (like loop in 6.2 screenshot), even though `Add step` button in GUI adds top-level steps only. |
 | Child 1 `Send command` | `id` = `"read_step"`, command `read_temp` on role `meter`, parameter `channel` set via `params_expr` expression `"idx + 1"` (not fixed literal): pass 1 reads channel `1` (`idx = 0` -> `1`), pass 2 channel `2`, pass 3 channel `3`, pass 4 channel `4`. Step `timeout_ms` omitted -> `300` ms role `response_timeout_ms` used; step `retries` JSON default `0` (one attempt per step in this file model). |
-| Child 2 `Plot point` | `id` = `"rec_step"`, `series` array `["temp_c"]` - records value of `temp_c` after received response. Runner executes and logs `Record`; automatic live plot-canvas feed from GUI is not wired on master (7.1). |
+| Child 2 `Plot point` | `id` = `"rec_step"`, `series` = `["temp_c"]`. Records the temperature after the reply. For a real run, see Section 7.1 to plot the series. |
 | Child 3 `Set variable` | `id` = `"inc_step"`, variable `iterations_done`, `value` expression `"iterations_done + 1"` - increments counter by `1` after each pass (`1` after pass 1, `4` after pass 4). |
 
 Verified results from running this exact document through `DryRunDriver.run_document` with preflight against `BoundProtocol` for role `meter`:

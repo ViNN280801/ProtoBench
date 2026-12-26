@@ -883,6 +883,10 @@ def _run_window(
     splash = make_splash(path)
     splash.start()
     ctx = build(app, path)
+    if server is not None:
+        from protobench.infrastructure.run_runtime import create_run_coordinator
+
+        ctx.runs = create_run_coordinator(path)
     window = MainWindow(ctx)
     window.first_painted.connect(splash.finish)
     failed = False

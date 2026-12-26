@@ -43,7 +43,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, BinaryIO, Self, cast
+from typing import Any, BinaryIO, Protocol, Self, cast
 
 from protobench.application.i18n.translator import Translator
 from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle, TransactionHandle
@@ -882,10 +882,20 @@ def build_header(
 ) -> JournalHeader:
     """Build ES 6.3 journal header: snapshot+digest, bindings, clock anchor, series."""
     validate_run_id(run_id)
+    snapshots = snapshot_bindings(document, bindings, handles, channel_summaries)
+    return header_from_snapshots(
+        run_id, document, snapshots, clock=clock, wall_clock_ns=wall_clock_ns
+    )
+
+
+def snapshot_bindings(
+    document: ExperimentDocument,
+    bindings: Mapping[str, str] | Iterable[RoleBinding],
+    handles: Mapping[str, SessionHandle],
+    channel_summaries: Mapping[str, str] | None = None,
+) -> dict[str, BindingSnapshot]:
+    """Read session handles on their owning thread before dispatching file work."""
     bmap = normalize_bindings(bindings)
-    t0 = clock.monotonic_ns()
-    wall = wall_clock_ns()
-    snap: dict[str, object] = cast("dict[str, object]", document.to_tree())
     summaries = dict(channel_summaries or {})
     bsnaps: dict[str, BindingSnapshot] = {}
     for rid, sid in sorted(bmap.items()):
@@ -911,6 +921,21 @@ def build_header(
             protocol_version=pver,
             protocol_digest=pdig,
         )
+    return bsnaps
+
+
+def header_from_snapshots(
+    run_id: str,
+    document: ExperimentDocument,
+    bsnaps: Mapping[str, BindingSnapshot],
+    *,
+    clock: Clock,
+    wall_clock_ns: Callable[[], int] = time.time_ns,
+) -> JournalHeader:
+    """Serialize and digest a document without touching live sessions."""
+    t0 = clock.monotonic_ns()
+    wall = wall_clock_ns()
+    snap = cast("dict[str, object]", document.to_tree())
     smetas = tuple(
         SeriesMeta(
             id=s.id,
@@ -949,6 +974,18 @@ class _SendHint:
 def _event_at_ns(event: object) -> int | None:
     val: object = getattr(event, "at_ns", None)
     return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def _channel_time(
+    tx: TransactionHandle, name: str, earliest: int, latest: int, fallback: int
+) -> int:
+    """Accept timestamps in the same monotonic interval as the transaction."""
+    raw = getattr(tx, name, None)
+    if callable(raw):
+        raw = raw()
+    if isinstance(raw, int) and not isinstance(raw, bool) and earliest <= raw <= latest:
+        return raw
+    return fallback
 
 
 class _JournaledTransactionHandle:
@@ -1113,6 +1150,26 @@ class _TimerHook:
 _RUNNER_SKIP_KINDS = frozenset({"tx", "record", "done", "log"})
 
 
+class SampleRecorder(Protocol):
+    """Nonblocking long-format sample writer with per-sample metadata."""
+
+    def record_sample(
+        self,
+        key: SeriesKey,
+        t_ns: int,
+        value: float,
+        *,
+        unit: str,
+        role: str,
+        row_id: int | None,
+        step_id: str,
+        t_tx_ns: int | None,
+        t_rx_ns: int | None,
+    ) -> bool: ...
+
+    def set_error_handler(self, cb: Callable[[], None] | None) -> None: ...
+
+
 class JournaledProgramService:
     """Composition adapter over W25 ``ProgramService`` (never edits W25 modules).
 
@@ -1132,6 +1189,7 @@ class JournaledProgramService:
         *,
         series_store: SeriesStore | None = None,
         sample_sink: SampleSink | None = None,
+        recorder: SampleRecorder | None = None,
         listener: Callable[[Action], None] | None = None,
         close_journal_on_done: bool = True,
         finish_timeout_s: float = 0.5,
@@ -1140,6 +1198,7 @@ class JournaledProgramService:
         self._journal = journal
         self._series_store = series_store
         self._sample_sink = sample_sink
+        self._recorder = recorder
         self._listener = listener
         self._close_journal = close_journal_on_done
         self._finish_timeout_s = finish_timeout_s
@@ -1155,6 +1214,8 @@ class JournaledProgramService:
         self._service = ProgramService(clock, self._timer_hook, listener=self._on_action)
         self._service.session_handle_wrapper = self.wrap_session_handle
         journal.set_error_handler(self._on_journal_error)
+        if recorder is not None:
+            recorder.set_error_handler(self._on_journal_error)
 
     @property
     def journal(self) -> RunJournalWriter:
@@ -1483,6 +1544,18 @@ class JournaledProgramService:
             self._series_store.append(key, t_ns, value)
         elif self._sample_sink is not None:
             self._sample_sink.append(key, t_ns, value)
+        if self._recorder is not None:
+            self._recorder.record_sample(
+                key,
+                t_ns,
+                value,
+                unit=unit,
+                role=role,
+                row_id=row_id,
+                step_id=step_id,
+                t_tx_ns=t_tx_ns,
+                t_rx_ns=t_rx_ns,
+            )
         self._journal.record_sample(
             key,
             t_ns,
@@ -1501,7 +1574,9 @@ class JournaledProgramService:
         self, tx: _JournaledTransactionHandle, hint: _SendHint, t_tx_ns: int, _unused: int
     ) -> None:
         """Runs on inner callback thread: NO file I/O and NO runner access."""
-        t_rx_ns = self._clock.monotonic_ns()
+        callback_ns = self._clock.monotonic_ns()
+        t_tx_ns = _channel_time(tx, "sent_at_ns", t_tx_ns, callback_ns, t_tx_ns)
+        t_rx_ns = _channel_time(tx, "received_at_ns", t_tx_ns, callback_ns, callback_ns)
         status = _enum_text(tx.status)
         values = dict(tx.values)
         self._journal.record_tx(

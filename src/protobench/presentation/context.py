@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from protobench.application.photometer_example import ExampleServerPort
 from protobench.application.protocol_editor import EditorFactory
@@ -25,6 +25,9 @@ from protobench.domain.formats.descriptors import Tree
 from protobench.domain.validation import Issue
 from protobench.presentation.icons import IconProvider
 from protobench.presentation.theme_qt import ThemeManager
+
+if TYPE_CHECKING:
+    from protobench.application.run_recording import RunCoordinator
 
 _CHECKSUM_FIELD_KEYS = frozenset(
     {"checksum.field.poly", "checksum.field.init", "checksum.field.xorout"}
@@ -62,6 +65,8 @@ class UiContext:
     experiment_codec_factory: Callable[[], Any] | None = None
     experiment_files: Any = None
     photometer_server_factory: Callable[[], ExampleServerPort] | None = None
+
+    runs: RunCoordinator | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

@@ -218,6 +218,7 @@ class SessionTab(QWidget):
         )
         self.programs = ProgramsArea(ctx, self.work, on_not_implemented)
         self.plots = PlotsArea(ctx, self.work, on_not_implemented)
+        self.programs.recording_started.connect(self.plots.bind_recording)
         for page in (scroll, self.protocol, self.programs, self.plots):
             self.work.addTab(page, "")
         self.splitter.setStretchFactor(2, 1)
@@ -254,6 +255,7 @@ class SessionTab(QWidget):
 
     def shutdown(self) -> None:
         self._example_closed = True
+        self.programs.shutdown()
         self._close_example_server()
         self.protocol.shutdown()
         self.terminal.shutdown()

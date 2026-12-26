@@ -55,6 +55,9 @@ from protobench.presentation.plots.undo import PlotSettingsCommand
 
 if TYPE_CHECKING:
     from protobench.application.export_layouts import PlotSeriesSource
+    from protobench.application.run_recording import RunRecordingJob
+    from protobench.domain.model.experiment import ExperimentDocument
+    from protobench.presentation.program_tab.live_series import RunPlotSource
 
 REFRESH_INTERVAL_MS = 50
 
@@ -151,6 +154,7 @@ class PlotsArea(QWidget):
         self._center_stack.addWidget(self.plots_scroll)
 
         self._shutdown_done = False
+        self._run_source: RunPlotSource | None = None
         self._canvases: list[Any] = []
         self._active_canvas: Any | None = None
         self._export_dialogs: list[Any] = []
@@ -375,6 +379,8 @@ class PlotsArea(QWidget):
         if canvas not in self._canvases:
             return False
         self._canvases.remove(canvas)
+        if self._run_source is not None:
+            self._run_source.detach(canvas.series, canvas.settings)
         self.series.remove_controller(canvas.series)
         canvas.close_plot()
         try:
@@ -557,6 +563,21 @@ class PlotsArea(QWidget):
         """Set role, per-role series and optional expression choices for panel chooser."""
         self.settings_panel.set_role_choices(roles, series_by_role, series_expressions)
 
+    def bind_recording(self, document: ExperimentDocument, job: RunRecordingJob) -> None:
+        """Share the in-memory series with existing and future plots in this tab."""
+        if self._shutdown_done:
+            return
+        from protobench.presentation.program_tab.live_series import RunPlotSource
+
+        if self._run_source is not None:
+            for canvas in self._canvases:
+                self._run_source.detach(canvas.series, canvas.settings)
+        self._run_source = RunPlotSource(document, job)
+        roles, sources = role_series_from_document(document)
+        self.set_role_choices(roles, sources, document_series_expressions(document))
+        self.settings_panel.set_document_defaults(document_alignment_defaults(document))
+        self._dirty = True
+
     def set_role_series_from_document(self, doc: Any) -> None:
         """Populate role/series chooser and doc alignment defaults from document."""
         roles, series_map = role_series_from_document(doc)
@@ -649,11 +670,13 @@ class PlotsArea(QWidget):
 
     def flush(self) -> None:
         """Repaint dirty canvases from retained series buffers (coalesced timer slot)."""
-        if self._shutdown_done or not self._dirty:
+        if self._shutdown_done:
             return
-        self._dirty = False
+        dirty, self._dirty = self._dirty, False
         for canvas in list(self._canvases):
-            canvas.refresh_data()
+            source = self._run_source
+            if (source is not None and source.pull(canvas.series, canvas.settings)) or dirty:
+                canvas.refresh_data()
 
     def pause_auto_scroll(self) -> None:
         for canvas in self._canvases:
@@ -774,6 +797,7 @@ class PlotsArea(QWidget):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self._run_source = None
         self._shutdown_export_dialogs()
         self._join_export_workers_bounded(3.5)
         self._cancel_deferred_restore()
@@ -909,6 +933,18 @@ class PlotsArea(QWidget):
                 "end_label": True,
             }
         ]
+        if self._run_source is not None and self._run_source.series:
+            series = self._run_source.series[index % len(self._run_source.series)]
+            role = series.source.role if series.source is not None else ""
+            tree.update(role=role, x_mode="time", x_series="", x_source="")
+            tree["curves"][0].update(
+                id=series.id,
+                field=series.id,
+                title=series.title or series.id,
+                unit=series.unit,
+                source=role,
+                role_title=role,
+            )
         res = parse_plot_settings(tree)
         return res.settings if res.ok else PlotSettings()
 

@@ -225,6 +225,7 @@ class RunRecording:
         self._clean_exit = False
         self._force_flush = False
         self._error: str | None = None
+        self._error_handler: Callable[[], None] | None = None
         self._samples_enqueued = 0
         self._samples_written = 0
         self._samples_dropped = 0
@@ -274,6 +275,15 @@ class RunRecording:
             target=self._run, name=f"recording-writer-{folder.name}", daemon=True
         )
         self._thread.start()
+
+    def set_error_handler(self, cb: Callable[[], None] | None) -> None:
+        """Notify the driver of a failed write without stepping the runner here."""
+        with self._cond:
+            self._error_handler = cb
+
+    @property
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
 
     def set_context(
         self,
@@ -493,6 +503,9 @@ class RunRecording:
                 if self._error is None:
                     self._error = error_code_text(exc)
                 self._clean_exit = False
+                on_error = self._error_handler
+            if on_error is not None:
+                on_error()
         else:
             with self._cond:
                 self._clean_exit = True

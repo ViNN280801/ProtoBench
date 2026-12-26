@@ -18,6 +18,13 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- Real program runs save a log for the current settings profile. Open
+  **File > Run logs...** to export completed runs or recover data from an
+  interrupted run. After a restart, ProtoBench offers recovery without
+  resuming execution. Simulator trials do not create run logs.
+- Time-axis plots can show live numeric samples from program series in
+  the same session.
+
 - Each settings profile uses one window. A second launch brings it forward
   and opens a new session with channels closed. Protocol files passed on the
   command line open in new tabs without replacing unsaved work.
