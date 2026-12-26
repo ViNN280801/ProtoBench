@@ -32,7 +32,7 @@ SHOTS_DIR = MANUAL_DIR / "screenshots"
 MANIFEST_PATH = SHOTS_DIR / "manifest.json"
 LOCALES_DIR = ROOT / "src" / "protobench" / "resources" / "locales"
 
-EXPECTED_BUILD_SHA = "050a405e6c45212a23026fffd7ed89575838200f"
+EXPECTED_BUILD_SHA = "c865be572f2463e61be17543389b31f8f7128120"
 EXPECTED_DIGEST = "822024f11231168f998d1bb4b1f2ac8721d9c218aeaab81a2ff3024227d9234b"
 MAX_COMMITTED_BYTES = 30_000_000
 
@@ -557,3 +557,49 @@ def test_default_shortcut_table_matches_actions_toml() -> None:
                 assert key in listed, (path.name, first_id, key)
             checked += 1
         assert checked >= 35, (path.name, checked)
+
+
+def _flat_locale_strings(d: dict[str, object], pre: str = "") -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in d.items():
+        kk = f"{pre}.{k}" if pre else k
+        if isinstance(v, dict):
+            out.update(_flat_locale_strings(v, kk))
+        elif isinstance(v, str):
+            out[kk] = v
+    return out
+
+
+def test_fixed_literal_templates_and_button_names_exact() -> None:
+    import tomllib
+
+    loc = ROOT / "src" / "protobench" / "resources" / "locales"
+    en_t = _flat_locale_strings(tomllib.loads((loc / "en.toml").read_text(encoding="utf-8")))
+    ru_t = _flat_locale_strings(tomllib.loads((loc / "ru.toml").read_text(encoding="utf-8")))
+    en_text = (ROOT / "docs" / "manual" / "en.md").read_text(encoding="utf-8")
+    ru_text = (ROOT / "docs" / "manual" / "ru.md").read_text(encoding="utf-8")
+
+    for key in (
+        "exchange.save",
+        "exchange.save_tip",
+        "formats.migrated",
+        "editor.json",
+        "experiment.path_escape",
+        "checksum.error.word_length",
+        "settings.startup.reset",
+        "settings.startup.unreadable",
+    ):
+        val = en_t[key]
+        assert f"`{val}`" in en_text, (key, val)
+
+    for key in (
+        "escape.error.substitute",
+        "editor.protocol",
+        "editor.group_row",
+        "settings.startup.unreadable",
+    ):
+        val = ru_t[key]
+        assert f"`{val}`" in ru_text, (key, val)
+
+    assert "`Save records` (`exchange.save`)" not in en_text
+    assert "`USB generic` (`usb.hint.bulk`)" not in en_text

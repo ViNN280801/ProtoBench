@@ -17,7 +17,7 @@ Committed illustrations live in `screenshots/` at path layout `<lang>/<theme>/<s
 
 `screenshots/manifest.json` records:
 
-- source binary label, sha256 of the binary, source build commit (`source_binary_build_sha` = `050a405e6c45212a23026fffd7ed89575838200f`), and `check_start_output` from running `--check-start` before capture;
+- source binary label, sha256 of the binary, source build commit (`source_binary_build_sha` = `c865be572f2463e61be17543389b31f8f7128120`), and `check_start_output` from running `--check-start` before capture;
 - `client_library_free: true` confirming a public Client bundle with no library manifests, so no bundled/private library protocols can appear on images;
 - for every image: relative path `file`, `lang`, `theme`, `scale`, `screen`, pixel `width` and `height`, byte size `bytes`, sha256 `sha256`, flags `check_start_ok` and `non_blank`, and measured brightness standard deviation `stddev`.
 

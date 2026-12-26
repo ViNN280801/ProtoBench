@@ -19,7 +19,6 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import tomllib
@@ -53,7 +52,7 @@ SCREEN_NAMES: tuple[str, ...] = (
     "exchange",
     "plots",
 )
-DEFAULT_BUILD_SHA = "050a405e6c45212a23026fffd7ed89575838200f"
+DEFAULT_BUILD_SHA = "c865be572f2463e61be17543389b31f8f7128120"
 MAX_SCREENSHOT_BYTES = 30 * 1024 * 1024
 MANIFEST_FORMAT = "protobench-manual-screenshots"
 MANIFEST_VERSION = 1
@@ -1091,19 +1090,6 @@ def _stop_child(proc: subprocess.Popen[bytes]) -> None:
         proc.wait(timeout=5)
 
 
-def write_archive(
-    src_dir: Path, archive_path: Path, extra_files: dict[str, Path] | None = None
-) -> None:
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive_path, "w:gz") as tf:
-        for item in sorted(src_dir.rglob("*")):
-            if item.is_file() and not item.is_symlink():
-                tf.add(item, arcname=str(item.relative_to(src_dir)))
-        for arcname, path in (extra_files or {}).items():
-            if path.is_file():
-                tf.add(path, arcname=arcname)
-
-
 class ScreenRunner:
     def __init__(
         self,
@@ -1435,7 +1421,7 @@ class ScreenRunner:
         state.xin.press_combo("Alt_L", "1")
         time.sleep(0.8)
         win = self._client_rect(state)
-        state.xin.wheel(win.x + int(win.w * 0.12), win.y + int(win.h * 0.55), button=5, count=4)
+        state.xin.wheel(win.x + int(win.w * 0.12), win.y + int(win.h * 0.55), button=4, count=6)
         time.sleep(0.6)
         if self.scale != 1.0:
             self._ensure_dock(state, False)
