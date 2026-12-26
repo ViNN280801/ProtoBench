@@ -18,6 +18,9 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- Each settings profile uses one window. A second launch brings it forward
+  and opens a new session with channels closed. Protocol files passed on the
+  command line open in new tabs without replacing unsaved work.
 - Read-only reference protocol library view with a revision and digest banner and a
   "Create your copy" action, plus bundled starter programs that open with their
   reference protocols in session tabs or save user copies retargeted by new protocol ids.
@@ -238,6 +241,14 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Security
 
+- Operator prompt messages from experiment files are shown as plain text, so HTML
+  markup in a prompt is never rendered.
+- Program step tooltips escape step summary and validation text so markup is shown
+  literally.
+- Device list tooltips escape USB and HID serial numbers and descriptor text so
+  markup is shown literally.
+- Simple unquoted YAML block programs with too many top-level steps are
+  rejected before the full experiment is decoded.
 - Export formula and lifecycle hardening (ATK-xlsx-export-1 to ATK-xlsx-export-4): leading NUL
   runs can no longer bypass CSV formula guards in plot, run bundle and journal exports, CSV
   header cells are guarded, plot export snapshots are taken off the GUI thread, and export

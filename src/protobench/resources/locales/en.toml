@@ -2044,3 +2044,8 @@ copy_error = "Could not create user copies from the library. Check the target fo
 programs_file_filter = "Programs (*.json)"
 program_run_ready = "Starter copy opened from {path}; protocols loaded and channel ready or connecting."
 program_run_pending = "Starter copy opened from {path}; protocols loaded. Channel is connecting, or select and connect a channel to run."
+
+[single_instance]
+forward_failed = "Could not send the request to the running ProtoBench instance. Check whether that instance is responding and try again."
+listen_failed = "Could not create the local single-instance channel. Another window with the same settings file was not opened."
+session_limit = "The limit of {maximum} sessions has been reached. Close a session and try again."

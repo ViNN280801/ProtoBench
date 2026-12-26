@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup, QUndoStack
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QKeySequence,
+    QPaintEvent,
+    QUndoGroup,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -24,6 +33,7 @@ from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 
 from protobench.application.programs import ChannelSessionHandle
 from protobench.application.transport.session import EventKind
+from protobench.domain.formats.document import FormatError
 from protobench.domain.formats.project import Projection
 from protobench.domain.model.experiment import ExperimentDocument
 from protobench.domain.model.protocol import Protocol as ProtocolModel
@@ -55,7 +65,17 @@ from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoS
 if TYPE_CHECKING:
     from protobench.presentation.settings_window import ProfileActions
 
+_log = logging.getLogger(__name__)
 MIN_SIZE = QSize(960, 600)  # UX16
+
+
+def _action_shortcuts(actions: ActionManager, action_id: str) -> list[QKeySequence]:
+    try:
+        return list(actions[action_id].shortcuts())
+    except (KeyError, RuntimeError):
+        return []
+
+
 _MENUS = ("file", "edit", "view", "session", "settings", "help")  # UX1, working menus only
 #: Mock-up actions without behaviour yet: they show "not implemented" in the status bar.
 _PROTOCOL_ACTIONS = (
@@ -162,12 +182,14 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._connect()
         self._undo_filter = UndoShortcutFilter(
-            lambda: self.actions_["edit_undo"].shortcuts(),
-            lambda: self.actions_["edit_redo"].shortcuts(),
+            partial(_action_shortcuts, self.actions_, "edit_undo"),
+            partial(_action_shortcuts, self.actions_, "edit_redo"),
         )
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self._undo_filter)
+            filt = self._undo_filter
+            self.destroyed.connect(lambda: app.removeEventFilter(filt))
         self._restore()
         self.first_painted.connect(self._schedule_protocols)
         self.layouts.restore()
@@ -319,6 +341,53 @@ class MainWindow(QMainWindow):
     def close_current_session(self) -> None:
         """Close the current tab (Ctrl+W); the last one is replaced by an empty one (UX6)."""
         self.close_session(self.sessions.current_index)
+
+    def handle_forwarded_launch(self, request: dict[str, Any]) -> None:
+        """A second launch activates this window and opens a session in it.
+
+        Existing tabs and their unsaved edits stay untouched; new sessions keep their
+        channels closed. Never raises back into the IPC callback.
+        """
+        try:
+            self._activate_from_launch()
+            if request.get("type") == "open_session":
+                raw_files = request.get("files")
+                files = (
+                    [item for item in cast("list[object]", raw_files) if isinstance(item, str)]
+                    if isinstance(raw_files, list)
+                    else []
+                )
+                self._open_forwarded_sessions(files)
+            self.flush_settings()
+        except Exception:
+            _log.warning("forwarded launch handling failed", exc_info=True)
+
+    def _activate_from_launch(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _open_forwarded_sessions(self, files: list[str]) -> None:
+        targets: list[str | None] = list(files) if files else [None]
+        for target in targets:
+            session = self.new_session()
+            if session is None:
+                self.show_status(issue("single_instance.session_limit", maximum=MAX_SESSIONS))
+                return
+            if target is not None and not self._open_forwarded_file(session, target):
+                self.sessions.close(self.sessions.sessions.index(session))
+
+    def _open_forwarded_file(self, session: Session, target: str) -> bool:
+        try:
+            return self.tab_for(session).protocol.open_path(Path(target), confirm=False)
+        except FormatError as exc:
+            self.show_status(exc.problem)
+        except (OSError, ValueError, RuntimeError):
+            self.show_status(issue("formats.io"))
+        return False
 
     def _protocol_action(self, key: str) -> None:
         tab = self.tabs.currentWidget()

@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import logging
 import os
 import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QTimer
+from PySide6.QtCore import QLockFile, QObject, QLocale, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from protobench.application.devices.aliases import DEVICE_KEYS, AliasBook
@@ -75,6 +77,21 @@ from protobench.infrastructure.qt_guard import (
     use_private_qt_folder,
 )
 from protobench.infrastructure.settings_qt import QSettingsStore
+from protobench.infrastructure.single_instance import (
+    MAX_ACK_PAYLOAD,
+    MAX_PAYLOAD,
+    ACK_FRAME,
+    SingleInstanceError,
+    SocketEndpoint,
+    capture_socket_inode,
+    encode_message,
+    endpoint_for,
+    ensure_private_dir,
+    make_open_session_request,
+    try_parse_ack_frame,
+    try_parse_frame,
+    unlink_if_same_socket,
+)
 from protobench.infrastructure.transports.clock import PerfCounterClock
 from protobench.infrastructure.transports.serial.backend import PySerialBackend
 from protobench.infrastructure.transports.tcp.tls import check_tls_files
@@ -92,6 +109,9 @@ from protobench.version import version
 
 CHECK_START_OK = "CHECK-START OK"
 CHECK_START_FAILED = "CHECK-START FAILED"
+MAX_SERVER_CLIENTS = 32
+CLIENT_DEADLINE_MS = 2000
+_log = logging.getLogger(__name__)
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -106,7 +126,367 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="start, paint the main window, print CHECK-START OK and exit (build check)",
     )
     parser.add_argument("--version", action="store_true", help="print the version and exit")
+    parser.add_argument(
+        "files",
+        nargs="*",
+        type=Path,
+        help="protocol files to open in new session tabs",
+    )
     return parser.parse_args(list(argv))
+
+
+def _pump_until(predicate: Callable[[], bool], timeout_ms: int) -> bool:
+    """Run a local Qt event loop until ``predicate`` or a hard timer timeout.
+
+    Unlike ``QLocalSocket.waitForReadyRead``, a plain ``QEventLoop`` also dispatches
+    other sockets on the same thread, so an in-process server can answer the client.
+    """
+    from PySide6.QtCore import QEventLoop
+
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setInterval(2)
+
+    def check() -> None:
+        if predicate():
+            loop.quit()
+
+    timer.timeout.connect(check)
+    timer.start()
+    QTimer.singleShot(max(1, timeout_ms), loop, loop.quit)
+    loop.exec()
+    timer.stop()
+    return bool(predicate())
+
+
+def probe_local_server(name: str, timeout_ms: int = 400) -> bool:
+    """Treat a listener as live unless the connection was explicitly refused."""
+    from PySide6.QtNetwork import QLocalSocket
+
+    sock: Any = QLocalSocket()
+    try:
+        sock.connectToServer(name)
+        connecting = QLocalSocket.LocalSocketState.ConnectingState
+        if sock.state() == connecting:
+            _pump_until(lambda: sock.state() != connecting, timeout_ms)
+        if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+            return True
+        return sock.error() not in (
+            QLocalSocket.LocalSocketError.ConnectionRefusedError,
+            QLocalSocket.LocalSocketError.ServerNotFoundError,
+        )
+    finally:
+        try:
+            sock.abort()
+            sock.close()
+            sock.deleteLater()
+        except RuntimeError:
+            pass
+
+
+def _connect_client(sock: Any, name: str, deadline: float) -> bool:
+    """Allow the elected owner to finish binding, without ever replaying a message."""
+    from PySide6.QtNetwork import QLocalSocket
+
+    connecting = QLocalSocket.LocalSocketState.ConnectingState
+    while (left := _remaining_ms(deadline)) > 0:
+        sock.connectToServer(name)
+        if sock.state() == connecting:
+            _pump_until(lambda: sock.state() != connecting, left)
+        if sock.state() == QLocalSocket.LocalSocketState.ConnectedState:
+            return True
+        sock.abort()
+        _pump_until(lambda: False, min(20, left))
+    return False
+
+
+def forward_request(
+    name: str,
+    message: dict[str, Any],
+    *,
+    connect_timeout_ms: int = 800,
+    timeout_ms: int = 2000,
+) -> bool:
+    """Send one framed request from a second instance and wait at most ``timeout_ms`` for ack.
+
+    Uses bounded non-blocking Qt event-loop pumps; never blocks indefinitely and never
+    touches widgets, so it runs safely before a second instance's window is created.
+    """
+    from PySide6.QtNetwork import QLocalSocket
+
+    try:
+        data = encode_message(message)
+    except ValueError:
+        return False
+    sock: Any = QLocalSocket()
+    connected_state = QLocalSocket.LocalSocketState.ConnectedState
+    deadline = time.monotonic() + max(1, timeout_ms) / 1000.0
+    buf = bytearray()
+    try:
+        sock.setReadBufferSize(MAX_ACK_PAYLOAD + 4)
+        connect_by = min(deadline, time.monotonic() + connect_timeout_ms / 1000.0)
+        if not _connect_client(sock, name, connect_by):
+            return False
+        if sock.write(data) != len(data):
+            return False
+        sock.flush()
+        while (left := _remaining_ms(deadline)) > 0:
+            available = int(sock.bytesAvailable())
+            if available > 0:
+                buf.extend(bytes(sock.read(min(available, MAX_ACK_PAYLOAD + 4))))
+                if len(buf) > MAX_ACK_PAYLOAD + 4:
+                    return False
+                ok, _rest = try_parse_ack_frame(buf)
+                if ok is not None:
+                    return ok
+                continue
+            if sock.state() != connected_state and int(sock.bytesAvailable()) == 0:
+                return False
+            _pump_until(
+                lambda: int(sock.bytesAvailable()) > 0 or sock.state() != connected_state,
+                min(50, left),
+            )
+        return False
+    except (OSError, RuntimeError):
+        return False
+    finally:
+        try:
+            sock.abort()
+            sock.close()
+            sock.deleteLater()
+        except RuntimeError:
+            pass
+
+
+def _remaining_ms(deadline: float) -> int:
+    return int((deadline - time.monotonic()) * 1000)
+
+
+class SingleInstanceServer(QObject):
+    """Non-blocking same-user local IPC server bound to one private socket endpoint.
+
+    Each peer gets a bounded buffer (at most ``2 * MAX_PAYLOAD`` bytes) and a one-shot
+    lifetime timer. One validated request per connection is acknowledged immediately,
+    then delivered on the Qt event loop through ``request_received`` (queued connection
+    to the window handler) so the client can exit without waiting on session work.
+    """
+
+    request_received = Signal(object)
+
+    def __init__(
+        self,
+        endpoint: SocketEndpoint,
+        *,
+        parent: QObject | None = None,
+        max_connections: int = MAX_SERVER_CLIENTS,
+        client_timeout_ms: int = CLIENT_DEADLINE_MS,
+    ) -> None:
+        super().__init__(parent)
+        self._endpoint = endpoint
+        self._max_connections = max(1, max_connections)
+        self._client_timeout_ms = max(50, client_timeout_ms)
+        self._server: Any = None
+        self._clients: dict[Any, tuple[bytearray, QTimer]] = {}
+        self._identity: tuple[int, int] | None = None
+        self._closed = False
+        self._profile_lock: QLockFile | None = None
+        self._busy = False
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    @property
+    def is_listening(self) -> bool:
+        return self._server is not None and bool(self._server.isListening())
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._clients)
+
+    def _acquire_profile(self) -> bool:
+        lock_path = self._endpoint.lock_path
+        try:
+            if self._endpoint.path is None:
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+            else:
+                ensure_private_dir(lock_path.parent)
+        except (OSError, SingleInstanceError):
+            return False
+        lock = QLockFile(str(lock_path))
+        lock.setStaleLockTime(0)  # A long-running owner must not expire by age.
+        if not lock.tryLock(0):
+            self._busy = lock.error() == QLockFile.LockError.LockFailedError
+            return False
+        self._profile_lock = lock
+        return True
+
+    def _clear_stale_socket(self) -> bool:
+        path = self._endpoint.path
+        if path is None or not os.path.lexists(path):
+            return True
+        identity = capture_socket_inode(path)
+        if identity is None or probe_local_server(self._endpoint.name, 400):
+            return False
+        return unlink_if_same_socket(path, identity)
+
+    def start(self, *, paused: bool = False) -> bool:
+        """Acquire the profile before any settings writes, then bind its listener."""
+        from PySide6.QtNetwork import QLocalServer
+
+        if self._server is not None or self._closed or not self._acquire_profile():
+            return False
+        if not self._clear_stale_socket():
+            self.close()
+            return False
+        server = QLocalServer(self)
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        if not server.listen(self._endpoint.name):
+            server.close()
+            server.deleteLater()
+            self.close()
+            return False
+        self._server = server
+        self._identity = capture_socket_inode(self._endpoint.path)
+        if not paused:
+            self.accept_clients()
+        return True
+
+    def accept_clients(self) -> None:
+        """Drain peers queued during startup only once the window can receive requests."""
+        if self._server is not None:
+            self._server.newConnection.connect(self._on_new_connection)
+            self._on_new_connection()
+
+    def _on_new_connection(self) -> None:
+        server = self._server
+        if server is None:
+            return
+        while server.hasPendingConnections():
+            sock: Any = server.nextPendingConnection()
+            if sock is None:
+                return
+            if len(self._clients) >= self._max_connections:
+                sock.abort()
+                sock.close()
+                sock.deleteLater()
+                continue
+            sock.setReadBufferSize(MAX_PAYLOAD + 4)
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self._client_timeout_ms)
+            timer.timeout.connect(partial(self._drop_client, sock))
+            timer.start()
+            self._clients[sock] = (bytearray(), timer)
+            sock.readyRead.connect(partial(self._on_ready_read, sock))
+            sock.disconnected.connect(partial(self._drop_client, sock))
+            if sock.bytesAvailable():
+                self._on_ready_read(sock)
+
+    def _on_ready_read(self, sock: Any) -> None:
+        state = self._clients.get(sock)
+        if state is None:
+            return
+        buf, timer = state
+        try:
+            for _ in range(4):
+                available = int(sock.bytesAvailable())
+                if available <= 0:
+                    break
+                buf.extend(bytes(sock.read(min(available, MAX_PAYLOAD))))
+                if len(buf) > 2 * MAX_PAYLOAD:
+                    self._drop_client(sock)
+                    return
+            result = try_parse_frame(buf)
+            if result.rejected:
+                self._drop_client(sock)
+                return
+            if result.message is None:
+                return
+            self._clients.pop(sock, None)
+            timer.stop()
+            timer.deleteLater()
+            sock.write(ACK_FRAME)
+            sock.flush()
+            self.request_received.emit(dict(result.message))
+            QTimer.singleShot(0, sock, partial(self._finish_client, sock))
+        except Exception:
+            _log.warning("local IPC client handling failed", exc_info=True)
+            self._drop_client(sock)
+
+    def _finish_client(self, sock: Any) -> None:
+        try:
+            sock.flush()
+            sock.disconnectFromServer()
+        except RuntimeError:
+            pass
+        finally:
+            try:
+                sock.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _drop_client(self, sock: Any) -> None:
+        state = self._clients.pop(sock, None)
+        if state is None:
+            return
+        state[1].stop()
+        state[1].deleteLater()
+        try:
+            sock.blockSignals(True)
+            sock.abort()
+            sock.close()
+            sock.deleteLater()
+        except RuntimeError:
+            pass
+
+    def close(self) -> None:
+        """Stop listening, drop pending peers and unlink only our own socket inode."""
+        if self._closed:
+            return
+        self._closed = True
+        for sock in list(self._clients):
+            self._drop_client(sock)
+        self._clients.clear()
+        if self._server is not None:
+            self._close_listener_preserving_replacements()
+            self._server.deleteLater()
+            self._server = None
+        if self._endpoint.path is not None:
+            unlink_if_same_socket(self._endpoint.path, self._identity)
+        self._identity = None
+        if self._profile_lock is not None:
+            self._profile_lock.unlock()
+            self._profile_lock = None
+
+    def _close_listener_preserving_replacements(self) -> None:
+        """Close the Qt listener without letting Qt unlink a replacement file.
+
+        ``QLocalServer.close`` removes its socket path unconditionally on POSIX; move
+        a changed or non-socket entry aside atomically inside our private dir first.
+        """
+        path = self._endpoint.path
+        aside: Path | None = None
+        server = self._server
+        if server is None:
+            return
+        if path is not None:
+            try:
+                current = capture_socket_inode(path)
+                if current is None or current != self._identity:
+                    if os.path.lexists(path):
+                        aside = path.with_name(f"{path.name}.old-{id(self):x}")
+                        os.rename(path, aside)
+            except OSError:
+                aside = None
+        try:
+            server.close()
+        finally:
+            if aside is not None and path is not None and os.path.lexists(aside):
+                try:
+                    os.rename(aside, path)
+                except OSError:
+                    pass
 
 
 def load_catalogues() -> dict[str, Catalogue]:
@@ -413,61 +793,144 @@ def build(app: QApplication, path: Path) -> UiContext:
     )
 
 
+def _report_single_instance_error(path: Path, key: str) -> int:
+    """One localized stderr line, in the profile's stored language, without a traceback."""
+    stored_language, _theme = splash_choices(path)
+    language = stored_language or pick_language(QLocale.system().name(), frozenset(LANGUAGES))
+    translator = Translator(load_catalogues(), language)
+    message = translator.t(key)
+    _write_stderr(message + "\n")
+    return 2
+
+
+def _publish_new_profile(target: Path, data: bytes) -> None:
+    """Make the complete snapshot visible in one step without replacing another writer."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+        try:
+            if sys.platform == "win32":
+                staged.rename(target)  # Windows rename refuses existing destinations.
+            else:
+                os.link(staged, target)
+        except FileExistsError:
+            pass
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _checked_start(app: QApplication, requested: Path | None, scratch: Path, started: float) -> int:
+    """Run the build check on a private snapshot, never on an existing profile."""
+    path = scratch / "check.ini"
+    create = requested is not None and not os.path.lexists(requested)
+    if requested is not None and not create:
+        try:
+            path.write_bytes(read_limited(requested))
+        except OSError:
+            pass  # An unreadable profile starts with defaults.
+    use_private_qt_folder(scratch / QT_FOLDER)
+    code = _run_window(app, path, started, None, {})
+    if code == 0 and create and requested is not None and path.is_file():
+        # Preserve the CLI's output for a newly requested profile. A live owner
+        # may already hold the profile before its first settings sync.
+        if not endpoint_for(requested).lock_path.exists():
+            _publish_new_profile(requested, path.read_bytes())
+    return code
+
+
 def run(args: argparse.Namespace, started: float) -> int:
-    """Start the GUI; return the exit code."""
+    """Elect a profile owner before building the interactive UI."""
     install_pickle_guard()
     app = QApplication.instance()
     if not isinstance(app, QApplication):
         app = QApplication(sys.argv[:1])
     app.setApplicationName("ProtoBench")
     app.setApplicationVersion(version())
-    with tempfile.TemporaryDirectory(prefix="protobench-check-") as scratch:
-        path = args.settings_file or (
-            Path(scratch) / "check.ini" if args.check_start else settings_path()
-        )
-        use_private_qt_folder((Path(scratch) if args.check_start else config_dir()) / QT_FOLDER)
-        splash = make_splash(path)
-        splash.start()
-        ctx = build(app, path)
-        window = MainWindow(ctx)
-        window.first_painted.connect(splash.finish)
-        failed = False
-        previous_hook = sys.excepthook
-        if args.check_start:
+    if args.check_start:
+        with tempfile.TemporaryDirectory(prefix="protobench-check-") as scratch:
+            return _checked_start(app, args.settings_file, Path(scratch), started)
+    path = args.settings_file or settings_path()
+    endpoint = endpoint_for(path)
+    try:
+        request = make_open_session_request(getattr(args, "files", None) or ())
+        encode_message(request)
+    except (OSError, RuntimeError, ValueError):
+        return _report_single_instance_error(path, "single_instance.forward_failed")
+    server = SingleInstanceServer(endpoint)
+    try:
+        if not server.start(paused=True):
+            if not server.busy:
+                return _report_single_instance_error(path, "single_instance.listen_failed")
+            if forward_request(endpoint.name, request, timeout_ms=2800):
+                return 0
+            return _report_single_instance_error(path, "single_instance.forward_failed")
+        use_private_qt_folder(config_dir() / QT_FOLDER)
+        return _run_window(app, path, started, server, request)
+    finally:
+        server.close()
 
-            def finish() -> None:
-                if failed:
-                    app.exit(1)
-                    return
-                elapsed = (time.perf_counter() - started) * 1000
-                _check_simulator()
-                _write_check_start_output(
-                    f"{CHECK_START_OK} first_paint_ms={elapsed:.1f} simulator=ok protocol=ok\n"
-                )
-                app.exit(0)
 
-            def event_loop_failure(
-                _kind: type[BaseException], exc: BaseException, _traceback: object
-            ) -> None:
-                nonlocal failed
-                failed = True
-                _report_check_start_failure(exc)
+def _run_window(
+    app: QApplication,
+    path: Path,
+    started: float,
+    server: SingleInstanceServer | None,
+    request: dict[str, Any],
+) -> int:
+    splash = make_splash(path)
+    splash.start()
+    ctx = build(app, path)
+    window = MainWindow(ctx)
+    window.first_painted.connect(splash.finish)
+    failed = False
+    previous_hook = sys.excepthook
+    if server is None:
+
+        def finish() -> None:
+            if failed:
                 app.exit(1)
+                return
+            elapsed = (time.perf_counter() - started) * 1000
+            _check_simulator()
+            _write_check_start_output(
+                f"{CHECK_START_OK} first_paint_ms={elapsed:.1f} simulator=ok protocol=ok\n"
+            )
+            app.exit(0)
 
-            window.first_painted.connect(finish)
-            QTimer.singleShot(60_000, window, lambda: app.exit(3))
-            sys.excepthook = event_loop_failure
-        try:
-            window.show()
-            with SwitchIntervalPolicy().scoped():
-                code = app.exec()
-        finally:
-            if args.check_start:
-                sys.excepthook = previous_hook
+        def event_loop_failure(
+            _kind: type[BaseException], exc: BaseException, _traceback: object
+        ) -> None:
+            nonlocal failed
+            failed = True
+            _report_check_start_failure(exc)
+            app.exit(1)
+
+        window.first_painted.connect(finish)
+        QTimer.singleShot(60_000, window, lambda: app.exit(3))
+        sys.excepthook = event_loop_failure
+    else:
+        server.request_received.connect(
+            window.handle_forwarded_launch, Qt.ConnectionType.QueuedConnection
+        )
+        if request["files"]:
+            window.first_painted.connect(
+                partial(window.handle_forwarded_launch, request), Qt.ConnectionType.QueuedConnection
+            )
+        window.first_painted.connect(server.accept_clients)
+    try:
+        window.show()
+        with SwitchIntervalPolicy().scoped():
+            code = app.exec()
+    finally:
+        if server is None:
+            sys.excepthook = previous_hook
         window.shutdown()
         window.hide()
         window.deleteLater()
-        return 1 if failed else code
+    return 1 if failed else code
 
 
 def _check_simulator() -> None:
@@ -503,6 +966,11 @@ def _write_check_start_output(text: str) -> None:
 def _report_check_start_failure(exc: BaseException) -> None:
     """Report outside PyInstaller's modal traceback hook, including in windowed builds."""
     text = f"{CHECK_START_FAILED} {type(exc).__name__}: {exc}\n"
+    _write_stderr(text)
+
+
+def _write_stderr(text: str) -> None:
+    """A windowed executable may have neither a stream nor a console descriptor."""
     stream = getattr(sys, "stderr", None)
     try:
         if stream is not None:
