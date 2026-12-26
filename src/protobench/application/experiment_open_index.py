@@ -160,16 +160,15 @@ def _yaml_end_re(indent: int) -> re.Pattern[str]:
     body = " " * indent + r"(?:\.\.\.|(?![-# \t\r\n])|-(?![ \t\r\n]))"
     if indent:
         body = r" {0,%d}[^\s#]|" % (indent - 1) + body
-    return re.compile(r"(?m)^(?:" + body + ")")
+    return re.compile(r"\n(?:" + body + ")")
 
 
 @lru_cache(maxsize=64)
-def _yaml_item_res(indent: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
-    prefix = r"(?m)^" + " " * indent
-    marker = re.compile(prefix + r"-(?=[ \t\r]|$)")
+def _yaml_item_patterns(indent: int) -> tuple[str, re.Pattern[str]]:
+    marker = "\n" + " " * indent + "-"
     key = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
-    valid = re.compile(prefix + r"-(?:[ \t]+" + key + r":(?=[ \t\r]|$)|(?=[ \t]*(?:#|$)))")
-    return marker, valid
+    valid = r"[ \t]+" + key + r":(?=[ \t\r]|$)|[ \t]*(?:#|$)"
+    return marker, re.compile(marker + "(?!" + valid + ")", re.MULTILINE)
 
 
 def _yaml_direct_item_count(text: str, start: int) -> int | None:
@@ -181,13 +180,14 @@ def _yaml_direct_item_count(text: str, start: int) -> int | None:
     if first is None:
         return None
     indent = len(first.group(1))
-    end_match = _yaml_end_re(indent).search(text, first.start())
+    # Include the preceding newline so every item has the same literal prefix.
+    block_start = first.start() - 1
+    end_match = _yaml_end_re(indent).search(text, block_start)
     end = end_match.start() if end_match is not None else len(text)
-    markers, valid_items = _yaml_item_res(indent)
-    count = sum(1 for _ in markers.finditer(text, first.start(), end))
-    if count <= MAX_STEPS:
-        return count
-    if sum(1 for _ in valid_items.finditer(text, first.start(), end)) != count:
+    # The block ends before any same-indent dash without a separator.
+    marker, invalid_item = _yaml_item_patterns(indent)
+    count = text.count(marker, block_start, end)
+    if count > MAX_STEPS and invalid_item.search(text, block_start, end):
         return None
     return count
 
