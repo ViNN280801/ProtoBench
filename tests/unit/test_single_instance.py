@@ -8,11 +8,18 @@ import socket
 import stat
 import struct
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from protobench.infrastructure import single_instance as si
+
+
+@pytest.fixture
+def short_dir() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix="pb41u-", dir="/tmp") as folder:
+        yield Path(folder)
 
 
 def _frame(body: bytes) -> bytes:
@@ -151,14 +158,14 @@ def test_ack_parser_states() -> None:
     assert si.try_parse_ack_frame(zero) == (False, b"")
 
 
-def test_socket_key_and_endpoint_deterministic_and_short(tmp_path: Path) -> None:
-    a1 = si.endpoint_for(tmp_path / "a.ini", tmp_path)
-    a2 = si.endpoint_for(tmp_path / "sub" / ".." / "a.ini", tmp_path)
-    b = si.endpoint_for(tmp_path / "b.ini", tmp_path)
+def test_socket_key_and_endpoint_deterministic_and_short(tmp_path: Path, short_dir: Path) -> None:
+    a1 = si.endpoint_for(tmp_path / "a.ini", short_dir)
+    a2 = si.endpoint_for(tmp_path / "sub" / ".." / "a.ini", short_dir)
+    b = si.endpoint_for(tmp_path / "b.ini", short_dir)
     assert a1 == a2
     assert a1 != b
     assert a1.path is not None and a1.path.name.startswith("s") and a1.path.suffix == ".sock"
-    assert len(a1.name) < 108
+    assert len(a1.name) < 80
     default_ep = si.endpoint_for(Path.home() / ".config" / "ProtoBench.ini")
     assert default_ep.path is not None
     assert len(str(default_ep.path)) < 80
@@ -259,7 +266,8 @@ def test_unlink_guards_on_regular_symlink_and_inode_mismatch(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="unix domain sockets only")
-def test_stale_socket_unlink_and_inode_guard(tmp_path: Path) -> None:
+def test_stale_socket_unlink_and_inode_guard(short_dir: Path) -> None:
+    tmp_path = short_dir
     raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock_path = tmp_path / "stale.sock"
     raw.bind(str(sock_path))
