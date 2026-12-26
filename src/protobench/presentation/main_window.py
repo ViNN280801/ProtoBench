@@ -9,7 +9,15 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QPaintEvent, QUndoGroup, QUndoStack
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QKeySequence,
+    QPaintEvent,
+    QUndoGroup,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -59,6 +67,15 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 MIN_SIZE = QSize(960, 600)  # UX16
+
+
+def _action_shortcuts(actions: ActionManager, action_id: str) -> list[QKeySequence]:
+    try:
+        return list(actions[action_id].shortcuts())
+    except (KeyError, RuntimeError):
+        return []
+
+
 _MENUS = ("file", "edit", "view", "session", "settings", "help")  # UX1, working menus only
 #: Mock-up actions without behaviour yet: they show "not implemented" in the status bar.
 _PROTOCOL_ACTIONS = (
@@ -165,12 +182,14 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._connect()
         self._undo_filter = UndoShortcutFilter(
-            lambda: self.actions_["edit_undo"].shortcuts(),
-            lambda: self.actions_["edit_redo"].shortcuts(),
+            partial(_action_shortcuts, self.actions_, "edit_undo"),
+            partial(_action_shortcuts, self.actions_, "edit_redo"),
         )
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self._undo_filter)
+            filt = self._undo_filter
+            self.destroyed.connect(lambda: app.removeEventFilter(filt))
         self._restore()
         self.first_painted.connect(self._schedule_protocols)
         self.layouts.restore()
