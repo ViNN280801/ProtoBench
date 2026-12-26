@@ -1,8 +1,10 @@
-"""Pure early JSON step-limit pre-check for experiment open."""
+"""Pure early JSON and YAML step-limit pre-check for experiment open."""
 
 from __future__ import annotations
 
 import json
+import re
+from functools import lru_cache
 from typing import Any, cast
 
 from protobench.domain.formats.descriptors import EXPERIMENT_KIND
@@ -143,6 +145,71 @@ def json_step_limit_issue(data: bytes) -> Issue | None:
     if program is None:
         return None
     count = _official_step_count(root, program)
+    if count is not None and count > MAX_STEPS:
+        return issue("experiment.limit", "program", name="steps", count=count, maximum=MAX_STEPS)
+    return None
+
+
+_YAML_PROGRAM_RE = re.compile(r"(?m)^program:[ \t]*(?:#[^\n]*)?(?:\r?\n|\Z)")
+_YAML_FIRST_ITEM_RE = re.compile(r"(?m)^([ ]*)-(?=[ \t\r]|$)")
+
+
+@lru_cache(maxsize=64)
+def _yaml_end_re(indent: int) -> re.Pattern[str]:
+    body = " " * indent + r"(?:\.\.\.|(?![-# \t\r\n])|-(?![ \t\r\n]))"
+    if indent:
+        body = r" {0,%d}[^\s#]|" % (indent - 1) + body
+    return re.compile(r"(?m)^(?:" + body + ")")
+
+
+@lru_cache(maxsize=64)
+def _yaml_item_res(indent: int) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    prefix = r"(?m)^" + " " * indent
+    marker = re.compile(prefix + r"-(?=[ \t\r]|$)")
+    key = r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|'[^'\n]+'|\"[^\"\n]+\")"
+    valid = re.compile(prefix + r"-(?:[ \t]+" + key + r":(?=[ \t\r]|$)|(?=[ \t]*(?:#|$)))")
+    return marker, valid
+
+
+def _yaml_direct_item_count(text: str, start: int) -> int | None:
+    first = _YAML_FIRST_ITEM_RE.search(text, start)
+    if first is None:
+        return 0
+    for line in text[start : first.start()].split("\n"):
+        stripped = line.strip(" \t\r")
+        if stripped and not stripped.startswith("#"):
+            return None
+    indent = len(first.group(1))
+    end_match = _yaml_end_re(indent).search(text, first.start())
+    end = end_match.start() if end_match is not None else len(text)
+    markers, valid_items = _yaml_item_res(indent)
+    count = len(markers.findall(text, first.start(), end))
+    if count <= MAX_STEPS:
+        return count
+    if len(valid_items.findall(text, first.start(), end)) != count:
+        return None
+    return count
+
+
+def yaml_step_limit_issue(data: bytes) -> Issue | None:
+    """Return ``experiment.limit`` only when direct root ``program`` items exceed ``MAX_STEPS``.
+
+    Sound necessary-condition bound, not a YAML parser: every valid program item adds at
+    least one step, so ``total >= N_items`` and ``N_items > MAX_STEPS`` always exceeds the
+    official limit. Flow ``program: [...]`` values, non-root/indented root keys, repeated
+    root ``program:`` lines, tags, anchors, aliases and non-mapping item starts fall back
+    (``None``) to the full parser. Nested-only over-limit programs also fall through.
+    """
+    if len(data) > MAX_JSON_BYTES:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    match = _YAML_PROGRAM_RE.search(text)
+    if match is None or _YAML_PROGRAM_RE.search(text, match.end()) is not None:
+        return None
+    count = _yaml_direct_item_count(text, match.end())
     if count is not None and count > MAX_STEPS:
         return issue("experiment.limit", "program", name="steps", count=count, maximum=MAX_STEPS)
     return None

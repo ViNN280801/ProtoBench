@@ -31,9 +31,6 @@ from protobench.presentation.context import UiContext
 pytestmark = pytest.mark.security
 
 
-@pytest.mark.xfail(
-    strict=True, reason="ATK-yaml-exp-open-1: over-limit YAML open blocks GUI >200 ms"
-)
 def test_over_limit_yaml_experiment_refused_without_gui_block(
     qapp: QApplication, ui_ctx: UiContext, tmp_path: Path
 ) -> None:
