@@ -21,6 +21,8 @@ experiment programs, live plots and image, CSV and XLSX export.
 - The read-only Observation window shows both directions of a selected
   session. Filter live traffic or recordings by payload, time, manufacturer
   and other fields. Record the complete stream or export a separate view.
+  External inputs support USBPcap on Windows, dedicated serial TAP inputs
+  and direct instrument traffic over TCP, UDP or Ethernet with Npcap or libpcap.
 - The Program editor lets you define instrument roles, variables and
   measurement series, schedule background polls and configure guards.
   A Plot point step can record several series in one row. These edits

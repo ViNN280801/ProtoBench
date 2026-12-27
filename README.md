@@ -1,137 +1,257 @@
-# ProtoBench
+<p align="center">
+  <img src="packaging/icons/linux/hicolor/128x128/apps/protobench.png" width="80" alt="">
+</p>
+<h1 align="center">ProtoBench</h1>
+<p align="center">
+  <strong>Send a command, inspect the reply and plot your measurements.</strong><br>
+  Windows and Linux · Python 3.12 or 3.13 · PySide6 · <a href="LICENSE">MIT</a>
+</p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#observe-traffic">Observe traffic</a> ·
+  <a href="#connect-a-device">Connect a device</a> ·
+  <a href="#build">Build</a> ·
+  <a href="docs/manual/en.md">English manual</a> ·
+  <a href="docs/manual/ru.md">Руководство на русском</a>
+</p>
 
-A desktop workbench for devices that speak a byte protocol over a serial port, USB or the
-network. You describe the protocol once, then send frames, watch the exchange, run small
-programs and plot the values. It is written in Python with PySide6 (Qt 6).
+![Three photometer measurements in Plots and the decoded reply in Exchange](docs/images/workspace.png)
 
-**In development.** The protocol editor, terminal, program editor and live plots
-are available in the current build. Channels include serial, TCP client and
-server with optional TLS, UDP, raw Ethernet, USB and HID. The current version
-is `0.1.0.0`.
-
-Read the [Russian manual](docs/manual/ru.md) or [English manual](docs/manual/en.md).
-The [manual index](docs/manual/README.md) links to both editions.
-
-## Requirements
-
-- Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/).
-- For the default Nuitka build, a C compiler such as MSVC on Windows or GCC
-  on Linux. Linux builds also use `patchelf`.
-- PySide6 6.9.x on every OS (pinned in `pyproject.toml`, architecture A62: Astra Linux
-  with glibc 2.28; the pickle guard is proven on this line).
-- For the AppImage: `readelf` (binutils); appimagetool and its runtime are fetched into
-  `build/tools` once.
+ProtoBench is a desktop workbench for testing devices that use byte protocols.
+Describe a frame once, then use it in the terminal, in a repeatable measurement
+program or in the simulator. Work with serial ports, USB, HID, raw Ethernet,
+UDP and TCP clients or servers with optional TLS.
 
 ## Quick start
 
-```bash
-python3 ci.py --preset quick      # creates venv312 with uv, installs from uv.lock, checks
-venv312/bin/python -m protobench  # starts the program
+**Windows ZIP** · Extract the archive and open `ProtoBench.exe`. The package
+includes Python and Qt. The built-in example works in either edition.
+
+**From source** · Install [uv](https://docs.astral.sh/uv/) and run this command
+from the repository root. uv prepares the environment using `uv.lock`.
+
+```sh
+uv run --locked -m protobench
 ```
 
-`python ci.py` (no arguments) runs the full gate. `venv312/bin/python -m protobench
---version` prints the version; `--check-start` paints the main window, prints
-`CHECK-START OK first_paint_ms=...` and exits (used by the build check); `--settings-file
-PATH` uses another settings file.
+### Measure absorbance without hardware
 
-## Terminal and exchange
+![Terminal start card showing the photometer simulator button](docs/images/start.png)
 
-Choose the connection type and endpoint, then connect. For a TCP server,
-choose all clients or a single connected peer. Select a send mode in **Terminal**.
+1. On the **Terminal** start card, select **Open example: photometer simulator**.
+   If the card is hidden, open **File > New session** with <kbd>Ctrl</kbd>+<kbd>T</kbd>.
+2. ProtoBench starts a local TCP simulator on `127.0.0.1`, loads the connection
+   profile, protocol and program, and connects. If the status bar asks you to
+   connect, choose **Session > Connect**.
+3. Open **Program** and click **Run** or press <kbd>F5</kbd>. The program
+   warms up the simulated lamp, takes three measurements and switches it off.
+4. Open **Plots** and click **Plot**. Zoom in on the right edge to separate
+   the three points. The simulator uses a fixed reading, so a horizontal line
+   is expected.
+5. In **Exchange**, enable **Decoding** and select a reply to inspect the
+   absorbance `A` and `status` fields.
 
-- **HEX** accepts bytes such as `00 FF 41`.
-- **Text** encodes UTF-8 and accepts `\r`, `\n`, `\t`, `\\` and `\xNN`.
-  Choose the line ending separately.
-- **Command** builds a request from the checked protocol in the current session.
-  Enter a command ID and optional JSON parameters, for example
-  `read_temp {"channel": 2}` with the [sample protocol](docs/manual/en.md#sec-verified-example).
-  To try a request without hardware, choose **Open example: photometer simulator**,
-  wait for the connection, then send `read_a` in **Command** mode. The preview
-  estimates frame length with a zero counter. Each send uses the current
-  session counter, so escaping may change the actual byte count.
+Try one request by hand after the run. In **Terminal**, select **Command**,
+type `read_a` and press <kbd>Enter</kbd>. Look for a one-byte request `21`
+in **TX** and a six-byte reply in **RX**. The first byte echoes the command,
+the next four encode `A` and the last byte is the status.
 
-Press Enter to send. Up and Down recall earlier sends until the tab closes.
-In HEX and Text modes, **Add** saves a quick button in local settings.
-**Clicking a quick button sends immediately** when the channel is available.
-Check the recipient and hover over the button to inspect the bytes first.
-Right-click to rename, replace or delete it. Avoid saving passwords.
+[Explore the built-in example](docs/manual/en.md#sec-ux35) ·
+[Model your own device](SIMULATOR.md)
 
-**Start repeat** sends immediately, then at the selected interval. The count
-includes the first send. Set the count to zero to repeat until stopped. The terminal skips a
-tick if the previous send is still in progress. Disconnecting, a failed
-transaction or a change to the protocol for a repeating command ends the repeat.
+## Observe traffic
 
-**Exchange** shows the active session by default. Select all sessions or a subset
-for a merged timeline. The filter menu controls direction, client, visible columns
-and timestamp precision. Enable **Decoding** to see the fields of matched replies.
-Scrolling up pauses following. Ctrl+J restores a collapsed dock.
-**View > Panel layouts** manages named arrangements. Settings > Behaviour changes
-the default limit of 200000 records per session. The per-session ring also has a 64 MiB
-budget including record metadata and payloads. Older records leave the display first.
+Open **View > Observe device traffic...**. Choose a ProtoBench session for
+new requests, replies and channel events, **External device...** for a
+[separate passive source](#observe-an-external-device), or **Open dump...**
+for a file. Watching an existing session requires no additional privileges
+and never reopens its port. The observer has no send or replay controls.
 
-### Saving and capturing
+![Observation window with a traffic timeline, filters and the selected record](docs/images/observation.png)
 
-**Save** writes the displayed records in the selected format. **Start capture**
-records new exchanges for the current session independently of filters, display
-limits and Clear. Multiple formats can record at once. Capture never restarts
-automatically. Recordings can contain sensitive bytes, including TLS plaintext.
-Keep them in a private folder. No TLS keys are exported.
+### Record a run and find a reply
 
-The default directory is `ProtoBench Captures` under Documents. Each file uses
-the session ID, UTC start time, a random suffix and segment number, for example
-`protobench_s7_20261221T091230123456Z_a1b2c3d4_seg001-reconstructed.pcapng`.
-Files are created exclusively. By default a writer stops after ten 64 MiB segments
-or if the 16 MiB queue fills. The capture status shows the last confirmed record.
-Previous segments remain in place. Open **Capture status and recent errors** in
-the capture menu to inspect the last 32 close errors until the window closes.
-When a tab closes, writers share a 0.5 s wait. Pending writers keep reporting
-their status after the tab closes.
+1. Select the photometer session and click **Start observing**. To keep the
+   entire next run, set the file size and count, then choose **Record all...**
+   and a new `.pbtrace` file **before** starting the program.
+2. Return to **Program** and press <kbd>F5</kbd>. Back in **Observation**,
+   use **Pause scrolling** to hold your place while new events arrive.
+3. Select **HEX** and search for `20 ?? ?? ?? ?? 00`. This matches a
+   measurement reply with any four-byte reading and status zero. Select a row
+   to compare its bytes, UTF-8 text and decoded fields, when available.
+4. Click **Reset** to bring the requests back into view. Select a measurement
+   reply and choose **Request / reply** to jump to its matching request.
+5. Click **Stop recording** and wait for **Recording saved**. Choose
+   **Stop observing**, then **Open dump...** to review the run offline.
 
-- Text uses the selected byte and time formats and the language at capture start. CSV quotes cells and prefixes
-  possible spreadsheet formulas. JSON Lines keeps the bytes as hex with metadata.
-  Binary concatenates payloads in exchange order without headers.
-- pcapng exports application traffic for Wireshark. TCP uses Upper PDU with the
-  data dissector. UDP uses synthetic raw IPv4 or IPv6 packets with checksums.
-  Select a concrete local IP address for UDP. A wildcard binding cannot identify
-  the local endpoint for reconstruction. Generic serial traffic has no standard
-  link type. Use another format for serial devices.
+![A masked HEX search isolates three replies and highlights the four absorbance bytes](docs/images/filter.png)
+
+In this run, the mask matched **3 of 14** events. The recorder saved all 14.
+Select the `A` field above the hex viewer to highlight the four bytes of the
+reading. Right-click a column heading to show or hide columns.
+
+| Find | How |
+| --- | --- |
+| A payload | Choose **Text** or **HEX**. In HEX, `?` matches one digit and `??` matches one byte. |
+| A command or a field | Choose **Fields** and try `measure`, an endpoint or a decoded value. |
+| One direction or device maker | Choose **TX**, **RX** or **Event**. Enter part of a **Manufacturer** name, or `?` for unknown. |
+| Failures or unusually long frames | Open **More filters** and combine a channel, **Min bytes**, **Max bytes** and **Errors only**. |
+| A time interval | Set **From (UTC)** and **To (UTC)** down to milliseconds, or select two rows and right-click **Time between selected rows**. |
+| Recent activity | Choose **Last 10 seconds**, **Last minute** or **Last hour**. The end stays fixed at the last event available when you selected the interval. |
+| An exact value | Right-click a cell and choose **Include this value** or **Exclude this value**. Disable or remove the condition to broaden the view. |
+
+**Save preset** keeps up to 16 named filter combinations in the current window.
+Presets omit the search query and conditions on packet data.
+
+**Record all...** saves new events independently of the display filters.
+Recording stops at the file limit or if the queue fills. Check the written and
+lost counts before relying on a trace. **Export view...** saves the rows
+currently matching the filters as a separate `.pbtrace` selection. **Open dump...**
+also reads single-session JSON Lines and reconstructed pcapng files from ProtoBench.
+Open the first file of a segmented recording and keep the other parts beside
+it. The live view holds up to 200,000 records or 64 MiB. Offline review is
+limited to 200,000 records or a 128 MiB reading budget. Check the incomplete
+indicator on large or interrupted recordings.
+
+> **Privacy**
+>
+> Dumps and exchange captures can contain device identifiers, credentials and
+> decrypted TLS messages. Store them in a private location and review them
+> before sharing. ProtoBench does not export TLS keys.
+
+### Observe an external device
+
+1. Choose **External device...** and select the input type. Use **Refresh**
+   after connecting an adapter. Search by name, address, manufacturer or USB ID.
+2. Select your instrument using the table below. For a network or serial
+   input, you can supply the instrument manufacturer as a label.
+3. Click **Start observing** and wait for **Read-only source connected**.
+   Start the recorder before operating your instrument in its usual software.
+4. Stop before unplugging or replacing an instrument. A rapid swap of
+   identical USB devices can go undetected. Select the device again to begin a new trace.
+   If access is unavailable, return to **Open dump...** to inspect a saved run.
+
+| Input | What to select | What you will see |
+| --- | --- | --- |
+| USB or USB-Serial on Windows | One device with a unique address in [USBPcap](https://desowin.org/usbpcap/). The driver, USBPcapCMD and administrator access are required. | USB requests and completions, endpoints, status and available bytes. Bridge headers may be present. The working COM port stays closed to the observer. |
+| USB HID on Windows | A device with vendor-defined HID usages. | Instrument reports. A standalone mouse offers sizes and status only. Keyboards and ambiguous input devices are excluded. |
+| Serial TAP | One isolated monitor output per direction. Set baud rate, data bits, parity and stop bits to match the line. | Two streams timestamped on arrival at the PC. A single input is marked incomplete. **Never select the instrument's working port as a TAP.** |
+| TCP client or server | Local interface, instrument IP and the server's port. Select the role of this PC. | Ethernet frames for that endpoint, including headers. TLS payloads remain encrypted. |
+| UDP | Local interface, instrument IP and the instrument's port. | Direct unicast datagrams with headers. |
+| Ethernet | Local interface, instrument MAC address and hexadecimal EtherType. | Direct frames between those two MAC addresses. |
+
+Network inputs use [Npcap](https://npcap.com/guide/npcap-users-guide.html)
+on Windows or libpcap on Linux. The adapter must have capture permission.
+IP filters support direct TCP and UDP over Ethernet, excluding VLAN tags,
+fragments and IPv6 extension headers. ProtoBench never installs drivers or
+requests elevation on your behalf.
+
+## Connect a device
+
+1. Open a new session. In **Connection**, choose the [channel](docs/manual/en.md#sec-connections)
+   and configure the port, device or network endpoint. Choose **Connect**.
+   For a TCP server, select one connected peer or all clients.
+2. In **Terminal**, choose the mode that matches your device. Check the target
+   and bytes before pressing <kbd>Enter</kbd> to send.
+3. Inspect **Exchange**. If the panel is hidden, restore it with
+   <kbd>Ctrl</kbd>+<kbd>J</kbd>. Choose sessions to merge their timelines
+   and filter by direction or client. Scrolling up pauses following.
+
+| Mode | Input | What ProtoBench sends |
+| --- | --- | --- |
+| **HEX** | `00 FF 41` | Three raw bytes. |
+| **Text** | `STATUS` | UTF-8 text with the selected line ending. Escapes include `\r`, `\n`, `\t`, `\\` and `\xNN`. |
+| **Command** | `read_temp {"channel": 2}` | A frame built from the [sample protocol](docs/manual/en.md#sec-verified-example). Parameters are an optional JSON object. |
+
+<details>
+<summary>Repeat sends, quick buttons and exchange history</summary>
+
+Use the up and down arrows to recall sends until the session closes. For a
+command, the length preview uses a zero counter. The actual session counter
+can change how many bytes need escaping.
+
+In HEX or Text mode, **Add** saves a quick button in local settings.
+**A quick button sends immediately** when the channel is available. Hover to
+inspect its bytes, or right-click to rename, replace or delete it. Avoid saving
+passwords.
+
+**Start repeat** sends immediately. The count includes the first send, and
+zero means repeat until stopped. A busy sender skips a tick. Disconnecting,
+a failed transaction or a protocol change for a repeating command ends the repeat.
+
+**View > Panel layouts** manages named arrangements. **Settings > Behaviour**
+changes the default limit of 200,000 records per session. A separate 64 MiB
+budget includes metadata and payloads. Oldest records leave the display first.
+
+</details>
+
+<details>
+<summary>Exchange export formats and continuous capture</summary>
+
+In **Exchange**, **Save** writes the displayed records. **Start capture** records
+new exchanges for the current session independently of filters, display limits
+and **Clear**. Multiple formats can record at once. Capture never restarts
+automatically.
+
+| Format | Contents |
+| --- | --- |
+| Text | Selected byte and time formats and the language at capture start. |
+| CSV | Quoted cells with protection against possible spreadsheet formulas. |
+| JSON Lines | Hex payloads and record metadata. |
+| Binary | Concatenated payloads in exchange order, without headers. |
+| pcapng | Application traffic reconstructed for Wireshark. TCP uses Upper PDU with the data dissector. UDP uses synthetic IPv4 or IPv6 packets with checksums and requires a concrete local IP address. Choose another format for serial traffic. |
+
+Captures go to `ProtoBench Captures` under Documents by default. Names include
+the session ID, UTC start time, random suffix and segment number. Writers create
+new files and preserve earlier segments. Each writer stops after ten 64 MiB
+segments by default, or if its 16 MiB queue fills.
+
+The status shows the last confirmed record. **Capture status and recent errors...**
+keeps up to 32 close errors until the window closes. On tab close, writers
+share a 0.5 s wait. Pending writers continue reporting their status.
+
+</details>
 
 ## Programs and measurements
 
-On **Program**, use **Definitions** to edit roles, variables and series.
-Select a session for each role in **Step properties**. Add steps, schedule
-polling in **Monitors** and set conditions in **Guards**. Check **Trial run on
-the simulator** to test the sequence without sending commands to instruments.
+1. In **Program**, open **Definitions** to set up roles, variables and series.
+   Assign a session to each role in **Step properties**.
+2. Add steps, schedule polling in **Monitors** and set conditions in **Guards**.
+   Check **Trial run on the simulator** to test the sequence without sending
+   commands to instruments.
+3. Open **Plots** to watch live readings or export images, CSV and XLSX.
+   Use **File > Run logs...** to export a completed run or recover readings
+   after an interruption. Recovery never resumes the program.
 
-The shortcuts control the active session. F5 starts or resumes the program,
-F6 pauses it, F10 runs one step during a pause and Shift+F5 requests a normal
-stop. Ctrl+K disconnects the channel. A shortcut works only when
-its panel button is available.
+| Run or resume | Pause | Step while paused | Normal stop | Disconnect |
+| --- | --- | --- | --- | --- |
+| <kbd>F5</kbd> | <kbd>F6</kbd> | <kbd>F10</kbd> | <kbd>Shift</kbd>+<kbd>F5</kbd> | <kbd>Ctrl</kbd>+<kbd>K</kbd> |
 
-Use **Plots** to watch live measurements or export images, CSV and XLSX.
-Real runs also save logs. Use **File > Run logs...** to export a completed
-run or recover readings after an interruption. Recovery never resumes the program.
+Shortcuts apply to the active session when the corresponding button is available.
+See [Programs and experiments](docs/manual/en.md#sec-programs) and
+[Plots](docs/manual/en.md#sec-plots).
 
-## Connection profiles
+## Connection profiles and settings
 
-Choose the channel type in **Connection**. Set up the channel
-and choose **Connection profiles > New** to save it. **Use profile** loads a saved
-configuration into the current session. You still choose when to connect.
+Choose **Session > Connection profiles...** and **New** to save a configuration.
+**Use profile** loads it into the current session. Choose **Connect** when ready.
 A changed profile is marked **modified** until you select **Save changes**.
-Each session keeps its own draft when you restart.
+Each session keeps its own draft across restarts.
 
-Use **Reconnect automatically** to enable retries after a temporary failure.
-The initial delay defaults to 500 ms and doubles to a maximum of 30000 ms.
-Use **Disconnect** to stop retries.
+**Reconnect automatically** retries after a temporary failure. By default the
+delay starts at 500 ms and doubles up to 30 seconds. **Disconnect** stops retries.
+
+<details>
+<summary>Share profiles, manage device names and restore backups</summary>
 
 Profiles live in the `profiles` folder beside the settings file. Each save keeps
 a copy in the adjacent `backups` folder, up to 20 per file. Use **Restore from
-backup** to load an earlier copy. After deleting a profile you can restore it
+backup...** to load an earlier copy. After deleting a profile you can restore it
 immediately or import its `.bak` file later. Only one window can write to a
 profile library or export folder at a time. If another save is in progress,
 reopen the list and retry.
 
-Use **Export** to share a profile. You can attach a protocol JSON file and
+Use **Export...** to share a profile. You can attach a protocol JSON file and
 choose whether to include it. ProtoBench checks the protocol file structure
 and stores it without running commands. Check the addresses and TLS file
 paths before sharing. The TLS password is never saved. Imports reject the
@@ -139,7 +259,7 @@ whole document if a field name ends in `password`, `passphrase`, `private_key`
 or `secret`, ignoring case. This check includes extensions and attached
 protocols.
 
-**Session > Devices** imports and exports the device names on this computer.
+**Session > Devices...** imports and exports the device names on this computer.
 If a device already has a different name, you can keep yours or use the name
 from the file. You can also decline a device name offered by a profile.
 Changes to device names and saved profiles share one window undo history.
@@ -156,191 +276,205 @@ assigns a new ID to the same device, keeping the local name still imports
 the new ID. If existing extensions could reference the previous ID, the
 whole import is refused.
 
-## Settings
+</details>
 
-The settings live in one INI file: `~/.config/ProtoBench/ProtoBench.ini` on Linux and macOS
-(or under `$XDG_CONFIG_HOME`), `%APPDATA%\ProtoBench\ProtoBench.ini` on Windows. Every value is
-stored as text, lists as JSON.
+<details>
+<summary>Settings locations and command-line options</summary>
 
-PySide6 `QSettings` unpickles `@Variant(...)` values when it opens an INI file (A59), so the
-program reads the file with its own strict parser first
-(`src/protobench/infrastructure/profile_ini.py`). At start a refused file is moved aside as
-`<name>.rejected-<UTC time>` and rewritten without the refused or unknown entries; the status
-bar says so. A profile import (Settings, page Profile) is refused whole when any entry is
-refused. `tests/security/test_a59_pickle.py` proves the attack and the protection.
-
-`QSettings` also reads Qt's own settings. Before the first `QSettings` exists, the program
-runs an in-memory probe with a refusing stand-in for `pickle.loads`; PySide6 keeps that
-stand-in, and a `finally` block immediately restores the real `pickle.loads`. Python code
-outside Qt, including `multiprocessing` and libraries that unpickle, therefore keeps the real
-function. The program refuses to start when PySide6 does not use the stand-in. On Linux, Qt's
-own settings files (`QtProject.conf` of the
-file dialog among them) are kept in a private folder that is scanned at start like the
-settings file. On Windows and macOS the file dialog keeps its state in the native store (the
-`HKEY_CURRENT_USER` registry, CFPreferences), which neither `QSettings.setPath` nor
-`QSettings.setDefaultFormat` can redirect: there the pickle guard is the only protection.
-`tests/security/test_a59_qt_files.py` proves both.
-
-## Checks: `ci.py`
-
-One script runs every check, locally and in the (disabled) GitHub workflows. The stages are
-env, format, lint, types, i18n, test, coverage, fuzz, mutation, security, bench, exe and
-licences; it stops at the first failure and ends with `CI OK`.
-
-| Preset | What it runs |
+| Platform | Default settings file |
 | --- | --- |
-| `quick` | format, lint, types, i18n, test: the check before a commit |
-| `gate` (default) | every stage except mutation |
-| `full` | every stage, mutation included |
-| `release` | `full` with the full fuzz profile |
-| `deep` | long fuzzing and mutation, no build |
-| `gh-*` | the GitHub workflows (`--no-venv`) |
+| Windows | `%APPDATA%\ProtoBench\ProtoBench.ini` |
+| Linux | `$XDG_CONFIG_HOME/ProtoBench/ProtoBench.ini` or `~/.config/ProtoBench/ProtoBench.ini` |
 
-`python ci.py --preset list` prints them; `--stages a,b` and `--skip-<stage>` pick stages by
-hand, and a selection that leaves no stage is an error. A selected stage that this OS cannot
-run (mutation on Windows) is skipped with its reason, and the run ends with `CI INCOMPLETE`
-and a non-zero exit code; `--allow-os-skip` (also next to a preset) accepts the skip: the run
-then ends with `CI OK` and still names what was not checked. The quality gates:
+```sh
+uv run --locked -m protobench --settings-file demo.ini
+uv run --locked -m protobench --version
+uv run --locked -m protobench --check-start
+```
 
-- `ruff format`, `ruff check`, import-linter layer contracts;
-- mypy and pyright, both strict;
-- i18n: both dictionaries have the same keys, kinds and placeholders, no missing or unused
-  key, no letters in widget calls, no Cyrillic outside `resources/locales`;
-- coverage: core (domain, application, infrastructure) 95 % of lines and 90 % of branches,
-  presentation 85 % and 75 %;
-- fuzz (hypothesis): profile `quick` (fixed seed, 200 examples) or `full` (2000), including
-  stateful machines and a differential test of the INI parser against `QSettings`;
-- mutation (mutmut, Linux and macOS): at least 60 % of all generated mutants of the i18n
-  engine and the INI parser killed, with timeouts reported separately and capped at 5 % of
-  the total; missing or inconsistent outcomes fail the stage;
-- bench: paired base/current start-up comparison, first paint and wall time over a fresh
-  `import PySide6.QtWidgets` reference, with regressions above 1.5x, plus absolute
-  channel throughput and GUI batch limits;
-- `exe` runs `--check-start` on the built executable and any Linux AppImage. On Windows
-  it also checks that the EXE file and product versions match the four-part package version.
-- `licences` checks every shipped package and every file in Linux and Windows PyInstaller
-  release folders. For an unrecognized file, identify its component and verify the licence
-  text before adding a specific path to `src/protobench/resources/licences.toml`.
+The first command opens a separate settings file. The last paints the main
+window, prints `CHECK-START OK first_paint_ms=...` and exits.
 
-Tests live in `tests/unit` (no Qt), `tests/qt` (pytest-qt, offscreen), `tests/fuzz` and
-`tests/security`; the folder sets the pytest marker.
+Settings are text, with lists stored as JSON. A strict [INI parser](src/protobench/infrastructure/profile_ini.py)
+checks the file before Qt reads it. On startup ProtoBench preserves a rejected
+file as `<name>.rejected-<UTC time>` and reports removed entries in the status bar.
+Settings profile imports reject the entire file if any entry is unsafe.
 
-### Paired startup benchmark
+ProtoBench also verifies that Qt cannot unpickle arbitrary Python objects from
+settings. The startup check leaves Python's own `pickle.loads` available to
+other libraries. Linux uses a separate, scanned directory for Qt settings.
+On Windows, the native file dialog keeps state in the user registry.
 
-`ci.py` invokes `python -m buildtools.bench --paired`. Feature and detached branches use the
-merge-base with `origin/master` (or `master` locally); master uses its first parent. `--base
-REV` selects another local commit. A base equal to current runs a current/current control.
-
-The base is extracted offline with `git archive` into a temporary directory under
-`build/bench` and imported from its own `src`. No fetch, checkout or worktree is used. Its
-`pyproject.toml` and `uv.lock` must be byte-identical to the current files; a missing base or a
-lock mismatch fails with `BASE UNAVAILABLE`.
-
-One warm-up and five measured rounds run per variant, alternating base and current. A fresh Qt
-import reference precedes every application start. First paint and wall time over the
-reference compare medians, with regressions only above 1.5x and a repeat when the first
-attempt is suspicious. The same metric must regress in both attempts. History is appended as
-telemetry and does not decide the paired result. `python -m buildtools.bench` without
-arguments retains the legacy history gate.
-
-### Channel benchmarks
-
-Paired mode also runs a current-tree channel check in a fresh process. It appends
-every attempt to `build/bench/<host>-channels.jsonl`. The same limit must fail
-twice to fail the stage. An incomplete stream, measurement error or timeout fails
-immediately. The history is diagnostic only.
-
-- A virtual serial source supplies complete 1000-byte reads to the channel worker.
-  The real session, Qt pump and exchange table receive the data. After warm-up, the
-  median of five unpaced runs of 12000 reads must reach **1 MB/s** (decimal) and
-  **1000 frames/s**, counting through the final display update. This checks software
-  capacity independently of physical ports, baud rates and drivers.
-- A separate four-second stream schedules one read every millisecond. Its GUI
-  batch p99 must stay at or below **33.33 ms**. In this controlled workload the
-  benchmark stops the dock's independent refresh timer. Each nonempty dispatch
-  by the production session pump runs the table refresh and synchronous viewport
-  repaint within the same timed interval. At least 100 updates must add received
-  rows, and all 4000 received rows must be collected within timed batches. Only
-  batches adding received rows enter the percentile. A premature drain invalidates
-  the measurement. The paced rate includes startup and the final drain.
-  `target_drains_s` measures
-  cadence between the first and last nonempty drain. `target_early_drains`
-  counts intervals shorter than the intended 30 Hz period.
-- Latency probes measure worker wake lateness after a 5 ms sleep and queued
-  Qt signal delivery (300 samples, nearest-rank p99). Compare the default Python
-  switch interval and the application's 1 ms policy under 2 ms GUI work slices.
-  The latter also runs idle. The host clock and 5 ms event and queue waits are
-  recorded separately. With the 1 ms switch interval under load, the p99 limits
-  are 10 ms for wake lateness and 20 ms for signal delivery. The idle and default
-  interval measurements remain diagnostic.
-- The UDP writer receives 1000 synthetic datagrams at one per millisecond in a
-  temporary folder. History includes the confirmed sequence, observed peak
-  outstanding records (including writes in progress), file size, queue and segment
-  limits. This exercises normal capture without filling the disk.
-
-Run `python -m buildtools.channel_bench` for one diagnostic JSON sample without
-history. Use the same Qt platform for comparisons. Linux CI uses offscreen Qt.
-
-### Cache cleanup
-
-`python -m buildtools.clean_caches [ROOT]` lists cache directories and bytecode below ROOT
-(the current directory by default) without deleting anything. Add `--apply` to delete the listed
-candidates. Version control, virtual environments, build and release outputs are pruned, and
-symbolic links are never followed.
+</details>
 
 ## Build
 
-On 64-bit Windows with both x86 and x64 Python installed, select x64 explicitly
-in PowerShell before running the commands below. The Qt wheels require it.
+**Nuitka is the default** for both editions in `deploy.py` and the `ci.py`
+executable stage. A failed build stops without switching builders.
+
+Install a C compiler such as MSVC on Windows or GCC on Linux. Linux also needs
+`patchelf`. The project pins PySide6 to 6.9.x for compatibility with Astra Linux
+on glibc 2.28. On Windows with both x86 and x64 Python installed, select x64
+in PowerShell before running uv.
 
 ```powershell
 $env:UV_PYTHON = "cpython-3.12-windows-x86_64"
-$env:UV_PROJECT_ENVIRONMENT = "venv312"
 ```
 
-```bash
-uv run --locked --extra standalone deploy.py                        # Nuitka onefile and ZIP
-uv run --locked --extra standalone deploy.py --no-package           # executable without ZIP
-uv run --locked --extra standalone deploy.py --builder pyinstaller  # folder and OS package
+Build the single-file executable and ZIP in `build/release-nuitka`.
+
+```sh
+uv run --locked --extra standalone deploy.py
 ```
 
-Nuitka is the default for both editions in `deploy.py` and the `ci.py` executable stage.
-It writes to `build/release-nuitka`. A failed build stops without switching builders.
-For a CI run with the folder builder, use `ci.py --builder pyinstaller`.
+Add `--no-package` for the executable alone. The default client edition ships
+without a device library. To bundle a validated library, pass
+`--edition extended --library-input PATH`.
 
-The PyInstaller one-folder build goes to
-`build/release/ProtoBench-<version>-pyinstaller-<version>-python<version>-<os>-<arch>`, with the
-program's files in `_internal`. On Linux the GTK platform theme, the libraries every desktop
-provides (D-Bus, systemd, Kerberos, PAM) and the Astra Linux only libraries are left out; the
-AppImage is `<folder name>.AppImage`.
+<details>
+<summary>Optional PyInstaller folder build</summary>
 
-## Architecture
+PyInstaller runs only when you explicitly pass `--builder pyinstaller`.
 
-Clean Architecture, checked by import-linter and `tests/unit/test_layers.py`:
+```sh
+uv run --locked --extra standalone deploy.py --builder pyinstaller
+uv run --no-project --python 3.12 ci.py --builder pyinstaller
+```
 
-- `domain`: plain data and validation issues (keys, never text);
-- `application`: use cases, the settings facade, the i18n engine, the undo model; standard
-  library only, no Qt;
-- `infrastructure`: files and `QSettings` (QtCore only);
-- `presentation`: PySide6 windows; `app.py` builds everything.
+The first command builds a folder and its platform package. The second runs
+the complete default check with the same builder. Output goes to
+`build/release/ProtoBench-<version>-pyinstaller-<version>-python<version>-<os>-<arch>`,
+with support files in `_internal`.
 
-No Python objects travel through Qt streams. Item data, clipboard and drag-and-drop payloads,
-and `QDataStream` content carry plain values such as `str`, `int` and `bytes`. With the pickle
-guard, drag and drop of a Python object gives `None` by design.
+Windows packages the folder as a ZIP. On Linux the AppImage build needs
+`readelf` from binutils and fetches appimagetool and its runtime into
+`build/tools` once. The Linux folder omits the GTK platform theme, system
+libraries such as D-Bus, systemd, Kerberos and PAM, and Astra-specific libraries.
 
-User-visible text comes only from `src/protobench/resources/locales/{en,ru}.toml`; colours only
-from the theme files in `resources/themes`.
+</details>
 
-## Versioning and changes
+## Development
 
-See [VERSIONING.md](VERSIONING.md) and [CHANGELOG.md](CHANGELOG.md).
-Commit message rules and the check before a push: [CONTRIBUTE.md](CONTRIBUTE.md).
+```sh
+uv run --no-project --python 3.12 ci.py --preset quick
+uv run --no-project --python 3.12 ci.py
+```
+
+`ci.py` manages its own `venv312` with uv and installs from `uv.lock`.
+The first command checks a local change. The second runs the default gate,
+including a build. The script stops on the first failure and prints `CI OK`
+on success.
+
+| Preset | Checks |
+| --- | --- |
+| `quick` | Formatting, lint, types, translations and tests |
+| `gate` (default) | All stages except mutation testing |
+| `full` | All stages |
+| `release` | All stages with the full fuzz profile |
+| `deep` | Long fuzzing and mutation testing without a build |
+
+<details>
+<summary>Test suites and quality thresholds</summary>
+
+Run `uv run --no-project --python 3.12 ci.py --preset list` to list presets.
+Use `--stages a,b` or `--skip-<stage>` to narrow the selection. An empty selection
+is an error. A stage unavailable on your OS, such as mutation testing on Windows,
+produces `CI INCOMPLETE` and a nonzero exit code unless you pass
+`--allow-os-skip`. The output still lists skipped stages.
+
+Tests are grouped by folder in [tests](tests). Unit tests run without Qt.
+GUI tests use pytest-qt with an offscreen platform. Fuzz and security tests
+have separate suites.
+
+- Ruff checks formatting and lint. Import Linter enforces layer boundaries.
+  Both mypy and Pyright run in strict mode.
+- Translation checks compare keys, kinds and placeholders across both dictionaries
+  and look for missing, unused or hard-coded text.
+- Core coverage requires 95% of lines and 90% of branches. The presentation
+  layer requires 85% and 75% respectively.
+- Hypothesis uses 200 examples with a fixed seed in the quick profile and 2,000
+  in the full profile, including stateful tests and INI parser comparisons with Qt.
+- On Linux and macOS, mutmut must kill at least 60% of generated mutants for
+  translations and INI parsing. Timeouts are capped at 5%. Missing or inconsistent
+  outcomes fail the stage.
+- The executable stage runs `--check-start` on the built application and any
+  Linux AppImage. On Windows it also checks that the executable's file and
+  product versions match the four-part package version.
+- Licence checks cover runtime dependencies and licence texts, plus every file
+  in Linux and Windows PyInstaller release folders.
+
+</details>
+
+<details>
+<summary>Startup, throughput and latency benchmarks</summary>
+
+### Paired startup benchmark
+
+Run `uv run --locked --extra dev -m buildtools.bench --paired` to compare
+the current tree with a local revision. On `master` the base is its first
+parent. Other branches and detached checkouts use the merge base with
+`origin/master` or local `master`. Use `--base REV` to choose a revision.
+Selecting the current revision runs a control.
+
+The benchmark extracts the base offline with `git archive` under `build/bench`.
+A missing base or any difference in `pyproject.toml` or `uv.lock` produces
+`BASE UNAVAILABLE`. Each variant gets a warm-up and five measured rounds,
+alternating between revisions. Each start has a fresh Qt import as a reference.
+The same median, first paint or wall time over the reference, must exceed
+1.5 times its baseline on two attempts to fail. History is diagnostic in
+paired mode. Omit `--paired` to compare with history.
+
+### Channel benchmarks
+
+Paired mode also checks the current tree in a fresh process. Each attempt
+goes to `build/bench/<host>-channels.jsonl`. The same limit must fail twice.
+An incomplete stream, measurement error or timeout fails immediately.
+
+| Workload | What it measures |
+| --- | --- |
+| Virtual serial, five runs of 12,000 reads of 1,000 bytes | Median throughput through the final display update must reach 1 MB/s and 1,000 frames/s. |
+| One read per millisecond for four seconds | All 4,000 rows must reach the table in at least 100 nonempty updates. GUI batch p99 including repaint must stay at or below 33.33 ms. |
+| 300 samples with a 1 ms Python switch interval under 2 ms GUI work slices | The p99 limits are 10 ms of wake lateness after a 5 ms sleep and 20 ms for queued Qt signal delivery. Idle and default-interval measurements are diagnostic. |
+| UDP writer, 1,000 synthetic datagrams at one per millisecond | The check records the confirmed sequence, peak outstanding writes, file size and queue and segment limits. |
+
+For one sample without history, run
+`uv run --locked --extra dev -m buildtools.channel_bench`.
+Keep the Qt platform consistent across runs. Linux CI uses offscreen Qt.
+
+</details>
+
+<details>
+<summary>Cache cleanup</summary>
+
+Run `uv run --locked --extra dev -m buildtools.clean_caches` to list cache
+directories and bytecode below the current directory. Append a path to inspect
+another directory. Add `--apply` to delete the listed candidates. The tool
+skips version control, virtual environments, build and release outputs, and
+never follows symbolic links.
+
+</details>
+
+<details>
+<summary>Source layout</summary>
+
+| Layer | Responsibility |
+| --- | --- |
+| [Domain](src/protobench/domain) | Data types and validation issues expressed as translation keys |
+| [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
+| [Infrastructure](src/protobench/infrastructure) | Files, transport adapters and QtCore settings |
+| [Presentation](src/protobench/presentation) | PySide6 windows and controls |
+
+[app.py](src/protobench/app.py) assembles the application. Qt streams, item
+data, clipboard and drag-and-drop payloads use plain values such as `str`,
+`int` and `bytes`. Interface text lives in the [translation files](src/protobench/resources/locales)
+and colours in the [themes](src/protobench/resources/themes).
+
+</details>
+
+[Manual index](docs/manual/README.md) · [Contributing](CONTRIBUTE.md) ·
+[Versioning](VERSIONING.md) · [Changelog](CHANGELOG.md)
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The licences of the bundled components are listed in the
-program (Help, Licences) and in `src/protobench/resources/licences.toml`.
-
-## Protocol simulator
-
-[Model a device and run an exchange on a virtual clock](SIMULATOR.md).
+ProtoBench uses the [MIT licence](LICENSE). See **Help > Licences** or the
+[component catalogue](src/protobench/resources/licences.toml) for bundled licences.

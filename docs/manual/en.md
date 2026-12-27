@@ -632,14 +632,29 @@ Capture folders, files, and limits:
 - status indicator format is `{session} · {format} · {state} · #{seq}` showing the last confirmed written sequence number, or `<session> · Capture off` (`{session} · Capture off`) when idle. Capture states (`monitor.state.*`): `Opening` (`starting`), `Recording` (`active`), `Saved` (`done`), `Queue full` (`overflow`), `Segment limit reached` (`limit`), `File error. Check folder and free space.` (`io_error`), `Check endpoints, record size and TLS permission.` (`invalid`), `Finishing` (`stopping`), `Flush incomplete` (`timeout`);
 - `Capture status and recent errors...` opens a summary window of all writers and the last `32` close errors kept until application exit. When a session tab closes, active writers get a shared short `0.5` s close grace period; a writer still flushing reports its status after tab close without freezing the GUI.
 
-#### Read-only observation and trace files
+**Read-only observation and trace files**
 
 1. Choose **View > Observe device traffic...** and select a session. **Start observing** subscribes to new requests, replies and channel events. It does not open the port, change line settings or request administrator rights. A disconnect ends observation. A session in another application requires a compatible recording from that application or a separate passive source.
 2. For a full recording, choose **Record all...** and a new `.pbtrace` file before sending the first request. The default limit is ten files of 64 MiB each. Existing files stay intact. The writer stops at the limit, on a disk error or when its 16 MiB queue fills. Check the recording status and loss count before closing. Traces can contain identifiers and cleartext application data even on TLS channels.
 3. Search for text or HEX such as `20 ?? ?? ?? ?? 00`. Use `?` in **Manufacturer** for devices without a known maker. **More filters** includes UTC dates, lengths, errors and channel type. Right-click a cell to include or exclude a value, or select two rows to set the time range. Presets last for this window and omit payload searches. **Pause scrolling** leaves recording active.
-4. **Export view...** creates a separate selection from the matching rows still in memory. The live history retains at most 200,000 events or 64 MiB. Its loss counter is separate from the writer. **Stop recording** finishes the file. After **Stop observing**, use **Open dump...** on the first part to read a recording without the device.
+4. **Export view...** creates a separate selection from the matching rows still in memory. The live history retains at most 200 000 events or 64 MiB. Its loss counter is separate from the writer. **Stop recording** finishes the file. After **Stop observing**, use **Open dump...** on the first part to read a recording without the device.
 
-The reader also accepts single-session ProtoBench JSON Lines and reconstructed ProtoBench pcapng. It marks incomplete data, including an interrupted recording or a history limited by the reader (200,000 rows or 128 MiB). Keep the original parts together.
+The reader also accepts single-session ProtoBench JSON Lines and reconstructed ProtoBench pcapng. It marks incomplete data, including an interrupted recording or a history limited by the reader (200 000 rows or 128 MiB). Keep the original parts together.
+
+**Observe a device used by another application**
+
+Choose **External device...** and select the input type. Use **Refresh** to update the list. Search by device name, address or USB identifiers. For a network or TAP source you can enter the instrument manufacturer as a label. Select **Start observing**, wait for the source to connect, then enable recording before you start your external application. ProtoBench does not elevate privileges or install drivers.
+
+| Source | Setup and limits |
+| --- | --- |
+| USB, USB-Serial or HID on Windows | Requires an available USBPcap driver, USBPcapCMD and administrator access. Select one device with an unambiguous address. USB requests and completions are separate rows, with endpoint and status. USB-serial adapters may include bridge headers. HID data is available for vendor-defined instruments. A standalone mouse is limited to transfer sizes and status. Keyboards and ambiguous devices are excluded. |
+| Serial TAP | Use physically isolated monitor outputs. Assign **RX** to the instrument-to-PC line and **TX** to PC-to-instrument. Confirm the inputs, baud rate and framing. A single input gives a partial trace. Buffering affects host timestamps. Never select the working port. Opening a port can change modem lines through its driver. |
+| TCP and UDP | Select a local interface, the instrument's IP address and a port. For TCP select this PC's role and the server port. For UDP use the instrument port. The trace contains direct unicast Ethernet frames with headers. VLAN tags, fragments and IPv6 extension headers are unsupported. TLS stays encrypted. |
+| Ethernet | Select the interface, the instrument's MAC address and the EtherType in hex. Only unicast frames between the two MAC addresses with that EtherType are included. |
+
+For network inputs, Windows uses Npcap and Linux uses libpcap. Access depends on local permissions. If a source is unavailable, check the driver and permissions or use **Open dump...**. Stop observing before replacing a device. The USB identity check runs about once a second. A quick replacement at the same address can go undetected, especially when two identical devices lack serial numbers.
+
+Use **Fields** to search by command, address, endpoint or decoded value. Right-click a column heading to choose visible columns. Drag a heading to reorder it. A recorded loss or a partial source remains marked during review.
 
 ### 3.9 Reconnection, channel lease, and safe closing
 
