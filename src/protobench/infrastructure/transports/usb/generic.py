@@ -182,12 +182,13 @@ class UsbBackend(DeviceBackend):
     def write_interruptible(
         self, data: bytes, timeout_s: float, cancelled: Callable[[], bool]
     ) -> int:
-        deadline = time.monotonic() + timeout_s
+        started = time.monotonic()
         cfg = self.settings
 
         def budget() -> int:
             stopped = cancelled() or self.cancelled.is_set()
-            left = deadline - time.monotonic()
+            # Subtract elapsed time first so a coarse clock cannot inflate the timeout.
+            left = timeout_s - (time.monotonic() - started)
             if stopped or left <= 0:
                 raise WriteNotStarted(cancelled=stopped)
             return timeout_ms(left, cfg.timeout_ms)

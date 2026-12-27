@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QWidget, QFormLayout, QComboBox, QSpinBox, QCheckBox, QLabel
 
 from protobench.application.transport.usb_settings import UsbSettingsFacade
@@ -103,6 +104,18 @@ class UsbEditor(QWidget):
             if self._platform != "linux":
                 tips.append(t("usb.error.detach"))
         self.hint.setText("\n".join(tips))
+        self._fit_hint()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._fit_hint()
+
+    def _fit_hint(self) -> None:
+        # The scroll area uses the form's minimum height. Include all wrapped
+        # lines of the full-width platform and transfer hints at this width.
+        width = self.contentsRect().width()
+        if width > 0:
+            self.hint.setMinimumHeight(max(0, self.hint.heightForWidth(width)))
 
     def restore(self, value: UsbSettings | HidSettings) -> None:
         self._loading = True

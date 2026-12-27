@@ -77,7 +77,12 @@ SETTINGS = UsbSettings(
 )
 
 
-def test_bulk_transfer_releases_owned_driver() -> None:
+def test_bulk_transfer_releases_owned_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    from protobench.infrastructure.transports.usb import generic as usb_module
+
+    # Two calls can fall on the same clock tick. Adding 0.01 to this uptime
+    # then subtracting the uptime rounds the 10 ms driver timeout up to 11.
+    monkeypatch.setattr(usb_module, "time", SimpleNamespace(monotonic=lambda: 10000.0))
     backend, dev, usb = generic(SETTINGS)
     dev.read.return_value = [1, 3]
     dev.write.return_value = 2
@@ -90,8 +95,8 @@ def test_bulk_transfer_releases_owned_driver() -> None:
     assert backend.read(256, 0.05) == Chunk(b"\x01\x03")
     dev.read.assert_called_once_with(134, 100, timeout=15)
     assert backend.write(b"ab", 0.01) == 2
-    dev.write.assert_called_once_with(5, b"ab", timeout=10)
     backend.close()
+    dev.write.assert_called_once_with(5, b"ab", timeout=10)
     usb.util.release_interface.assert_called_once_with(dev, 3)
     dev.attach_kernel_driver.assert_called_once_with(3)
     usb.util.dispose_resources.assert_called_once_with(dev)
