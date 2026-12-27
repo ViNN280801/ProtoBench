@@ -498,6 +498,35 @@ def test_mutation_stage_fails_when_mutmut_fails(
 
 
 # ----- ci.py on every OS -----------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("system", "machine", "expected"),
+    [
+        ("win32", "AMD64", "cpython-3.12-windows-x86_64"),
+        ("win32", "x86_64", "cpython-3.12-windows-x86_64"),
+        ("win32", "ARM64", "3.12"),
+        ("linux", "x86_64", "3.12"),
+    ],
+)
+def test_new_venv_uses_a_compatible_uv_interpreter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str, machine: str, expected: str
+) -> None:
+    """A managed x86 Python can outrank the installed x64 Python but has no Qt wheel."""
+    calls: list[list[str]] = []
+
+    def capture(cmd: Sequence[str]) -> bool:
+        calls.append(list(cmd))
+        return False
+
+    monkeypatch.setattr(ci, "inside", lambda: False)
+    monkeypatch.setattr(ci, "venv_python", lambda: tmp_path / "missing")
+    monkeypatch.setattr(shutil, "which", lambda _: "uv")
+    monkeypatch.setattr(ci, "run", capture)
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert ci.enter_venv([], ci.build_parser().parse_args([])) == 1
+    assert calls == [["uv", "venv", "--python", expected, str(ci.VENV)]]
+
+
 def test_console_script_is_found_beside_the_interpreter_with_its_os_suffix(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1088,7 +1117,7 @@ def test_deploy_checks_the_build_before_the_start_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run = DeployCalls(tmp_path, monkeypatch, "linux")
-    assert deploy.main([]) == 0
+    assert deploy.main(["--builder", "pyinstaller"]) == 0
     assert run.calls[:4] == ["pyinstaller", "check_build", "check_start", "serial_smoke"]
     assert "a build note" in capsys.readouterr().out
 
@@ -1097,7 +1126,7 @@ def test_deploy_makes_the_runtime_sources_with_every_appimage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = DeployCalls(tmp_path, monkeypatch, "linux")
-    assert deploy.main([]) == 0
+    assert deploy.main(["--builder", "pyinstaller"]) == 0
     assert run.calls.count("runtime_sources") == 1
     assert run.calls.index("appimage") < run.calls.index("runtime_sources")
     assert run.reported == [[run.sources, run.image]]
@@ -1107,10 +1136,10 @@ def test_deploy_without_packing_makes_no_sources_and_no_sources_off_linux(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = DeployCalls(tmp_path, monkeypatch, "linux")
-    assert deploy.main(["--no-package"]) == 0
+    assert deploy.main(["--builder", "pyinstaller", "--no-package"]) == 0
     assert "appimage" not in run.calls and "runtime_sources" not in run.calls
     windows = DeployCalls(tmp_path, monkeypatch, "win32")
-    assert deploy.main([]) == 0
+    assert deploy.main(["--builder", "pyinstaller"]) == 0
     assert "runtime_sources" not in windows.calls and windows.reported == [[Path("x.zip")]]
 
 

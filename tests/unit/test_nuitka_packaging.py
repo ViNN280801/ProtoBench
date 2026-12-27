@@ -1,4 +1,4 @@
-"""Optional Nuitka onefile builder, builder selection and frozen resource paths."""
+"""Nuitka onefile builder, builder selection and frozen resource paths."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from protobench.application.i18n.catalogue import load_catalogue
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+import ci  # noqa: E402
 import deploy  # noqa: E402
 from buildtools import licences_check, nuitka_build, package  # noqa: E402
 
@@ -97,6 +98,7 @@ def test_command_data_files_and_isolated_extra_data() -> None:
     dests = _data_dest(cmd)
     assert "libusb-1.0.so" not in {Path(d).name for d in dests}
     assert any(d.startswith("pyqtgraph/colors/") for d in dests)
+    assert all("\\" not in d and ":" not in d for d in dests)
     stage = Path("/tmp/staged-library")
     ext = nuitka_build.nuitka_cmd(
         Path("/tmp/w/entry.py"),
@@ -113,7 +115,7 @@ def test_command_data_files_and_isolated_extra_data() -> None:
 
 
 def test_environment_patchelf_and_pythonpath() -> None:
-    base = {"PATH": f"/usr/bin:{nuitka_build.PATCHELF_BIN_DIR}", "PYTHONPATH": "/other"}
+    base = {"PATH": f"/usr/bin{os.pathsep}{nuitka_build.PATCHELF_BIN_DIR}", "PYTHONPATH": "/other"}
     env = nuitka_build.environment(base)
     assert str(nuitka_build.PATCHELF_BIN_DIR) in env["PATH"].split(os.pathsep)
     assert "/usr/bin" in env["PATH"].split(os.pathsep)
@@ -209,9 +211,12 @@ def test_builder_selection_default_and_explicit(
     monkeypatch.setattr(sys, "platform", "linux")
 
     assert deploy.main([]) == 0
-    assert len(py_calls) == 1 and nk_calls == []
+    assert deploy.build_client() == 0
+    assert deploy.build_edition() == 0
+    assert len(nk_calls) == 3 and not py_calls
+    nk_calls.clear()
     assert deploy.main(["--builder", "pyinstaller", "--no-package"]) == 0
-    assert len(py_calls) == 2 and nk_calls == []
+    assert len(py_calls) == 1 and nk_calls == []
 
     custom = tmp_path / "custom-nuitka-rel"
     assert deploy.main(["--builder", "nuitka", "--release-root", str(custom)]) == 0
@@ -223,11 +228,38 @@ def test_builder_selection_default_and_explicit(
             "no_package": False,
         }
     ]
-    assert len(py_calls) == 2
+    assert len(py_calls) == 1
 
     with pytest.raises(ValueError, match="unknown builder"):
         deploy.build_edition(builder="other")
-    assert len(py_calls) == 2 and len(nk_calls) == 1
+    assert len(py_calls) == 1 and len(nk_calls) == 1
+
+
+@pytest.mark.parametrize("builder", [None, "nuitka", "pyinstaller"])
+def test_ci_passes_the_selected_builder_to_deploy(
+    builder: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def record(cmd: list[str], env: object) -> bool:
+        calls.append(cmd)
+        return True
+
+    monkeypatch.setattr(ci, "run", record)
+    flags = ["--builder", builder] if builder else []
+    expanded = ci.expand_preset(["--preset", "gate", *flags])
+    assert expanded is not None
+    args = ci.build_parser().parse_args(expanded)
+    assert ci.stage_exe(args, ["exe"])
+    assert calls == [ci.py("deploy.py", "--builder", builder or "nuitka")]
+
+
+def test_windows_onefile_version_and_icon() -> None:
+    flags = nuitka_build.nuitka_cmd(Path("entry.py"), work=Path("build"), platform="win32")
+    for name in ("file", "product"):
+        assert f"--{name}-version={metadata.version('protobench')}" in flags
+    assert f"--windows-icon-from-ico={package.icon_options('win32')[1]}" in flags
+    assert "--windows-console-mode=attach" in flags
 
 
 def test_missing_nuitka_refuses_cleanly_without_fallback(
@@ -248,7 +280,7 @@ def test_missing_nuitka_refuses_cleanly_without_fallback(
     with pytest.raises(ValueError, match="nuitka"):
         nuitka_build.ensure_available()
 
-    rc = deploy.main(["--builder", "nuitka", "--release-root", str(out)])
+    rc = deploy.main(["--release-root", str(out)])
     err = capsys.readouterr().err
     assert rc != 0
     assert err.startswith("error: ") and len(err.strip().splitlines()) == 1
@@ -260,6 +292,7 @@ def test_input_errors_and_subprocess_failures_clean_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "refused-out"
+    monkeypatch.setattr(nuitka_build, "WORK", tmp_path / "nuitka-work")
     rc = deploy.main(["--builder", "nuitka", "--edition", "extended", "--release-root", str(out)])
     err = capsys.readouterr().err
     assert rc == 1 and err.startswith("error: ") and len(err.strip().splitlines()) == 1

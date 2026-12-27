@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Build the release of ProtoBench on this OS (the work lives in ``buildtools/package.py``).
 
-``python deploy.py`` builds the client PyInstaller folder, packs it the way this OS expects,
-runs ``--check-start`` and prints the post-deploy report. ``--no-package`` keeps only the
-folder. An AppImage comes with the source bundle of its runtime (``package.runtime_sources``).
+``python deploy.py`` builds the client with Nuitka, verifies the executable and creates a ZIP.
+``--no-package`` keeps only the verified folder. ``--builder pyinstaller`` selects a folder
+build with an AppImage and runtime sources on Linux or a ZIP on Windows.
 ``--edition extended --library-input PATH`` bundles a validated reference library into an
 isolated ``-extended`` release folder (or ``--release-root PATH``).
-``--builder nuitka`` selects the optional Nuitka onefile builder instead (default PyInstaller
-behavior is unchanged); its outputs live in ``build/nuitka`` and ``build/release-nuitka``.
 """
 
 from __future__ import annotations
@@ -20,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from buildtools import frozen_serial_smoke, package  # noqa: E402
+from buildtools import BUILDERS, DEFAULT_BUILDER, frozen_serial_smoke, package  # noqa: E402
 
 
 def check_appimage(image: Path) -> str:
@@ -78,9 +76,12 @@ def build_client(
     release_root: Path | None = None,
     *,
     no_package: bool = False,
+    builder: str = DEFAULT_BUILDER,
 ) -> int:
     """Build the public client edition and refuse any bundled library manifests."""
-    return build_edition(edition="client", release_root=release_root, no_package=no_package)
+    return build_edition(
+        edition="client", release_root=release_root, no_package=no_package, builder=builder
+    )
 
 
 def build_edition(
@@ -89,15 +90,13 @@ def build_edition(
     release_root: Path | None = None,
     *,
     no_package: bool = False,
-    builder: str = "pyinstaller",
+    builder: str = DEFAULT_BUILDER,
 ) -> int:
     """Build ``edition`` (``client`` default, or ``extended`` from ``library_input``).
 
-    Extended builds validate ``library_input`` before PyInstaller runs, stage a clean copy
-    into a temporary directory, pass it via ``pyinstaller(..., extra_data=...)``, and verify
-    the built bundle's library bytes and readers before any check or packaging step.
+    Extended builds validate the input and verify the bundled library before packaging.
     ``release_root`` redirects release outputs without mutating ``package.RELEASE``.
-    ``builder`` is ``pyinstaller`` (default, unchanged behavior) or ``nuitka`` (onefile).
+    Nuitka builds a single executable. PyInstaller requires explicit selection.
     """
     release_root = Path(release_root).expanduser().resolve() if release_root is not None else None
     if builder == "nuitka":
@@ -164,13 +163,13 @@ def main(argv: list[str] | None = None) -> int:
         "--release-root",
         type=Path,
         default=None,
-        help="custom release output root instead of build/release",
+        help="custom output root instead of the builder's release directory",
     )
     parser.add_argument(
         "--builder",
-        choices=("pyinstaller", "nuitka"),
-        default="pyinstaller",
-        help="release builder (default: pyinstaller; nuitka builds onefile)",
+        choices=BUILDERS,
+        default=DEFAULT_BUILDER,
+        help="release builder (default: %(default)s)",
     )
     args = parser.parse_args(argv)
     try:

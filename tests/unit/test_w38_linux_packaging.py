@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -134,6 +135,8 @@ def _fake_unpacked_resources(root: Path) -> Path:
     xcb = root / "PySide6" / "qt-plugins" / "platforms" / "libqxcb.so"
     xcb.parent.mkdir(parents=True, exist_ok=True)
     xcb.write_bytes(b"stub-xcb")
+    (xcb.parent / "qwindows.dll").write_bytes(b"stub-qwindows")
+    (libusb.parent / "libusb-1.0.dll").write_bytes(b"stub-libusb")
     csv_map = root / "pyqtgraph" / "colors" / "maps" / "CET-C1.csv"
     csv_map.parent.mkdir(parents=True, exist_ok=True)
     csv_map.write_text("0,0,0\n", encoding="utf-8")
@@ -142,15 +145,33 @@ def _fake_unpacked_resources(root: Path) -> Path:
 
 def test_check_elf_on_real_binary_and_refusals(tmp_path: Path) -> None:
     notes = nuitka_build.check_elf(Path(sys.executable))
-    assert any("elf:" in n for n in notes) and any("ldd:" in n for n in notes)
 
     with pytest.raises(RuntimeError, match="missing"):
         nuitka_build.check_elf(tmp_path / "absent")
 
+    if not nuitka_build.is_linux():
+        assert notes == [f"executable present: {Path(sys.executable).resolve().name}"]
+        return
+    assert any("elf:" in n for n in notes) and any("ldd:" in n for n in notes)
     not_elf = tmp_path / "script-like"
     not_elf.write_bytes(b"#!/bin/sh\nexit 0\n")
     with pytest.raises(RuntimeError, match="not an ELF"):
         nuitka_build.check_elf(not_elf)
+
+
+def test_onefile_rejects_stale_or_missing_licences(tmp_path: Path) -> None:
+    unpacked = _fake_unpacked_resources(tmp_path / "unpacked")
+    resources = unpacked / "protobench" / "resources"
+    text = resources / "licences" / "nuitka-NOTICE.txt"
+    text.unlink()
+    with pytest.raises(RuntimeError, match="nuitka-NOTICE"):
+        nuitka_build.check_unpacked_resources(unpacked, check_qt_ldd=False)
+    text.write_bytes(b"stale")
+    with pytest.raises(RuntimeError, match="nuitka-NOTICE"):
+        nuitka_build.check_unpacked_resources(unpacked, check_qt_ldd=False)
+    (resources / "licences.toml").write_bytes(b"")
+    with pytest.raises(RuntimeError, match="licences.toml"):
+        nuitka_build.check_unpacked_resources(unpacked, check_qt_ldd=False)
 
 
 def test_check_unpacked_resources_and_library_cleanliness(tmp_path: Path) -> None:
@@ -158,7 +179,7 @@ def test_check_unpacked_resources_and_library_cleanliness(tmp_path: Path) -> Non
     notes = nuitka_build.check_unpacked_resources(unpacked, check_qt_ldd=False)
     assert any("9 themes" in n for n in notes)
     assert any("5 JSON schemas" in n for n in notes)
-    assert any("libusb-1.0.so" in n for n in notes)
+    assert any("libusb-1.0.so" in n for n in notes) == sys.platform.startswith("linux")
 
     nuitka_build.check_unpacked_library(unpacked, None, edition="client")
     lib_dir = unpacked / "protobench" / "resources" / "library"
@@ -177,6 +198,17 @@ def test_check_unpacked_resources_and_library_cleanliness(tmp_path: Path) -> Non
     (unpacked / "protobench" / "resources" / "themes" / "dark.toml").unlink()
     with pytest.raises(RuntimeError, match="unpacked"):
         nuitka_build.check_unpacked_resources(unpacked, check_qt_ldd=False)
+
+
+@pytest.mark.parametrize("name", ["qwindows.dll", "libusb-1.0.dll"])
+def test_windows_payload_requires_platform_plugin_and_libusb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    root = _fake_unpacked_resources(tmp_path)
+    next(root.rglob(name)).unlink()
+    with pytest.raises(RuntimeError, match=name):
+        nuitka_build.check_unpacked_resources(root)
 
 
 def test_check_unpacked_extended_exact_library(tmp_path: Path) -> None:
@@ -318,8 +350,9 @@ def test_nuitka_build_edition_extended_stages_and_verifies(
     assert seen_plan == [plan] and seen_work[0].name == "nuitka-extended"
 
 
+@pytest.mark.parametrize("windows", [False, True])
 def test_inspect_running_onefile_fake_child_cleanup_and_early_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
 ) -> None:
     unpacked = _fake_unpacked_resources(tmp_path / "fake-unpack-source")
     killed: list[tuple[int, int]] = []
@@ -327,6 +360,8 @@ def test_inspect_running_onefile_fake_child_cleanup_and_early_exit(
 
     class FakeProc:
         def __init__(self, args: list[str], **kwargs: object) -> None:
+            assert ("--check-start" in args) == windows
+            assert kwargs["start_new_session"] is not windows
             self.pid = fake_pid
             self.returncode: int | None = None
             env = kwargs["env"]
@@ -344,13 +379,15 @@ def test_inspect_running_onefile_fake_child_cleanup_and_early_exit(
             return 0
 
     monkeypatch.setattr(subprocess, "Popen", FakeProc)
+    monkeypatch.setattr(sys, "platform", "win32" if windows else "linux")
     monkeypatch.setattr(package, "run_ldd", lambda _plugin, _dirs: "")
-    monkeypatch.setattr(os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: killed.append((pgid, sig)), raising=False)
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
     exe = tmp_path / "onefile-bin"
     exe.write_bytes(b"\x7fELF")
     notes = nuitka_build.inspect_running_onefile(exe, None, edition="client", timeout_s=5)
     assert any("client clean" in n for n in notes)
-    assert killed == [(fake_pid, signal.SIGTERM)]
+    assert killed == ([] if windows else [(fake_pid, signal.SIGTERM)])
 
     class ExitingProc(FakeProc):
         def __init__(self, args: list[str], **kwargs: object) -> None:
@@ -360,7 +397,37 @@ def test_inspect_running_onefile_fake_child_cleanup_and_early_exit(
     monkeypatch.setattr(subprocess, "Popen", ExitingProc)
     with pytest.raises(RuntimeError, match="exited before inspection"):
         nuitka_build.inspect_running_onefile(exe, None, edition="client", timeout_s=5)
-    assert killed == [(fake_pid, signal.SIGTERM)]
+    assert killed == ([] if windows else [(fake_pid, signal.SIGTERM)])
+
+
+def test_windows_inspection_timeout_stops_only_its_process_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proc = Mock(spec=subprocess.Popen)
+    proc.pid = 8765
+    proc.wait.side_effect = [subprocess.TimeoutExpired("probe", 1), 0]
+    proc.poll.return_value = None
+    stop = Mock()
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", stop)
+    with pytest.raises(RuntimeError, match="timed out"):
+        nuitka_build._finish_windows_check(proc, 1)
+    stop.assert_called_once_with(
+        [str(tmp_path / "System32" / "taskkill.exe"), "/PID", "8765", "/T", "/F"],
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert proc.wait.call_count == 2
+
+
+def test_onefile_inspection_requires_group_cleanup_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(os, "killpg", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(RuntimeError, match="process group"):
+        nuitka_build.inspect_running_onefile(tmp_path / "absent", None, edition="client")
 
 
 def test_s7_settings_keys_round_trip_and_invalid_fallback(tmp_path: Path) -> None:

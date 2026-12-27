@@ -38,6 +38,17 @@ def shipped() -> tuple[Component, ...]:
     return load_licences((_RESOURCES / "licences.toml").read_bytes())
 
 
+def test_nuitka_runtime_texts_match_the_pinned_builder() -> None:
+    from importlib import metadata
+
+    runtime = next(c for c in shipped() if c.id == "nuitka-runtime")
+    dist = metadata.distribution("nuitka")
+    assert runtime.version == dist.version
+    for name in (runtime.text, *runtime.extra_texts):
+        original = dist.read_text("licenses/" + name.removeprefix("nuitka-"))
+        assert original and (_RESOURCES / "licences" / name).read_text("utf-8") == original
+
+
 class FakeResponse:
     """What ``urllib.request.urlopen`` returns, as a context manager."""
 

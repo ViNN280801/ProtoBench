@@ -45,6 +45,34 @@ def test_source_entry_exchanges_loop_and_socket_and_fails_promptly(tmp_path: Pat
     assert unsupported.expected_failure and unsupported.returncode != 0
 
 
+def test_echo_listener_allows_the_onefile_startup_budget() -> None:
+    server = frozen_serial_smoke._EchoServer(b"ok", startup_timeout_s=60.0)
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=2) as client:
+            client.sendall(b"ok")
+            with client.makefile("rb") as response:
+                assert response.read(2) == b"ok"
+        assert server._listener.gettimeout() == 60.0
+    finally:
+        server.finish()
+
+
+def test_default_smoke_uses_only_nuitka(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from buildtools import nuitka_build
+
+    monkeypatch.setattr(package, "RELEASE", tmp_path / "legacy")
+    monkeypatch.setattr(nuitka_build, "RELEASE", tmp_path / "onefile")
+    target = package.current_target()
+    legacy = package.RELEASE / target.folder / package.exe_name()
+    legacy.parent.mkdir(parents=True)
+    legacy.touch()
+    assert frozen_serial_smoke.default_command() == []
+    program = nuitka_build.RELEASE / nuitka_build.folder_name(target) / package.exe_name()
+    program.parent.mkdir(parents=True)
+    program.touch()
+    assert frozen_serial_smoke.default_command() == [str(program)]
+
+
 def test_missing_build_is_an_explicit_skip(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

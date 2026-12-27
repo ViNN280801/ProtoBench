@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support import needs_symlinks
 
 from protobench import lazy
 from protobench.application.protocol_editor import Draft, Row
@@ -275,8 +276,8 @@ def _mutate_case(lib: Path, case: str, tmp_path: Path) -> Path:
         "ref_file_mismatch",
         "empty_protocols",
         "empty_programs",
-        "symlink_file",
-        "symlink_input",
+        pytest.param("symlink_file", marks=needs_symlinks),
+        pytest.param("symlink_input", marks=needs_symlinks),
         "missing_input",
         "file_input",
         "overlap_protocol_program_path",
@@ -321,10 +322,6 @@ def test_stage_library_input_copies_exact_bytes(tmp_path: Path) -> None:
         assert (stage_dir / name).read_bytes() == (lib / name).read_bytes()
     with pytest.raises(ValueError, match="not empty"):
         package.stage_library_input(plan, stage_dir)
-    link = tmp_path / "stage_link"
-    link.symlink_to(stage_dir, target_is_directory=True)
-    with pytest.raises(ValueError, match="symlink"):
-        package.stage_library_input(plan, link)
     fresh = tmp_path / "stage2"
     fresh.mkdir()
     (fresh / "unused.txt").write_text("occupied", encoding="utf-8")
@@ -337,6 +334,16 @@ def test_stage_library_input_copies_exact_bytes(tmp_path: Path) -> None:
     (lib / "proto_alpha.json").unlink()
     with pytest.raises(RuntimeError, match="vanished"):
         package.stage_library_input(plan, tmp_path / "stage4")
+
+
+@needs_symlinks
+def test_reject_symlinked_stage(tmp_path: Path) -> None:
+    plan = package.validate_library_input(_make_input(tmp_path))
+    stage_dir, _ = package.stage_library_input(plan, tmp_path / "stage" / "library")
+    link = tmp_path / "stage_link"
+    link.symlink_to(stage_dir, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        package.stage_library_input(plan, link)
 
 
 def _stage_into_internal(
@@ -367,9 +374,6 @@ def test_verify_built_client(tmp_path: Path) -> None:
     (nested / "programs_manifest.json").unlink()
     nested.rmdir()
     lib_dir.rmdir()
-    lib_dir.symlink_to(tmp_path / "nowhere", target_is_directory=True)
-    with pytest.raises(RuntimeError, match="symlink"):
-        package.verify_built_library(bundle, None, edition="client")
     with pytest.raises(ValueError, match="unknown edition"):
         package.verify_built_library(bundle, None, edition="weird")
     with pytest.raises(ValueError, match="plan is required"):
@@ -408,14 +412,6 @@ def test_verify_built_extended_mismatches(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="missing"):
         package.verify_built_library(missing_dir, plan, edition="extended")
 
-    sym_dir = fresh_bundle("sym_dir")
-    real_lib = sym_dir / "_internal/protobench/resources/library"
-    moved_lib = tmp_path / "moved-lib"
-    shutil.move(str(real_lib), str(moved_lib))
-    real_lib.symlink_to(moved_lib, target_is_directory=True)
-    with pytest.raises(RuntimeError, match="missing"):
-        package.verify_built_library(sym_dir, plan, edition="extended")
-
     removed = fresh_bundle("removed")
     (removed / "_internal/protobench/resources/library/proto_alpha.json").unlink()
     with pytest.raises(RuntimeError, match="missing="):
@@ -430,13 +426,6 @@ def test_verify_built_extended_mismatches(tmp_path: Path) -> None:
     (subdir / "_internal/protobench/resources/library/sub").mkdir()
     with pytest.raises(RuntimeError, match="non-file"):
         package.verify_built_library(subdir, plan, edition="extended")
-
-    sym = fresh_bundle("sym")
-    sym_file = sym / "_internal/protobench/resources/library/proto_alpha.json"
-    sym_file.unlink()
-    sym_file.symlink_to(lib / "proto_alpha.json")
-    with pytest.raises(RuntimeError, match="non-file"):
-        package.verify_built_library(sym, plan, edition="extended")
 
     modified = fresh_bundle("modified")
     mod_file = modified / "_internal/protobench/resources/library/proto_alpha.json"
@@ -457,6 +446,33 @@ def test_verify_built_extended_mismatches(tmp_path: Path) -> None:
     ppath.write_text(json.dumps(pdata, indent=2), encoding="utf-8")
     with pytest.raises(RuntimeError, match="programs_manifest.json"):
         package.verify_built_library(pretty_programs, plan, edition="extended")
+
+
+@needs_symlinks
+def test_reject_symlinks_in_built_libraries(tmp_path: Path) -> None:
+    lib = _make_input(tmp_path)
+    plan = package.validate_library_input(lib)
+    client = tmp_path / "client"
+    lib_dir = client / "_internal/protobench/resources/library"
+    lib_dir.parent.mkdir(parents=True)
+    lib_dir.symlink_to(tmp_path / "nowhere", target_is_directory=True)
+    with pytest.raises(RuntimeError, match="symlink"):
+        package.verify_built_library(client, None, edition="client")
+
+    bundle = tmp_path / "extended"
+    real_lib = _stage_into_internal(bundle, plan)
+    sym_file = real_lib / "proto_alpha.json"
+    sym_file.unlink()
+    sym_file.symlink_to(lib / "proto_alpha.json")
+    with pytest.raises(RuntimeError, match="non-file"):
+        package.verify_built_library(bundle, plan, edition="extended")
+
+    sym_file.unlink()
+    shutil.copy2(lib / "proto_alpha.json", sym_file)
+    moved_lib = real_lib.rename(tmp_path / "moved-lib")
+    real_lib.symlink_to(moved_lib, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="missing"):
+        package.verify_built_library(bundle, plan, edition="extended")
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
@@ -667,11 +683,11 @@ class DeployStubs:
         self.reports.append(list(packages))
 
 
-def test_deploy_default_client_flow_and_leak_guard(
+def test_deploy_pyinstaller_client_flow_and_leak_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stubs = DeployStubs(tmp_path, monkeypatch, "linux")
-    assert deploy.main([]) == 0
+    assert deploy.main(["--builder", "pyinstaller"]) == 0
     assert stubs.pyinstaller_calls[0] == (
         stubs.target,
         {"extra_data": [], "release_root": None, "work_root": None},
@@ -690,7 +706,7 @@ def test_deploy_default_client_flow_and_leak_guard(
 
     monkeypatch.setattr(package, "pyinstaller", leaking_pyinstaller)
     with pytest.raises(RuntimeError, match="manifest"):
-        deploy.build_client()
+        deploy.build_client(builder="pyinstaller")
     assert stubs.checked == [] and stubs.reports == []
 
 
@@ -708,14 +724,14 @@ def test_deploy_client_leak_on_explicit_no_package(
 
     monkeypatch.setattr(package, "pyinstaller", leaking_pyinstaller)
     with pytest.raises(RuntimeError):
-        deploy.build_client(no_package=True)
+        deploy.build_client(builder="pyinstaller", no_package=True)
     leak_file = (
         stubs.pyinstaller(stubs.target)
         / "_internal/protobench/resources/library/programs_manifest.json"
     )
     leak_file.unlink()
     monkeypatch.setattr(package, "pyinstaller", stubs.pyinstaller)
-    assert deploy.main(["--edition", "client", "--no-package"]) == 0
+    assert deploy.main(["--builder", "pyinstaller", "--edition", "client", "--no-package"]) == 0
 
 
 def test_deploy_extended_cli_and_programmatic(
@@ -732,7 +748,20 @@ def test_deploy_extended_cli_and_programmatic(
         return original_pyinstaller(target, **kwargs)
 
     monkeypatch.setattr(package, "pyinstaller", capturing_pyinstaller)
-    assert deploy.main(["--edition", "extended", "--library-input", str(lib), "--no-package"]) == 0
+    assert (
+        deploy.main(
+            [
+                "--builder",
+                "pyinstaller",
+                "--edition",
+                "extended",
+                "--library-input",
+                str(lib),
+                "--no-package",
+            ]
+        )
+        == 0
+    )
     target, call = stubs.pyinstaller_calls[-1]
     assert target.suffix == "-extended" and target.folder.endswith("-extended")
     assert call["release_root"] is None and call["work_root"] is not None
@@ -741,7 +770,10 @@ def test_deploy_extended_cli_and_programmatic(
 
     custom_root = tmp_path / "custom-ext-release"
     assert (
-        deploy.build_edition(edition="extended", library_input=lib, release_root=custom_root) == 0
+        deploy.build_edition(
+            builder="pyinstaller", edition="extended", library_input=lib, release_root=custom_root
+        )
+        == 0
     )
     assert stubs.pyinstaller_calls[-1][1]["release_root"] == custom_root
     assert stubs.packaged_roots == [custom_root, custom_root]
@@ -750,11 +782,14 @@ def test_deploy_extended_cli_and_programmatic(
 
     win_stubs = DeployStubs(tmp_path / "win", monkeypatch, "win32")
     win_client_root = tmp_path / "win-client-release"
-    assert deploy.build_client(release_root=win_client_root, no_package=True) == 0
+    assert (
+        deploy.build_client(builder="pyinstaller", release_root=win_client_root, no_package=True)
+        == 0
+    )
     assert win_stubs.pyinstaller_calls[-1][1]["release_root"] == win_client_root
-    assert deploy.build_client(release_root=win_client_root) == 0
+    assert deploy.build_client(builder="pyinstaller", release_root=win_client_root) == 0
     assert win_stubs.reports[-1][0].suffix == ".zip"
-    assert deploy.build_client() == 0
+    assert deploy.build_client(builder="pyinstaller") == 0
 
     with pytest.raises(ValueError, match="--library-input"):
         deploy.build_edition(edition="extended")
@@ -779,7 +814,7 @@ def test_deploy_extended_post_build_failure_stops_before_checks(
 
     monkeypatch.setattr(package, "pyinstaller", broken_pyinstaller)
     with pytest.raises(RuntimeError):
-        deploy.build_edition(edition="extended", library_input=lib)
+        deploy.build_edition(builder="pyinstaller", edition="extended", library_input=lib)
     assert stubs.checked == [] and stubs.reports == []
 
 
@@ -865,7 +900,7 @@ def test_pyinstaller_linux_prune_and_overwrite(
 
 def test_deploy_macos_packaging_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stubs = DeployStubs(tmp_path, monkeypatch, "darwin")
-    assert deploy.main([]) == 0
+    assert deploy.main(["--builder", "pyinstaller"]) == 0
     assert stubs.reports[-1][0].suffix == ".zip"
 
 
@@ -885,6 +920,7 @@ def test_deploy_relative_release_root_and_library_input(
     monkeypatch.setattr(package, "pyinstaller", creating_pyinstaller)
     assert (
         deploy.build_edition(
+            builder="pyinstaller",
             edition="extended",
             library_input=Path("libinput"),
             release_root=Path("rel_out"),
@@ -975,7 +1011,7 @@ def test_deploy_main_refusals_clean_stderr(
         ]
         match_text = "synthetic validation refusal"
 
-    rc = deploy.main(argv)
+    rc = deploy.main(["--builder", "pyinstaller", *argv])
     err = capsys.readouterr().err
     assert rc != 0
     assert "Traceback" not in err

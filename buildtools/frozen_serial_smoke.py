@@ -86,7 +86,7 @@ class _ProcessResult:
 
 
 class _EchoServer:
-    def __init__(self, payload: bytes) -> None:
+    def __init__(self, payload: bytes, *, startup_timeout_s: float) -> None:
         self._payload = payload
         self.received = b""
         self.client_eof = False
@@ -94,7 +94,9 @@ class _EchoServer:
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(1)
-        self._listener.settimeout(5.0)
+        # The onefile process has to unpack before connecting. Keep the
+        # independent five-second deadline for I/O after accept().
+        self._listener.settimeout(startup_timeout_s)
         self.port = int(self._listener.getsockname()[1])
         self._thread = threading.Thread(target=self._run, name="frozen-smoke-echo", daemon=True)
         self._thread.start()
@@ -129,11 +131,11 @@ class _EchoServer:
 
 
 def default_command() -> list[str]:
-    """The current target's executable, or an empty command when no build exists."""
-    folder = package.RELEASE / package.current_target().folder
+    """The default Nuitka build. Other executables require an explicit --program."""
+    from buildtools import nuitka_build
+
+    folder = nuitka_build.RELEASE / nuitka_build.folder_name(package.current_target())
     program = folder / package.exe_name()
-    if sys.platform == "darwin":
-        program = folder / f"{package.NAME}.app" / "Contents" / "MacOS" / package.NAME
     return [str(program)] if program.is_file() else []
 
 
@@ -331,15 +333,15 @@ def _run_loop(command: Sequence[str], timeout_s: float) -> SmokeEvidence:
 
 
 def _run_socket(command: Sequence[str], timeout_s: float) -> SmokeEvidence:
-    server = _EchoServer(bytes.fromhex(PAYLOAD_HEX))
+    server = _EchoServer(bytes.fromhex(PAYLOAD_HEX), startup_timeout_s=timeout_s)
     try:
         with tempfile.TemporaryDirectory(prefix="frozen-socket-") as scratch:
             settings = Path(scratch) / "socket.ini"
             _settings(settings, f"socket://127.0.0.1:{server.port}")
             found = _positive(_run_process(command, settings, PAYLOAD_HEX, timeout_s), "socket")
-        return replace(found, server_hex=server.received.hex(), client_eof=server.client_eof)
     finally:
         server.finish()
+    return replace(found, server_hex=server.received.hex(), client_eof=server.client_eof)
 
 
 def _run_malformed(command: Sequence[str], timeout_s: float) -> SmokeEvidence:

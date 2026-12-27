@@ -43,8 +43,8 @@ experiment programs, live plots and image, CSV and XLSX export.
   reference protocols in session tabs or save user copies retargeted by new protocol ids.
 - Build packaging mode supporting two build editions (`--edition`): default client
   build and an explicit extended build staging the reference library bundle.
-- Optional Nuitka onefile builder (`deploy.py --builder nuitka`, default remains
-  `pyinstaller`) with isolated `build/nuitka` and `build/release-nuitka` outputs,
+- Nuitka onefile by default in deploy and CI. Select PyInstaller explicitly
+  with `--builder pyinstaller`. Nuitka uses isolated `build/nuitka` and `build/release-nuitka` outputs,
   hidden imports from the PyInstaller source of truth, `--check-start`, serial
   smoke and unpacked resource/library checks, plus S7 restart coverage of window,
   panels, column widths, language, theme, last profile and last protocol.

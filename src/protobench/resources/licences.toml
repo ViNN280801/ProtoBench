@@ -508,6 +508,19 @@ text = "MIT.txt"
 packages = []
 
 [[component]]
+id = "nuitka-runtime"
+name = "Nuitka runtime and onefile bootstrap"
+group = "build"
+version = "4.3.5"
+licence = "AGPL-3.0-only with Nuitka Runtime Library Exception 1.0"
+copyright = "Copyright (c) 2008-2026 Kay Hayen"
+source = "https://github.com/Nuitka/Nuitka"
+used = "runs the compiled application and unpacks the Nuitka executable"
+text = "nuitka-LICENSE.txt"
+extra_texts = ["nuitka-LICENSE-RUNTIME.txt", "nuitka-NOTICE.txt"]
+packages = []
+
+[[component]]
 id = "pyinstaller-bootloader"
 name = "PyInstaller bootloader"
 group = "build"
@@ -515,7 +528,7 @@ version = "6.22.3"
 licence = "GPL-2.0-or-later WITH Bootloader-exception"
 copyright = "Copyright (c) PyInstaller Development Team"
 source = "https://github.com/pyinstaller/pyinstaller"
-used = "starts the program in the standalone build"
+used = "starts the program in a PyInstaller folder build"
 text = "GPL-2.0-bootloader.txt"
 packages = []
 files = ["ProtoBench", "ProtoBench.exe"]

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -32,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from buildtools import ci_presets  # noqa: E402
+from buildtools import BUILDERS, DEFAULT_BUILDER, ci_presets  # noqa: E402
 
 VENV = ROOT / "venv312"
 PRESETS_FILE = ROOT / "ci-presets.json"
@@ -80,6 +81,12 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--stages", help="comma-separated stages to run, in the canonical order")
+    parser.add_argument(
+        "--builder",
+        choices=BUILDERS,
+        default=DEFAULT_BUILDER,
+        help="exe builder (default: %(default)s)",
+    )
     parser.add_argument(
         "--preset", help="preset of ci-presets.json; 'list' prints them (default: gate)"
     )
@@ -334,9 +341,9 @@ def stage_bench(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
     return run(py("-m", "buildtools.bench", "--paired"), qt_env())
 
 
-def stage_exe(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
-    """PyInstaller folder build, OS package, --check-start, post-deploy report."""
-    return run(py("deploy.py"), qt_env())
+def stage_exe(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
+    """Build and check the selected executable without falling back to another builder."""
+    return run(py("deploy.py", "--builder", args.builder), qt_env())
 
 
 def stage_licences(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
@@ -424,7 +431,11 @@ def enter_venv(argv: Sequence[str], args: argparse.Namespace) -> int | None:
         if shutil.which("uv") is None:
             say("uv is required to create venv312 (https://docs.astral.sh/uv/)")
             return 1
-        if not run(["uv", "venv", "--python", "3.12", str(VENV)]):
+        # A managed 32-bit interpreter can outrank the system Python. Qt has no x86 wheel.
+        request = "3.12"
+        if sys.platform == "win32" and platform.machine().lower() in {"amd64", "x86_64"}:
+            request = "cpython-3.12-windows-x86_64"
+        if not run(["uv", "venv", "--python", request, str(VENV)]):
             return 1
     env = dict(os.environ, **{INSIDE_ENV: "1"})
     child = [a for a in argv if a != "--recreate-venv"]

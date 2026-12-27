@@ -16,7 +16,7 @@ pytestmark = [
 def test_packaged_loop_and_socket_exchanges() -> None:
     try:
         loop, socket, malformed, unsupported = frozen_serial_smoke.run(
-            COMMAND, stage=frozen_serial_smoke.SmokeStage.TEST
+            COMMAND, timeout_s=60.0, stage=frozen_serial_smoke.SmokeStage.TEST
         )
     except frozen_serial_smoke.StaleBuildError as exc:
         pytest.skip(str(exc))

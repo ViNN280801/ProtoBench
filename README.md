@@ -15,6 +15,8 @@ The [manual index](docs/manual/README.md) links to both editions.
 ## Requirements
 
 - Python 3.12 or 3.13 and [uv](https://docs.astral.sh/uv/).
+- For the default Nuitka build, a C compiler such as MSVC on Windows or GCC
+  on Linux. Linux builds also use `patchelf`.
 - PySide6 6.9.x on every OS (pinned in `pyproject.toml`, architecture A62: Astra Linux
   with glibc 2.28; the pickle guard is proven on this line).
 - For the AppImage: `readelf` (binutils); appimagetool and its runtime are fetched into
@@ -214,7 +216,7 @@ then ends with `CI OK` and still names what was not checked. The quality gates:
 - bench: paired base/current start-up comparison, first paint and wall time over a fresh
   `import PySide6.QtWidgets` reference, with regressions above 1.5x, plus absolute
   channel throughput and GUI batch limits;
-- `exe` runs `--check-start` on the release folder and on the Linux AppImage. On Windows
+- `exe` runs `--check-start` on the built executable and any Linux AppImage. On Windows
   it also checks that the EXE file and product versions match the four-part package version.
 - `licences` checks every shipped package and every file in Linux and Windows PyInstaller
   release folders. For an unrecognized file, identify its component and verify the licence
@@ -264,11 +266,13 @@ immediately. The history is diagnostic only.
   `target_drains_s` measures
   cadence between the first and last nonempty drain. `target_early_drains`
   counts intervals shorter than the intended 30 Hz period.
-- Diagnostic runs measure worker wake lateness after a 5 ms sleep and queued
+- Latency probes measure worker wake lateness after a 5 ms sleep and queued
   Qt signal delivery (300 samples, nearest-rank p99). Compare the default Python
   switch interval and the application's 1 ms policy under 2 ms GUI work slices.
   The latter also runs idle. The host clock and 5 ms event and queue waits are
-  recorded separately. Timing limits await Windows calibration.
+  recorded separately. With the 1 ms switch interval under load, the p99 limits
+  are 10 ms for wake lateness and 20 ms for signal delivery. The idle and default
+  interval measurements remain diagnostic.
 - The UDP writer receives 1000 synthetic datagrams at one per millisecond in a
   temporary folder. History includes the confirmed sequence, observed peak
   outstanding records (including writes in progress), file size, queue and segment
@@ -286,10 +290,23 @@ symbolic links are never followed.
 
 ## Build
 
-```bash
-venv312/bin/python deploy.py              # folder, check-start, AppImage (Linux) or zip
-venv312/bin/python deploy.py --no-package # folder only
+On 64-bit Windows with both x86 and x64 Python installed, select x64 explicitly
+in PowerShell before running the commands below. The Qt wheels require it.
+
+```powershell
+$env:UV_PYTHON = "cpython-3.12-windows-x86_64"
+$env:UV_PROJECT_ENVIRONMENT = "venv312"
 ```
+
+```bash
+uv run --locked --extra standalone deploy.py                        # Nuitka onefile and ZIP
+uv run --locked --extra standalone deploy.py --no-package           # executable without ZIP
+uv run --locked --extra standalone deploy.py --builder pyinstaller  # folder and OS package
+```
+
+Nuitka is the default for both editions in `deploy.py` and the `ci.py` executable stage.
+It writes to `build/release-nuitka`. A failed build stops without switching builders.
+For a CI run with the folder builder, use `ci.py --builder pyinstaller`.
 
 The PyInstaller one-folder build goes to
 `build/release/ProtoBench-<version>-pyinstaller-<version>-python<version>-<os>-<arch>`, with the

@@ -1,9 +1,8 @@
-"""Optional Nuitka onefile builder (product spec 14.4, decision Q-PACK).
+"""Default Nuitka onefile builder.
 
-Default packaging stays PyInstaller onedir (``buildtools/package.py``). This module builds
+This module builds
 Nuitka ``--onefile`` with its own build work root (``build/nuitka``) and its own release root
-(``build/release-nuitka``), so PyInstaller folders, AppImage staging and the default CI
-``exe``/``licences`` stages are never shared or overwritten.
+(``build/release-nuitka``) separate from PyInstaller folders and AppImage staging.
 
 Hidden imports come from ``package.hidden_imports`` (the same source of truth as PyInstaller).
 Data files are collected at build time via PyInstaller's hooks and translated to Nuitka flags,
@@ -115,7 +114,7 @@ def _collected_file_flags(extra_data: Sequence[tuple[Path, str]]) -> list[str]:
     pairs: set[tuple[str, str]] = set()
     for pkg_name in ("pyqtgraph", "libusb_package"):
         for source, dest_dir in collect_data_files(pkg_name):
-            pure_dest = PurePosixPath(dest_dir) / PurePosixPath(source).name
+            pure_dest = PurePosixPath(Path(dest_dir).as_posix()) / Path(source).name
             if pure_dest.suffix in (".so", ".pyd", ".dll") or ".so." in pure_dest.name:
                 continue
             pairs.add((str(Path(source).resolve()), pure_dest.as_posix()))
@@ -147,6 +146,16 @@ def nuitka_cmd(
         raise ValueError(f"nuitka jobs must be a positive integer, got {jobs}")
     plat = sys.platform if platform is None else platform
     work_dir = Path(work)
+    windows_flags = []
+    if plat == "win32":
+        version = metadata.version("protobench")
+        windows_flags = [
+            "--windows-console-mode=attach",
+            f"--windows-icon-from-ico={package.icon_options(plat)[1]}",
+            f"--product-name={package.NAME}",
+            f"--file-version={version}",
+            f"--product-version={version}",
+        ]
     return [
         sys.executable,
         "-m",
@@ -161,6 +170,7 @@ def nuitka_cmd(
         "--include-distribution-metadata=protobench",
         f"--output-dir={work_dir / 'dist'}",
         f"--output-filename={package.exe_name()}",
+        *windows_flags,
         *(f"--nofollow-import-to={mod}" for mod in NOFOLLOW_IMPORTS),
         *module_arguments(plat),
         *data_arguments(extra_data),
@@ -231,8 +241,13 @@ def _check_work_isolated(work: Path) -> None:
             raise ValueError(f"nuitka work directory must be separate from PyInstaller: {work}")
 
 
+def is_linux() -> bool:
+    """Select the ELF and native Linux dependency checks at run time."""
+    return sys.platform.startswith("linux")
+
+
 def _ensure_libusb_binary() -> None:
-    if not sys.platform.startswith("linux"):
+    if not is_linux():
         return
     collect_dynamic_libs = _pyinstaller_hook("collect_dynamic_libs")
     found = collect_dynamic_libs("libusb_package")
@@ -287,7 +302,7 @@ def check_elf(exe: Path) -> list[str]:
     program = Path(exe).resolve()
     if not program.is_file():
         raise RuntimeError(f"onefile executable missing: {program}")
-    if not sys.platform.startswith("linux"):
+    if not is_linux():
         return [f"executable present: {program.name}"]
     if not package.is_elf(program):
         raise RuntimeError(f"onefile is not an ELF executable: {program}")
@@ -314,11 +329,24 @@ def check_elf(exe: Path) -> list[str]:
     ]
 
 
+def _check_unpacked_licences(res: Path) -> str:
+    """Compare the actual onefile notices with the source tree used for packaging."""
+    source = package.RESOURCES
+    texts = sorted((source / "licences").rglob("*.txt"))
+    for original in [source / "licences.toml", *texts]:
+        relative = original.relative_to(source)
+        actual = res / relative
+        if not actual.is_file() or actual.read_bytes() != original.read_bytes():
+            raise RuntimeError(f"missing or changed onefile licence: {relative.as_posix()}")
+    return f"resources: licence catalogue and {len(texts)} licence texts verified"
+
+
 def _check_unpacked_data_resources(res: Path) -> list[str]:
     from protobench.application.i18n.catalogue import load_catalogue
     from protobench.application.themes import SYSTEM, THEME_ORDER, load_base_tokens, load_theme
 
     try:
+        licence_note = _check_unpacked_licences(res)
         ru = load_catalogue((res / "locales" / "ru.toml").read_bytes())
         en = load_catalogue((res / "locales" / "en.toml").read_bytes())
         if ru.language != "ru" or en.language != "en" or not ru.messages or not en.messages:
@@ -340,14 +368,20 @@ def _check_unpacked_data_resources(res: Path) -> list[str]:
     except (OSError, ValueError, KeyError) as exc:
         raise RuntimeError(f"unpacked resources check failed: {exc}") from exc
     return [
+        licence_note,
         f"resources: ru and en catalogues loaded ({len(en.messages)} keys in en)",
         f"resources: {len(theme_ids)} themes plus base tokens loaded",
         f"resources: {len(SCHEMA_FILES)} JSON schemas present",
     ]
 
 
-def _check_unpacked_native_qt(root: Path, check_qt_ldd: bool) -> list[str]:
-    if not sys.platform.startswith("linux"):
+def _check_unpacked_native_qt(root: Path, check_qt_ldd: bool, platform: str) -> list[str]:
+    if platform == "win32":
+        for name in ("libusb-1.0.dll", "qwindows.dll"):
+            if not any(path.is_file() for path in root.rglob(name)):
+                raise RuntimeError(f"{name} missing from onefile payload")
+        return ["native: libusb-1.0.dll and qwindows.dll present"]
+    if not platform.startswith("linux"):
         return []
     libusb = root / "libusb_package" / "libusb-1.0.so"
     if not libusb.is_file():
@@ -378,7 +412,7 @@ def check_unpacked_resources(unpacked: Path, *, check_qt_ldd: bool = True) -> li
     if next(root.rglob("CET-C1.csv"), None) is None:
         raise RuntimeError("pyqtgraph colormap data CET-C1.csv missing from onefile payload")
     notes.append("resources: pyqtgraph colormap data files present")
-    return [*notes, *_check_unpacked_native_qt(root, check_qt_ldd)]
+    return [*notes, *_check_unpacked_native_qt(root, check_qt_ldd, sys.platform)]
 
 
 def check_unpacked_library(
@@ -407,21 +441,46 @@ def _unpacked_ready(path: Path) -> bool:
     )
 
 
-def _stop_child_group(proc: subprocess.Popen[bytes]) -> None:
+def _stop_child_group(
+    proc: subprocess.Popen[bytes], killpg: Callable[[int, int], None], sigkill: int
+) -> None:
     if proc.poll() is not None:
         return
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
     try:
         proc.wait(timeout=20)
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            killpg(proc.pid, sigkill)
         except ProcessLookupError:
             pass
         proc.wait(timeout=10)
+
+
+def _finish_windows_check(proc: subprocess.Popen[bytes], timeout_s: float) -> None:
+    """Let the onefile bootstrap clean its payload after the diagnostic child exits."""
+    try:
+        code = proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        # Windows has no killpg. Stop only the bootstrap we started and its children.
+        if proc.poll() is None:
+            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+            try:
+                subprocess.run(
+                    [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=10,
+                    check=True,
+                )
+                proc.wait(timeout=10)
+            except (OSError, subprocess.SubprocessError) as cleanup:
+                raise RuntimeError("cannot stop the onefile inspection process tree") from cleanup
+        raise RuntimeError("onefile inspection timed out on Windows") from exc
+    if code:
+        raise RuntimeError(f"onefile inspection failed on Windows (exit {code})")
 
 
 def inspect_running_onefile(
@@ -435,8 +494,13 @@ def inspect_running_onefile(
 
     Nuitka unpacks into ``$TMPDIR/onefile_<bootstrap pid>_*`` and removes it on clean exit. We
     pin ``TMPDIR`` to our scratch directory, inspect only that tree while our child is alive,
-    and clean up only our own spawned process group on exit (bounded SIGTERM then SIGKILL).
+    and stop our own process group on POSIX. Windows uses a finite diagnostic run.
     """
+    killpg = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
+    windows = sys.platform == "win32"
+    if not windows and (killpg is None or sigkill is None):
+        raise RuntimeError("onefile inspection requires POSIX process group cleanup")
     program = Path(exe).resolve()
     with tempfile.TemporaryDirectory(prefix="protobench-nuitka-inspect-") as scratch_s:
         scratch = Path(scratch_s)
@@ -458,19 +522,22 @@ def inspect_running_onefile(
         out_path = scratch / "stdout.log"
         err_path = scratch / "stderr.log"
         with out_path.open("wb") as out_f, err_path.open("wb") as err_f:
+            command = [str(program), "--settings-file", str(scratch / "settings.ini")]
+            if windows:
+                command.append("--check-start")
             try:
                 proc = subprocess.Popen(
-                    [str(program), "--settings-file", str(scratch / "settings.ini")],
+                    command,
                     cwd=scratch,
                     env=env,
                     stdout=out_f,
                     stderr=err_f,
-                    start_new_session=True,
+                    start_new_session=not windows,
                 )
             except OSError as exc:
                 raise RuntimeError(f"cannot start onefile {program}: {exc}") from exc
+            deadline = time.monotonic() + timeout_s
             try:
-                deadline = time.monotonic() + timeout_s
                 unpacked: Path | None = None
                 while time.monotonic() < deadline:
                     if proc.poll() is not None:
@@ -480,7 +547,8 @@ def inspect_running_onefile(
                             f"onefile exited before inspection (exit {proc.returncode}): "
                             f"{out_text} {err_text}"
                         )
-                    candidate = _find_unpacked((tmp_dir, Path(tempfile.gettempdir())), proc.pid)
+                    roots = (tmp_dir,) if windows else (tmp_dir, Path(tempfile.gettempdir()))
+                    candidate = _find_unpacked(roots, proc.pid)
                     if candidate is not None and _unpacked_ready(candidate):
                         unpacked = candidate
                         break
@@ -494,7 +562,10 @@ def inspect_running_onefile(
                 kind = "client clean" if edition == "client" else "extended library verified"
                 return [f"onefile unpacked library: {kind}", *notes]
             finally:
-                _stop_child_group(proc)
+                if windows and proc.poll() is None:
+                    _finish_windows_check(proc, max(1.0, deadline - time.monotonic()))
+                elif not windows and killpg is not None and sigkill is not None:
+                    _stop_child_group(proc, killpg, sigkill)
 
 
 def _verify_locale_theme_start(exe: Path, scratch: Path) -> list[str]:
@@ -520,20 +591,20 @@ def _verify_locale_theme_start(exe: Path, scratch: Path) -> list[str]:
     return notes
 
 
-def _build_verify_and_place(
+def _verify_and_place(
+    built: Path,
     target: package.Target,
     nv: str,
-    extra_data: Sequence[tuple[Path, str]],
     plan: package.LibraryBundlePlan | None,
     edition: str,
     release_root: Path | None,
-    work_root: Path | None,
     no_package: bool,
-    jobs: int,
     scratch: Path,
 ) -> Path:
-    built = run_nuitka(target, extra_data=extra_data, work_root=work_root, jobs=jobs)
+    """Verify the compiled binary before touching the release directory."""
     exe = built.resolve()
+    if target.os_name == "windows":
+        package.check_windows_version(exe)
     for note in check_elf(exe):
         print(note, flush=True)
     for note in inspect_running_onefile(exe, plan, edition=edition):
@@ -586,9 +657,8 @@ def build_edition(
         nv = ensure_available()
         target = package.current_target()
         with tempfile.TemporaryDirectory(prefix="protobench-nuitka-client-") as scratch_s:
-            _build_verify_and_place(
-                target, nv, (), None, "client", root, None, no_package, jobs, Path(scratch_s)
-            )
+            built = run_nuitka(target, jobs=jobs)
+            _verify_and_place(built, target, nv, None, "client", root, no_package, Path(scratch_s))
         return 0
     if edition != "extended":
         raise ValueError(f"unknown edition: {edition!r}")
@@ -602,16 +672,6 @@ def build_edition(
     with tempfile.TemporaryDirectory(prefix="protobench-nuitka-library-") as scratch_s:
         scratch = Path(scratch_s)
         staged, dest = package.stage_library_input(plan, scratch / "library")
-        _build_verify_and_place(
-            target,
-            nv,
-            [(staged, dest)],
-            plan,
-            "extended",
-            root,
-            work_root,
-            no_package,
-            jobs,
-            scratch,
-        )
+        built = run_nuitka(target, extra_data=[(staged, dest)], work_root=work_root, jobs=jobs)
+        _verify_and_place(built, target, nv, plan, "extended", root, no_package, scratch)
     return 0

@@ -2,7 +2,7 @@
 
 The format follows LumTemplateEditor2: ``{"default": NAME, "presets": {NAME: {"description":
 ..., "args": [...]}}}``. A preset stands for the flags it lists, as if they were typed. Only
-the install and venv flags and ``--allow-os-skip`` may be given next to a preset; a run
+the install and venv flags, builder selection and ``--allow-os-skip`` may accompany a preset. A run
 without any other flag uses the default preset; ``--preset list`` prints the presets.
 """
 
@@ -125,16 +125,23 @@ def expand(argv: Sequence[str], presets: PresetFile) -> tuple[list[str], str | N
     """
     name = requested(argv)
     rest = _without_preset(argv)
+    options = iter(rest)
+    others: list[str] = []
+    for arg in options:
+        if arg == "--builder":
+            if not next(options, "").strip():
+                raise PresetError("--builder needs a name")
+        elif not arg.startswith("--builder=") and arg not in EXTRA_FLAGS:
+            others.append(arg)
     if name is None:
-        if any(arg not in EXTRA_FLAGS for arg in rest):
+        if others:
             return list(argv), None
         name = presets.default
     elif name == LIST:
         raise PresetError(f"--preset {LIST} prints the presets; it runs nothing")
     preset = presets.get(name)
-    others = [arg for arg in rest if arg not in EXTRA_FLAGS]
     if others:
-        allowed = ", ".join(sorted(EXTRA_FLAGS))
+        allowed = ", ".join(sorted(EXTRA_FLAGS | {"--builder"}))
         raise PresetError(
             f"preset {name!r} cannot be combined with {' '.join(others)};"
             f" only {allowed} may be added"
