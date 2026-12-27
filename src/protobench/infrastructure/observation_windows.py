@@ -83,15 +83,24 @@ def _hubs() -> dict[str, tuple[int, ...]]:
 
 
 def _protocol(info: DeviceInfo, hid: tuple[DeviceInfo, ...]) -> str:
-    classes = {p.value[:2].lower() for p in info.properties if p.key == "interface_class"}
+    interfaces = {p.value.lower() for p in info.properties if p.key == "interface_class"}
+    classes = {item[:2] for item in interfaces}
     if classes == {"03"}:
+        # Boot keyboards and composite system inputs stay ineligible even when
+        # the HID usage list is stale, incomplete or from a matching VID/PID.
+        if not interfaces <= {"03/00/00", "03/01/02"}:
+            return ""
         entries = [
             d for d in hid if (d.prop("vid"), d.prop("pid")) == (info.prop("vid"), info.prop("pid"))
         ]
         usages = {(d.prop("usage_page"), d.prop("usage")) for d in entries}
         if usages == {("0x0001", "0x0002")}:
             return _MOUSE
-        if usages and all(re.fullmatch(r"0xff[0-9a-f]{2}", p) for p, _ in usages):
+        if (
+            interfaces == {"03/00/00"}
+            and usages
+            and all(re.fullmatch(r"0xff[0-9a-f]{2}", p) for p, _ in usages)
+        ):
             return "HID"
         return ""
     if not classes or not classes <= {"02", "0a", "ff"}:
@@ -117,6 +126,7 @@ def identify(
     # libusb and USBPcap may number root hubs differently. A repeated address
     # on different buses is not sufficient evidence of identity.
     counts = Counter(d.prop("address") for d in devices)
+    ids = Counter((d.prop("vid"), d.prop("pid")) for d in devices)
     seen = Counter(str(address) for items in hubs.values() for address in items)
     known = {str(n): hub for hub, items in hubs.items() for n in items}
     result: list[Source] = []
@@ -126,6 +136,8 @@ def identify(
             continue
         protocol = _protocol(d, hid)
         if not protocol:
+            continue
+        if protocol in ("HID", _MOUSE) and ids[d.prop("vid"), d.prop("pid")] != 1:
             continue
         identity = f"{known[address]}:{address}"
         result.append(
@@ -163,6 +175,10 @@ class WindowsUSB:
             raise PermissionError("USBPcap")
         hub, _, address = source.session.rpartition(":")
         args = command(hub, int(address))
+        if stopped.is_set():
+            return
+        if not self._present(source, address):
+            raise PermissionError("USB descriptor changed")
         bus = int(hub.removeprefix("\\\\.\\USBPcap"))
         kind = {
             "USB": ChannelKind.USB,
@@ -211,11 +227,7 @@ class WindowsUSB:
                 watcher.join(1)
 
     def _present(self, source: Source, address: str) -> bool:
-        return any(
-            d.prop("address") == address
-            and d.prop("port_path") == source.address
-            and d.prop("vid") == source.vid
-            and d.prop("pid") == source.pid
-            and d.prop("serial_number") == source.serial
-            for d in self._usb.scan().devices
-        )
+        hub = source.session.rpartition(":")[0]
+        usb = self._usb.scan()
+        hid = self._hid.scan().devices if source.protocol == "HID" else ()
+        return source in identify({hub: (int(address),)}, usb.devices, hid)

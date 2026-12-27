@@ -58,7 +58,16 @@ def test_only_instrument_hid_or_mouse_metadata_allowed() -> None:
     keyboard = info("03/01/01", "0x0001", "0x0006")
     meter = info("03/00/00", "0xff00", "0x0001")
     assert not identify(ports, (keyboard,), (keyboard,))
+    assert not identify(ports, (keyboard,), (meter,))
+    assert not identify(ports, (mouse,), (meter,))
     assert not identify(ports, (mouse,), (mouse, keyboard))
     assert not identify(ports, (meter,), ())
     assert identify(ports, (meter,), (meter,))[0].protocol == "HID"
     assert identify(ports, (mouse,), (mouse,))[0].coverage == "metadata"
+    same_id = replace(
+        mouse,
+        properties=tuple(
+            replace(p, value="5") if p.key == "address" else p for p in mouse.properties
+        ),
+    )
+    assert not identify(ports, (meter, same_id), (meter,))
