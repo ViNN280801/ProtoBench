@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -267,21 +269,45 @@ def test_open_from_path_boundaries_and_atomic_refusal(ui_ctx: UiContext, tmp_pat
 
 
 def test_open_from_path_2000_steps_fresh_area_under_200ms(
-    ui_ctx: UiContext, tmp_path: Path
+    settings_file: Path, tmp_path: Path
 ) -> None:
-    area = _area(ui_ctx)
+    """Measure one fresh open without queued events or objects from other Qt tests."""
+    from protobench.infrastructure.profile_ini import atomic_write, render_ini
+
+    atomic_write(
+        settings_file, render_ini({"ui/language": "en", "ui/theme": "light"}).encode("utf-8")
+    )
+    path = _write(tmp_path / "v2000.json", _tree(2000, "fresh"))
+    result = tmp_path / "timing.json"
+    subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), str(settings_file), str(path), str(result)],
+        timeout=60,
+        check=True,
+    )
+    report = json.loads(result.read_text(encoding="utf-8"))
+    assert report["ok"] is True
+    elapsed_ms = report["elapsed_ms"]
+    assert elapsed_ms < 200.0, f"fresh 2000-step open took {elapsed_ms:.1f} ms"
+    assert report["rows"] == 2000
+
+
+def _measure_fresh_open(settings_file: Path, path: Path, result: Path) -> None:
+    from protobench.app import build
+
+    app = QApplication([])
+    ctx = build(app, settings_file)
+    area = _area(ctx)
     try:
-        path = _write(tmp_path / "v2000.json", _tree(2000, "fresh"))
         t0 = time.perf_counter()
         ok = area.open_from_path(path)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert ok is True
-        assert elapsed_ms < 200.0, f"fresh 2000-step open took {elapsed_ms:.1f} ms"
-        assert area.steps_model.rowCount() == 2000
+        report = {"ok": ok, "elapsed_ms": elapsed_ms, "rows": area.steps_model.rowCount()}
+        result.write_text(json.dumps(report), encoding="utf-8")
     finally:
         area.shutdown()
         area.deleteLater()
-        QApplication.processEvents()
+        app.processEvents()
+        ctx.settings.sync()
 
 
 def _structured_tree(program_target: int, cleanup_n: int, doc_id: str = "struct") -> dict[str, Any]:
@@ -496,3 +522,7 @@ def test_a2exp_r3_bom_over_limit_matches_base(ui_ctx: UiContext, tmp_path: Path)
         area.shutdown()
         area.deleteLater()
         QApplication.processEvents()
+
+
+if __name__ == "__main__":
+    _measure_fresh_open(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
