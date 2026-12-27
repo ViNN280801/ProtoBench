@@ -24,6 +24,7 @@ class Source:
     address: str = ""
     protocol: str = ""
     origin: str = ""
+    coverage: str = ""
 
     @property
     def identity(self) -> tuple[str, ...]:
@@ -73,6 +74,7 @@ class LiveFeed:
         self._updates: dict[int, Record] = {}
         self.lost = self.received = 0
         self.failed = self.ended = False
+        self.incomplete = False
         self._detach = log.observe(self._accept)
 
     def record(self, writer: Recorder) -> bool:
@@ -96,12 +98,18 @@ class LiveFeed:
         if self._first is None or row.seq < self._first:
             return
         if self._writer:
-            self._writer.annotate(row)
+            try:
+                self._writer.annotate(row)
+            except OSError:
+                self.failed = True
+                self._finish()
         previous = self._updates.get(row.seq)
         cost = row.memory_cost - (previous.memory_cost if previous else 0)
         if self._cost + cost <= self._budget and (previous or len(self._updates) < self._max_rows):
             self._updates[row.seq] = row
             self._cost += cost
+        else:
+            self.incomplete = True
 
     def _accept(self, row: Record) -> None:
         with self._lock:
@@ -113,6 +121,8 @@ class LiveFeed:
             if self._first is None:
                 self._first = row.seq
             self.received += 1
+            if row.event in ("observation.lost", "observation.interrupted"):
+                self.incomplete = True
             if self._writer is not None:
                 try:
                     self._writer.offer(row)

@@ -32,6 +32,7 @@ from protobench.application.transport.network_settings import (
     UdpSettingsFacade,
 )
 from protobench.application.devices.ports import DeviceDiscovery
+from protobench.application.observation_external import External
 from protobench.application.transport.ports import Backend, WorkerBinding
 from protobench.application.transport.policy import SwitchIntervalPolicy
 from protobench.application.transport.usb_settings import USB_KEYS
@@ -616,6 +617,49 @@ def _device_factory(
     return usb_backend
 
 
+def _external(discoveries: dict[ChannelKind, DeviceDiscovery]) -> External:
+    from threading import Event
+    from protobench.application.observation import Source
+    from protobench.application.observation_external import Emit, Request
+    from protobench.infrastructure import observation_network as network
+    from protobench.infrastructure.discovery.network import psutil_snapshot
+    from protobench.infrastructure.observation_serial import SerialTap
+    from protobench.infrastructure.observation_windows import WindowsUSB
+
+    tap = SerialTap(lazy.serial, lazy.serial_list_ports)
+    snapshot = psutil_snapshot(lazy.psutil, windows=sys.platform == "win32")
+
+    def usb() -> WindowsUSB:
+        return WindowsUSB(discoveries[ChannelKind.USB], discoveries[ChannelKind.HID])
+
+    def choices(mode: str) -> tuple[Source, ...]:
+        if mode == "usb":
+            return usb().choices()
+        items = tap.ports() if mode == "tap" else network.interfaces(snapshot=snapshot)
+        return tuple(Source(key, label) for key, label in items)
+
+    def run(request: Request, emit: Emit, stopped: Event) -> None:
+        first = request.first.session
+        if request.mode == "usb":
+            usb().run(request.first, emit, stopped)
+        elif request.mode == "tap":
+            rx = "" if request.tx_only else first
+            tx = first if request.tx_only else request.second.session if request.second else ""
+            tap.run(rx, tx, request.number, request.framing, emit, stopped)
+        else:
+            network.run(
+                ChannelKind(request.mode),
+                first,
+                request.peer,
+                request.number,
+                emit,
+                stopped,
+                snapshot=snapshot,
+            )
+
+    return External(choices, run)
+
+
 def build(app: QApplication, path: Path) -> UiContext:
     """Load resources and settings and build the presentation context."""
     del app
@@ -768,6 +812,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         return PhotometerExampleServer()
 
     return UiContext(
+        external=_external(discoveries),
         trace_files=TraceFiles(
             lambda file, cancelled: (read_pcap if file.suffix.lower() == ".pcapng" else read_trace)(
                 file, cancelled

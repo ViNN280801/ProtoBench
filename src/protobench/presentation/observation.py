@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from protobench.application.exchange import MIB
 from protobench.application.observation import LiveFeed, ReadOnlyExchange, Recorder, Source, Trace
 from protobench.application.observation_filters import FilterError
+from protobench.application.observation_external import Receiver, Request
 from protobench.application.observation_index import ObservationIndex, Page
 from protobench.domain.devices import ChannelKind
 from protobench.domain.network import TcpSettings, UdpSettings
@@ -110,11 +111,12 @@ class ObservationWindow(QDialog):
         self._path = ""
         self._opening = False
         self._closing = False
+        self._receiver: Receiver | None = None
         self._layout()
         self._refresh_sources(initial)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
-        self._timer.start(50)
+        self._timer.start(16)
         self.retranslate()
         self.resize(
             self.fontMetrics().horizontalAdvance("0") * 138, self.fontMetrics().height() * 38
@@ -142,12 +144,21 @@ class ObservationWindow(QDialog):
         )
         actions.addWidget(self.devices, 1)
         self.start = QPushButton(self)
+        self.external = QPushButton(self)
+        self.external.clicked.connect(self._choose_external)
         self.open_file = QPushButton(self)
         self.pause = QPushButton(self)
         self.pause.setCheckable(True)
         self.related = QPushButton(self)
         self.export = QPushButton(self)
-        for button in (self.start, self.open_file, self.pause, self.related, self.export):
+        for button in (
+            self.start,
+            self.external,
+            self.open_file,
+            self.pause,
+            self.related,
+            self.export,
+        ):
             actions.addWidget(button)
         self.info = PathLabel("", self)
         layout.addWidget(self.info)
@@ -165,6 +176,9 @@ class ObservationWindow(QDialog):
         self.table.setWordWrap(False)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.horizontalHeader().setSectionsMovable(True)
+        header = self.table.horizontalHeader()
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._columns)
         unit = self.fontMetrics().horizontalAdvance("0")
         for i, width in enumerate(
             (6, 23, 10, 8, 8, 25, 18, 12, 20, 16, 14, 15, 15, 16, 16, 16, 8, 8, 14, 8)
@@ -208,7 +222,7 @@ class ObservationWindow(QDialog):
 
     def _refresh_sources(self, selected: str) -> None:
         available = self._sources()
-        if self.live and self._index:
+        if self.live and self._index and not self._receiver:
             active = self._index.page.source
             current = next((s for s, _ in available if s.session == active.session), None)
             if current is None or current.identity != active.identity:
@@ -265,6 +279,24 @@ class ObservationWindow(QDialog):
         self.info.setText(text)
         self.info.setToolTip(escape(text))
 
+    def _choose_external(self) -> None:
+        from protobench.presentation.observation_inputs import InputDialog
+
+        if self.ctx.external is None:
+            return
+        dialog = InputDialog(
+            self.ctx, self.ctx.external, {s.address for s, _ in self._sources()}, self
+        )
+        if dialog.exec():
+            self.attach(dialog.request())
+        dialog.deleteLater()
+
+    def attach(self, request: Request) -> None:
+        if self.live or self.busy or self.writing or not self.ctx.external:
+            return
+        self._receiver = Receiver(self.ctx.external, request)
+        self._load_trace(Trace(request.source, ()), LiveFeed(self._receiver), "")
+
     def _toggle(self) -> None:
         if self.live:
             self._stop()
@@ -272,12 +304,15 @@ class ObservationWindow(QDialog):
         selected = self.devices.currentData()
         for source, log in self._sources():
             if source.session == selected:
-                self._replace(Trace(source, ()), LiveFeed(log), "")
+                self._load_trace(Trace(source, ()), LiveFeed(log), "")
                 return
         self._refresh_sources("")
         self._message = "observation.missing"
 
     def _stop(self) -> None:
+        if self._receiver and not self._receiver.done.is_set():
+            self._receiver.stop()
+            return
         if self._index and self._index.feed:
             self._index.feed.close()
         self._message = "observation.ended"
@@ -290,7 +325,7 @@ class ObservationWindow(QDialog):
             self._timer.start()
         self._controls()
 
-    def _replace(self, trace: Trace, feed: LiveFeed | None, origin: str) -> None:
+    def _load_trace(self, trace: Trace, feed: LiveFeed | None, origin: str) -> None:
         if self._index:
             self._index.close()
         self._page = None
@@ -343,6 +378,25 @@ class ObservationWindow(QDialog):
                 self.table.scrollTo(self.model.index(index, 0))
                 return
         self._message = "observation.no_pair"
+
+    def column_menu(self) -> QMenu:
+        menu = QMenu(self.table)
+        for i in range(self.model.columnCount()):
+            action = menu.addAction(str(self.model.headerData(i, Qt.Orientation.Horizontal)))
+            action.setCheckable(True)
+            action.setChecked(not self.table.isColumnHidden(i))
+            action.setEnabled(i != 0)
+
+            def toggle(visible: bool, column: int = i) -> None:
+                self.table.setColumnHidden(column, not visible)
+
+            action.toggled.connect(toggle)
+        return menu
+
+    def _columns(self, point: QPoint) -> None:
+        menu = self.column_menu()
+        menu.exec(self.table.horizontalHeader().mapToGlobal(point))
+        menu.deleteLater()
 
     def _menu(self, point: QPoint) -> None:
         index = self.table.indexAt(point)
@@ -463,11 +517,16 @@ class ObservationWindow(QDialog):
             )
             return
         if trace is not None:
-            self._replace(trace, None, self._input_name)
+            self._load_trace(trace, None, self._input_name)
         else:
             self._message = "observation.saved"
 
     def _poll(self) -> None:
+        if self._receiver and self._receiver.done.is_set():
+            receiver, self._receiver = self._receiver, None
+            self._stop()
+            if receiver.error:
+                self._message = receiver.error
         if self._task and self._task.done():
             self._complete(self._task)
         if self._closing and self.flushed():
@@ -501,9 +560,14 @@ class ObservationWindow(QDialog):
         t = self.ctx.t
         live, writing = self.live, self.writing
         pending = self._page is None or self._page.revision != self._revision
-        self.devices.setEnabled(not live and not self.busy and not writing)
+        idle = not live and not self.busy and not writing
+        stopping = bool(self._receiver and self._receiver.stopping)
+        ready = not self._receiver or self._receiver.ready.is_set()
+        self.devices.setEnabled(idle)
+        self.devices.setVisible(self._receiver is None)
+        self.external.setEnabled(idle and self.ctx.external is not None)
         self.start.setEnabled(
-            live or (not self.busy and not writing and self.devices.currentIndex() >= 0)
+            (live and not stopping) or (idle and self.devices.currentIndex() >= 0)
         )
         self.start.setText(t("observation.stop") if live else t("observation.start"))
         self.open_file.setEnabled(not live and not writing and (not self.busy or self._opening))
@@ -519,12 +583,27 @@ class ObservationWindow(QDialog):
         )
         self.record.setEnabled(
             live
+            and ready
+            and not stopping
             and (not writing or bool(self._writer and self._writer.progress.state != "stopping"))
         )
         self.record.setText(t("observation.record_stop") if writing else t("observation.record"))
         for spin in (self.size_limit, self.segments):
             spin.setEnabled(not writing)
         self._status(live, pending)
+
+    def _source_status(self) -> str:
+        if self._receiver is None:
+            return "observation.live"
+        if self._receiver.stopping:
+            return "observation.writer.stopping"
+        if not self._receiver.ready.is_set():
+            return "observation.waiting"
+        if self._receiver.request.mode == "tap" and not self._receiver.request.second:
+            return "observation.one_way"
+        if self._receiver.request.source.coverage == "metadata":
+            return "observation.mouse"
+        return "observation.ready"
 
     def _status(self, live: bool, pending: bool) -> None:
         t = self.ctx.t
@@ -545,7 +624,7 @@ class ObservationWindow(QDialog):
         if self._message:
             parts.append(t(self._message))
         if live:
-            parts.append(t("observation.live"))
+            parts.append(t(self._source_status()))
         status = "  ·  ".join(parts)
         if self.summary.text() != status:
             self.summary.setText(status)
@@ -567,6 +646,7 @@ class ObservationWindow(QDialog):
     def retranslate(self) -> None:
         t = self.ctx.t
         self.setWindowTitle(t("observation.title"))
+        self.external.setText(t("observation.external"))
         self.export.setText(t("observation.export"))
         self.related.setText(t("observation.related"))
         self.related.setEnabled(False)
@@ -604,7 +684,11 @@ class ObservationWindow(QDialog):
         self.hide()
 
     def flushed(self) -> bool:
-        return not self.writing and (self._task is None or self._task.done())
+        return (
+            (self._receiver is None or (self._index is None and self._receiver.done.is_set()))
+            and not self.writing
+            and (self._task is None or self._task.done())
+        )
 
     def finish_io(self) -> None:
         self._cancel.set()

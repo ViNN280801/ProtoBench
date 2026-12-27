@@ -33,6 +33,17 @@ def test_unknown_tcp_role_is_not_a_client() -> None:
     assert Filters(rules=(Rule("channel", "TCP"),)).compile()(source, record)
 
 
+def test_fields_search_includes_command_endpoint_and_decoded_values() -> None:
+    from protobench.domain.receive import BlockValue
+
+    block = BlockValue("v", "sample.v", "u8", 0, 1, 18, b"\x12", "V", True)
+    row = replace(RECORD, peer="EP 0x81", delta=1250000, decoded=(block,))
+    for term in ("READ", "EP 0x81", "sample.v", "18 V", "ABCD"):
+        assert Filters(query=term, mode="fields").compile()(SOURCE, row)
+    assert not Filters(query="sample.v", mode="fields").compile()(SOURCE, RECORD)
+    assert field_value("delta", SOURCE, row) == "1.250"
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [

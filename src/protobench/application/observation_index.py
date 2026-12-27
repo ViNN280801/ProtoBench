@@ -119,7 +119,10 @@ class ObservationIndex:
                 lost,
                 revision,
                 history[-1].wall_ns if history else None,
-                trace.incomplete or bool(lost),
+                trace.incomplete
+                or bool(lost)
+                or bool(trace.source.coverage)
+                or bool(feed and feed.incomplete),
                 filtered or trace.filtered,
             )
 
@@ -128,4 +131,4 @@ class ObservationIndex:
             self._wake.clear()
             self._update()
             if not self._stop.is_set():
-                self._wake.wait(0.05 if self.feed is not None else None)
+                self._wake.wait(0.016 if self.feed is not None else None)

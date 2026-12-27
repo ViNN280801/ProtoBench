@@ -115,7 +115,7 @@ class ObservationTable(QAbstractTableModel):
             return None
         row = self.rows[index.row()]
         field = _COLUMNS[index.column()]
-        if field in ("seq", "time", "delta") or (field == "data" and len(row.raw) > _PAGE_SIZE):
+        if field in ("seq", "time") or (field == "data" and len(row.raw) > _PAGE_SIZE):
             return None
         return field, field_value(field, self.source, row)
 
@@ -128,8 +128,6 @@ class ObservationTable(QAbstractTableModel):
         field = _COLUMNS[index.column()]
         if field == "time":
             return stamp(row.wall_ns)
-        if field == "delta":
-            return f"{row.delta / 1_000_000:.3f}"
         if field == "seq":
             return str(row.seq)
         if field == "direction":
@@ -137,6 +135,9 @@ class ObservationTable(QAbstractTableModel):
         if field == "data":
             return row.raw[:64].hex(" ").upper() + (" ..." if len(row.raw) > 64 else "")
         if field == "event":
+            if row.event in ("observation.ready", "observation.lost", "observation.interrupted"):
+                count = dict(row.args).get("count", "")
+                return (self.ctx.t(row.event) + " " + count).strip()
             return (
                 row.problem or row.event or (self.ctx.t("observation.error") if row.error else "")
             )

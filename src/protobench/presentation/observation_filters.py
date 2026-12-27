@@ -166,7 +166,7 @@ class FilterBar(QWidget):
         row = QHBoxLayout()
         layout.addLayout(row)
         self.mode = QComboBox(self)
-        for mode in ("text", "hex"):
+        for mode in ("text", "hex", "fields"):
             self.mode.addItem("", mode)
         self.query = QLineEdit(self)
         self.query.setClearButtonEnabled(True)
@@ -382,6 +382,9 @@ class FilterBar(QWidget):
         if self.mode.currentData() == "hex":
             self.query.setPlaceholderText(t("observation.filter.hex"))
             self.query.setToolTip(t("observation.filter.hex_tip"))
+        elif self.mode.currentData() == "fields":
+            self.query.setPlaceholderText(t("observation.filter.find_fields"))
+            self.query.setToolTip(t("observation.filter.find_fields"))
         else:
             self.query.setPlaceholderText(t("observation.filter.search"))
             self.query.setToolTip(t("observation.filter.search"))
@@ -410,6 +413,7 @@ class FilterBar(QWidget):
         t = self._ctx.t
         self.mode.setItemText(0, t("terminal.mode.text"))
         self.mode.setItemText(1, t("monitor.view.hex"))
+        self.mode.setItemText(2, t("observation.filter.fields"))
         self.mode.setAccessibleName(t("monitor.view_mode"))
         self.query.setAccessibleName(t("observation.filter.search"))
         self._search_hint()
@@ -452,3 +456,7 @@ class FilterBar(QWidget):
         self.remove_rule.setText(t("observation.filter.remove"))
         for i, rule in enumerate(self._rules):
             self.conditions.setItemText(i, self._rule_text(rule))
+        layout = self.rule_row.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()

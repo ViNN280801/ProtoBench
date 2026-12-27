@@ -574,6 +574,7 @@ class _Reader:
             raise ValueError("invalid trace identifier")
         filtered = _flag(header["filtered"])
         data = _object(header["source"])
+        data.setdefault("coverage", "")
         source = Source(**{field.name: _text(data[field.name]) for field in fields(Source)})
         if self.source is None:
             self.source = source
@@ -628,7 +629,14 @@ class _Reader:
             raise ValueError("too many trace segments")
         if self.source is None:
             raise ValueError("empty trace")
-        return Trace(self.source, tuple(self.records), self.incomplete, self.filtered, self.lost)
+        incomplete = (
+            self.incomplete
+            or bool(self.source.coverage)
+            or any(
+                row.event in ("observation.lost", "observation.interrupted") for row in self.records
+            )
+        )
+        return Trace(self.source, tuple(self.records), incomplete, self.filtered, self.lost)
 
 
 def read_trace(path: Path, cancelled: Callable[[], bool] = lambda: False) -> Trace:

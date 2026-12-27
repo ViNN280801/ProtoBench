@@ -37,6 +37,7 @@ _FIELDS: dict[str, Callable[[Source, Record], str]] = {
     "address": lambda s, r: s.address,
     "protocol": lambda s, r: s.protocol,
     "command": lambda s, r: r.command_id or "",
+    "delta": lambda s, r: f"{r.delta / 1_000_000:.3f}",
     "length": lambda s, r: str(len(r.raw)),
     "direction": lambda s, r: r.direction,
     "channel": lambda s, r: (
@@ -84,6 +85,22 @@ def _compile_rules(rules: tuple[Rule, ...]) -> Predicate:
         return True
 
     return matches
+
+
+def _contains_field(query: str, source: Source, row: Record) -> bool:
+    if any(query in field_value(key, source, row).casefold() for key in FIELDS if key != "data"):
+        return True
+    if any(query in f"{key} {value}".casefold() for key, value in row.args):
+        return True
+    for frame in row.frames:
+        if query in (frame.command_id or "").casefold():
+            return True
+    groups = (frame.decoded for frame in row.frames) if row.frames else iter((row.decoded,))
+    return any(
+        query in f"{v.id} {v.path} {str(v.value)} {v.unit or ''}".casefold()
+        for values in groups
+        for v in values
+    )
 
 
 def _text_search(query: str) -> _Search:
@@ -170,7 +187,12 @@ class Filters:
     rules: tuple[Rule, ...] = ()
 
     def _validate(self) -> None:
-        if self.mode not in ("text", "hex") or self.direction not in ("", "rx", "tx", "event"):
+        if self.mode not in ("text", "hex", "fields") or self.direction not in (
+            "",
+            "rx",
+            "tx",
+            "event",
+        ):
             raise FilterError()
         if self.channel and self.channel not in ChannelKind:
             raise FilterError()
@@ -204,7 +226,8 @@ class Filters:
         groups = _compile_rules(self.rules)
         manufacturer = self.manufacturer.strip().casefold()
         search: _Search | None = None
-        if self.query:
+        field_query = self.query.casefold() if self.mode == "fields" else ""
+        if self.query and not field_query:
             search = _hex_search(self.query) if self.mode == "hex" else _text_search(self.query)
 
         def matches(source: Source, record: Record) -> bool:
@@ -217,6 +240,7 @@ class Filters:
                 self._matches_record(record)
                 and (not self.channel or self.channel == field_value("channel", source, record))
                 and (not self.rules or groups(source, record))
+                and (not field_query or _contains_field(field_query, source, record))
                 and (search is None or search(record.raw))
             )
 

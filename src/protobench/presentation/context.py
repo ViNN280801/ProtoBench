@@ -28,6 +28,7 @@ from protobench.presentation.theme_qt import ThemeManager
 
 if TYPE_CHECKING:
     from protobench.application.observation import TraceFiles
+    from protobench.application.observation_external import External
     from protobench.application.run_recording import RunCoordinator
 
 _CHECKSUM_FIELD_KEYS = frozenset(
@@ -69,6 +70,7 @@ class UiContext:
 
     runs: RunCoordinator | None = None
     trace_files: TraceFiles | None = None
+    external: External | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

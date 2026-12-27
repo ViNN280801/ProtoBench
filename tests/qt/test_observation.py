@@ -24,6 +24,11 @@ def test_observe_pause_dump_filter_reopen_and_export(
     window = ObservationWindow(ui_ctx, lambda: [(source, exchange)], "s")
     qtbot.addWidget(window)
     window.show()
+    columns = window.column_menu()
+    columns.actions()[8].trigger()
+    assert window.table.isColumnHidden(8)
+    columns.actions()[8].trigger()
+    assert not window.table.isColumnHidden(8)
     window.start.click()
     assert not window.devices.isEnabled()
     output = tmp_path / "run.pbtrace"
