@@ -157,9 +157,15 @@ def _linux_fd(name: str) -> int:
         raise
 
 
+def _linux_module(name: str) -> ModuleType:
+    # Keep platform-only imports out of the generator compiled on Windows.
+    return import_module(name)
+
+
 @contextmanager
 def _linux(name: str, baud: int, framing: str) -> Generator[_Read]:
-    tty, lock = import_module("termios"), import_module("fcntl")
+    tty = _linux_module("termios")
+    lock = _linux_module("fcntl")
     speed = getattr(tty, f"B{baud}", None)
     if speed is None:
         raise ValueError("unsupported speed")
