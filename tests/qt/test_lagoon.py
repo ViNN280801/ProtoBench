@@ -122,3 +122,15 @@ def test_combo_popup_works_and_leaves_room_for_arrow(
     QTest.mouseClick(combo, Qt.MouseButton.LeftButton, pos=arrow.center())
     assert combo.view().isVisible()
     combo.hidePopup()
+
+
+def test_recording_defaults_preserve_filters(qtbot: QtBot, ui_ctx: UiContext) -> None:
+    window = ObservationWindow(ui_ctx, list, "")
+    qtbot.addWidget(window)
+    window.show()
+    window.size_limit.setValue(512)
+    window.segments.setValue(42)
+    window.filters.mode.setCurrentIndex(1)
+    window.reset_limits.click()
+    assert (window.size_limit.value(), window.segments.value()) == (64, 10)
+    assert window.filters.mode.currentIndex() == 1

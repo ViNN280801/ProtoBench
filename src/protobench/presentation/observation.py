@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.application.exchange import MIB
+from protobench.application.settings import monitor
 from protobench.application.observation import LiveFeed, ReadOnlyExchange, Recorder, Source, Trace
 from protobench.application.observation_filters import FilterError
 from protobench.application.observation_external import Receiver, Request
@@ -194,14 +195,18 @@ class ObservationWindow(QDialog):
         self.record = QPushButton(self)
         self.size_limit = QSpinBox(self)
         self.size_limit.setRange(1, 4096)
-        self.size_limit.setValue(64)
+        self.size_limit.setValue(monitor.SIZE.default)
         self.segments = QSpinBox(self)
         self.segments.setRange(1, 1000)
-        self.segments.setValue(10)
+        self.segments.setValue(monitor.COUNT.default)
+        self.reset_limits = QPushButton(self)
+        self.reset_limits.setObjectName("recording_defaults")
+        self.reset_limits.clicked.connect(self._reset_limits)
         self.file_status = PathLabel("", self)
         recording.addWidget(self.record)
         recording.addWidget(self.size_limit)
         recording.addWidget(self.segments)
+        recording.addWidget(self.reset_limits)
         recording.addWidget(self.file_status, 1)
         recording.addWidget(self.related)
         recording.addWidget(self.export)
@@ -554,6 +559,10 @@ class ObservationWindow(QDialog):
                 if self._writer and not self.writing:
                     index.feed.stop_recording()
 
+    def _reset_limits(self) -> None:
+        self.size_limit.setValue(monitor.SIZE.default)
+        self.segments.setValue(monitor.COUNT.default)
+
     def _controls(self) -> None:
         t = self.ctx.t
         live, writing = self.live, self.writing
@@ -586,8 +595,8 @@ class ObservationWindow(QDialog):
             and (not writing or bool(self._writer and self._writer.progress.state != "stopping"))
         )
         self.record.setText(t("observation.record_stop") if writing else t("observation.record"))
-        for spin in (self.size_limit, self.segments):
-            spin.setEnabled(not writing)
+        for control in (self.size_limit, self.segments, self.reset_limits):
+            control.setEnabled(not writing)
         self._status(live, pending)
 
     def _source_status(self) -> str:
@@ -651,6 +660,8 @@ class ObservationWindow(QDialog):
         self.record.setToolTip(t("observation.sensitive"))
         self.devices.setAccessibleName(t("observation.device"))
         self.devices.setPlaceholderText(t("observation.device"))
+        self.reset_limits.setText(t("common.reset_defaults"))
+        self.reset_limits.setToolTip(t("observation.reset_limits_tip"))
         self.size_limit.setSuffix(t("observation.mib"))
         self.segments.setPrefix(t("observation.parts"))
         self.size_limit.setToolTip(t("observation.rotation"))

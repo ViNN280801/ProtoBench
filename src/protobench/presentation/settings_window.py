@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QPainter, QPaintEvent
 from protobench.application.settings import monitor
 from PySide6.QtWidgets import (
@@ -207,7 +207,7 @@ class ProfileActions:
 
 
 class SettingsWindow(QDialog):
-    """Changes apply at once; one button, Close (UX70)."""
+    """Changes apply at once. Defaults apply only to the current page."""
 
     def __init__(
         self, ctx: UiContext, parent: QWidget | None = None, page: str | None = None
@@ -233,7 +233,14 @@ class SettingsWindow(QDialog):
         body = QHBoxLayout()
         body.addWidget(self.nav, 1)
         body.addWidget(self.stack, 4)
+        self.reset_page = QPushButton(self)
+        self.reset_page.setObjectName("settings_page_defaults")
+        self.reset_page.setAutoDefault(False)
+        self.reset_page.clicked.connect(self._reset_current_page)
+        self._texts.append((self.reset_page.setText, "common.reset_defaults"))
+        self._texts.append((self.reset_page.setToolTip, "settings.reset_page_tip"))
         buttons = QHBoxLayout()
+        buttons.addWidget(self.reset_page)
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
@@ -399,7 +406,8 @@ class SettingsWindow(QDialog):
             button.blockSignals(True)
             button.setChecked(True)
             button.blockSignals(False)
-        self.record_limit.setValue(settings.get(monitor.LIMIT))
+        with QSignalBlocker(self.record_limit):
+            self.record_limit.setValue(settings.get(monitor.LIMIT))
         for box, key in self.behaviour.values():
             box.blockSignals(True)
             box.setChecked(settings.get(key))
@@ -414,9 +422,37 @@ class SettingsWindow(QDialog):
         if item is not None:
             self._ctx.settings.set(keys.THEME, str(item.data(Qt.ItemDataRole.UserRole)))
 
+    def _reset_current_page(self) -> None:
+        settings = self._ctx.settings
+        page = keys.SETTINGS_PAGES[self.stack.currentIndex()]
+        if page == "view":
+            settings.reset(keys.THEME)
+        elif page == "language":
+            language = settings.registry.get("ui/language")
+            if language is not None:
+                settings.reset(language)
+        elif page == "behaviour":
+            if settings.get(monitor.LIMIT) > monitor.LIMIT.default:
+                t = self._ctx.t
+                answer = messages.ask(
+                    self,
+                    t("settings.page.behaviour"),
+                    t("settings.confirm_limit_reset", limit=monitor.LIMIT.default),
+                    [(t("profile.reset"), "destructive"), (t("common.cancel"), "reject")],
+                    default=1,
+                )
+                if answer != 0:
+                    return
+            for _, key in self.behaviour.values():
+                settings.reset(key)
+            settings.reset(monitor.LIMIT)
+
     def _on_page(self, row: int) -> None:
         if 0 <= row < len(keys.SETTINGS_PAGES):
             self.stack.setCurrentIndex(row)
+            self.reset_page.setVisible(
+                keys.SETTINGS_PAGES[row] in ("view", "language", "behaviour")
+            )
             self._ctx.settings.set(keys.SETTINGS_PAGE, keys.SETTINGS_PAGES[row])
 
     def _save_and_detach(self, _result: int = 0) -> None:

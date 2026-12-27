@@ -7,6 +7,7 @@ All text goes through ``ctx.t`` and ``retranslate``; no fixed pixel widths are u
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from functools import partial
 
 from typing import Any
@@ -33,6 +34,7 @@ from protobench.domain.plot_settings import (
     LEGEND_POSITIONS,
     MARKER_SHAPES,
     PEN_STYLES,
+    PALETTE_LIGHT,
     PlotSettings,
     PlotSettingsError,
     display_legend_label,
@@ -208,6 +210,10 @@ class PlotSettingsPanel(QFrame):
         scroll.setWidget(content)
 
         self._outer.addWidget(scroll, 1)
+        self.reset_defaults = QPushButton(self)
+        self.reset_defaults.setObjectName("plots_reset_defaults")
+        self.reset_defaults.clicked.connect(self._reset_appearance)
+        self._outer.addWidget(self.reset_defaults)
         self.issue_label = QLabel(self)
         self.issue_label.setWordWrap(True)
         self.issue_label.setProperty("role", "error")
@@ -679,6 +685,45 @@ class PlotSettingsPanel(QFrame):
             self.issue_label.setText("")
             self.issue_label.setVisible(False)
 
+    def _reset_appearance(self) -> None:
+        """Reset visual options in one edit, retaining bindings, labels and transformations."""
+        current = self._settings
+        defaults = PlotSettings()
+        line = CurveSettings()
+        curves = tuple(
+            replace(
+                curve,
+                color=line.color,
+                color_slot=index % len(PALETTE_LIGHT),
+                width=line.width,
+                style=line.style,
+                marker=line.marker,
+                marker_size=line.marker_size,
+                end_label=line.end_label,
+            )
+            for index, curve in enumerate(current.curves)
+        )
+        restored = replace(
+            current,
+            title_visible=defaults.title_visible,
+            x=replace(defaults.x, title=current.x.title, unit=current.x.unit),
+            left_y=replace(defaults.left_y, title=current.left_y.title, unit=current.left_y.unit),
+            right_y=replace(
+                defaults.right_y, title=current.right_y.title, unit=current.right_y.unit
+            ),
+            grid=defaults.grid,
+            fonts=defaults.fonts,
+            legend=defaults.legend,
+            auto_scroll=defaults.auto_scroll,
+            auto_scroll_window_s=defaults.auto_scroll_window_s,
+            cursor_readout=defaults.cursor_readout,
+            pan_enabled=defaults.pan_enabled,
+            zoom_enabled=defaults.zoom_enabled,
+            curves=curves,
+        )
+        if restored != current:
+            self._on_commit(restored, None)
+
     def commit_now(self, merge_key: str | None = None) -> None:
         """Public commit of current panel widget values as at most one undo edit."""
         if not self._built or self._loading:
@@ -796,6 +841,8 @@ class PlotSettingsPanel(QFrame):
         if not self._built:
             return
         t = self._ctx.t
+        self.reset_defaults.setText(t("common.reset_defaults"))
+        self.reset_defaults.setToolTip(t("plots.reset_defaults_tip"))
         for box, key in self._boxes:
             box.setTitle(t(key))
         for label, key in self._labels:

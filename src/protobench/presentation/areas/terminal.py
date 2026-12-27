@@ -133,6 +133,10 @@ class TerminalArea(QWidget):
         for widget in (self.repeat, self.period, self._count_label, self.count, self._count_hint):
             repeat_row.addWidget(widget)
         repeat_row.addStretch(1)
+        self.defaults = QPushButton(self)
+        self.defaults.setObjectName("terminal_defaults")
+        self.defaults.clicked.connect(self._reset_defaults)
+        repeat_row.addWidget(self.defaults)
         repeat_row.addWidget(self.repeat_toggle)
 
         self._stats: dict[str, QLabel] = {name: QLabel(self) for name in STATS}
@@ -421,8 +425,28 @@ class TerminalArea(QWidget):
         self._timer.start(self.period.value())
         self._tick()
 
+    def _reset_defaults(self) -> None:
+        if self._timer.isActive():
+            return
+        self.repeat.setChecked(False)
+        self.mode.setCurrentIndex(self.mode.findData(monitor.MODE.default))
+        self.ending.setCurrentIndex(self.ending.findData(monitor.ENDING.default))
+        self.period.setValue(monitor.PERIOD.default)
+        self.count.setValue(monitor.TIMES_SENT.default)
+        # Another session may have changed shared defaults without editing this tab.
+        for key in (monitor.MODE, monitor.ENDING, monitor.PERIOD, monitor.TIMES_SENT):
+            self._ctx.settings.reset(key)
+
     def _locked(self) -> tuple[QWidget, ...]:
-        return self.period, self.count, self.line, self.mode, self.ending, self.target_row
+        return (
+            self.period,
+            self.count,
+            self.line,
+            self.mode,
+            self.ending,
+            self.target_row,
+            self.defaults,
+        )
 
     def _tick(self) -> None:
         if self._busy:
@@ -521,6 +545,8 @@ class TerminalArea(QWidget):
         self._update_repeat_toggle()
         for name, label in self._stats.items():
             label.setText(t(f"terminal.stats.{name}", **STATS[name]))
+        self.defaults.setText(t("common.reset_defaults"))
+        self.defaults.setToolTip(t("terminal.defaults_tip"))
         self.reset.setText(t("terminal.stats.reset"))
         self.ending.setAccessibleName(t("monitor.ending"))
         self.peer.setAccessibleName(t("exchange.column.client"))

@@ -69,6 +69,13 @@ class CaptureControls(QWidget):
         row.addWidget(self.status, 1)
         self.retranslate()
 
+    def _reset_capture(self) -> None:
+        if self._pending or any(self._active(key) for key in self.writers):
+            return
+        self.format.setCurrentIndex(self.format.findData(monitor.FORMAT.default))
+        for key in (monitor.FORMAT, monitor.FOLDER, monitor.SIZE, monitor.COUNT):
+            self.ctx.settings.reset(key)
+
     def _on_format(self) -> None:
         self.ctx.settings.set(monitor.FORMAT, self.fmt)
         self.refresh()
@@ -121,6 +128,9 @@ class CaptureControls(QWidget):
         )
         self.menu.addAction(
             t("monitor.segments"), lambda: self._limit(monitor.COUNT, "monitor.segments", 10)
+        )
+        self.reset_defaults = self.menu.addAction(
+            t("monitor.defaults_capture"), self._reset_capture
         )
         self.menu.addAction(t("monitor.stop_all"), self.stop)
         self.menu.addAction(t("monitor.reports"), self.show_reports)
@@ -252,6 +262,9 @@ class CaptureControls(QWidget):
         t = self.ctx.t
         sid = self.log.session if self.log else ""
         running = self._active((sid, self.fmt, False))
+        self.reset_defaults.setEnabled(
+            not self._pending and not any(self._active(key) for key in self.writers)
+        )
         self.toggle.setIcon(self.ctx.icons.icon("stop" if running else "save-log"))
         self.toggle.setText(t("monitor.stop" if running else "monitor.start"))
         self.toggle.setEnabled(self.log is not None)

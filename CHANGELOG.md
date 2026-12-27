@@ -21,6 +21,10 @@ experiment programs, live plots and image, CSV and XLSX export.
 - The Device catalog groups bundled profiles by instrument class. Search
   by name or ID, preview an instrument, edit its connection settings and
   choose a compatible example before connecting.
+- Scrolling over closed lists and numeric fields preserves their values
+  and focus. Related settings can be restored separately in each area.
+- New workspaces start with the exchange panel collapsed. Select Exchange
+  on the bottom strip to restore the full table. Saved layouts are preserved.
 - New settings profiles start with the light Lagoon theme. Existing
   profiles keep their saved theme.
 

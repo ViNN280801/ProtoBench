@@ -346,7 +346,12 @@ class DeviceCatalog(QDialog):
         self.apply_button = QPushButton(self)
         self.apply_button.setProperty("role", "send")
         self.apply_button.setDefault(True)
+        self.reset_button = QPushButton(self)
+        self.reset_button.setAutoDefault(False)
+        self.reset_button.setObjectName("catalog_channel_defaults")
+        self.reset_button.clicked.connect(self._reset_channel)
         footer = QHBoxLayout()
+        footer.addWidget(self.reset_button)
         footer.addStretch()
         footer.addWidget(self.cancel_button)
         footer.addWidget(self.apply_button)
@@ -449,6 +454,8 @@ class DeviceCatalog(QDialog):
         self.search.setPlaceholderText(t("catalog.search"))
         self.search.setAccessibleName(t("catalog.search"))
         self.none_found.setText(t("catalog.empty"))
+        self.reset_button.setText(t("common.reset_defaults"))
+        self.reset_button.setToolTip(t("catalog.reset_defaults_tip"))
         self.cancel_button.setText(t("common.cancel"))
         self.apply_button.setText(t("catalog.apply"))
         self.hint.setText(t("catalog.hint"))
@@ -551,6 +558,7 @@ class DeviceCatalog(QDialog):
     def _select(self, index: int) -> None:
         d = self._visible[index] if index >= 0 else None
         self.apply_button.setEnabled(bool(d and d.channels))
+        self.reset_button.setEnabled(bool(d and d.channels))
         if d is self._device:
             return
         self._device = d
@@ -572,6 +580,19 @@ class DeviceCatalog(QDialog):
             self.program.addItem(item.model.name)
         self.program.setEnabled(bool(d.programs))
         self._show_channel(self.channel.currentIndex())
+
+    def _reset_channel(self) -> None:
+        device = self._device
+        if device is None or not device.channels:
+            return
+        index = self.channel.currentIndex()
+        if index >= len(device.channels):
+            # The extra session choice has no preset of its own.
+            kind = self._variants[index][1].kind
+            index = next((i for i, (_, hint) in enumerate(device.channels) if hint.kind == kind), 0)
+        self.channel.setCurrentIndex(index)
+        self._fill(device.channels[index][1])
+        self.problem.hide()
 
     def _program_selected(self, index: int) -> None:
         self.program.setToolTip(_tip(self.program.currentText()))

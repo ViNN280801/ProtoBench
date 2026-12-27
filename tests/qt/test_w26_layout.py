@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSize
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QScrollArea
 from pytestqt.qtbot import QtBot
 
 from protobench.app import build
@@ -24,7 +24,7 @@ from qt.test_w26_program_tab import make_area
 
 pytestmark = pytest.mark.qt
 
-THEMES = ("light", "dark")
+THEMES = ("light", "dark", "lagoon")
 LANGUAGES = ("ru", "en")
 STATES = ("idle", "run", "hold", "prompt", "cleanup", "problem")
 
@@ -118,11 +118,31 @@ def test_program_tab_inside_main_window_at_min_and_large_size(qtbot: QtBot, tmp_
                 for size in (QSize(MIN_SIZE.width(), MIN_SIZE.height()), QSize(1920, 1080)):
                     window.resize(size)
                     window.show()
+                    window.exchange.restore_panel()
                     QApplication.processEvents()
                     QApplication.processEvents()
-                    assert_translated(tab.programs, ctx)
+                    area = tab.programs
+                    assert window.exchange.isVisible()
+                    assert_translated(area, ctx)
+                    assert area.steps.viewport().height() >= area.fontMetrics().height()
+                    bar = area.property_tabs.tabBar()
+                    for index in range(bar.count()):
+                        assert bar.rect().contains(bar.tabRect(index))
+                    for scroll in area.findChildren(QScrollArea):
+                        if scroll.isVisible():
+                            assert scroll.horizontalScrollBar().maximum() == 0
+                    for action in (area.buttons["run"], area.emergency_button, area.add_step):
+                        assert action.visibleRegion().contains(action.rect())
                     problems = clipped_widgets(window)
                     assert problems == [], (language, theme, size, problems)
+                    area.add_step.click()
+                    QApplication.processEvents()
+                    viewport = area.steps.viewport()
+                    first = area.steps_model.index(0, 1)
+                    assert first.isValid()
+                    assert viewport.rect().contains(area.steps.visualRect(first))
+                    assert clipped_widgets(window) == []
+                    assert area.undo_edit()
     finally:
         ctx.settings.set(CONFIRM_EXIT, False)
         if window is not None:

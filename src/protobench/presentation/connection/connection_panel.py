@@ -1,10 +1,7 @@
 """The side "Connection" panel (spec 3.0, UX27-UX32, UX97-UX108).
 
-Type first (empty in a new session, UX107), then the device drop-down of that type with a
-refresh button and the "canonical view" check box, the short "about the device" frame under
-it with rename and "all details", then the basic channel fields and "Connect". Device data
-is real (discovery, A76-A85); Serial opens through the session worker and other channel types
-remain disabled until their milestones.
+Choose the channel type before selecting a device. The scrollable form shows only
+the applicable settings. Connection state and actions remain visible below the form.
 """
 
 from __future__ import annotations
@@ -269,6 +266,16 @@ class AliasEdit(QLineEdit):
         super().keyPressEvent(event)
 
 
+def _form(parent: QWidget | None = None) -> QFormLayout:
+    form = QFormLayout(parent)
+    form.setContentsMargins(0, 0, 0, 0)
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    if parent is not None:
+        form.setVerticalSpacing(parent.fontMetrics().height() // 5)
+    return form
+
+
 class ConnectionPanel(QWidget):
     """One session's connection panel."""
 
@@ -304,6 +311,7 @@ class ConnectionPanel(QWidget):
         self._profile_names: dict[tuple[ChannelKind, DeviceKey], list[str]] = {}
         self._saved_targets: dict[ChannelKind, tuple[DeviceKey, ...]] = {}
         self._kind: ChannelKind | None = None
+        self._device_expanded: bool | None = None
         self._models: dict[ChannelKind, DeviceListModel] = {}
         self._selected = ""
         self._renaming = False
@@ -363,8 +371,6 @@ class ConnectionPanel(QWidget):
         self._heading.setFont(font)
         self.type_combo = TypeCombo(self)
         self.type_combo.setObjectName("connection_type")
-        self._type_label = QLabel(self)
-        self._device_label = QLabel(self)
         self.device_combo = DeviceCombo(self)
         self.device_combo.setObjectName("connection_device")
         self._device_model = DeviceComboModel(self.device_combo)
@@ -396,8 +402,14 @@ class ConnectionPanel(QWidget):
         device_row.addWidget(self.device_combo, 1)
         device_row.addWidget(self.refresh_button)
         self._about = self._build_about()
-        self._basic_label = QLabel(self)
-        self._basic_label.setFont(font)
+        self.device_settings = QToolButton(self)
+        self.device_settings.setObjectName("connection_device_settings")
+        self.device_settings.setCheckable(True)
+        self.device_settings.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.device_settings.clicked.connect(self._toggle_device_settings)
+        self.reset_button = QPushButton(self)
+        self.reset_button.setObjectName("connection_reset_defaults")
+        self.reset_button.clicked.connect(self._reset_defaults)
         self.basic = self._build_basic()
         self.usb = UsbEditor(self._ctx, self._platform, self, hid=False)
         self.hid = UsbEditor(self._ctx, self._platform, self, hid=True)
@@ -427,6 +439,7 @@ class ConnectionPanel(QWidget):
         self.network_advanced.hide()
         self.connect_button = QPushButton(self)
         self.connect_button.setObjectName("connection_connect")
+        self.connect_button.setProperty("role", "send")
         self.connection_state = QLabel(self)
         self.connection_state.setObjectName("connection_state")
         self.connection_state.setWordWrap(True)
@@ -435,40 +448,49 @@ class ConnectionPanel(QWidget):
         self.connect_reason.setProperty("role", "muted")
         inner = QWidget(self)
         layout = QVBoxLayout(inner)
-        layout.addWidget(self._heading)
-        layout.addWidget(self.profile_button)
+        spacing = self.fontMetrics().height() // 5
+        layout.setSpacing(spacing)
+        heading = _form()
+        heading.addRow(self._heading, self.profile_button)
+        layout.addLayout(heading)
         layout.addWidget(self.profile_name)
-        layout.addWidget(self._type_label)
         layout.addWidget(self.type_combo)
-        layout.addWidget(self._device_label)
         layout.addLayout(device_row)
         layout.addWidget(self.endpoint)
         layout.addLayout(canonical_row)
         layout.addWidget(self.scan_state)
         layout.addWidget(self._about)
-        layout.addWidget(self._basic_label)
+        layout.addWidget(self.alias_error)
+        layout.addWidget(self.connect_reason)
         layout.addWidget(self.basic)
+        settings = QHBoxLayout()
+        settings.addWidget(self.device_settings)
+        settings.addWidget(self.more_button)
+        settings.addWidget(self.reset_button, 1)
+        layout.addLayout(settings)
         layout.addWidget(self.usb)
         layout.addWidget(self.hid)
         layout.addWidget(self.usb_request)
         layout.addWidget(self.ethernet)
-        layout.addWidget(self.more_button)
         layout.addWidget(self.more_hint)
         layout.addWidget(self.advanced)
         layout.addWidget(self.network_advanced)
-        layout.addStretch(1)
         layout.addWidget(self.retry)
-        layout.addWidget(self.connect_button)
-        layout.addWidget(self.reconnect_button)
-        layout.addWidget(self.connection_state)
-        layout.addWidget(self.connect_reason)
+        layout.addStretch(1)
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(inner)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
+        outer.addWidget(scroll, 1)
+        footer = QHBoxLayout()
+        margin = layout.contentsMargins().left()
+        footer.setContentsMargins(margin, 0, margin, margin)
+        footer.addWidget(self.connection_state, 1)
+        footer.addWidget(self.connect_button, 1)
+        footer.addWidget(self.reconnect_button)
+        outer.addLayout(footer)
         self.type_combo.addItem("", None)
         for kind in KIND_ORDER:
             self.type_combo.addItem("", kind.value)
@@ -478,7 +500,10 @@ class ConnectionPanel(QWidget):
         frame.setObjectName("connection_about")
         frame.setProperty("role", "card")
         frame.setFrameShape(QFrame.Shape.StyledPanel)
-        self._about_title = QLabel(frame)
+        self.about_toggle = QToolButton(frame)
+        self.about_toggle.setObjectName("connection_about_toggle")
+        self.about_toggle.setCheckable(True)
+        self.about_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.about_name = QLabel(frame)
         self.about_name.setObjectName("about_name")
         self.about_second = QLabel(frame)
@@ -515,25 +540,35 @@ class ConnectionPanel(QWidget):
         self.forget_button.setObjectName("about_forget")
         self.details_button = QPushButton(frame)
         self.details_button.setObjectName("about_details")
+        summary = QWidget(frame)
+        fields = QVBoxLayout(summary)
+        fields.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.about_name, self.about_second, self.about_key, self.about_fields):
+            fields.addWidget(widget)
+        summary.hide()
+
+        def toggle_summary(on: bool) -> None:
+            summary.setVisible(on)
+            self.about_toggle.setArrowType(
+                Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow
+            )
+
+        self.about_toggle.toggled.connect(toggle_summary)
         buttons = QHBoxLayout()
-        buttons.addWidget(self.rename_button)
-        buttons.addWidget(self.wait_button)
-        buttons.addWidget(self.forget_button)
-        buttons.addStretch(1)
-        buttons.addWidget(self.details_button)
+        buttons.addWidget(self.about_toggle)
+        buttons.addWidget(self.rename_button, 1)
+        buttons.addWidget(self.details_button, 1)
+        missing = QHBoxLayout()
+        missing.addWidget(self.wait_button)
+        missing.addWidget(self.forget_button)
         layout = QVBoxLayout(frame)
-        for widget in (
-            self._about_title,
-            self.about_name,
-            self.about_second,
-            self.about_key,
-            self.about_fields,
-            self.about_warning,
-            self.alias_edit,
-            self.alias_error,
-        ):
-            layout.addWidget(widget)
+        margin = self.fontMetrics().height() // 5
+        layout.setContentsMargins(margin, margin, margin, margin)
         layout.addLayout(buttons)
+        layout.addWidget(summary)
+        layout.addWidget(self.about_warning)
+        layout.addWidget(self.alias_edit)
+        layout.addLayout(missing)
         return frame
 
     def _build_basic(self) -> QStackedWidget:
@@ -544,8 +579,7 @@ class ConnectionPanel(QWidget):
         self._none_page.setProperty("role", "muted")
         stack.addWidget(self._none_page)
         serial = QWidget(stack)
-        self.serial_form = QFormLayout(serial)
-        self.serial_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)  # UX29
+        self.serial_form = _form(serial)
         self.baud = QComboBox(serial)
         self.baud.setEditable(True)
         for rate in BAUD_RATES:
@@ -571,13 +605,19 @@ class ConnectionPanel(QWidget):
         self.stop_bits_reason.setProperty("role", "muted")
         self.serial_form.addRow(self.stop_bits_reason)
         self._restore_serial_basics()
-        stack.addWidget(serial)
+        # The stack measures hidden pages too. Hide the inactive forms inside their
+        # pages so the serial rows never reserve space on the shorter network page.
+        self._serial_page = serial
+        serial_host = QWidget(stack)
+        serial_layout = QVBoxLayout(serial_host)
+        serial_layout.setContentsMargins(0, 0, 0, 0)
+        serial_layout.addWidget(serial)
+        stack.addWidget(serial_host)
         network = QWidget(stack)
         network_layout = QVBoxLayout(network)
         network_layout.setContentsMargins(0, 0, 0, 0)
         self._tcp_page = QWidget(network)
-        self.tcp_form = QFormLayout(self._tcp_page)
-        self.tcp_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.tcp_form = _form(self._tcp_page)
         self._net_host_label = QLabel(self._tcp_page)
         self.net_host = QLineEdit(self._tcp_page)
         self.net_host.setObjectName("connection_net_host")
@@ -589,8 +629,7 @@ class ConnectionPanel(QWidget):
         self.tcp_form.addRow(self._net_port_label, self.net_port)
         network_layout.addWidget(self._tcp_page)
         self._udp_page = QWidget(network)
-        self.udp_form = QFormLayout(self._udp_page)
-        self.udp_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.udp_form = _form(self._udp_page)
         self._udp_bind_host_label = QLabel(self._udp_page)
         self.udp_bind_host = QLineEdit(self._udp_page)
         self.udp_bind_host.setObjectName("connection_udp_bind_host")
@@ -704,6 +743,8 @@ class ConnectionPanel(QWidget):
 
     def set_kind(self, kind: ChannelKind | None) -> None:
         """Choose the channel type (as the user does in the drop-down)."""
+        if self._applying or kind != self._kind:
+            self._device_expanded = True if self._applying else None
         if kind != self._kind:
             self._channel_issue = None
         self._kind = kind
@@ -790,6 +831,22 @@ class ConnectionPanel(QWidget):
     def _on_canonical(self, on: bool) -> None:
         self._ctx.settings.set(CANONICAL_VIEW, on)
         self._fill_devices()
+
+    def _toggle_device_settings(self, checked: bool) -> None:
+        self._device_expanded = checked
+        self._sync_device_settings()
+
+    def _sync_device_settings(self) -> None:
+        # Allow offline edits even before discovery. An explicit choice survives rescans.
+        expanded = bool(self.entries()) if self._device_expanded is None else self._device_expanded
+        self.device_settings.setVisible(self.kind in _DEVICES)
+        self.device_settings.setChecked(expanded)
+        self.device_settings.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self.usb.setVisible(expanded and self.kind is ChannelKind.USB)
+        self.hid.setVisible(expanded and self.kind is ChannelKind.HID)
+        self.ethernet.setVisible(expanded and self.kind is ChannelKind.ETHERNET)
 
     def _on_more(self, on: bool) -> None:
         self.more_hint.setVisible(on)
@@ -952,6 +1009,69 @@ class ConnectionPanel(QWidget):
             self._udp_settings = value
             self._restore_network_basics()
             self.network_advanced.set_udp(value)
+
+    def _can_reset(self) -> bool:
+        return self.kind is not None and (
+            self.channel is None
+            or (
+                self.channel.state in (ChannelState.CLOSED, ChannelState.FAILED)
+                and self.channel.manual_allowed
+            )
+        )
+
+    def _reset_defaults(self) -> None:
+        """Reset just this draft, keeping hardware selection and the saved profile intact."""
+        defaults: ChannelSettings
+        if self._applying or not self._can_reset():
+            return
+        kind = self.kind
+        if kind is ChannelKind.SERIAL:
+            defaults = SerialSettings(port=self._serial_port())
+        elif kind is ChannelKind.TCP_CLIENT:
+            defaults = TcpSettings()
+        elif kind is ChannelKind.TCP_SERVER:
+            defaults = TcpSettings(role="server")
+        elif kind is ChannelKind.UDP:
+            defaults = UdpSettings()
+        elif kind is ChannelKind.USB:
+            defaults = UsbSettings()
+        elif kind is ChannelKind.HID:
+            defaults = HidSettings()
+        elif kind is ChannelKind.ETHERNET:
+            defaults = EthernetSettings()
+        else:
+            return
+        self._reset_draft(ChannelDraft(defaults))
+
+    def _reset_draft(self, draft: ChannelDraft) -> None:
+        # Suppress endpoint autofill and automatic connection while replacing the form.
+        self._applying = True
+        try:
+            self.cancel_rename()
+            self.endpoint.clear()
+            self._channel_issue = None
+            self._channel_error = ""
+            self.retry.load(draft.retry)
+            if draft.kind is ChannelKind.SERIAL:
+                self._serial_edit_error = False
+            if draft.kind in _NETWORK:
+                self._network_edit_error = False
+                self._network_error_key = ""
+                if draft.kind is not ChannelKind.UDP:
+                    self.network_advanced.clear_password()
+                    self._password_published = False
+                    if self.channel and self._ctx.tls_passwords:
+                        self._ctx.tls_passwords.clear(self.channel.session_id)
+                if key := draft.default_key():
+                    self._selected = f"{key.tier}:{key.value}"
+                    self._filled_network_identity = self._selected
+                    self._profile_device = None
+            self._load_settings(draft)
+            self._sync()
+        finally:
+            self._applying = False
+        self._sync_profile()
+        self.selection_changed.emit()
 
     def _on_retry(self) -> None:
         if self.kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER):
@@ -1604,8 +1724,8 @@ class ConnectionPanel(QWidget):
         self.profile_button.setText(t("action.session_profiles"))
         self.reconnect_button.setText(t("action.session_reconnect"))
         self._heading.setText(t("connection.title"))
-        self._type_label.setText(t("connection.type"))
-        self._device_label.setText(t("connection.device"))
+        self.type_combo.setToolTip(t("connection.type"))
+        self.device_combo.setPlaceholderText(t("connection.device"))
         self.type_combo.setAccessibleName(t("connection.type"))
         self.device_combo.setAccessibleName(t("connection.device"))
         self.refresh_button.setIcon(self._ctx.icons.icon("discover"))
@@ -1615,13 +1735,17 @@ class ConnectionPanel(QWidget):
         self.canonical.setToolTip(t("connection.canonical_hint"))
         self.endpoint.setPlaceholderText(t("connection.endpoint_placeholder"))
         self.endpoint.setAccessibleName(t("connection.endpoint"))
-        self._about_title.setText(t("connection.about"))
+        self.about_toggle.setAccessibleName(t("connection.about"))
+        self.about_toggle.setToolTip(t("connection.about"))
+        self.reset_button.setText(t("common.reset_defaults"))
+        self.reset_button.setToolTip(t("connection.reset_defaults_tip"))
         self.alias_edit.setPlaceholderText(t("connection.alias_placeholder"))
         self.rename_button.setText(t("connection.rename"))
         self.wait_button.setText(t("connection.wait"))
         self.forget_button.setText(t("connection.forget"))
         self.details_button.setText(t("connection.details"))
-        self._basic_label.setText(t("connection.basic"))
+        self.device_settings.setText(t("connection.basic"))
+        self.basic.setAccessibleName(t("connection.basic"))
         self._none_page.setText(t("connection.basic_none"))
         labels = (
             "serial.baud",
@@ -1699,10 +1823,13 @@ class ConnectionPanel(QWidget):
         state = self.channel.state if self.channel is not None else ChannelState.CLOSED
         supported = self._kind in (ChannelKind.SERIAL, *_NETWORK, *_DEVICES)
         self.retry.setVisible(supported)
+        self.reset_button.setVisible(supported)
+        self.reset_button.setEnabled(self._can_reset())
         self.retry.setEnabled(state in (ChannelState.CLOSED, ChannelState.FAILED))
         self.reconnect_button.setVisible(state == ChannelState.OPEN)
         if not self._applying:
             self._sync_profile()
+        previous_state = self.connection_state.text()
         self.connection_state.setText(self._ctx.t(f"channel.state.{state.value}"))
         connected = state in (ChannelState.OPENING, ChannelState.OPEN, ChannelState.RECONNECTING)
         self.connect_button.setText(
@@ -1730,7 +1857,19 @@ class ConnectionPanel(QWidget):
         if self._channel_error:
             self.connect_reason.setText(self._channel_error)
             self.connect_reason.setToolTip(self._channel_error)
+        elif connected or self.connect_reason.text() == previous_state:
+            self.connect_reason.setText(self.connection_state.text())
+        self.connect_reason.setVisible(self._show_connect_reason())
         self.connect_button.setToolTip(self.connect_reason.text() or self.connection_state.text())
+
+    def _show_connect_reason(self) -> bool:
+        message = self.connect_reason.text()
+        if self.kind is None or message == self.connection_state.text():
+            return False
+        # The selector already explains an empty list. Preserve actual errors.
+        if self.kind in _DEVICES and not self.entries():
+            return message not in (self._ctx.t("usb.choose"), self._ctx.t("ethernet.choose"))
+        return True
 
     def _fill_types(self) -> None:
         t = self._ctx.t
@@ -1824,6 +1963,11 @@ class ConnectionPanel(QWidget):
             for entry in self.entries()
         )
         self.found_count.setText(self._ctx.translator.tn("connection.found_count", count))
+        last = self._bridge.last(self._kind)
+        # The type selector already contains the discovery count.
+        self.found_count.setVisible(
+            last is None or count != self._type_device_count(self._kind, last)
+        )
 
     def _on_popup_hidden(self) -> None:
         if self._pending_fill:
@@ -1834,14 +1978,7 @@ class ConnectionPanel(QWidget):
         kind = self._kind
         no_type = kind is None
         reason = t("connection.choose_type")
-        for widget in (
-            self._device_label,
-            self.device_combo,
-            self.refresh_button,
-            self.canonical,
-            self._about,
-        ):
-            widget.setVisible(True)
+        self.canonical.setVisible(bool(self.entries()))
         self.endpoint.setVisible(kind in _HISTORY_KINDS)
         self.endpoint.setPlaceholderText(
             t(
@@ -1852,12 +1989,11 @@ class ConnectionPanel(QWidget):
         )
         page = 1 if kind == ChannelKind.SERIAL else 2 if kind in _NETWORK else 0
         self.basic.setCurrentIndex(page)
-        self.basic.setVisible(kind not in _DEVICES)
-        self.usb.setVisible(kind is ChannelKind.USB)
-        self.hid.setVisible(kind is ChannelKind.HID)
-        self.ethernet.setVisible(kind is ChannelKind.ETHERNET)
-        self.more_button.setVisible(kind not in _DEVICES)
-        self.more_hint.setVisible(self.more_button.isChecked() and kind not in _DEVICES)
+        self.basic.setVisible(page != 0)
+        self._serial_page.setVisible(kind is ChannelKind.SERIAL)
+        self._sync_device_settings()
+        self.more_button.setVisible(page != 0)
+        self.more_hint.setVisible(self.more_button.isChecked() and page != 0)
         self._tcp_page.setVisible(kind in (ChannelKind.TCP_CLIENT, ChannelKind.TCP_SERVER))
         self._udp_page.setVisible(kind is ChannelKind.UDP)
         self._net_host_label.setText(
@@ -1915,8 +2051,11 @@ class ConnectionPanel(QWidget):
         self._sync_connection_state()
         if no_type:
             self.device_combo.setEnabled(False)
+            self.device_combo.setCurrentIndex(-1)
             self.found_count.clear()
+            self.found_count.hide()
             self.scan_state.setText(reason)
+            self.scan_state.show()
             self._sync_about()
             return
         assert kind is not None
@@ -1931,6 +2070,10 @@ class ConnectionPanel(QWidget):
             self.scan_state.setText(t("connection.scanning"))
         else:
             self.scan_state.setText(t("connection.auto_refresh"))
+        routine = self.scan_state.text() == t("connection.auto_refresh")
+        self.scan_state.setVisible(not routine)
+        if routine:
+            self.refresh_button.setToolTip(t("connection.refresh") + "\n" + self.scan_state.text())
         self._sync_about()
         self._connect_returning_device()
 
@@ -2031,6 +2174,7 @@ class ConnectionPanel(QWidget):
     def _sync_about(self) -> None:
         t = self._ctx.t
         entry = self.current_entry()
+        self._about.setVisible(entry is not None)
         if entry is None:
             reason = "connection.choose_type" if self._kind is None else "connection.no_devices"
             if self._kind is ChannelKind.ETHERNET and self.entries():
@@ -2048,6 +2192,7 @@ class ConnectionPanel(QWidget):
         main, second = entry_lines(self._ctx, entry, self.canonical.isChecked())
         self._about_text(self.about_name, main)
         self._about_text(self.about_second, second)
+        self.about_second.setVisible(bool(second))
         self._about_text(
             self.about_key, t("connection.identified_by", key=key_text(self._ctx, entry))
         )

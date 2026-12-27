@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -133,15 +134,19 @@ class PlotsArea(QWidget):
         self.action = QPushButton(self.card)
         self.action.setObjectName("plots_empty_action")
         self.action.clicked.connect(self._on_empty_action)
-        inner = QVBoxLayout(self.card)
-        inner.addWidget(self._title)
-        inner.addWidget(self._hint)
-        inner.addWidget(self.action, 0, Qt.AlignmentFlag.AlignLeft)
+        inner = QGridLayout(self.card)
+        inner.addWidget(self._title, 0, 0)
+        inner.addWidget(self.action, 0, 1, Qt.AlignmentFlag.AlignRight)
+        inner.addWidget(self._hint, 1, 0, 1, 2)
         card_page = QWidget(self)
-        card_outer = QVBoxLayout(card_page)
-        card_outer.addStretch(1)
-        card_outer.addWidget(self.card, 0, Qt.AlignmentFlag.AlignHCenter)
-        card_outer.addStretch(2)
+        # The center column gives Qt the actual width for measuring the wrapped hint.
+        card_outer = QGridLayout(card_page)
+        card_outer.setContentsMargins(0, 0, 0, 0)
+        card_outer.addWidget(self.card, 1, 1)
+        card_outer.setColumnStretch(0, 1)
+        card_outer.setColumnStretch(2, 1)
+        card_outer.setRowStretch(0, 1)
+        card_outer.setRowStretch(2, 2)
 
         self._canvas_host = QWidget(self)
         self.canvas_layout = QVBoxLayout(self._canvas_host)

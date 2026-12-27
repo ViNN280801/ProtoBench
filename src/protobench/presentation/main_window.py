@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QMenu,
     QTabWidget,
     QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from protobench.presentation.areas.exchange_dock import ExchangeDock
@@ -168,7 +170,12 @@ class MainWindow(QMainWindow):
         self.new_tab_button.setDefaultAction(self.actions_["file_new_session"])
         self.new_tab_button.setAutoRaise(True)
         self.tabs.setCornerWidget(self.new_tab_button, Qt.Corner.TopRightCorner)
-        self.setCentralWidget(self.tabs)
+        workspace = QWidget(self)
+        stack = QVBoxLayout(workspace)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(0)
+        stack.addWidget(self.tabs, 1)
+        self.setCentralWidget(workspace)
         self.bridge = DiscoveryBridge(ctx.discovery, ctx.aliases, parent=self)
         self.exchange = ExchangeDock(ctx, self, self.not_implemented)
         self.exchange.setObjectName("exchange_dock")
@@ -192,7 +199,8 @@ class MainWindow(QMainWindow):
         self.capture_status.hide()
         self.rates = PathLabel("", self)
         self.statusBar().addPermanentWidget(self.rates)
-        self.statusBar().addWidget(self.exchange.strip, 1)
+        # Status messages must not hide the buttons for reopening the dock.
+        stack.addWidget(self.exchange.strip)
         self.exchange.strip.hide()
         self._rate_timer = QTimer(self)
         self._rate_timer.timeout.connect(self._rates)
@@ -219,8 +227,15 @@ class MainWindow(QMainWindow):
         if ctx.runs is not None:
             self.first_painted.connect(self._start_run_history, Qt.ConnectionType.QueuedConnection)
         self.layouts.restore()
-        if ctx.settings.get(monitor.COLLAPSED):
+        settings = ctx.settings
+        first_layout = (
+            not settings.has(monitor.COLLAPSED)
+            and not settings.get(keys.MAIN_STATE)
+            and not settings.get(monitor.LAST_LAYOUT)
+        )
+        if first_layout or settings.get(monitor.COLLAPSED):
             self.exchange.collapse_panel()
+            self._on_exchange_visible(False)
         self.retranslate()
         # Avoid a Python callback for every construction event during session restore.
         app = QApplication.instance()
@@ -1119,8 +1134,7 @@ class MainWindow(QMainWindow):
         self._check_current(self._language_group, self.ctx.translator.language)
         self._refresh_undo()
         self._sync_dock()
-        if self.exchange.strip.isHidden():
-            self.statusBar().showMessage(self.ctx.issue_text(self._status))
+        self.statusBar().showMessage(self.ctx.issue_text(self._status))
 
     @staticmethod
     def _check_current(group: QActionGroup, value: str) -> None:
@@ -1254,8 +1268,6 @@ class MainWindow(QMainWindow):
         self.show_status(issue("common.not_implemented"))
 
     def _on_exchange_visible(self, visible: bool) -> None:
-        if not self.exchange.strip.isHidden():
-            self.statusBar().clearMessage()
         action = self.actions_["view_exchange"]
         if action.isChecked() != visible and not self.isMinimized():
             action.blockSignals(True)
@@ -1385,10 +1397,7 @@ class MainWindow(QMainWindow):
         """Show ``found`` in the status bar; it stays (and follows the language) until the
         next status."""
         self._status = found
-        if not self.exchange.strip.isHidden():
-            self.statusBar().clearMessage()
-        else:
-            self.statusBar().showMessage(self.ctx.issue_text(found))
+        self.statusBar().showMessage(self.ctx.issue_text(found))
 
     def save_window_state(self) -> None:
         """Store geometry, state and sessions."""

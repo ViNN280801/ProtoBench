@@ -509,3 +509,50 @@ def test_theme_list_filling_writes_nothing(qtbot: QtBot, ui_ctx: UiContext) -> N
     qtbot.addWidget(win)
     assert ui_ctx.settings.get(keys.THEME) == "nord"
     assert keys.THEME.name not in writes
+
+
+def test_local_defaults_preserve_other_pages(window: SettingsWindow, ui_ctx: UiContext) -> None:
+    from protobench.application.settings import monitor
+
+    settings = ui_ctx.settings
+    settings.set(keys.THEME, "dark")
+    settings.set(keys.CONFIRM_EXIT, False)
+    settings.set(keys.RESTORE_SESSIONS, False)
+    window.record_limit.setValue(500)
+    window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("view"))
+    window.reset_page.click()
+    assert settings.get(keys.THEME) == keys.THEME.default
+    assert window.record_limit.value() == 500
+    assert not settings.get(keys.CONFIRM_EXIT)
+    for page in ("keys", "profile"):
+        window.nav.setCurrentRow(keys.SETTINGS_PAGES.index(page))
+        assert window.reset_page.isHidden()
+    window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("behaviour"))
+    window.reset_page.click()
+    assert window.record_limit.value() == monitor.LIMIT.default
+    assert not settings.has(monitor.LIMIT)
+    assert settings.get(keys.CONFIRM_EXIT) and settings.get(keys.RESTORE_SESSIONS)
+    window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("language"))
+    language = settings.registry.get("ui/language")
+    assert language is not None
+    window.language_buttons["ru"].click()
+    window.reset_page.click()
+    assert not settings.has(language)
+
+
+def test_defaults_confirm_before_shrinking_exchange_limit(
+    window: SettingsWindow, ui_ctx: UiContext, dialogs: Dialogs
+) -> None:
+    from protobench.application.settings import monitor
+
+    window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("behaviour"))
+    ui_ctx.settings.set(keys.RESTORE_SESSIONS, False)
+    window.record_limit.setValue(monitor.LIMIT.default + 1)
+    dialogs.answers = [1, 0]
+    window.reset_page.click()
+    assert not ui_ctx.settings.get(keys.RESTORE_SESSIONS)
+    assert ui_ctx.settings.get(monitor.LIMIT) == monitor.LIMIT.default + 1
+    assert dialogs.asks[-1][3] == 1
+    window.reset_page.click()
+    assert ui_ctx.settings.get(keys.RESTORE_SESSIONS) == keys.RESTORE_SESSIONS.default
+    assert ui_ctx.settings.get(monitor.LIMIT) == monitor.LIMIT.default

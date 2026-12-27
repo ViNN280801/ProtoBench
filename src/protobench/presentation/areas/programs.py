@@ -21,6 +21,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractScrollArea,
     QApplication,
     QCheckBox,
     QFileDialog,
@@ -31,8 +32,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
-    QLayout,
-    QSizePolicy,
     QTableView,
     QTabWidget,
     QTreeView,
@@ -89,6 +88,7 @@ from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.program_tab.definitions import DefinitionPanel
+from protobench.presentation.program_tab.form import ProgramPage
 from protobench.presentation.program_tab.labels import (
     KIND_KEYS,
     RUN_STATE_KEYS,
@@ -560,11 +560,17 @@ class ProgramsArea(QWidget):
             | QAbstractItemView.EditTrigger.SelectedClicked
         )
         self.steps.setRootIsDecorated(True)
+        self.steps.header().setStretchLastSection(False)
+        em = self.fontMetrics().averageCharWidth()
+        self.steps.header().resizeSection(0, em * 8)
+        self.steps.header().resizeSection(1, em * 12)
+        self.steps.header().resizeSection(4, em * 8)
         self.steps.header().setStretchLastSection(True)
+        self.steps.setMinimumHeight(self.fontMetrics().height() * 5)
         self.steps.selectionModel().currentChanged.connect(self._on_tree_current_changed)
 
         self._empty = QLabel(self)
-        self._empty.setWordWrap(True)
+        self._empty.setWordWrap(False)
         self._empty.setProperty("role", "muted")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_add = QPushButton(self)
@@ -574,11 +580,16 @@ class ProgramsArea(QWidget):
         left = QWidget(self)
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(3)
         left_layout.addLayout(tools1)
         left_layout.addLayout(tools2)
         left_layout.addWidget(self.steps, 1)
-        left_layout.addWidget(self._empty)
-        left_layout.addWidget(self.empty_add, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_row = QHBoxLayout()
+        empty_row.addStretch()
+        empty_row.addWidget(self._empty)
+        empty_row.addWidget(self.empty_add)
+        empty_row.addStretch()
+        left_layout.addLayout(empty_row)
 
         self.properties_panel = StepPropertiesPanel(self)
         self.properties_panel.bind(
@@ -587,17 +598,6 @@ class ProgramsArea(QWidget):
             command_names=self._command_names,
             command_ids=self._command_ids,
         )
-        props_scroll = QScrollArea(self)
-        props_scroll.setWidgetResizable(True)
-        props_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        props_scroll.setWidget(self.properties_panel)
-
-        self._props_title = QLabel(self)
-        self._props_title.setFont(self._prompt_title.font())
-        self._props_title.setWordWrap(True)
-        self._props_hint = QLabel(self)
-        self._props_hint.setWordWrap(True)
-        self._props_hint.setProperty("role", "muted")
         self._vars_title = QLabel(self)
         self._vars_title.setFont(self._prompt_title.font())
         self.vars_model = QStandardItemModel(0, len(VARIABLE_COLUMNS), self)
@@ -611,26 +611,20 @@ class ProgramsArea(QWidget):
         self.binding_panel = BindingPanel(self._on_binding_panel_changed, self)
         self._vars_title.setWordWrap(True)
         em_h = self.fontMetrics().height()
-        self.variables.setMinimumHeight(em_h * 5)
-        self.binding_panel.table.setMinimumHeight(em_h * 4)
+        for table in (self.variables, self.binding_panel.table):
+            table.setMinimumHeight(em_h * 5)
+            table.setSizeAdjustPolicy(
+                QAbstractScrollArea.SizeAdjustPolicy.AdjustToContentsOnFirstShow
+            )
 
-        props_box = QWidget(self)
-        props_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        props_layout = QVBoxLayout(props_box)
-        props_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        props_layout.setContentsMargins(0, 0, 0, 0)
-        self._props_title.setVisible(False)
-        self._props_hint.setVisible(False)
-        props_layout.addWidget(props_scroll, 2)
-        props_layout.addWidget(self._vars_title)
-        props_layout.addWidget(self.variables, 1)
-        props_layout.addWidget(self.binding_panel, 1)
-        right_scroll = QScrollArea(self)
-        right_scroll.setObjectName("programs_right_scroll")
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        props = ProgramPage(self)
+        props.setObjectName("programs_right_scroll")
+        props.body.addWidget(self.properties_panel)
+        props.body.addWidget(self._vars_title)
+        props.body.addWidget(self.variables, 1)
+        props.body.addWidget(self.binding_panel, 1)
         self.property_tabs = QTabWidget(self)
-        self.property_tabs.addTab(props_box, "")
+        self.property_tabs.addTab(props, "")
         self.monitors = RulePanel(self, self._ctx, self._editor, monitor=True)
         self.guards = RulePanel(self, self._ctx, self._editor, monitor=False)
         self.property_tabs.addTab(self.monitors, "")
@@ -640,27 +634,25 @@ class ProgramsArea(QWidget):
         )
         self.property_tabs.addTab(self.definitions, "")
         self.property_tabs.setUsesScrollButtons(True)
-        right_scroll.setWidget(self.property_tabs)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(left)
-        self.splitter.addWidget(right_scroll)
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 2)
-        em = self.fontMetrics().averageCharWidth()
-        left.setMinimumWidth(em * 22)
-        props_box.setMinimumWidth(em * 20)
+        self.splitter.addWidget(self.property_tabs)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
 
         self.status_note = QLabel(self)
         self.status_note.setTextFormat(Qt.TextFormat.PlainText)
         self.status_note.setWordWrap(True)
         self.status_note.setProperty("role", "muted")
-        self.status_note.setText("")
+        self.status_note.hide()
         self._warning_note_active: bool = False
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
         layout.addLayout(self._run_bar1)
         layout.addLayout(self._run_bar2)
         banners_host = QWidget(self)
@@ -1367,6 +1359,7 @@ class ProgramsArea(QWidget):
                 text = f"{text} - {extra}"
             lines.append(text)
         self._warning_note_active = True
+        self.status_note.show()
         self.status_note.setText("\n".join(lines))
 
     def _set_status(self, key: str, **args: object) -> None:
@@ -1375,6 +1368,7 @@ class ProgramsArea(QWidget):
         self._render_status()
 
     def _render_status(self) -> None:
+        self.status_note.setVisible(self._status_pair is not None)
         if self._status_pair is None:
             self.status_note.setText("")
         else:
@@ -1910,6 +1904,7 @@ class ProgramsArea(QWidget):
             title = t(key, total=len(panel.items))
             panel.rules.setAccessibleName(title)
             self.property_tabs.setTabText(index, title)
+        self.property_tabs.setMinimumWidth(self.property_tabs.tabBar().sizeHint().width() + 4)
 
     def _sync_edit_mode(self) -> None:
         state = self.controller.state
@@ -2137,6 +2132,8 @@ class ProgramsArea(QWidget):
         names = [v.id for v in self._editor.model.variables]
         for extra in sorted(live.keys() - set(names)):
             names.append(extra)
+        self._vars_title.setVisible(bool(names))
+        self.variables.setVisible(bool(names))
         by_id = {v.id: v for v in self._editor.model.variables}
         self.vars_model.removeRows(0, self.vars_model.rowCount())
         stamp = format_hms(self._clock.monotonic_ns() / 1_000_000_000) if live else ""
@@ -2210,8 +2207,6 @@ class ProgramsArea(QWidget):
         self.vars_model.setHorizontalHeaderLabels(
             [t(f"programs.variable.{c}") for c in VARIABLE_COLUMNS]
         )
-        self._props_title.setText(t("programs.props.title"))
-        self._props_hint.setText(t("programs.props.hint"))
         self._vars_title.setText(t("programs.variables"))
         self._refresh_all()
 

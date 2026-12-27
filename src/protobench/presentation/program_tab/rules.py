@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPlainTextEdit,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -28,7 +27,12 @@ from protobench.domain.model.layout import MAX_FRAME
 from protobench.domain.validation import issue
 from protobench.presentation.connection.profile_tools import file_task
 from protobench.presentation.context import UiContext
-from protobench.presentation.program_tab.form import ProgramForm, form_label, positive_number
+from protobench.presentation.program_tab.form import (
+    ProgramForm,
+    ProgramPage,
+    form_label,
+    positive_number,
+)
 from protobench.presentation.program_tab.properties import CommandIds, CommandNames
 from protobench.presentation.protocol.properties import plain_text
 
@@ -195,7 +199,7 @@ class RuleDialog(ProgramForm):
         super().accept()
 
 
-class RulePanel(QWidget):
+class RulePanel(ProgramPage):
     """One experiment collection, with no independent copy of the saved rules."""
 
     def __init__(
@@ -224,7 +228,7 @@ class RulePanel(QWidget):
         actions = QHBoxLayout()
         for button in (self.add, self.edit, self.remove):
             actions.addWidget(button)
-        layout = QVBoxLayout(self)
+        layout = self.body
         layout.addLayout(actions)
         layout.addWidget(self.empty)
         layout.addWidget(self.rules, 1)

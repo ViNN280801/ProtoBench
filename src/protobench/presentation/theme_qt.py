@@ -195,6 +195,7 @@ QTabBar#searchModes::tab:selected {{
 }}
 QTabBar::tab:focus {{
     border: {base.focus_px}px solid {c["highlight"]};
+    padding: {5 - base.focus_px}px {10 - base.focus_px}px;
 }}
 """
 

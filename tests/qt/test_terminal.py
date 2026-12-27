@@ -167,6 +167,7 @@ def test_view_controls(work: MainWindow) -> None:
     from protobench.domain.transport import ChannelError
 
     dock = work.exchange
+    dock.restore_panel()
     log = work.tab_for(work.sessions.sessions[0]).log
     dock.byte_mode.setCurrentIndex(1)
     dock.clock.setCurrentIndex(1)
@@ -356,7 +357,7 @@ def test_interactive_menus(work: MainWindow, monkeypatch: pytest.MonkeyPatch) ->
         menu = menu_action.menu()
         assert isinstance(menu, QMenu)
         menu.actions()[index].trigger()
-    actions[-1].trigger()
+    next(action for action in actions if action.text() == work.ctx.t("monitor.follow")).trigger()
     popup.close()
     assert dock.pause.isChecked() and dock.table.precision == 3
     assert dock.table.filter.client == "peer" and dock.table.filter.direction == "rx"
@@ -546,6 +547,7 @@ def test_capture_final_error(
     tab = work.tab_for(session)
     work.rename_session(tab.session, "Named channel")
     dock = work.exchange
+    dock.restore_panel()
     if collapsed:
         dock.collapse.click()
     sink = Sink()
@@ -593,3 +595,70 @@ def test_send_count_label(work: MainWindow, language: str, theme: str) -> None:
         assert t._count_label.text().rstrip(":") == name
         assert t.count.accessibleName() == name
         assert t.count.value() == n
+
+
+def test_terminal_defaults_preserve_input_and_do_not_send(work: MainWindow) -> None:
+    from protobench.application.settings import monitor
+
+    terminal = work.tab_for(work.sessions.sessions[0]).terminal
+    terminal.mode.setCurrentIndex(terminal.mode.findData("text"))
+    terminal.line.setText("12 34")
+    terminal.period.setValue(333)
+    terminal.count.setValue(8)
+    terminal.defaults.click()
+    assert terminal.line.text() == "12 34"
+    assert terminal.mode.currentData() == monitor.MODE.default
+    assert terminal.period.value() == monitor.PERIOD.default
+    assert terminal.count.value() == monitor.TIMES_SENT.default
+    assert not terminal._timer.isActive()
+    assert work.exchange.table.rowCount() == 0
+
+
+def test_exchange_and_capture_defaults_are_separate(work: MainWindow) -> None:
+    from protobench.application.settings import monitor
+
+    dock = work.exchange
+    dock.restore_panel()
+    dock.byte_mode.setCurrentIndex(1)
+    dock.clock.setCurrentIndex(1)
+    dock.search.setText("no match")
+    dock._filter("rx", "")
+    work.ctx.settings.set(monitor.SIZE, 5)
+    dock.capture.format.setCurrentIndex(1)
+    work.tab_for(work.sessions.sessions[0]).log.post(Rx(1, b"abc"))
+    from PySide6.QtWidgets import QMenu
+
+    dock._filter_menu()
+    menu = QApplication.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    next(a for a in menu.actions() if a.text() == work.ctx.t("monitor.defaults_view")).trigger()
+    menu.close()
+    assert dock.table.rowCount() == 1
+    assert dock.byte_mode.currentData() == monitor.VIEW.default
+    assert dock.clock.currentData() == monitor.CLOCK.default
+    assert work.ctx.settings.get(monitor.SIZE) == 5
+    dock.capture.reset_defaults.trigger()
+    assert work.ctx.settings.get(monitor.SIZE) == monitor.SIZE.default
+    assert dock.capture.fmt == monitor.FORMAT.default and not dock.capture.writers
+    assert dock.table.rowCount() == 1
+
+
+def test_defaults_also_restore_next_terminal_without_changing_another_tab(work: MainWindow) -> None:
+    from protobench.application.settings import monitor
+
+    original = work.tab_for(work.sessions.sessions[0]).terminal
+    second = work.new_session()
+    assert second is not None
+    other = work.tab_for(second).terminal
+    other.mode.setCurrentIndex(other.mode.findData("text"))
+    other.period.setValue(456)
+    other.count.setValue(3)
+    original.defaults.click()
+    assert other.period.value() == 456 and other.count.value() == 3
+    assert other.mode.currentData() == "text"
+    third = work.new_session()
+    assert third is not None
+    new = work.tab_for(third).terminal
+    assert new.mode.currentData() == monitor.MODE.default
+    assert new.count.value() == monitor.TIMES_SENT.default
+    assert new.period.value() == monitor.PERIOD.default

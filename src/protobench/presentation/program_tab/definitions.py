@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -33,7 +32,12 @@ from protobench.domain.model.experiment import (
 from protobench.domain.model.experiment_preflight import MAX_ROLES, MAX_VARIABLES, MAX_SERIES
 from protobench.domain.validation import Issue, issue
 from protobench.presentation.context import UiContext
-from protobench.presentation.program_tab.form import ProgramForm, form_label, positive_number
+from protobench.presentation.program_tab.form import (
+    ProgramForm,
+    ProgramPage,
+    form_label,
+    positive_number,
+)
 from protobench.presentation.program_tab.properties import CommandIds
 from protobench.presentation.protocol.properties import plain_text
 
@@ -291,7 +295,7 @@ class DefinitionDialog(ProgramForm):
         super().accept()
 
 
-class DefinitionPanel(QWidget):
+class DefinitionPanel(ProgramPage):
     """One category at a time keeps the step inspector usable on small screens."""
 
     def __init__(
@@ -326,7 +330,7 @@ class DefinitionPanel(QWidget):
         self.error = form_label(self)
         self.error.setProperty("role", "danger")
         self.locked = form_label(self)
-        layout = QVBoxLayout(self)
+        layout = self.body
         layout.addWidget(self.category)
         layout.addLayout(actions)
         layout.addWidget(self.empty)

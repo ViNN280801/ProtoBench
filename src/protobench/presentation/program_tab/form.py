@@ -6,8 +6,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
@@ -36,6 +38,21 @@ def positive_number(field: QLineEdit, maximum: int) -> int:
         if 1 <= value <= maximum:
             return value
     raise FormatError(issue("programs.rules.number", field.objectName(), maximum=maximum))
+
+
+class ProgramPage(QScrollArea):
+    """Scroll one inspector page while keeping the tab bar within reach."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget(self)
+        self.body = QVBoxLayout(content)
+        self.body.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.body.setContentsMargins(3, 3, 3, 3)
+        self.body.setSpacing(3)
+        self.setWidget(content)
 
 
 class ProgramForm(QDialog):

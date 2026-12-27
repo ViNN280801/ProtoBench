@@ -555,3 +555,22 @@ def test_catalog_bad_or_missing_png_keeps_selection_and_form(
         assert dialog.program.count() == 2 and dialog.channel.count() == 3
         dialog.accept()
         assert dialog.selection is not None and dialog.selection.entry == entry
+
+
+def test_reset_channel_restores_only_selected_preset(
+    qtbot: QtBot, ui_ctx: UiContext, catalog: EditorFiles, session: SessionTab
+) -> None:
+    dialog = DeviceCatalog(ui_ctx, read_catalog(catalog), session)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.channel.setCurrentIndex(1)
+    dialog.program.setCurrentIndex(1)
+    dialog.host.setText("localhost")
+    dialog.port.setValue(17171)
+    dialog.reset_button.click()
+    assert (dialog.host.text(), dialog.port.value()) == ("127.0.0.1", 18001)
+    assert dialog.program.currentIndex() == 1 and dialog.selection is None
+    assert dialog.channel.currentIndex() == 1
+    dialog.search.setText("missing")
+    assert not dialog.reset_button.isEnabled()
+    dialog.reject()

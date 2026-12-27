@@ -63,7 +63,6 @@ class StepPropertiesPanel(QWidget):
         self._row_labels: dict[str, QLabel] = {}
         self._unsub_mode: Callable[[], None] | None = None
 
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         outer = QVBoxLayout(self)
         outer.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -80,6 +79,7 @@ class StepPropertiesPanel(QWidget):
         outer.addWidget(self.hint_label)
 
         self.form_host = QWidget(self)
+        self.form_host.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self.form = QFormLayout(self.form_host)
         self.form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -173,11 +173,16 @@ class StepPropertiesPanel(QWidget):
         finally:
             self._loading = False
 
+        self.title_label.setVisible(step is not None or self._fixed_selected)
+        self.form_host.setVisible(step is not None)
         mode = editor.mode
         if mode is EditMode.LOCKED:
             self.hint_label.setText(t("programs.props.locked_running"))
         elif mode is EditMode.PARAMS_ONLY:
             self.hint_label.setText(t("programs.props.paused_only_params"))
+        elif step is not None:
+            self.hint_label.clear()
+        self.hint_label.setVisible(bool(self.hint_label.text()))
 
     def _clear_form(self) -> None:
         while self.form.count():
@@ -189,7 +194,6 @@ class StepPropertiesPanel(QWidget):
 
     def _add_row(self, key: str, label_key: str, widget: QWidget, enabled: bool) -> None:
         label = QLabel(self._t(label_key), self.form_host)
-        label.setWordWrap(True)
         label.setBuddy(widget)
         widget.setEnabled(enabled)
         self.form.addRow(label, widget)

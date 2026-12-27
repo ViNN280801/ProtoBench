@@ -16,6 +16,7 @@ version = "Version {version}"
 ready = "Ready"
 
 [common]
+reset_defaults = "Defaults"
 ok = "OK"
 cancel = "Cancel"
 close = "Close"
@@ -141,6 +142,8 @@ example_unavailable = "The photometer simulator is unavailable in this build."
 example_failed = "Could not open the photometer simulator example: {reason}"
 
 [settings]
+confirm_limit_reset = "Reduce the limit to {limit} records and restore behaviour defaults? Older entries beyond this limit will be discarded from the exchange logs of open sessions."
+reset_page_tip = "Restore the defaults for this settings page only."
 title = "Settings"
 pages = "Settings pages"
 save_failed = "The settings could not be saved; the latest changes may be lost."
@@ -299,6 +302,8 @@ used = "What is used"
 
 # Areas of a session and the bottom dock (mock-ups).
 [monitor]
+defaults_capture = "Restore recording defaults"
+defaults_view = "Restore display defaults"
 timeout = "Reply timed out"
 edit = "Rename button..."
 replace = "Use current line"
@@ -442,6 +447,7 @@ column.where = "Where"
 column.what = "What"
 
 [terminal]
+defaults_tip = "Restore the input mode, line ending and repeat settings. Keep the current text."
 quick = "Quick:"
 quick_add = "Add"
 quick_add_tip = "Add a quick button from the current line"
@@ -950,6 +956,7 @@ dry.done = "Trial run result: {outcome}"
 branch.parallel = "Branch"
 props.series = "Series"
 [plots]
+reset_defaults_tip = "Restore the appearance of this plot. Keep its data and series bindings."
 add = "Plot"
 add_tip = "Add a plot"
 export = "Export"
@@ -1241,6 +1248,7 @@ programs = "Program"
 plots = "Plots"
 
 [connection]
+reset_defaults_tip = "Restore the connection settings for this channel type. Saved profiles stay unchanged."
 title = "Connection"
 type = "Connection type"
 type_none = "Choose a type..."
@@ -2199,6 +2207,7 @@ preset_apply = "Apply preset"
 preset_remove = "Remove preset"
 
 [observation]
+reset_limits_tip = "Restore the default file size and file count."
 external = "External device..."
 usb = "USB, USB-Serial and HID (Windows)"
 tap = "Serial adapter (passive TAP)"
@@ -2298,6 +2307,7 @@ column.data = "Data (HEX)"
 column.event = "Event / error"
 
 [catalog]
+reset_defaults_tip = "Restore the connection settings supplied with the selected device."
 session_channel = "Session settings"
 steps = "Program steps: {count}"
 later = "Choose in the session"

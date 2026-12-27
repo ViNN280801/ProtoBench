@@ -113,6 +113,21 @@ def test_plots_tab_inside_main_window_with_plot_and_panel(qtbot: QtBot, tmp_path
         qtbot.addWidget(window)
         tab = window.tab_for(window.sessions.sessions[0])
         tab.work.setCurrentWidget(tab.plots)
+        ctx.themes.apply("lagoon")
+        ctx.icons.set_theme(ctx.themes.theme)
+        for language in LANGUAGES:
+            ctx.translator.set_language(language)
+            tab.plots.retranslate()
+            for size in (QSize(1366, 720), MIN_SIZE):
+                window.resize(size)
+                window.show()
+                QApplication.processEvents()
+                QApplication.processEvents()
+                assert tab.plots.card.isVisible() and tab.plots.action.isVisible()
+                assert tab.plots.action.isEnabled()
+                problems = clipped_widgets(tab.plots)
+                assert problems == [], (language, size, problems)
+
         tab.plots.add_plot_widget(_rich_plot_model())
         tab.plots.settings_toggle.setChecked(True)
         for language in LANGUAGES:

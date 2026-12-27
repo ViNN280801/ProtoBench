@@ -300,8 +300,7 @@ class ExchangeDock(QDockWidget):
         header.setSectionsMovable(True)
         header.setStretchLastSection(False)
         self.view.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        for i, size in enumerate((24, 15, 19, 30, 38, 36, 18)):
-            self.view.setColumnWidth(i, size * self.fontMetrics().averageCharWidth())
+        self._default_columns()
         self._restore_columns()
         self._hide_payload = self.view.isColumnHidden(4)
         self.decode.setChecked(self._ctx.settings.get(monitor.DECODE))
@@ -367,6 +366,25 @@ class ExchangeDock(QDockWidget):
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.destroyed.connect(self._ctx.settings.subscribe(self._setting))
+
+    def _default_columns(self) -> None:
+        header = self.view.horizontalHeader()
+        for i, size in enumerate((24, 15, 19, 30, 38, 36, 18)):
+            header.moveSection(header.visualIndex(i), i)
+            self.view.setColumnHidden(i, False)
+            self.view.setColumnWidth(i, size * self.fontMetrics().averageCharWidth())
+
+    def _reset_view(self) -> None:
+        settings = self._ctx.settings
+        for key in (monitor.DECODE, monitor.FOLLOW, monitor.VIEW, monitor.CLOCK, monitor.PRECISION):
+            settings.reset(key)
+        self._loading = True
+        self._default_columns()
+        self._hide_payload = False
+        self._on_decode(self.decode.isChecked())
+        settings.reset(monitor.COLUMNS)
+        self.search.clear()
+        self._filter("", "")
 
     def _restore_columns(self) -> None:
         values = self._ctx.settings.get(monitor.COLUMNS)
@@ -459,6 +477,8 @@ class ExchangeDock(QDockWidget):
             self.pause.setChecked(not checked)
 
         follow.toggled.connect(set_follow)
+        menu.addSeparator()
+        menu.addAction(t("monitor.defaults_view"), self._reset_view)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(self.filter.mapToGlobal(self.filter.rect().bottomLeft()))
 
@@ -564,6 +584,8 @@ class ExchangeDock(QDockWidget):
         if self.table.rows:
             item = self.table.rows[-1]
             self.last.setText("  ".join(self.table.cell(item, c) for c in (0, 2, 4)))
+        if self.table.lost:
+            self.last.setText(f"{self.lost.text()}  {self.last.text()}")
         self.last.setToolTip(self.last.text())
 
     def _scroll(self, value: int) -> None:

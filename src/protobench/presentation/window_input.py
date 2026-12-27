@@ -2,66 +2,125 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QKeyEvent, QWheelEvent
-from PySide6.QtWidgets import QAbstractItemView, QAbstractScrollArea, QApplication, QWidget
+from PySide6.QtGui import QKeyEvent, QShowEvent, QWheelEvent
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QAbstractScrollArea,
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
+    QScrollBar,
+    QWidget,
+)
 
 from protobench.presentation.undo_qt import UndoShortcutFilter
 
+_SHIFT = Qt.KeyboardModifier.ShiftModifier
+_VALUE_EDITORS = (QComboBox, QAbstractSpinBox)
 
-def _horizontal_area(target: QObject) -> QAbstractScrollArea | None:
-    """Prefer the innermost scrollable area and stay inside the active popup or dialog."""
-    widget: QWidget | None = target if isinstance(target, QWidget) else None
-    while widget is not None:
-        if isinstance(widget, QAbstractScrollArea):
-            bar = widget.horizontalScrollBar()
-            if (
-                widget.horizontalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-                and bar.isEnabled()
-                and bar.isVisible()
-                and bar.minimum() < bar.maximum()
-            ):
-                return widget
+
+def _ancestors(widget: QWidget) -> Iterator[QWidget]:
+    """Include the target and stop at the current dialog or popup."""
+    while True:
+        yield widget
         if widget.isWindow():
-            break
-        widget = widget.parentWidget()
-    return None
+            return
+        parent = widget.parentWidget()
+        if parent is None:
+            return
+        widget = parent
 
 
-def _shift_wheel(target: QObject, event: QWheelEvent) -> bool:
-    if event.modifiers() != Qt.KeyboardModifier.ShiftModifier:
-        return False
-    area = _horizontal_area(target)
-    if area is None:
-        return False
-    bar = area.horizontalScrollBar()
-
-    if not event.angleDelta().isNull():
-        # Qt interprets Shift as a page jump. Let the bar apply its usual wheel
-        # speed and accumulate high-resolution deltas without that modifier.
+def _scroll(area: QAbstractScrollArea, bar: QScrollBar, event: QWheelEvent, delta: int) -> None:
+    if event.pixelDelta().isNull():
+        # Let Qt accumulate high-resolution wheel steps. Shift alone would page-jump.
         step = event.clone()
         step.setModifiers(Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(bar, step)
-    elif not event.pixelDelta().isNull():
-        delta = event.pixelDelta().y() or event.pixelDelta().x()
-        if (
-            isinstance(area, QAbstractItemView)
-            and area.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem
-        ):
-            # Here the scrollbar counts items, so a pixel distance is only a direction.
+        return
+
+    if isinstance(area, QAbstractItemView):
+        mode = (
+            area.horizontalScrollMode()
+            if bar.orientation() == Qt.Orientation.Horizontal
+            else area.verticalScrollMode()
+        )
+        if mode == QAbstractItemView.ScrollMode.ScrollPerItem:
+            # The scrollbar counts items, so a pixel distance is only a direction.
             delta = bar.singleStep() if delta > 0 else -bar.singleStep()
-        bar.setValue(bar.value() - delta)
-    else:
+    bar.setValue(bar.value() - delta)
+
+
+def _scroll_ancestor(target: QWidget, event: QWheelEvent, horizontal: bool, delta: int) -> bool:
+    """Try enclosing scrollbars in order, carrying any edge gesture to the next one."""
+    found = False
+    for area in _ancestors(target):
+        if not isinstance(area, QAbstractScrollArea):
+            continue
+        if horizontal:
+            bar = area.horizontalScrollBar()
+            policy = area.horizontalScrollBarPolicy()
+        else:
+            bar = area.verticalScrollBar()
+            policy = area.verticalScrollBarPolicy()
+        if (
+            policy == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            or not bar.isEnabled()
+            or not bar.isVisible()
+            or bar.minimum() == bar.maximum()
+        ):
+            continue
+        found = True
+        direction = delta if bar.invertedControls() else -delta
+        limit = bar.minimum() if direction > 0 else bar.maximum()
+        if bar.value() != limit:
+            _scroll(area, bar, event, direction)
+            break
+    return found
+
+
+def _wheel(target: QWidget, event: QWheelEvent) -> bool:
+    popup = QApplication.activePopupWidget()
+    if popup is not None:
+        if target.window() is popup.window():
+            return False
+        event.accept()
+        return True
+
+    protected = any(isinstance(widget, _VALUE_EDITORS) for widget in _ancestors(target))
+    shift = event.modifiers() == _SHIFT
+    if not protected and not shift:
         return False
-    # At either end, do not scroll vertically or change the editor under the pointer.
-    event.accept()
-    return True
+    delta = event.pixelDelta()
+    if delta.isNull():
+        delta = event.angleDelta()
+    if shift:
+        horizontal, distance = True, delta.y() or delta.x()
+    elif abs(delta.x()) > abs(delta.y()):
+        horizontal, distance = True, delta.x()
+    else:
+        horizontal, distance = False, delta.y()
+    handled = distance != 0 and _scroll_ancestor(target, event, horizontal, distance)
+    if protected or handled:
+        event.accept()
+        return True
+    return False
 
 
 class WindowInputFilter(UndoShortcutFilter):
     """Share a single Qt application filter between keyboard and wheel navigation."""
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
-        if isinstance(event, QWheelEvent):
-            return _shift_wheel(watched, event)
+        if isinstance(event, QWheelEvent) and isinstance(watched, QWidget):
+            return _wheel(watched, event)
+        if (
+            isinstance(event, QShowEvent)
+            and isinstance(watched, _VALUE_EDITORS)
+            and watched.focusPolicy() == Qt.FocusPolicy.WheelFocus
+        ):
+            # QApplication focuses a WheelFocus target before delivering a native wheel.
+            watched.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         return isinstance(event, QKeyEvent) and super().eventFilter(watched, event)
