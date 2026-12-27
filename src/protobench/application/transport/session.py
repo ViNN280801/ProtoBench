@@ -342,12 +342,37 @@ class ChannelSession:
         return self._active_lease is None and not self._experiment_running
 
     def send_manual(self, data: bytes, target: str | None = None) -> Transaction:
+        return self._manual(lambda lease: self.send_raw(lease, data, target=target))
+
+    def send_manual_command(
+        self,
+        protocol: ProtocolSpec,
+        command_id: str,
+        params: Mapping[str, Value],
+        *,
+        channel: ChannelKind,
+        target: str | None = None,
+        compiler: Compiler | None = None,
+    ) -> Transaction:
+        return self._manual(
+            lambda lease: self.send_command(
+                lease,
+                protocol,
+                command_id,
+                params,
+                channel=channel,
+                target=target,
+                compiler=compiler,
+            )
+        )
+
+    def _manual(self, send: Callable[[Lease], Transaction]) -> Transaction:
         if not self.manual_allowed:
             raise SessionStateError("channel.error.session_busy")
         lease = self.acquire("terminal")
         try:
-            transaction = self.send_raw(lease, data, target=target)
-        except SessionStateError:
+            transaction = send(lease)
+        except Exception:
             lease.release()
             raise
         transaction.on_done(lambda _: lease.release())

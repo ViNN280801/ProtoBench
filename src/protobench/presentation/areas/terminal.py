@@ -8,6 +8,11 @@ from PySide6.QtCore import Qt, QTimer, QObject, QEvent
 from PySide6.QtGui import QKeyEvent
 from protobench.application.settings import monitor
 from protobench.application.exchange import Exchange
+from protobench.application.terminal_commands import PreparedCommand, prepare_command
+from protobench.domain.devices import ChannelKind
+from protobench.application.protocol_editor import Checked
+from protobench.domain.model.types import Invalid
+from protobench.domain.validation import Issue
 from protobench.application.transport.session import (
     ChannelSession,
     EventKind,
@@ -160,6 +165,11 @@ class TerminalArea(QWidget):
         self._cursor = 0
         self._draft = CommandLine("hex", "")
         self._busy = False
+        self._protocol: Callable[[], Checked | None] = lambda: None
+        self._preview_key: tuple[Checked, ChannelKind, str] | None = None
+        self._request: PreparedCommand | None = None
+        self._request_error: Issue | None = None
+        self._repeat_request: PreparedCommand | None = None
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
@@ -187,6 +197,10 @@ class TerminalArea(QWidget):
         self.line.returnPressed.connect(self.send.click)
         self.send.clicked.connect(self._send_current)
         self.retranslate()
+
+    def bind_protocol(self, provider: Callable[[], Checked | None]) -> None:
+        self._protocol = provider
+        self._validate()
 
     def set_server_mode(self, enabled: bool) -> None:
         """Show the "to: all / selected" combo (a TCP server channel, UX39)."""
@@ -224,9 +238,8 @@ class TerminalArea(QWidget):
 
     def _on_mode(self) -> None:
         line = self.current()
-        if line.mode != "command":
-            self._ctx.settings.set(monitor.MODE, line.mode)
-            self._ctx.settings.set(monitor.ENDING, line.ending)
+        self._ctx.settings.set(monitor.MODE, line.mode)
+        self._ctx.settings.set(monitor.ENDING, line.ending)
         self._validate()
 
     def _reason(self) -> str:
@@ -245,29 +258,57 @@ class TerminalArea(QWidget):
                 return "network.error.peer_required"
         return ""
 
+    def _command_preview(self, text: str) -> tuple[int, str]:
+        checked = self._protocol()
+        if checked is None or checked.protocol is None or not checked.protocol.commands:
+            self._request = None
+            self._preview_key = None
+            return 0, self._ctx.t("terminal.command_protocol")
+        key = self._preview_key
+        if key is None or key[0] is not checked or key[1:] != (self.log.channel, text):
+            self._preview_key = checked, self.log.channel, text
+            self._request = None
+            self._request_error = None
+            try:
+                self._request = prepare_command(
+                    checked.protocol, self.log.channel, text, compiler=checked.compiler
+                )
+            except Invalid as exc:
+                self._request_error = exc.problem
+        if self._request_error is not None:
+            return 0, self._ctx.issue_text(self._request_error)
+        assert self._request is not None
+        return self._request.size, ""
+
+    def _preview(self, line: CommandLine) -> tuple[int, str]:
+        if line.mode == "command":
+            return self._command_preview(line.text)
+        self._request = None
+        self._preview_key = None
+        try:
+            return len(line.data()), ""
+        except InputError as exc:
+            return 0, self._ctx.t(
+                "monitor.bad_hex" if line.mode == "hex" else "monitor.bad_escape",
+                position=exc.offset + 1,
+            )
+
     def _validate(self) -> None:
         t = self._ctx.t
         line = self.current()
         self.ending.setVisible(line.mode == "text")
         self.peer.setEnabled(self.target.currentIndex() == 1)
         reason = self._reason()
-        error = ""
-        n = 0
-        try:
-            n = len(line.data())
-        except InputError as exc:
-            error = (
-                t("monitor.no_protocol")
-                if line.mode == "command"
-                else t(
-                    "monitor.bad_hex" if line.mode == "hex" else "monitor.bad_escape",
-                    position=exc.offset + 1,
-                )
-            )
+        n, error = self._preview(line)
+        if self._timer.isActive() and self._repeat_request is not self._request:
+            self._stop()
+            return
         valid = n > 0 and not error
-        self.quick_add.setEnabled(valid and len(line.text) <= 1900)
+        raw = line.mode != "command"
+        self.quick_add.setEnabled(raw and valid and len(line.text) <= 1900)
+        self.quick_add.setToolTip(t("terminal.quick_add_tip" if raw else "terminal.command_quick"))
         self.send.setEnabled(valid and not reason and not self._timer.isActive())
-        self.buttons.setEnabled(not self._timer.isActive())
+        self.buttons.setEnabled(raw and not self._timer.isActive())
         self.repeat_toggle.setEnabled(self._timer.isActive() or self.send.isEnabled())
         hint = error or (t(reason) if reason else t("monitor.length", n=n))
         self._not_connected.setText(hint)
@@ -311,7 +352,34 @@ class TerminalArea(QWidget):
             else None
         )
         try:
-            tx = self.channel.send_manual(line.data(), target)
+            if line.mode == "command":
+                request = self._request
+                key = self._preview_key
+                if (
+                    request is None
+                    or key is None
+                    or key[0].protocol is None
+                    or self._protocol() is not key[0]
+                    or key[1:] != (self.log.channel, line.text)
+                    or (self._timer.isActive() and request is not self._repeat_request)
+                ):
+                    self._stop()
+                    return
+                tx = self.channel.send_manual_command(
+                    key[0].protocol,
+                    request.command_id,
+                    request.params,
+                    channel=key[1],
+                    target=target,
+                    compiler=key[0].compiler,
+                )
+            else:
+                tx = self.channel.send_manual(line.data(), target)
+        except Invalid as exc:
+            self._request_error = exc.problem
+            self._request = None
+            self._stop()
+            return
         except SessionStateError:
             self._stop()
             return
@@ -325,7 +393,7 @@ class TerminalArea(QWidget):
 
     def _done(self, tx: Transaction) -> None:
         self._busy = False
-        if tx.status != TxStatus.SENT:
+        if tx.status not in (TxStatus.SENT, TxStatus.ANSWERED):
             self._stop()
         self._validate()
 
@@ -345,6 +413,7 @@ class TerminalArea(QWidget):
             return
         self._remaining = self.count.value()
         self._command = self.current()
+        self._repeat_request = self._request
         self._destination = self.peer.currentText()
         self.repeat.setChecked(True)
         for w in self._locked():
@@ -369,6 +438,7 @@ class TerminalArea(QWidget):
 
     def _stop(self) -> None:
         self._timer.stop()
+        self._repeat_request = None
         self.repeat_toggle.setChecked(False)
         self.repeat.setChecked(False)
         for w in self._locked():

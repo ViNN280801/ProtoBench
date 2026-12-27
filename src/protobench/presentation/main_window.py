@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
-from PySide6.QtCore import QEvent, QEventLoop, QSize, Qt, QTimer, Signal
+import shiboken6
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -19,6 +21,7 @@ from PySide6.QtGui import (
     QUndoStack,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QDialog,
     QInputDialog,
@@ -32,6 +35,8 @@ from protobench.presentation.areas.exchange_dock import ExchangeDock
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 
 from protobench.application.programs import ChannelSessionHandle
+from protobench.application.protocol_editor import Draft
+from protobench.domain.formats.descriptors import ID
 from protobench.application.transport.session import EventKind
 from protobench.domain.formats.document import FormatError
 from protobench.domain.formats.project import Projection
@@ -91,7 +96,6 @@ def _action_shortcuts(actions: ActionManager, action_id: str) -> list[QKeySequen
 
 
 _MENUS = ("file", "edit", "view", "session", "settings", "help")  # UX1, working menus only
-#: Mock-up actions without behaviour yet: they show "not implemented" in the status bar.
 _PROTOCOL_ACTIONS = (
     "file_open_protocol",
     "file_save",
@@ -99,7 +103,7 @@ _PROTOCOL_ACTIONS = (
     "file_import_protocol",
     "file_export_protocol",
 )
-_MOCK_ACTIONS = (
+_SESSION_ACTIONS = (
     "session_connect",
     "session_disconnect",
     "program_run",
@@ -180,6 +184,7 @@ class MainWindow(QMainWindow):
         self._library_role_targets: dict[str, tuple[ExperimentDocument, dict[str, str]]] = {}
         self._program_unsubs: dict[str, list[Callable[[], None]]] = {}
         self._program_channels: dict[str, Any] = {}
+        self._program_drafts: dict[str, Draft] = {}
         self.capture_status = PathLabel("", self)
         self.statusBar().addPermanentWidget(self.capture_status, 1)
         self.capture_status.hide()
@@ -202,11 +207,10 @@ class MainWindow(QMainWindow):
             partial(_action_shortcuts, self.actions_, "edit_undo"),
             partial(_action_shortcuts, self.actions_, "edit_redo"),
         )
+        self._undo_filter.setParent(self)
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self._undo_filter)
-            filt = self._undo_filter
-            self.destroyed.connect(lambda: app.removeEventFilter(filt))
         self._restore()
         self.first_painted.connect(self._schedule_protocols)
         if ctx.runs is not None:
@@ -340,8 +344,8 @@ class MainWindow(QMainWindow):
             a[key].triggered.connect(
                 lambda checked=False, action=key: self._protocol_action(action)
             )
-        for action_id in _MOCK_ACTIONS:
-            a[action_id].triggered.connect(self.not_implemented)
+        for action_id in _SESSION_ACTIONS:
+            a[action_id].triggered.connect(partial(self._trigger_session_action, action_id))
         a["view_exchange"].toggled.connect(self._toggle_dock)
         a["capture_start"].triggered.connect(lambda: self.exchange.capture.start())
         a["capture_stop"].triggered.connect(self.exchange.capture.stop)
@@ -422,6 +426,45 @@ class MainWindow(QMainWindow):
             self.show_status(issue("formats.io"))
         return False
 
+    def _session_button(self, key: str) -> QAbstractButton | None:
+        tab = self.tabs.currentWidget()
+        if self._closing_confirmed or not isinstance(tab, SessionTab):
+            return None
+        if key.startswith("program_"):
+            return tab.programs.buttons[key.removeprefix("program_")]
+        channel = tab.panel.channel
+        if channel is None:
+            return None
+        # The panel uses one toggle button. Never let a stale shortcut reverse direction.
+        if key == "session_connect":
+            allowed = channel.state in (ChannelState.CLOSED, ChannelState.FAILED)
+        else:
+            allowed = channel.state in (
+                ChannelState.OPENING,
+                ChannelState.OPEN,
+                ChannelState.RECONNECTING,
+            )
+        return tab.panel.connect_button if allowed else None
+
+    def _sync_session_actions(self) -> None:
+        for key in _SESSION_ACTIONS:
+            button = self._session_button(key)
+            self.actions_[key].setEnabled(button is not None and button.isEnabled())
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.EnabledChange and isinstance(watched, QAbstractButton):
+            self._sync_session_actions()
+        return super().eventFilter(watched, event)
+
+    def _trigger_session_action(self, key: str) -> None:
+        button = self._session_button(key)
+        tab = self.tabs.currentWidget()
+        if button is None or not button.isEnabled() or not isinstance(tab, SessionTab):
+            return
+        if key.startswith("program_"):
+            tab.work.setCurrentWidget(tab.programs)
+        button.click()
+
     def _protocol_action(self, key: str) -> None:
         tab = self.tabs.currentWidget()
         if isinstance(tab, SessionTab):
@@ -433,6 +476,13 @@ class MainWindow(QMainWindow):
             return
         self._update_tab_title(tab.session)
         self._persist_protocol(tab)
+        channel = tab.panel.channel
+        if (
+            channel is not None
+            and channel.state is ChannelState.OPEN
+            and self._program_drafts.get(tab.session.id) is not tab.protocol.draft
+        ):
+            self._sync_program_sessions()
         if tab is self.tabs.currentWidget():
             for key in ("file_save", "file_save_as", "file_export_protocol"):
                 self.actions_[key].setEnabled(tab.protocol.save.isEnabled())
@@ -599,6 +649,8 @@ class MainWindow(QMainWindow):
         tab = SessionTab(
             self.ctx, session, history, self.bridge, self.not_implemented, self.push_window
         )
+        for button in (tab.panel.connect_button, *tab.programs.buttons.values()):
+            button.installEventFilter(self)
         tab.protocol.changed.connect(lambda: self._protocol_changed(tab))
         tab.protocol.profile_created.connect(self._load_profiles)
         tab.panel.profiles_requested.connect(self.open_profiles)
@@ -624,6 +676,7 @@ class MainWindow(QMainWindow):
         return tab
 
     def _on_program_channel_event(self, *_args: object) -> None:
+        self._sync_session_actions()
         self._sync_program_sessions()
 
     def _track_program_channel(self, session_key: str, channel: Any) -> None:
@@ -643,7 +696,8 @@ class MainWindow(QMainWindow):
         if self._closing_confirmed:
             return
         handles: dict[str, ChannelSessionHandle] = {}
-        choices: list[SessionChoice] = []
+        choices: dict[str, SessionChoice] = {}
+        self._program_drafts.clear()
         own_handle: dict[str, str] = {}
         for session in self.sessions.sessions:
             tab = self._tab_of.get(session.id)
@@ -653,22 +707,22 @@ class MainWindow(QMainWindow):
             self._track_program_channel(session.id, channel)
             if channel.state is not ChannelState.OPEN:
                 continue
-            tree = tab.protocol.draft.tree()
-            try:
-                proto = Projection().project(tree)
-            except Exception:
-                proto = ProtocolModel((), ())
+            draft = tab.protocol.draft
+            self._program_drafts[session.id] = draft
+            proto, protocol_id = self._program_protocol(draft)
             handle = ChannelSessionHandle(channel, f"program:{session.id}", proto)
             handles[handle.session_id] = handle
             own_handle[session.id] = handle.session_id
             kind = getattr(tab.panel, "kind", None)
             kind_text = str(getattr(kind, "value", kind or ""))
-            choices.append(SessionChoice(handle.session_id, session.name, "", kind_text))
+            choices[handle.session_id] = SessionChoice(
+                handle.session_id, session.name, protocol_id, kind_text
+            )
         for sid, session_tab in self._tab_of.items():
             area = session_tab.programs
-            bindings = self._program_bindings_for(area, sid, handles, own_handle)
+            bindings = self._program_bindings_for(area, sid, choices, own_handle)
             area.set_handles(handles, self._pending_library_bindings(area, bindings))
-            area.set_session_choices(choices)
+            area.set_session_choices(tuple(choices.values()))
             names_cb, ids_cb = self._command_providers(area, handles)
             area.set_command_callbacks(names_cb, ids_cb)
         self._apply_library_role_targets(handles, own_handle)
@@ -784,22 +838,33 @@ class MainWindow(QMainWindow):
                 self._library_role_targets.pop(origin_sid, None)
 
     @staticmethod
+    def _program_protocol(draft: Draft) -> tuple[ProtocolModel, str]:
+        tree = draft.tree()
+        try:
+            protocol_id = tree["protocol"]["id"]
+            if isinstance(protocol_id, str) and re.fullmatch(ID, protocol_id):
+                return Projection().project(tree), protocol_id
+        except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
+            pass
+        return ProtocolModel((), ()), ""
+
+    @staticmethod
     def _program_bindings_for(
         area: ProgramsArea,
         session_id: str,
-        handles: dict[str, ChannelSessionHandle],
+        choices: dict[str, SessionChoice],
         own_handle: dict[str, str],
     ) -> dict[str, str]:
         bindings = dict(area.bindings())
         for role in area.editor.model.roles:
             current = bindings.get(role.id, "")
-            if current and current in handles:
+            if current and current in choices:
                 continue
             if role.id in bindings and not current:
                 continue
-            own = own_handle.get(session_id, "")
-            if own:
-                bindings[role.id] = own
+            own = choices.get(own_handle.get(session_id, ""))
+            if own and own.matches(role.protocol.id):
+                bindings[role.id] = own.session_id
             else:
                 bindings.pop(role.id, None)
         return bindings
@@ -840,6 +905,7 @@ class MainWindow(QMainWindow):
         self.tabs.setTabToolTip(index, session.name)
 
     def _on_tab_changed(self, index: int) -> None:
+        self._sync_session_actions()
         if 0 <= index < len(self.sessions.sessions):
             if index != self.sessions.current_index:
                 self.sessions.select(index)
@@ -1358,6 +1424,7 @@ class MainWindow(QMainWindow):
         if self._closing_confirmed:
             return
         self._closing_confirmed = True
+        self._sync_session_actions()
         # The bridge joins discovery and flushes aliases before the final settings sync.
         self._rate_timer.stop()
         if self._run_history is not None:
@@ -1378,7 +1445,7 @@ class MainWindow(QMainWindow):
         self.bridge.stop()
         self.save_window_state()
         app = QApplication.instance()
-        if app is not None:
+        if app is not None and shiboken6.isValid(self._undo_filter):
             app.removeEventFilter(self._undo_filter)
         for unsubscribe in self._unsubscribe:
             unsubscribe()

@@ -4,12 +4,13 @@ A desktop workbench for devices that speak a byte protocol over a serial port, U
 network. You describe the protocol once, then send frames, watch the exchange, run small
 programs and plot the values. It is written in Python with PySide6 (Qt 6).
 
-**In development**. The terminal supports serial ports, TCP clients and servers,
-TLS and UDP. Protocol editing, programs and plots are planned. The version is
-`0.1.0.0` and nothing has been released.
+**In development.** The protocol editor, terminal, program editor and live plots
+are available in the current build. Channels include serial, TCP client and
+server with optional TLS, UDP, raw Ethernet, USB and HID. The current version
+is `0.1.0.0`.
 
-User manuals: [Russian manual](docs/manual/ru.md) and [English manual](docs/manual/en.md)
-(index: [docs/manual/README.md](docs/manual/README.md)).
+Read the [Russian manual](docs/manual/ru.md) or [English manual](docs/manual/en.md).
+The [manual index](docs/manual/README.md) links to both editions.
 
 ## Requirements
 
@@ -33,21 +34,35 @@ PATH` uses another settings file.
 
 ## Terminal and exchange
 
-Choose the connection type and endpoint, connect, then enter HEX bytes (`00 FF 41`)
-or UTF-8 text. In text mode, `\r`, `\n`, `\t`, `\\` and `\xNN` insert literal bytes.
-Choose the line ending separately. Press Enter to send. Up and Down recall previous
-sends until the tab closes. **Add** explicitly saves a command in the local settings
-file. Avoid storing passwords there. Right-click a button to rename it, replace its
-command with the current line, or delete it.
+Choose the connection type and endpoint, then connect. For a TCP server,
+choose all clients or a single connected peer. Select a send mode in **Terminal**.
 
-**Start repeat** sends immediately, then at the selected interval. The send count includes the
-first send. Zero repeats until stopped. A busy channel can delay a send. Disconnecting ends the repeat.
-For a TCP server, choose all clients or a single connected peer.
+- **HEX** accepts bytes such as `00 FF 41`.
+- **Text** encodes UTF-8 and accepts `\r`, `\n`, `\t`, `\\` and `\xNN`.
+  Choose the line ending separately.
+- **Command** builds a request from the checked protocol in the current session.
+  Enter a command ID and optional JSON parameters, for example
+  `read_temp {"channel": 2}` with the [sample protocol](docs/manual/en.md#sec-verified-example).
+  To try a request without hardware, choose **Open example: photometer simulator**,
+  wait for the connection, then send `read_a` in **Command** mode. The preview
+  estimates frame length with a zero counter. Each send uses the current
+  session counter, so escaping may change the actual byte count.
+
+Press Enter to send. Up and Down recall earlier sends until the tab closes.
+In HEX and Text modes, **Add** saves a quick button in local settings.
+**Clicking a quick button sends immediately** when the channel is available.
+Check the recipient and hover over the button to inspect the bytes first.
+Right-click to rename, replace or delete it. Avoid saving passwords.
+
+**Start repeat** sends immediately, then at the selected interval. The count
+includes the first send. Set the count to zero to repeat until stopped. The terminal skips a
+tick if the previous send is still in progress. Disconnecting, a failed
+transaction or a change to the protocol for a repeating command ends the repeat.
 
 **Exchange** shows the active session by default. Select all sessions or a subset
 for a merged timeline. The filter menu controls direction, client, visible columns
-and timestamp precision. Decoding shows transport details and request IDs when
-available. Scrolling up pauses following. Ctrl+J restores a collapsed dock.
+and timestamp precision. Enable **Decoding** to see the fields of matched replies.
+Scrolling up pauses following. Ctrl+J restores a collapsed dock.
 **View > Panel layouts** manages named arrangements. Settings > Behaviour changes
 the default limit of 200000 records per session. The per-session ring also has a 64 MiB
 budget including record metadata and payloads. Older records leave the display first.
@@ -79,9 +94,25 @@ their status after the tab closes.
   the local endpoint for reconstruction. Generic serial traffic has no standard
   link type. Use another format for serial devices.
 
+## Programs and measurements
+
+On **Program**, use **Definitions** to edit roles, variables and series.
+Select a session for each role in **Step properties**. Add steps, schedule
+polling in **Monitors** and set conditions in **Guards**. Check **Trial run on
+the simulator** to test the sequence without sending commands to instruments.
+
+The shortcuts control the active session. F5 starts or resumes the program,
+F6 pauses it, F10 runs one step during a pause and Shift+F5 requests a normal
+stop. Ctrl+K disconnects the channel. A shortcut works only when
+its panel button is available.
+
+Use **Plots** to watch live measurements or export images, CSV and XLSX.
+Real runs also save logs. Use **File > Run logs...** to export a completed
+run or recover readings after an interruption. Recovery never resumes the program.
+
 ## Connection profiles
 
-Choose Serial, TCP client, TCP server or UDP in **Connection**. Set up the channel
+Choose the channel type in **Connection**. Set up the channel
 and choose **Connection profiles > New** to save it. **Use profile** loads a saved
 configuration into the current session. You still choose when to connect.
 A changed profile is marked **modified** until you select **Save changes**.
@@ -183,8 +214,11 @@ then ends with `CI OK` and still names what was not checked. The quality gates:
 - bench: paired base/current start-up comparison, first paint and wall time over a fresh
   `import PySide6.QtWidgets` reference, with regressions above 1.5x, plus absolute
   channel throughput and GUI batch limits;
-- exe: the release build starts (`--check-start`), the folder and the AppImage;
-- licences: a record for every shipped package and, in a Linux build, for every file.
+- `exe` runs `--check-start` on the release folder and on the Linux AppImage. On Windows
+  it also checks that the EXE file and product versions match the four-part package version.
+- `licences` checks every shipped package and every file in Linux and Windows PyInstaller
+  release folders. For an unrecognized file, identify its component and verify the licence
+  text before adding a specific path to `src/protobench/resources/licences.toml`.
 
 Tests live in `tests/unit` (no Qt), `tests/qt` (pytest-qt, offscreen), `tests/fuzz` and
 `tests/security`; the folder sets the pytest marker.

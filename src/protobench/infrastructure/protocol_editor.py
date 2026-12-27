@@ -9,6 +9,8 @@ from typing import Any, cast
 from uuid import uuid4
 from collections.abc import Callable
 from dataclasses import replace
+from functools import lru_cache, partial
+from weakref import ref
 from pathlib import Path
 from types import ModuleType
 
@@ -22,6 +24,7 @@ from protobench.application.protocol_editor import LibraryEntry, Recovery, valid
 from protobench.domain.formats.descriptors import ID, Tree
 from protobench.domain.formats.document import Decoder, Finding, Frozen, fail
 from protobench.infrastructure.connection_json import from_hint
+from protobench.infrastructure.receive_regex import compile_pattern
 from protobench.infrastructure.formats.readers import Json, Budget
 from protobench.infrastructure.connection_tree import MAX_BYTES
 from protobench.infrastructure.profile_ini import read_limited, atomic_write
@@ -180,7 +183,9 @@ def _preview(
                 selected_resolved = resolved
                 selected_id = cmd.id
     budget.check_time()
-    return Checked(doc.digest, tuple(problems), frame, reply, selected_resolved, selected_id)
+    return Checked(
+        doc.digest, tuple(problems), frame, reply, selected_resolved, selected_id, protocol
+    )
 
 
 def _entry(raw: object) -> LibraryEntry:
@@ -285,7 +290,11 @@ class EditorFiles:
     def check(
         self, draft: Draft, command: str, variant: str | None, send: Overrides | None = None
     ) -> Checked:
-        return _preview(self.codec.validate(draft.tree()), command, variant, send)
+        # Reuse matches compiled during validation only for this document revision.
+        compiler = lru_cache(maxsize=32)(partial(compile_pattern, load=self._load))
+        codec = Codec(self._load, compiler=compiler)
+        checked = _preview(codec.validate(draft.tree()), command, variant, send)
+        return replace(checked, source=ref(draft), compiler=compiler)
 
     def read(self, path: Path) -> Stored:
         self._user_path(path)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from dataclasses import replace as dc_replace
 import threading
 import time
@@ -734,13 +735,14 @@ def test_controller_update_pending_params_preflight_issues_synced() -> None:
 
 
 def test_closed_channel_excluded_from_handles_choices_until_open(
-    qtbot: Any, ui_ctx: UiContext
+    qtbot: Any, ui_ctx: UiContext, tmp_path: Path
 ) -> None:
     from protobench.application.settings.app_keys import CONFIRM_EXIT
     from integration.w26_s5_fixtures import (
         RealTcpSessionRig,
         SpectroSimDevice,
         load_protocol,
+        protocol_tree,
         s5_experiment_tree,
     )
 
@@ -757,6 +759,9 @@ def test_closed_channel_excluded_from_handles_choices_until_open(
         rig = RealTcpSessionRig(SpectroSimDevice(reply_delay_ns=0), load_protocol())
         rig.open()
         tab = win.tab_for(win.sessions.sessions[0])
+        protocol_path = tmp_path / "spectro_demo.json"
+        protocol_path.write_text(json.dumps(protocol_tree()), encoding="utf-8")
+        assert tab.protocol.open_path(protocol_path, confirm=False)
         tab.panel.channel = rig.session
         model = _codec().validate(s5_experiment_tree(count=1, period_ms=None)).experiment
         area._install_editor(ExperimentEditor(model, codec=_codec(), files=_files()))

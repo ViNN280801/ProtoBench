@@ -294,6 +294,22 @@ class Monitor:
     during_pause: bool = True
     max_misses: int = 5
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Monitor):
+            return NotImplemented
+        # True, 1 and 1.0 compare equal in Python but encode different poll parameters.
+        return (
+            self.id == other.id
+            and self.period_ms == other.period_ms
+            and self.during_pause == other.during_pause
+            and self.max_misses == other.max_misses
+            and self.send == other.send
+            and all(
+                type(a) is type(b)
+                for (_, a), (_, b) in zip(self.send.params, other.send.params, strict=True)
+            )
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Guard:

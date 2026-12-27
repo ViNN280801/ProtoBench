@@ -74,7 +74,7 @@ This manual describes what the program actually does in this build. Button capti
   - [9.3 Settings pages and behaviour options](#sec-settings-pages)
   - [9.4 Panel layouts](#sec-panel-layouts)
   - [9.5 Keyboard shortcut editor and conflicts](#sec-keys-editor)
-  - [9.6 Default shortcuts and skeleton actions](#sec-keys-defaults)
+  - [9.6 Default shortcuts and active session controls](#sec-keys-defaults)
   - [9.7 Settings storage, INI protection, and S7 recovery](#sec-settings-storage)
   - [9.8 Licences, about window, and source offer](#sec-licences)
 - [10. Troubleshooting](#sec-troubleshooting)
@@ -116,7 +116,7 @@ Each session tab is divided into three zones:
 - On the right is the work area with four fixed-order tabs: `Terminal` (`Alt+1`), `Protocol` (`Alt+2`), `Program` (`Alt+3`), and `Plots` (`Alt+4`). They can also be switched from the `View` menu.
 - At the bottom is a detachable dock with tabs `Exchange`, `Events`, and `Problems`. `View` -> `Exchange panel` (`Ctrl+J`) hides and restores the whole bottom dock and also restores it from a collapsed strip. `View` -> `Events` and `View` -> `Problems` select the corresponding tab of the bottom dock.
 
-Inside a fresh session, the `Terminal` tab shows the start card `Where to start` until a connection type is chosen. The card holds its heading, hint, a `Language:` combo with `Русский` and `English`, a `Theme:` combo, the main button to open the built-in example, and a `Connection profiles...` button. As soon as a channel type is selected on the left panel, the start card is replaced by the manual terminal controls (input line, `HEX` or `Text` mode, `Send` button, repeat controls, and counters). To get back to the start card with the example button, create a new session (`Ctrl+T`) with the connection type left unselected.
+Inside a fresh session, the `Terminal` tab shows the start card `Where to start` until a connection type is chosen. The card holds its heading, hint, a `Language:` combo with `Русский` and `English`, a `Theme:` combo, the main button to open the built-in example, and a `Connection profiles...` button. As soon as a channel type is selected on the left panel, the start card is replaced by the manual terminal controls (input line, `HEX`, `Text` or `Command` mode, `Send` button, repeat controls, and counters). To get back to the start card with the example button, create a new session (`Ctrl+T`) with the connection type left unselected.
 
 The status bar at the very bottom shows the latest status or translated error message on the left (for example `Ready` where applicable, or `Profile, protocol and program loaded...`) and stream rates on the right. Status messages are stored as a message code plus arguments, so they are automatically retranslated when the interface language changes.
 
@@ -188,10 +188,10 @@ A typical bench session follows a safe sequence in which nothing reaches the ins
 
 1. **Describe or open the protocol.** Open your protocol file in `Protocol` (`Ctrl+O`), import a JSON/YAML/INI file into a fresh unlinked draft, or build a new protocol with blocks. Check the `Frame HEX` preview against a known frame from the device manual. In the Client edition the built-in protocol library is not bundled; use your own protocol files.
 2. **Configure and open the channel.** On the `Connection` panel choose `Connection type`, pick `Device` (or enter a path/`host:port`), review `Main settings` and `More settings`, and press `Connect` at the bottom of the panel. Wait until the channel state is `Open` (or the localized state label shown in the panel) and the `Connect` button has switched to `Disconnect`. Applying a saved connection profile also does not open the channel by itself - press `Connect` afterwards.
-3. **Verify one command manually or in the editor.** In `Terminal` choose `HEX`, enter the frame bytes (you can copy them from `Frame HEX` in the protocol editor) and press `Send`, or press `Enter` in the input field. Inspect TX and RX in the bottom `Exchange` dock and read the detail pane `Record decoding` on the right of the log. Remember: raw bytes sent manually from the terminal do not carry a per-command `ReceivePlan`, so the log shows their transport details (`{n} B` chunk summary and `Protocol decoding is unavailable. Only transport details are shown.`) rather than a command-matched decoded header. For a full decoded request/response pair, run the command through a program `Send command` step.
+3. **Check a request and its reply.** In `Terminal`, choose `Command`, enter a request ID and any parameters (Section 3.7), then press `Send`. Enable `Decoding` in `Exchange` and inspect the reply fields in `Record decoding`. To send exact frame bytes instead, copy them from `Frame HEX` into `HEX` mode. The log shows transport details for raw data.
 4. **Prepare and bind an experiment.** Open a program file with `Open...` on the `Program` area, check `Role bindings` so every role points to an open session with `Compatible` in the `Compatibility` column. If roles show `No session bound`, select the correct session in the role's `Session` combo.
 5. **Test logic without hardware first.** Enable `Trial run on the simulator` and press `Run` in the `Program` area to run the document on virtual clocks. Understand what this does in the current build (Section 6.9): it runs a deterministic `DryRunDriver` logic simulation, not network frames against a device server. For real frame exchange against a simulated instrument, connect a `TCP client` session to the photometer example server or to your own simulator server from Chapter 5.
-6. **Save results.** Each real run creates a log. Use `File` -> `Run logs...` to export the measurements (Section 6.10). For a separate trace of the bytes sent and received, choose `Start capture` in `Exchange` before pressing `Run`. Use `Program` area buttons `Run`, `Pause`, `Resume`, `Stop`, `Emergency stop`, and `Step` rather than the global skeleton shortcuts (`F5`, `F6`, `Shift+F5`, `F10`) which are not wired to the runner in this build (Section 9.6).
+6. **Save results.** Clear `Trial run on the simulator` before a real run. To capture the traffic, choose `Start capture` in `Exchange` before pressing `Run` (`F5`). Each real run creates a log. Use `File` -> `Run logs...` to export the measurements (Section 6.10).
 7. **Finish safely.** Always let the cleanup block run. If the `Cleanup result` card reports `device unreachable` or `failed` for any role, physically check and make safe lamps, heaters, valves, and actuators before pressing `Acknowledge` (Section 6.8).
 
 <a id="sec-editions"></a>
@@ -257,7 +257,7 @@ Exactly one of two status messages is shown after opening a run copy:
 - `Starter copy opened from {path}; protocols loaded and channel ready or connecting.` (`library.program_run_ready`) - all needed protocols opened, all expected roles entered the target map, and target channels are open or connecting;
 - `Starter copy opened from {path}; protocols loaded. Channel is connecting, or select and connect a channel to run.` (`library.program_run_pending`) - otherwise, for instance if a target tab has no channel type configured, the connect button is disabled, a file failed to open, or an explicit device selection is needed.
 
-Practical checklist after `Open copy to run`: visit any extra session tabs the program created, pick the physical `Device` on the `Connection` panel if the library profile only suggested a channel kind, and press `Connect` if the channel is not yet open. Once channels are `Open`, wait for `ready` and `Compatible` in `Role bindings`. If a role must go to a specific already-open session, select it in that role's `Session` combo - automation will never change your manual choice again. Then press `Run` on the `Program` toolbar (not the global `F5` shortcut).
+After `Open copy to run`, check each session that opened. If needed, choose a `Device` under `Connection` and press `Connect`. Return to the session with the program and check `Role bindings`. Use the `Session` list to select a specific instrument for a role. Once each role shows `ready` and `Compatible`, choose `Run` or press `F5`.
 
 ### 2.5 Saving your own copies of a set
 
@@ -305,7 +305,7 @@ An own name (alias) helps recognize the same instrument after moving its USB plu
 
 `Wait and connect` is useful for a device that resets when powered on: the session waits for the selected device to appear in discovery and begins connecting automatically as soon as it returns. For an absent device listed under `Not found now (named devices)`, connecting is disabled with reason `The device is not connected now: connecting is not possible.`
 
-Use `Connect` and `Disconnect` at the bottom of the `Connection` panel (or `Wait and connect`) to open and close the channel. The window-skeleton `session_connect` and `session_disconnect` actions are not wired to real channel open/close in this build (see `Ctrl+K` in Section 9.6). The working menu item is `Session` -> `Reconnect` (`Ctrl+Shift+K`), which requests a reconnect of the current channel.
+Use `Connect` and `Disconnect` at the bottom of `Connection` to open and close the channel. Use `Wait and connect` if the device is expected to appear later. `Ctrl+K` disconnects the active session. `Session` -> `Reconnect` (`Ctrl+Shift+K`) requests a new connection. To assign a shortcut to `Connect`, open `Settings` -> `Keyboard shortcuts...` (Section 9.6).
 
 Channel state strings come from `channel.state`: `Closed` (`closed`), `Opening...` (`opening`), `Open` (`open`), `Reconnecting...` (`reconnecting`), `Closing...` (`closing`), `Not responding` (`stuck`), and `Connection failed` (`failed`). State transitions (`Opening...`, `Open`, etc.) are also written to the `Exchange` log as `Event` records.
 
@@ -557,17 +557,27 @@ Manual terminal. Located on the `Terminal` work tab. It talks to the open channe
 Sending an empty payload is not allowed: `Send` is enabled only when `n > 0` bytes and there is no input error. Other reasons `Send` is disabled (shown instead of byte length and in its tooltip):
 
 - channel not open: `Not connected. Choose a port on the left and press "Connect".` and button tooltip `Not connected: sending is unavailable`;
-- previous manual send still in flight (`Sending...` - `_busy` flag until write completion);
+- a previous request is still in progress (`Sending...`), including any wait for a reply.
 - session lease held by another owner (e.g. a running program): tooltip uses `Another owner already holds this session's lease.`;
 - `TCP server` target set to `Selected client` with no connected client chosen (`Select a connected client before sending.`) or no clients connected.
 
-Current limitation of `Command` mode. The third item in `Send mode` is `Command`, showing input placeholder `Protocol command`. In this build, named-command text parsing is not wired in `TerminalArea`: `CommandLine.data()` encodes only `hex` and `text`, and for `command` mode the status line shows `Protocol decoding is unavailable. Only transport details are shown.` (`monitor.no_protocol`) and keeps `Send` disabled. Therefore send protocol commands from the terminal in `HEX` mode (copy ready-made frame bytes from `Frame HEX` in the protocol editor) or run a `Send command` step on the `Program` tab, which encodes a named command with parameters by protocol. `Command` mode is also not saved as the last terminal mode in settings, so the panel never reopens in that non-working state on the next start.
+**Send a protocol request in `Command` mode**
 
-History and quick buttons. While a session tab is open, successfully queued lines are kept in terminal history (at most `100` distinct recent `CommandLine` entries - sending an exact repeat of the immediately previous line does not append a duplicate). `↑` and `↓` in the input cycle history including saved mode (`hex`/`text`) and line ending, and stepping past the newest entry returns your current unsent draft line. History lives in widget memory until the tab closes and is not written to the INI file.
+1. To try this without hardware, choose `Open example: photometer simulator` on the start screen. Wait for `Open` and switch to `Terminal` in that session. Leave the program stopped so the terminal can use the channel.
+2. Set `Send mode` to `Command`. Type `read_a` and press `Enter` or `Send`. The terminal builds the frame from the protocol in this session. Enable `Decoding` in `Exchange` to inspect the matched reply.
+3. For a request with parameters, type the command ID, a space and a JSON object. For example, with `demo_meter` from Section 11.2, `read_temp {"channel": 2}` builds `AA 04 03 02 9A`. The ID alone uses the protocol defaults where defined. Use the exact parameter IDs, each once. For `bytes` and `hex_text` values, enter hex pairs in a JSON string such as `"AA 05"`.
 
-Quick buttons under `Quick:` are persisted in `terminal/buttons` on this computer. To create one, enter a valid non-empty line in `HEX` or `Text` mode and press `Add`. Clicking a quick button loads its line, mode, and ending into the terminal - it does NOT send automatically until you press `Send`. Up to `32` quick buttons can be saved, with button names of `1` to `40` characters; violating limits shows `Check the command and name. You can save up to 32 buttons.` `Add` is disabled when the line has a syntax error or is longer than `1900` characters. Right-clicking a quick button opens a three-item context menu: `Rename button...`, `Use current line` (takes current terminal line and mode), and `Delete button`. Because quick buttons are stored in a local settings file, do not save passwords in them.
+In `Command` mode, the length below the input is an estimate. The preview uses a counter of `0` and leaves the session counter unchanged. On each send, the terminal rebuilds the frame with the current counter. Escaping can change the byte count. Check the TX record in `Exchange` for the actual length.
 
-Repeat sending. Starting repeat sends the first line immediately (no initial period wait) and then sends on a timer every `period` ms. The count includes the first send. `0` means repeat endlessly until explicitly stopped (`Stop repeat`, unchecking the box, or clicking again). During an active repeat, line text, mode, ending, period, count, and peer target controls are locked so the stream cannot change mid-repeat; quick buttons are also disabled. If the channel is still busy with the previous transaction (`_busy`), a repeat tick skips overlapping sends. Disconnecting (`state != OPEN`) or a transaction finishing with a status other than `SENT` stops repeat automatically.
+`Send` stays disabled while the editor checks the current protocol or reports errors. Check the message below the line for an invalid ID, a missing parameter or a value outside its range. Only outgoing requests can be sent. The selected mode is saved. Quick buttons are available in `HEX` and `Text` only.
+
+**History.** Use the Up and Down arrow keys in the input field to recall up to `100` queued lines with their mode and line ending. Consecutive identical entries count once. Move past the newest entry to return to your unsent draft. Closing the session clears its history.
+
+**Clicking a quick button sends its saved bytes immediately** when the channel is available. Check the active session and recipient first. Hover over the button to preview the bytes in HEX, including any saved line ending. No separate press of `Send` is required.
+
+To create a button under `Quick:`, enter a valid line in `HEX` or `Text` mode and choose `Add`. Use up to `1900` characters for the line and `1` to `40` characters for the name. You can save up to `32` buttons. Right-click a button to choose `Rename button...`, `Use current line` or `Delete button`. The lines are stored locally in `terminal/buttons`. Keep passwords out of them.
+
+**Repeat sending.** The first send starts immediately and counts toward the total. Set the count to `0` for continuous sending. While repeat is active, the line, mode, ending, interval, count, recipient and quick buttons are locked. If the previous transaction is still in progress when the timer fires, the terminal skips that tick. Repeat continues after a successful send or matched reply. A timeout, failure, disconnect or change to the checked protocol of a repeating command stops it. To end the sequence yourself, choose `Stop repeat`.
 
 ### 3.8 Exchange log and traffic capture
 
@@ -925,7 +935,7 @@ Single-send rule panel in preview. Under the frame header is the group `Single s
 - `Rule stage` combo (`logical`/`framed`/`wire` with the three stage labels);
 - buttons `Add for single send` and `Clear` plus a status hint line (`No single-send rules. Saved command overrides are unchanged.` or `Single send. Rule count: {count}`).
 
-How it works in this build (`Preview.send_overrides()` and `ProtocolArea._check`): each added row becomes a temporary `SetByte` rule for frame calculation; on editor recheck the engine calls `factory().check(draft, command, variant, send=one_send)` with `Overrides(rules=...)` at scope `send` and immediately recomputes the preview, block strip, `Frame HEX` field, and byte-provenance display. An invalid index or non-hex byte shows `Enter an integer index and a hex byte from 00 to FF.` in the status hint, otherwise rule count is shown. Saved command overrides are NOT modified and these rules are NOT written to a file. `Clear` removes all temporary rules and restores the saved calculation. Honest limitation of this build: this panel drives the editor PREVIEW calculation (useful to verify what bytes a one-off `set` produces), and there is no "send this preview" button inside the `Frame` group itself - for actual transmission copy `Frame HEX` bytes into the `HEX` terminal or run a program send step.
+How it works in this build (`Preview.send_overrides()` and `ProtocolArea._check`): each added row becomes a temporary `SetByte` rule for frame calculation; on editor recheck the engine calls `factory().check(draft, command, variant, send=one_send)` with `Overrides(rules=...)` at scope `send` and immediately recomputes the preview, block strip, `Frame HEX` field, and byte-provenance display. An invalid index or non-hex byte shows `Enter an integer index and a hex byte from 00 to FF.` in the status hint, otherwise rule count is shown. Saved command overrides are NOT modified and these rules are NOT written to a file. `Clear` removes all temporary rules and restores the saved calculation. To send the exact preview, copy `Frame HEX` at the `On the wire` stage to the terminal in `HEX` mode. In `Command` mode the terminal builds a new frame without the temporary preview rules.
 
 Byte provenance and property sources. Every assembled byte carries provenance: which block produced it (`{block}`), from which scope its structure or patch came (`{scope}`), at which stage (`{stage}` - `Encoding`, `Length`, `Checksum`, `Escaping`, `Expression` in `editor.trace.*`), and under which rule it was changed (`{rule}`). Provenance string template (`editor.origin`): `Byte {index} · {block} · {scope} · {stage} {rule}`. In preview models these appear in cells and tooltips with localized scope (`Protocol`, `Variant`, `Group`, `Command`, `Single send`) and stage names. Block cards themselves show the owning scope letter (`P`/`V`/`G`/`C`/`S` in EN, `П`/`В`/`Г`/`К`/`О` in RU) and state `Inherited` or `Overridden` (`state.inherited`/`state.overridden`; card tooltip `Block {id} ({kind}) · {state} · {source}`). Next to inherited settings in properties you also see `{value} · {source}` (e.g. `300 · Protocol`), answering at a glance why a byte is `3` when the base code was `0`.
 
@@ -1456,6 +1466,17 @@ Required root fields: `format` (`"protobench.experiment"`), `format_version` (`1
 
 Identifiers of internal experiment objects (`Role.id`, all step IDs, `Branch.id` IDs, variable IDs, series IDs, monitor/guard/plot IDs) follow `IDENT_RE`: lowercase ASCII letter first, then lowercase ASCII letters, digits, or `_`, length `1` to `32` characters (`^[a-z][a-z0-9_]*$` plus length cap 32). Violation gives a localized identifier error naming 1-32 characters starting with a letter. External references (`protocol.id`, protocol command IDs, parameter IDs, and field IDs such as `read_temp` or `A`) keep their original protocol case and allowed characters - do not change their case to fit experiment ID rules.
 
+**Define the inputs and measurements for a program**
+
+To record a temperature from the example protocol in Section 11.2, open `demo_meter.json` in a fresh session. Select `Program` -> `Definitions`. The first role in a new program is `meter`.
+
+1. Choose `Roles`, select `meter` and click `Edit...`. Keep the role ID. Set `Protocol ID` to `demo_meter` and the reply timeout to `300` ms, then click `OK`. Leave the timeout blank to use the protocol setting. Use `Add...` for another instrument.
+2. A new role or a change of protocol ID requires a session selection. Under `Step properties` -> `Role bindings`, choose the open session with this protocol (Section 6.2). If working offline, type the command and field IDs and bind the session before the real run. Return to `Definitions` and choose `Series` -> `Add...`. Set the ID to `temp_c`, the title to `Temperature` and the unit to `C`. For `Response field`, select role `meter`, command `read_temp` and field `temp`. Confirm with `OK`.
+3. To count measurements, choose `Variables` -> `Add...`. Enter `iterations_done`, choose `Integer`, check `Set an initial value` and enter `0`. Confirm with `OK`. Leave the box clear for variables that only receive a value later. The unit is optional. Variable and series IDs must be distinct.
+4. Return to `Step properties`. Add a `Send command` step for `meter` and `read_temp`, then a `Plot point` step. Check `Series` in `Step properties`. A new recording step selects the first series by default. Add a `Set variable` step. In the `Variable` text field, replace the current ID with `iterations_done`. Type `iterations_done + 1` in `Value`. Save the program. Section 11.3 shows these operations in a loop.
+
+For a calculated series choose `Expression` and enter a formula, for example `temp_c * 1.8 + 32`. You can also select a `Base series`. If the response field has additional settings, create a separate series for the expression to preserve them. Before using `Remove` or changing an ID, update any steps, expressions and rules that reference it. Program `Undo` and `Redo` include definition changes. Editing definitions is locked throughout a run, including pauses.
+
 Roles (`Role`). Each role is one instrument's logical slot in the experiment. Fields of `Role`:
 
 - `id` - unique role ID (`photometer`, `meter`);
@@ -1470,7 +1491,7 @@ Roles (`Role`). Each role is one instrument's logical slot in the experiment. Fi
 - The role setting `sample_time` accepts `mid` (default, halfway between sending the request and receiving the response), `tx` (request sent) and `rx` (response received). For `source` fields, the run log currently uses the response receipt time for all three settings.
 - `cleanup` - optional `CleanupBlock` for safe shutdown (`deadline_ms` default `5000`, `stage` default `1`, `steps` list).
 
-Behaviour of references when opening a program file: opening a program never opens channels or sends commands. Relative `protocol.file` resolves relative to the program file location. If the file at that relative path is unavailable, lookup by known `id` in a known protocol library is attempted when a library exists (with ambiguity resolution); in the Client build there is no library fallback - place the protocol file beside the program under the specified `file` name. Mismatches in `id`, `version`, or `digest` against the session's actual protocol produce `Level.WARNING` findings; missing required commands, parameters, or response fields, or parameter type mismatches, produce blocking `Level.ERROR` findings (Section 6.6).
+Behaviour of references when opening a program file: opening a program never opens channels or sends commands. Relative `protocol.file` resolves relative to the program file location. If the file at that relative path is unavailable, lookup by known `id` in a known protocol library is attempted when a library exists (with ambiguity resolution); in the Client build there is no library fallback - place the protocol file beside the program under the specified `file` name. Before a real run, the window checks that each bound session has a known protocol ID that exactly matches the role's `protocol.id`. Preflight also checks the required commands, parameters and response fields (Section 6.6).
 
 Program file controls in the window (`Program` area second toolbar row):
 
@@ -1483,15 +1504,15 @@ Status messages after file operations: `Opened program: {name}` after successful
 ### 6.2 Binding roles to sessions
 
 <a id="sec-role-binding"></a>
-Below the step properties panel and `Variables` table sits the `Role bindings` table (`programs.bind.title`). Columns (`programs.bind.column.*`): `Role`, `Protocol`, `Session`, `Channel`, `State`, `Compatibility`.
+On `Program`, select `Step properties`. Below `Variables`, find `Role bindings` (`programs.bind.title`). Its columns (`programs.bind.column.*`) are `Role`, `Protocol`, `Session`, `Channel`, `State` and `Compatibility`.
 
 How binding behaves:
 
 - For a real program run, each role must be bound to an open session whose channel is open and whose protocol is compatible. An unbound row shows `No session bound` (`programs.bind.compat.unbound`) in `Compatibility`, and preflight emits unbound-role errors.
-- Choose the target session in the `Session` combo of the role's row. The `Protocol` and `Channel` columns show what is currently open on that session, `State` shows role state (`ready`, `busy`, `waiting`, `fault`, `cleanup`, `safe`, `unsafe`, `unbound`, or `closed`), and `Compatibility` shows `Compatible`, `No session bound`, or `Incompatible`.
+- The `Protocol` column shows the ID required by the role. In `Session`, choose an open session with that exact protocol ID, including case. The `Channel` column shows its channel type. `State` shows the role state (`ready`, `busy`, `waiting`, `fault`, `cleanup`, `safe`, `unsafe`, `unbound` or `closed`).
 - Explicitly unbinding or manually selecting a session is remembered: a manual empty binding (`""`) is not overwritten by automatic "own session" assignment.
-- `Compatibility` compares the role's `ProtocolRef` and command usage against the protocol actually open in the chosen session (`BoundProtocol`). `Incompatible` (`bind.compat.missing`) means a required command, parameter, response field, or expected response structure is missing or of wrong type in that session's protocol - open the matching protocol file on that session's `Protocol` tab. Warnings about `id`/`version`/`digest` differences do not change `Compatible` to `Incompatible` as long as used commands, parameters, and response fields still match in type (Section 6.6).
-- Automatic initial binding maps a role to a compatible open session unless you have already chosen a binding manually. Roles with `No compatible open sessions` need a session with the role's protocol opened and channel connected.
+- `Compatible` means the session is available and its protocol ID matches. If you open a protocol with another ID in a bound session, the selection stays visible as `Incompatible` (`bind.compat.missing`). A real run is blocked until you restore the expected protocol or select a matching session. Preflight checks the commands and fields separately (Section 6.6).
+- If no previous choice exists, ProtoBench can bind the session containing the program automatically when its channel is open and its protocol ID matches. For a role added on `Definitions` or assigned a different protocol ID, select the session explicitly. Renaming an unused role keeps its session if the protocol ID stays the same.
 
 ![Program editor with expanded Loop step and Role bindings in Dark theme](screenshots/en/dark/programs.jpg)
 
@@ -1571,10 +1592,12 @@ Parameters of each step kind (visible panel fields plus JSON-only model fields):
    - Panel: `Condition` (`when` input string).
    - Model/JSON: `when` must evaluate strictly to boolean `True` or `False` (an `int` `1` or non-empty string does not pass condition type check - `expr.error.condition_type`). Branches `then_steps` and `else_steps` (`Else` label shown in tree when `else_steps` non-empty). Empty branch produces `Level.WARNING` `branch_empty` (does not block run, but check you did not leave a branch empty by accident). Nesting allowed up to `MAX_DEPTH = 16`.
 5. **`set` - `Set variable` (`SetStep`).**
-   - Panel: `Variable` (variable ID) and `Value` (`value` expression string whose result is assigned). If document has no variables at all, adding a `Set variable` step via UI auto-creates a new `float` variable initialized to `0.0` (with fresh unique ID) and references it.
+   - Type the variable ID in `Variable` and the expression to assign in `Value`. If the program has no variables, adding this step creates a `float` variable initialized to `0.0` and fills in its ID.
    - Variable must be declared in `variables` (else `program.error.unknown_variable`), and result type must match declared `VariableType` (`float`, `int`, `bool`, `string`; `bool` is not accepted as `int` under strict type check) - otherwise `program.error.variable_type`. Stored in runner `_vars` scope, immediately visible to subsequent expressions by variable name.
 6. **`record` - `Plot point` (`RecordStep`).**
-   - Panel: `Series` (combo of series ID from document `series`; in JSON `series` is a list of up to `64` series IDs per step `MAX_RECORD_SERIES = 64`, simplified panel combo picks one series). Adding a `record` step when no series exist creates a series with placeholder expression `"0"` referenced by the step.
+   - In `Step properties`, choose the primary series under `Series`. When the program defines more than one series, `Additional series` appears. Check the series to record in the same row. Press `Space` to toggle the highlighted entry. For example, select `temp_c` and check a second series for pressure to record both in one step. The step accepts up to `64` distinct series IDs in total.
+   - If you choose an additional series as the primary one, it swaps places with the previous primary. Choosing a series outside the selection replaces only the primary. Use `Undo` to restore the previous selection.
+   - If no series exist, the editor creates one with the expression `0`. Set its source on `Definitions` before recording measurements.
    - A `source` series takes its value from the latest matching response field (`role`, `command`, `field`). The run log timestamps the measurement when the response arrives, regardless of the role's `sample_time` setting. During a real run, ProtoBench logs the `Record` step and updates matching time-axis plots in the same session (Sections 6.10 and 7.1).
 7. **`prompt` - `Operator prompt` (`PromptStep`).**
    - Panel: `Message` (`message` text) and `Step timeout, ms`. Remaining fields are set in JSON `PromptStep`: `mode` (`info`, `confirm`, `input`; default `info`), `variable` (variable ID storing operator answer; `""` for info prompt without variable write), `timeout_ms` (own operator-response timeout in ms; when omitted no countdown runs and prompt waits for a human indefinitely), and `on_timeout` (`"continue"`, `"hold"`, or `"stop"`; when omitted runner uses `continue`).
@@ -1704,7 +1727,17 @@ Verified expression examples:
 ### 6.5 Monitors and guards
 
 <a id="sec-monitors-guards"></a>
-Monitors (`Monitor`) and guards (`Guard`) run background supervision during program execution and are declared at experiment root, not as sequence steps. The runner executes them by default (`W27` built into `ProgramRunner`), and preflight validates their fields and compatibility. However, on the current master **the `Program` window has no dedicated rule-editor panels for monitors and guards**: `Step properties` edits program step kinds and `fault_policy`, and the step table lists `program` steps. Monitors and guards come from an opened experiment file (`.json`, `.yaml`, or `.ini`) and execute from that model. To create or edit them, edit the experiment file text or `ExperimentDocument` via Python API (`dataclasses.replace`) and reopen the updated file with `Open...`.
+Open `Program`. The `Monitors` and `Guards` tabs beside `Step properties` show how many rules the experiment contains. A monitor polls a device while the program runs. A guard checks a condition and acts when it becomes true.
+
+**Example of a guard that uses a poll reply**
+
+1. Use a program with a wait step long enough for several polls. The example assumes that role `meter` has a command `read` with a numeric reply field `v`. Substitute your own protocol IDs.
+2. On `Monitors`, choose `Add...`. Enter `poll` as the identifier, select role `meter` and choose or type `read`. Set the period to `1000` ms and the reply timeout to `500` ms. Check whether polling should continue while paused.
+3. Leave the two parameter boxes empty for a command without parameters. For a command that takes parameters, enter a JSON object such as `{"channel": 1}` in `Values (JSON)`. Use `Expressions (JSON)` for expressions such as `{"gain": "2 + 1"}`. Give each parameter in only one box. Confirm with `OK`.
+4. On `Guards`, choose `Add...`. Enter the identifier `limit`, condition `meter.read.v > 5` and action `Pause`. Confirm with `OK`. The condition reads the reply field directly. You do not need to declare a series.
+5. Save the program. With this example, a reading above `5` pauses the running program. Check the role binding and the field name against your protocol before running.
+
+Select an entry and choose `Edit...` to inspect or change it. The monitor dialog preserves existing send overrides, reply mode and retry settings and displays them read-only when present. `Cancel` discards a draft. `Remove` deletes the selected rule. The program's `Undo` and `Redo` buttons include these edits. Editing is locked throughout a run, including pauses. The experiment file stores both lists.
 
 Monitor (`Monitor`) fields and defaults:
 
@@ -1742,10 +1775,12 @@ Bench safety practice: put hard limits (temperature or pressure above safe thres
 ### 6.6 Preflight checks and limits
 
 <a id="sec-preflight"></a>
-Experiment checks run in two stages before the first byte reaches an instrument (and continuously in background during editing for highlighting):
+ProtoBench checks the experiment document and its session bindings separately.
 
-1. Static document structure check (`domain/model/experiment_preflight.py` `preflight(doc, ...)` plus `editor.static_issues()`): validates `ExperimentDocument` tree, step field syntax and types, ID grammar and uniqueness, command/parameter/field references, role types and bindings, `ProtocolRef` file paths, parallel variable-write conflicts, cleanup rules, monitors and guards, and numeric budgets E32. Errors block start.
-2. Pre-start run check (`controller.service.preflight_issues` / `RunnerPreflightError` in `ProgramRunner.start`): adds live session context - which roles are bound, whether sessions are open, and whether compatible protocols (`BoundProtocol`) are present on them.
+1. The static check (`editor.static_issues()`) validates syntax, field types, identifiers, references within the experiment and limits. It can run without an open session.
+2. Before a real run, the `Program` panel checks that each role is bound to an open session with the exact protocol ID the role requires. It checks the commands, parameters and response fields used by the experiment against the protocol in that session. If a check fails, the run stops before recording begins or any command is sent.
+
+In `Hold`, selecting `Rebind and retry` makes the panel check the replacement session's protocol ID again. If the ID is missing or differs from the one required by the role, the panel refuses the new binding and leaves the step on hold.
 
 `BoundProtocol` (fields `model`, `ref`, `timeout_ms`) describes the protocol bound to a role's session with optional identity from its file:
 
@@ -1762,6 +1797,7 @@ Severity levels: `Level.ERROR` vs `Level.WARNING` - not every message in a probl
 | `experiment.no_roles` | `roles` list is empty (a run needs at least one role). |
 | `experiment.unbound_role` / `program.error.missing_binding` | Role is not bound to a session (or unbound at step runtime). |
 | `experiment.session_closed` | Bound session is not open/active. |
+| `experiment.compat_missing_protocol` / `experiment.compat_id` | The window blocks a real run if the bound session has no known protocol ID or its ID differs from the one required by the role. |
 | `experiment.path_escape` | `ProtocolRef.file` is absolute, escapes folder via `..`, or points to an OS device (`Path "{ref}" escapes the experiment folder or points to a device.`). |
 | `experiment.bad_ident` / `experiment.duplicate_id` | Bad identifier syntax (not 1-32 lowercase chars starting with a letter) or duplicate object/step ID. |
 | `experiment.unknown_id` | Reference to nonexistent object (e.g. unknown variable or series ID in `record`). |
@@ -1783,7 +1819,7 @@ Severity levels: `Level.ERROR` vs `Level.WARNING` - not every message in a probl
 
 `Level.WARNING` findings do NOT block editing or running a program (absent `Level.ERROR`):
 
-- `ProtocolRef` identity mismatches against actual session protocol in `id`/`version`/`digest`: keys `experiment.compat_id` (role protocol has different identifier), `experiment.compat_version` (different version string), and `experiment.compat_digest` (protocol changed after saving experiment). All three are created explicitly with `level=Level.WARNING` (contract E4: warn operator honestly, then strictly check real compatibility of used commands/parameters/fields/types against session `model` - so missing command still fails with `compat_command` `Level.ERROR` even when digest warning is present);
+- When both references are available, preflight reports a different protocol version (`experiment.compat_version`) or digest (`experiment.compat_digest`) as a warning. The standalone `BoundProtocol` check also reports an ID mismatch as a warning. The window enforces the separate ID check above before a real run.
 - `experiment.branch_empty` - branch contains zero steps (`Level.WARNING`).
 
 Preflight UI display: when start is refused, `problem_banner` appears on the program panel listing errors with pluralized header `programs.plural.preflight_errors`, and offending steps are marked in tree problem column (`set_step_issues`). On successful start old banner is cleared.
@@ -1814,7 +1850,7 @@ Run controls in the first toolbar row of `Program`: `Run` (`programs.run`), `Pau
 
 Status label beside buttons uses `programs.state.*`: `Ready` (`idle`), `Running` (`running`), `Paused` (`paused`), `Hold` (`hold`), `Stopping` (`stopping`), `Finished` (`finished`). Final outcome labels (`programs.outcome.*`): `Completed`, `Stopped by operator`, `Stopped with error`. Session tab suffixes while active: ` [running]` and ` [operator prompt]`.
 
-Reminder from Section 9.6: global `F5`, `F6`, `Shift+F5`, and `F10` shortcuts belong to window-skeleton mock actions in this build and only print `Not available in this version yet.` (`common.not_implemented`). Use the buttons on the `Program` panel.
+Check the active session and the `Trial run on the simulator` box before pressing `F5`. Program shortcuts open `Program` in that session and use the same controls as the buttons. Use `F6` to pause, then `F10` for one step or `F5` to resume. `Shift+F5` requests a normal stop (Section 9.6).
 
 `Run` button and resume after pause (`start_run` in `ProgramsArea`):
 
@@ -2284,7 +2320,8 @@ Canonical column headers (identical in Russian and English UI) are part of stabl
 
 Cell contents by source kind (verified in `export_layouts.py`):
 
-- For RUN JOURNAL source (W29 run folder): times `t_s` are seconds of run relative to monotonic header anchor `t0_mono_ns` formatted with `.` decimal point (`format_csv_seconds`/`format_csv_number`). In `rows` `row` is measurement row ID (`row_id` from journal), `<series_id>` holds series values, and `t_<series_id>_s` holds receipt time of that specific series value in seconds from start (showing exact temporal spread of samples). In `long` each row is one sample: `t_s` sample time, `series` series ID, `value` value, `unit` series unit, `role` role ID when known, `row` row number/ID, `step` step ID, `t_tx_s` and `t_rx_s` TX and RX frame times in seconds (empty cells when unknown). For `long` from run journal, full stream from `recording.csv` is preferred (`journal_long_cells`) and falls back to journal sample records only when `recording.csv` is missing, so dense direct measurements are not thinned to sparse journal rows.
+- For a saved run, `t_s` is the time in seconds since the start of the run. In `rows`, `row` identifies the measurement row in the journal. Each `<series_id>` column holds its value and `t_<series_id>_s` gives the receipt time of that value. In `long`, each line represents one sample with its time, series, value, unit, role, row and step. The send and receive times `t_tx_s` and `t_rx_s` are blank when unknown.
+- The `long` layout in CSV and XLSX uses the same readings as `long.csv` in a full run export. ProtoBench compares complete entries from `recording.csv` with samples in `journal.jsonl`. It keeps matching entries once, preserves repeated measurements and fills gaps from the journal. A sample missing from both files cannot be recovered.
 - For PLOT BUFFER source (`PlotSeriesSource` from plot buffers - used by `Export` on `Plots` toolbar):
   - in `rows`, time-sorted value streams of different series merge via streaming `heapq.merge` on exact equal timestamp `t` (memory `O(number of series)` rather than holding millions of rows in heap): each group of samples sharing exact same `t` yields one row where `row` is consecutive 1-based integer row number (`1, 2, 3, ...` from `enumerate(..., start=1)`), `t_s` is common group time `t`, and each series column holds that series' value at `t` or an EMPTY CELL if series had no sample at `t`. With `Per-value time columns` on, `t_<series>_s` repeats `t` when value exists and is empty when value missing. To merge series with different timestamps by interpolation/hold rules, choose `aligned` (or `long` which never merges series).
   - in `long` points of first series are written, then second series, and so on over ordered series IDs (`iter_plot_long_cells`), keeping only finite `(t, val)` pairs (`math.isfinite` skips `NaN`/`inf`): `t_s` is time `t` float, `series` = `sid`, `value` = `float(val)`, `unit` from `source.units` (or empty string), `role` from `source.roles` (or empty string if role not given), and `row`, `step`, `t_tx_s`, `t_rx_s` columns for pure plot buffers without journal are empty (`None` -> empty cell, `step` empty string) - program never invents experiment row numbers or send times not stored in plot buffers.
@@ -2322,17 +2359,17 @@ Exact fixed key list on `meta` in `META_FIXED_KEYS` order from `xlsx_writer.py`:
 | `max_gap_ms` | Effective max gap limit in ms (numeric when applicable, otherwise empty cell). |
 | `max_row_skew_ms` | Effective max row skew limit in ms if set (otherwise empty cell). |
 | `count_rows` | Number of written data rows excluding header row (filled with final row counter after writing completes). |
-| `count_samples` | Total counted source samples (values across series) in export input. |
+| `count_samples` | For a saved run, `rows` and `long` count samples after recovery. `aligned` counts the input values used for alignment. |
 | `count_journal_records` | Number of run-journal records accounted in export (for `run` source; `0` for plot-only source without journal). |
-| `count_dropped` | Number of points dropped by alignment/processing (equals summary `dropped_samples`). |
-| `dropped_samples` | Total dropped alignment samples - same value shown in dialog completion summary. |
+| `count_dropped` | Same value as `dropped_samples`. |
+| `dropped_samples` | For a saved run in `rows` or `long`, the sum of drops reported by both writers. For `aligned`, the number of samples dropped during alignment. |
 | `clean_finished` | Boolean cell (`t="b"` stored as `1`/`0` which Excel and `openpyxl` read as booleans): whether source run finished cleanly. |
 | `outcome` | Final status/outcome string from run journal (for `run` source; outcome string or empty cell `None`). |
 | `sanitized_chars` | Count of characters in string values replaced by Unicode replacement character `U+FFFD` due to XML 1.0 invalidity (`0` when all strings clean). |
 
-Beyond fixed keys, sorted per-series entries `dropped_<series_id>` may appear on `meta` (one per series with dropped points) showing how many points each individual series lost during alignment. For run source these metadata match contents of `run.json` from full run bundle (same IDs, header description, loss counters in tabular form inside workbook itself).
+The `meta` sheet can also list alignment losses by series as `dropped_<series_id>`. A drop reported by one writer can still be recovered from the other file. To check the number of samples restored from the journal, look for `recovery.samples_from_journal` in the run manifest (Section 6.10).
 
-No sidecar `run.json` next to a single `.xlsx` (`Q-XLSX-DLG-3`, `meta_sheet_only`): saving a single workbook via dialog writes ONLY the one `<name>.xlsx` file and does NOT create a `run.json` sidecar beside it - all metadata already lives inside `meta` sheet. Contrast with CSV export from `run` source: single CSV from run journal (`export_run_data` with `format="csv"`) writes `<name>.csv` AND `run.json` manifest beside it in the same folder (ES 6.4 so standalone CSV on disk is accompanied by manifest explaining header, alignment, and counts). Unrelated `run.json` files are protected: existing `run.json` in destination is overwritten only when it is an allowed manifest of the SAME run (`run_id` matches) - someone else's or non-manifest `run.json` is refused (`refuse unrelated run.json sidecar in destination folder` / non-manifest refusal, with both CSV and manifest first fully prepared in temp files). Exporting CSV from plot source alone writes just the one CSV with no `run.json`. Full bundle option in 8.5 is a separate explicit bundle workflow.
+A standalone XLSX workbook stores its summary in `meta`. For a CSV exported from a run, ProtoBench also writes `run.json` beside the table. All three CSV layouts use the same manifest as the full run folder, including recovery details. If an existing `run.json` is invalid or belongs to another run, choose a different destination folder. A CSV exported from the plot buffer alone has no manifest.
 
 Self-contained XLSX writer on Python standard library - nothing extra to install. `.xlsx` files are written by ProtoBench's own `src/protobench/infrastructure/xlsx_writer.py` using only Python standard library (`zipfile`, streaming XML to temporary spool files, streaming packaging via `ZipFile.open` into temporary zip). `openpyxl` is used ONLY in developer test environment (`dev` extra in `pyproject.toml`) to independently verify generated workbooks - there is no `import openpyxl` in `src/protobench` and `openpyxl` is NOT shipped inside built application. You do NOT need Excel add-ins, Python packages, or Office installed to export `.xlsx`: the built `ProtoBench` binary writes workbooks itself.
 
@@ -2537,7 +2574,7 @@ What the key editor does NOT reassign (fixed widget-local keys). `Keys` page edi
 
 Practical advice: do not bind global actions to plain single letters you type in `HEX` or text inputs (factory global shortcuts all include `Ctrl`/`Alt` or function keys `F1`-`F12` precisely to avoid stealing typing). If shortcuts get tangled, `Reset all` restores the fully verified factory set.
 
-### 9.6 Default shortcuts and skeleton actions
+### 9.6 Default shortcuts and active session controls
 
 <a id="sec-keys-defaults"></a>
 Default shortcuts below are verified against `load_shortcuts` / `actions.toml` on Linux. Qt `StandardKey` bindings can add platform standard equivalents on Windows/macOS.
@@ -2579,25 +2616,25 @@ Default shortcuts below are verified against `load_shortcuts` / `actions.toml` o
 | `view_plots` | `Plots` | `Alt+4` | Switches central work area to `Plots`. |
 | `view_events` | `Events` | none by default | Selects `Events` tab in bottom dock (`exchange.show_tab(1)`, second tab). |
 | `view_problems` | `Problems` | none by default | Selects `Problems` tab in bottom dock (`exchange.show_tab(2)`, third tab). |
-| `session_reconnect` | `Reconnect` | `Ctrl+Shift+K` | Real `Session` -> `Reconnect` menu item: requests reconnect of current session channel (unlike mock `Ctrl+K`). |
+| `session_reconnect` | `Reconnect` | `Ctrl+Shift+K` | `Session` -> `Reconnect` requests a new connection for the active session. |
 | `session_devices` | `Devices...` | none by default | Opens device-name management window (`Session` -> `Devices...`). |
 | `session_profiles` | `Connection profiles...` | none by default | Opens connection profiles window (item in `File` and button on connection panel). |
 | `session_clear_exchange` | `Clear` | `Ctrl+L` | Clears `Exchange` log rows leaving `Events` and `Problems` tabs alone (`clear_log()`, `Session` menu item labelled `Clear`). |
 | `capture_start` | `Start capture` | none by default | Starts session traffic capture in selected formats (`Session` menu and dock button). |
 | `capture_stop` | `Stop capture` | none by default | Stops session traffic capture. |
 
-Mock / skeleton global actions (`_MOCK_ACTIONS` in window wiring) - read this table carefully before pressing `F5`, `F6`, `Shift+F5`, `F10`, or `Ctrl+K` on a live bench:
+The following six actions operate the **active session**. They appear on the `Keys` settings page and have no menu entries. Each shortcut works only when its panel button is available. The program shortcuts also bring `Program` into view. In earlier builds these actions displayed `Not available in this version yet.` (`common.not_implemented`).
 
-| Skeleton action ID | Label from `action.*` (EN) | Default global keys | What happens on press in this build |
+| Action ID | Label | Default shortcut | Effect |
 | --- | --- | --- | --- |
-| `session_connect` | `Connect` | none by default | ONLY status-bar text `Not available in this version yet.` (`common.not_implemented`). Channel does NOT connect. |
-| `session_disconnect` | `Disconnect` | `Ctrl+K` | ONLY status-bar text `Not available in this version yet.` - an active TCP/Serial link is NOT disconnected! To disconnect for real press `Disconnect` at bottom of left `Connection` panel. |
-| `program_run` | `Run` | `F5` | ONLY status-bar text `Not available in this version yet.` - program does NOT start. Press `Run` on the `Program` panel toolbar. |
-| `program_pause` | `Pause` | `F6` | ONLY status-bar text `Not available in this version yet.` - run is NOT paused. Use `Pause` button on `Program` panel. |
-| `program_stop` | `Stop` | `Shift+F5` | ONLY status-bar text `Not available in this version yet.` - program keeps running! Use `Stop` or `Emergency stop` buttons on `Program` panel. |
-| `program_step` | `Step` | `F10` | ONLY status-bar text `Not available in this version yet.` - single step is NOT executed (press `Step` button on `Program` panel). |
+| `session_connect` | `Connect` | Unassigned | Opens a configured channel from `Closed` or `Connection failed`. |
+| `session_disconnect` | `Disconnect` | `Ctrl+K` | Closes an open channel or cancels a connection attempt, including reconnection. |
+| `program_run` | `Run` | `F5` | Starts a program with at least one step using the selected trial or real mode. During a pause, invokes `Resume`. |
+| `program_pause` | `Pause` | `F6` | Pauses a running program. The current exchange can finish. |
+| `program_stop` | `Stop` | `Shift+F5` | Cancels a pending start or requests a normal stop while running, paused or in `Hold`. |
+| `program_step` | `Step` | `F10` | Runs one step while paused. |
 
-If these global shortcuts confuse operators on a stand, remove their key bindings on the `Keys` settings page so pressing `F5` or `Ctrl+K` cannot mislead anyone into thinking a stop or disconnect occurred.
+After `Shift+F5`, wait for cleanup and check its result. To cancel an active exchange immediately before cleanup, use the separate `Emergency stop` button (Section 6.7).
 
 ### 9.7 Settings storage, INI protection, and S7 recovery
 
@@ -2634,7 +2671,7 @@ What is remembered between launches ("in the morning") - keys and recovery:
 | Device details panel | `session/details_open` (`DETAILS_OPEN` - whether `All details` panel open). |
 | Plot last look and last template | `plots/default_look` (`PLOT_DEFAULT_SETTINGS` - last plot look JSON) and `plots/last_template` (`PLOT_LAST_TEMPLATE` - last template name), saved templates in `plots/template_00`..`plots/template_63` and index `plots/template_index` - applied after first paint. |
 | Last export parameters | `plots/export_last_folder`, `plots/export_layout`, `plots/export_format`, `plots/export_delimiter`, `plots/export_bom`, `plots/export_value_times`, `plots/export_image_format`, `plots/export_image_bg`, `plots/export_align_method`, and `plots/export_base_series` (all export keys have `in_profile=False` - per-computer working preferences, not transferred in appearance profile). |
-| Custom keys, exit behaviour and log limit | Group `keys/<action_id>` (`keys/*` overridden shortcut lists), `behaviour/confirm_exit`, `behaviour/restore_sessions`, and `exchange/limit`, plus terminal settings (`terminal/period`, `terminal/count`, `terminal/ending`, `terminal/mode` - last mode `hex` or `text`, `terminal/buttons` - saved quick buttons) and log/capture settings (`exchange/decode`, `exchange/follow`, `exchange/view`, `exchange/clock`, `exchange/precision`, `exchange/columns`, `exchange/collapsed`, `capture/folder`, `capture/format`, `capture/size`, `capture/count` - last limits and capture settings, but ACTIVE CAPTURE ITSELF NEVER RESUMES AUTOMATICALLY on restart!). |
+| Custom keys, exit behaviour and log limit | Group `keys/<action_id>` (`keys/*` overridden shortcut lists), `behaviour/confirm_exit`, `behaviour/restore_sessions`, and `exchange/limit`, plus terminal settings (`terminal/period`, `terminal/count`, `terminal/ending`, `terminal/mode` - last mode `hex`, `text` or `command`, `terminal/buttons` - saved quick buttons) and log/capture settings (`exchange/decode`, `exchange/follow`, `exchange/view`, `exchange/clock`, `exchange/precision`, `exchange/columns`, `exchange/collapsed`, `capture/folder`, `capture/format`, `capture/size`, `capture/count` - last limits and capture settings, but ACTIVE CAPTURE ITSELF NEVER RESUMES AUTOMATICALLY on restart!). |
 
 In the INI file itself values are stored as text (lists are JSON strings with escaped quotes, for example `[session]` `names=[...]`; window byte geometries `window/main/geometry` are stored as base64 strings of the `BytesCodec` codec, and nested slash-separated Qt group keys appear in sections such as `[window]` with key `main\geometry` - `QSettings` backslash group encoding is read back transparently by the facade).
 
@@ -2709,7 +2746,7 @@ If a message contains a short English technical token such as `session_busy` ins
 <a id="sec-trouble-table"></a>
 Tables below quote exact English `en.toml` error strings (and give the dictionary key in parentheses where helpful) so you can match either screen text or code key. Remedies are ordered from least disruptive to most disruptive.
 
-Lease, state, and skeleton-key issues:
+Channel ownership, connection state and shortcuts
 
 | Symptom or UI text (EN) | Likely cause | Remedy |
 | --- | --- | --- |
@@ -2719,7 +2756,7 @@ Lease, state, and skeleton-key issues:
 | `Open the channel before sending data or changing its lines.` (`channel.error.not_open`) and `This action is not available in the current connection state.` (`channel.error.invalid_state`) | Channel not yet open, already closed, or in transition (`Opening...` / `Closing...`). | Wait for stable `Open` or `Closed` state and perform action again. |
 | `The channel did not close within 2 seconds. Reopening is blocked until its worker stops.` (`channel.error.close_stuck`) and `The previous worker is still stopping; reopening this device is blocked.` (`channel.error.still_closing`) | Driver read/write thread stuck (often network drop, hung USB kernel call, or unresponsive device not answering OS cancel). A second worker on same device is intentionally forbidden to prevent double access. | For `still_closing` wait 5-10 s and try connect again. For persistent `close_stuck` physically unplug/replug USB or network cable so OS breaks hung I/O; if driver still holds interface, close window and restart ProtoBench (window close is time-bounded and will not hang OS forever). |
 | `Only part of the command was sent. The connection was closed. Check the device before sending again.` (`channel.error.interrupted_frame`) | Write interrupted mid-frame (USB/UART unplug or TCP close during write). Instrument may have received part or whole frame from its buffer. | NEVER blindly press resend on a mechanical or power command. Reconnect channel, first perform safe state read and bring mechanism to known safe position, and only then repeat operation manually. |
-| Status bar after pressing `Ctrl+K`, `F5`, `F6`, `Shift+F5`, or `F10` shows `Not available in this version yet.` | Skeleton action shortcuts (`_MOCK_ACTIONS`, Section 9.6) pressed - not wired to channel/runner. | Use `Connect`/`Disconnect` buttons on connection panel and `Run`/`Pause`/`Stop`/`Step`/`Emergency stop` on `Program` panel. Optionally remove key bindings from skeleton actions on `Keys` page. |
+| `Ctrl+K`, `F5`, `F6`, `Shift+F5` or `F10` has no effect | The active tab belongs to another session, the action is disabled or the binding has changed. | Select the session that owns the channel or program. Check the corresponding panel button and the shortcut on `Keys`. `F10` requires a pause. In `Hold`, use the decision panel (Section 6.7). |
 
 Serial port issues:
 
@@ -2800,7 +2837,7 @@ Protocol, framing, checksum, and terminal send issues:
 | --- | --- | --- |
 | `Enter two hex digits per byte. Check position {position}.` (`monitor.bad_hex`) | Odd hex digits between spaces, non-hex letter, or quotes in `HEX` terminal. | Separate bytes by spaces in pairs (`AA 55 01 0F`, not `A 5` or `AA-55`). Message position is 1-based (internal index 0-based). |
 | `Invalid escape at position {position}. Use \r, \n, \t, \\ or \xNN.` (`monitor.bad_escape`) | Backslash followed by unsupported character in `Text` terminal (`\x1` missing second hex digit or `\0`). | Use only `\r`, `\n`, `\t`, `\\`, or `\x` plus exactly two hex digits (`\x00`, `\x16`, `\xFF` upper or lower case hex digits). Single NUL byte is `\x00`. |
-| Terminal command not protocol-decoded and log shows transport chunk summary with `Protocol decoding is unavailable. Only transport details are shown.` | Terminal sends raw bytes via manual send without `ReceivePlan` of a specific command, or `Command` mode selected in terminal (Section 3.7 - mode not wired and disables `Send`). | Send raw bytes in `HEX` mode (exact TX/RX wire bytes shown, uncorrelated to command), and for full decoded request/response pair run command as program `Send command` step - then transaction carries command `ResponsePlan` and log/detail show decoded fields. Switch `Send mode` back to `HEX` or `Text` if `Command` chosen. |
+| `Command` mode has a disabled `Send` button, or the log shows only transport details | The protocol is missing or still being checked, the request is invalid or the data was sent in a raw mode. | Open the protocol in this session, resolve any editor errors and check the request ID and JSON parameters (Section 3.7). Send in `Command` mode with `Decoding` enabled in `Exchange`. |
 | `Unknown checksum algorithm: {name}.` (`checksum.error.unknown`) | Typo or wrong case in checksum name (`crc-16/modbus` lowercase or `CRC-8` instead of exact `CRC-8/SMBUS`). | Choose algorithm from `Checksum` dropdown in `Set up frame...` or `Algorithm` in checksum block properties (all `120` exact names) - or fix string to exact catalogue case. Unambiguous official aliases normalize with notice; unknown spellings are not guessed. |
 | Custom CRC width/poly/range errors (`checksum.error.width`, `poly_even`, field out of `{width}` bits) | Wrong type or value: width outside `1..64`, even `poly` (last hex digit even -> bit `x^0` zero), `init`/`xorout` exceeding `2^width - 1` or negative, `refin`/`refout` given `0`/`1` instead of `true`/`false`. | Use `width` `1..64`, odd `poly` without implicit top bit (e.g. `0x07` or `0x8005` - both odd), `init`/`xorout` within bit width, booleans `true`/`false` for `refin`/`refout`. Start from RevEng row of a known CRC of your width and tweak needed field. |
 | `Data length {length} is not a multiple of the word size {word_size}.` word-length error (`checksum.error.word_length`) | `input_word_reverse` enabled and covered byte count not divisible by word size (5 bytes with 2-byte word). | Adjust checksum `range` so covered length is multiple of `input_word_reverse` (or use 1-byte word where reversal is identity and unnecessary). |
@@ -2823,8 +2860,8 @@ Program, binding, preflight, hold, and cleanup issues:
 | `Open an instrument session before running the program` (`programs.no_handles_reason`) on `Run` | No open session tab currently has channel in open state (real run needs at least one open channel handle). | Connect device via `Connect` on `Connection` panel and wait for `Open`. To test logic without instrument enable `Trial run on the simulator` first. |
 | Empty roles error `experiment.no_roles` | `roles` array in experiment is empty. | Add at least one role with `id` and `protocol` reference in JSON experiment file and reopen it. |
 | Role in `Role bindings` shows `No session bound` (`programs.bind.compat.unbound`) and unbound-role errors | Role session not connected, explicitly unbound earlier (`""` remembered and never auto-overwritten), or role bound to session whose channel closed. | Select desired open session in `Session` combo of role row in `Role bindings` and check `Compatibility` column reads `Compatible`. |
-| `Compatibility` column shows `Incompatible` (`bind.compat.missing`), errors `compat_command`, `compat_param`/`compat_param_type`, `compat_field` or missing-response | Another protocol open on role's session, another revision with renamed commands/params/fields, or missing response layout, while session editor may even have empty `New protocol` draft. | Open the correct matching protocol file on that session tab (`Open protocol...`) and verify command has response structure if step awaits reply. Wait for `Compatibility` to refresh to `Compatible`. |
-| Warnings about role protocol `id`/`version` (`experiment.compat_id`, `compat_version`) or digest changed (`experiment.compat_digest`) | `ProtocolRef` pins at save time do not match file currently open in session. These are `Level.WARNING`, not blocking errors. | Verify opened protocol really is intended revision with compatible commands. If yes, run consciously (exchange uses actual open snapshot). If not, open required version. Updating experiment file and resaving via model/API refreshes pins. |
+| `Incompatible` in `Role bindings` or an ID error (`experiment.compat_id`) | The selected session is unavailable or its protocol ID no longer matches the role. | Open the expected protocol and connect the channel, or choose a session with the exact ID shown under `Protocol`. |
+| The role shows `Compatible`, but preflight reports `compat_command`, `compat_param`, `compat_param_type`, `compat_field` or `compat_response` | The ID matches, but the protocol lacks a required command, parameter or reply layout, or a type differs. | Check the protocol revision and the step settings. Resolve the errors before starting. Section 6.6 explains version and digest warnings. |
 | Path escape `experiment.path_escape` (`ProtocolRef.file` outside experiment folder or OS device) | Absolute path in `ProtocolRef.file` (`/tmp/...` or `C:\...`), upward `../other.json` escape, or `/dev/...` device path. | Use relative file name only, placed next to program file in same folder (e.g. `"meter.json"`), with no `..` and no leading slash. |
 | Timeout errors: `timeout_missing` preflight error, `program.error.step_timeout` step timed out | Step timeout resolves to `0` (inherited from command/role) and none of role/command/protocol set positive timeout, or real device reply took longer than step budget. | Set explicit positive `Step timeout, ms` larger than expected response time (`wait_frame`, `settle`, `parallel` require `>= 1` ms anyway), or check role `response_timeout_ms` and protocol timeout. For `settle` increase `timeout_ms` if device stabilizes slower than default 5 s. |
 | Expression errors (`program.error.expression`, unknown name/function) | Syntax error, chained comparison `a < b < c`, decimal comma in fraction, lowercase `true`/`false` instead of `True`/`False`, unlisted function (`u24(...)` - only `u8/u16/u32/u64` widths exist), or malformed field reference. | Fix using 6.4: `True`/`False`, decimal point `.`, single comparison joined with `and`, three-segment reference `role.command.field` (`meter.read_temp.temp`), functions strictly from whitelist. Test in trial run first. |
@@ -2856,7 +2893,7 @@ Plots, export, and spreadsheet issues:
 | Export fails with `Export failed: {error}` (`plots.export_failed_summary`) or target refusal | Destination folder not writable (permissions or offline network drive), file open/locked by Excel on Windows (atomic replace of locked file fails), symlink target, or unrelated protected `run.json` in folder during run CSV export. | Close `.csv`/`.xlsx` in Excel and retry (also close in LibreOffice to be safe); choose local writable folder with free space; enter real file path not symlink; for `run.json` conflict choose clean empty subfolder. Atomic temp-file write means previous version of your file stays undamaged on any error. |
 | CSV/XLSX export saves nothing on `Export` or immediately shows `There are no plots yet` (`plots.no_plots_reason`) | Exporting from live plot panel with zero canvases (`has_canvases` False), or explicit plot source has no points (`total_pts == 0` refused by default `allow_empty=False` in `export_plot_data`). | Create canvas with `Plot`/`Add series` and supply data (live buffer collector allows `allow_empty=True` for non-empty series list with 0 points -> headers-only CSV, whereas missing canvas or empty explicit source refuses). |
 | Excel opens CSV showing dates or text instead of numbers (`25.3` turns into date), glues columns into one, or XLSX shows leading `'` on text | Double-clicking CSV bypassed import wizard and used system delimiters (file `,` vs Excel locale `;` or reverse; dot decimal parsed as date separator in comma-decimal locale). Leading `'` in XLSX is deliberate formula-safety guard, not error. | For important data do not open CSV via plain double-click: in Excel use Data -> From Text/CSV, set encoding `65001: Unicode (UTF-8)` (or enable `Add BOM for spreadsheets` in export dialog for double-click), and pick exact `Column delimiter` (`Comma`, `Semicolon`, or `Tab`) matching export dialog. Set decimal separator to `.` (period). Or use `XLSX` format - numeric cells are strictly numeric and text cells safely stored as text without import dialogs. |
-| No `run.json` appeared next to XLSX although it sits next to run CSV | Intentional design `Q-XLSX-DLG-3` (`meta_sheet_only`): standalone `.xlsx` carries all metadata inside `meta` sheet and writes no sidecar `run.json` (Section 8.4). | Open `.xlsx` and read last sheet `meta` - contains `run_id`, `layout`, `alignment_method`, row/loss counters, `clean_finished`, and `outcome`. If you need external `run.json` beside table, export CSV from run source or enable `Full run bundle (with run.json)` for run source. |
+| No `run.json` appeared next to an XLSX file | The workbook stores a summary on the `meta` sheet. | Open `meta` for counts, `clean_finished` and `outcome`. For the detailed recovery report, export a CSV from the saved run or the full run folder (Section 8.5). |
 
 ### 10.3 Backups, safe reset, and diagnostic package
 
@@ -2940,6 +2977,10 @@ Supported release formats follow decision `Q-PACK` (spec 14.4): PyInstaller fold
 - the executable launcher `ProtoBench` (on Windows `ProtoBench.exe`);
 - hidden service folder `_internal` containing all Python modules, resources (themes, `locales` dictionaries, `schemas`, icons and `licences.toml`), PySide6/Qt libraries, pyusb/libusb, numpy and pyqtgraph. Never move files out of `_internal` and never copy the executable alone without `_internal` - always carry and launch the release folder as a whole;
 - for extended builds, additionally the verified library folder under `_internal/protobench/resources/library/` with exact verified file set and manifests. In a Client build these library manifest files are absent. For Nuitka onefile, the single `ProtoBench` executable unpacks its runtime payload into a private temporary directory at launch by itself, so you still distribute the folder (or its `.zip`) as released.
+
+**Windows build checks.** PyInstaller writes the four-part version from the package metadata into both the file and product versions of `ProtoBench.exe`. Each component must be in the range `0` to `65535`. The build reads back both numeric versions before startup and fails if either is missing or differs.
+
+The `licences` stage checks every file in the Linux and Windows PyInstaller folders it finds under `build/release` against `licences.toml`. Windows path matching ignores case. An `.exe`, `.dll` or `.pyd` needs a matching binary pattern. If a file lacks a record, check its origin and licence before adding a specific path to the relevant component.
 
 On Linux standard PyInstaller packaging produces the neighbouring `<release folder name>.AppImage`. After copying or downloading AppImage to another Linux computer give it execute permission (`chmod +x <file>.AppImage`). If FUSE mounting is unavailable or disabled on the target system, modern AppImage type2 runtime supports extraction-and-run via `--appimage-extract-and-run` or environment variable `APPIMAGE_EXTRACT_AND_RUN=1` (the exact variable used by `deploy.py` itself in `check_appimage`). If assigning Linux capabilities with `setcap`, apply `setcap` to an unpacked folder binary rather than to a compressed AppImage file (capability on AppImage wrapper does not grant raw socket right to the inner program cleanly) - keep the unpacked PyInstaller folder build handy for raw Ethernet `CAP_NET_RAW` use.
 

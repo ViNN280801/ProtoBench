@@ -18,6 +18,16 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- The Program editor lets you define instrument roles, variables and
+  measurement series, schedule background polls and configure guards.
+  A Plot point step can record several series in one row. These edits
+  support undo and redo and are locked during a run.
+- The terminal can send a request by command ID with optional JSON
+  parameters. It uses the active session's protocol to build the frame
+  and match replies. Command mode supports history and repeated sends.
+- Windows PyInstaller builds embed and check both file and product
+  versions. The licence check now covers individual files in Windows
+  release folders, including executables and extension modules.
 - Real program runs save a log for the current settings profile. Open
   **File > Run logs...** to export completed runs or recover data from an
   interrupted run. After a restart, ProtoBench offers recovery without
@@ -71,7 +81,7 @@ experiment programs, live plots and image, CSV and XLSX export.
   series evaluated with safe expressions, X-Y plots across series from different
   roles, series binding by role, dropped-point counter, skew markers and overlay of
   several runs on one plot.
-- Experiment tab for one-role programs with session binding table, step tree editor and
+- Program tab with a role binding table, step tree editor and
   properties, live run view with pause, single-step, Hold and operator prompts, fixed
   cleanup block and cleanup results, local undo scoped by run mode, and settings
   persistence. Saving through `ExperimentCodec` and `Files` keeps unknown `x-` extensions
@@ -174,7 +184,7 @@ experiment programs, live plots and image, CSV and XLSX export.
   wall time regress only above 1.5x and require confirmation in a repeat. Base selection,
   lock mismatches and missing local commits fail closed; history is telemetry. The no-argument
   benchmark CLI retains the legacy history gate.
-- Checksums for the frame engine, not yet in the window: every CRC of the CRC RevEng
+- The frame engine supports every CRC of the CRC RevEng
   catalogue by name, custom CRCs of width 1 to 64, SUM8, SUM16, XOR, LRC, RFC1071
   (Internet checksum), FLETCHER-16 and ADLER-32; byte stuffing presets SLIP, HDLC-like and
   DLE; the reversal of 4-byte words before a CRC. Settings of the wrong type and a
@@ -213,6 +223,14 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Fixed
 
+- Connect, Disconnect and the program shortcuts now operate the active
+  session and follow the availability of the corresponding panel buttons.
+  F5 starts or resumes, F6 pauses, F10 steps while paused, Shift+F5
+  requests a normal stop and Ctrl+K disconnects.
+- Long-format CSV and XLSX run exports now recover gaps in the recording
+  from the journal just like full run folders. They preserve genuine
+  repeats and count matching samples once. CSV manifests include the
+  same recovery details as the full export.
 - Partial receive buffers are capped so unterminated device frames cannot grow
   memory without bound (A1 partial-receive buffer cap).
 - Data tooltips escape untrusted text before rendering so device values cannot

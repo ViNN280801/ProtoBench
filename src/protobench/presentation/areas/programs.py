@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QSizePolicy,
     QTableView,
+    QTabWidget,
     QTreeView,
     QSplitter,
     QToolButton,
@@ -70,6 +71,11 @@ from protobench.domain.model.experiment import (
     PromptMode,
     StepKind,
 )
+from protobench.domain.model.experiment_preflight import (
+    check_compatibility,
+    command_response_fields,
+)
+from protobench.domain.model.protocol import Protocol
 from protobench.domain.program.runner import (
     DryRunDriver,
     DryRunResult,
@@ -82,6 +88,7 @@ from protobench.domain.program.runner import (
 from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
+from protobench.presentation.program_tab.definitions import DefinitionPanel
 from protobench.presentation.program_tab.labels import (
     KIND_KEYS,
     RUN_STATE_KEYS,
@@ -100,6 +107,7 @@ from protobench.presentation.program_tab.properties import (
     StepPropertiesPanel,
 )
 from protobench.presentation.program_tab.qt_timer import QtTimer
+from protobench.presentation.program_tab.rules import RulePanel
 from protobench.presentation.program_tab.step_model import (
     STEP_COLUMNS,
     STEP_FIXED_ROLE,
@@ -217,7 +225,7 @@ class _CloseCleanup(QObject):
 
 
 class ProgramsArea(QWidget):
-    """One-role experiment editor and run view hosted in a session or experiment tab."""
+    """Experiment editor and run view hosted in a session or experiment tab."""
 
     tab_status_changed = Signal()
     editor_changed = Signal()
@@ -273,6 +281,7 @@ class ProgramsArea(QWidget):
         self._dry_handles: dict[str, SessionHandle] = {}
         self._bindings: dict[str, str] = dict(bindings or {})
         self._dry_bindings: dict[str, str] = {}
+        self._roles = self._editor.model.roles
         self._session_choices = session_choices
         self._command_names = command_names
         self._command_ids = command_ids
@@ -620,7 +629,18 @@ class ProgramsArea(QWidget):
         right_scroll.setObjectName("programs_right_scroll")
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        right_scroll.setWidget(props_box)
+        self.property_tabs = QTabWidget(self)
+        self.property_tabs.addTab(props_box, "")
+        self.monitors = RulePanel(self, self._ctx, self._editor, monitor=True)
+        self.guards = RulePanel(self, self._ctx, self._editor, monitor=False)
+        self.property_tabs.addTab(self.monitors, "")
+        self.property_tabs.addTab(self.guards, "")
+        self.definitions = DefinitionPanel(
+            self, self._ctx, self._editor, self._protocol_ids, self._response_fields
+        )
+        self.property_tabs.addTab(self.definitions, "")
+        self.property_tabs.setUsesScrollButtons(True)
+        right_scroll.setWidget(self.property_tabs)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
@@ -795,6 +815,14 @@ class ProgramsArea(QWidget):
                 reason=self._ctx.t("programs.bind.compat.missing"),
             )
             return False
+        # The service checks the replacement's command and field definitions before retry.
+        if errors := self._protocol_errors({role_id: session_id}, only_role=role_id):
+            self.hold_panel.set_rebind_feedback(
+                "programs.hold.rebind_feedback_err",
+                role=role_id,
+                reason=self._ctx.issue_text(errors[0]),
+            )
+            return False
         ok = self.controller.rebind_role(role_id, session_id, handle, retry=retry)
         if ok:
             bindings = getattr(self.controller, "bindings", None)
@@ -885,6 +913,7 @@ class ProgramsArea(QWidget):
 
     def set_session_choices(self, choices: Sequence[SessionChoice]) -> None:
         self._session_choices = tuple(choices)
+        self._cancel_if_stale()
         self._refresh_binding_panel()
 
     def set_bindings(self, bindings: Mapping[str, str]) -> None:
@@ -898,6 +927,7 @@ class ProgramsArea(QWidget):
     ) -> None:
         self._command_names = command_names
         self._command_ids = command_ids
+        self._refresh_rules()
         self.properties_panel.bind(
             self._editor,
             self._on_properties_changed,
@@ -912,6 +942,90 @@ class ProgramsArea(QWidget):
             else tuple(self._session_choices)
         )
 
+    def _protocol_errors(
+        self,
+        bindings: Mapping[str, str],
+        *,
+        only_role: str | None = None,
+        check_content: bool = False,
+    ) -> tuple[Issue, ...]:
+        choices = {choice.session_id: choice for choice in self._choices()}
+        # Standalone callers can supply handles without a session catalog.
+        if not choices:
+            return ()
+        protocols: dict[str, Protocol] = {}
+        for role in self._editor.model.roles:
+            if only_role is not None and role.id != only_role:
+                continue
+            sid = bindings.get(role.id, "")
+            if not sid:
+                return (issue("experiment.unbound_role", role=role.id),)
+            handle = self._handle_for_session_id(sid)
+            if handle is None:
+                return (issue("experiment.session_closed", role=role.id, session=sid),)
+            if not isinstance(handle, ChannelSessionHandle):
+                continue
+            choice = choices.get(sid)
+            if choice is None or not choice.protocol_id:
+                return (issue("experiment.compat_missing_protocol", role=role.id),)
+            if not choice.matches(role.protocol.id):
+                return (
+                    issue(
+                        "experiment.compat_id",
+                        role=role.id,
+                        expected=role.protocol.id,
+                        actual=choice.protocol_id,
+                    ),
+                )
+            if check_content:
+                snapshot = handle.protocol()
+                if isinstance(snapshot, Protocol):
+                    protocols[role.id] = snapshot
+        if not protocols:
+            return ()
+        return tuple(
+            problem
+            for problem in check_compatibility(self._editor.model, protocols)
+            if problem.level is Level.ERROR
+        )
+
+    def _protocol_ids(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(c.protocol_id for c in self._choices() if c.protocol_id))
+
+    def _response_fields(self, role: str, command_id: str) -> tuple[str, ...]:
+        handle = self._handles.get(self._bindings.get(role, ""))
+        protocol = handle.protocol() if handle else None
+        if isinstance(protocol, Protocol):
+            for command in protocol.commands:
+                if command.id == command_id:
+                    return tuple(sorted(command_response_fields(command)))
+        return ()
+
+    def _sync_role_bindings(self) -> None:
+        roles = self._editor.model.roles
+        if roles is self._roles:
+            return
+        previous = {role.id: role.protocol.id for role in self._roles}
+        current = {role.id: role.protocol.id for role in roles}
+        self._roles = roles
+        removed = previous.keys() - current.keys()
+        added = current.keys() - previous.keys()
+        for bindings in (self._bindings, self._dry_bindings):
+            if len(removed) == len(added) == 1:
+                old, new = next(iter(removed)), next(iter(added))
+                if old in bindings and previous[old] == current[new]:
+                    bindings[new] = bindings[old]
+            for old in removed:
+                bindings.pop(old, None)
+            for name in current.keys() & previous.keys():
+                if previous[name] != current[name] and (
+                    bindings is self._bindings or name in bindings
+                ):
+                    bindings[name] = ""
+        # A new role has no chosen session until the user binds it explicitly.
+        for name in added:
+            self._bindings.setdefault(name, "")
+
     def bindings(self) -> dict[str, str]:
         return dict(self._bindings)
 
@@ -921,10 +1035,8 @@ class ProgramsArea(QWidget):
     def rebind_role(self, role_id: str, session_id: str) -> bool:
         if self.active or self._closing:
             return False
-        if session_id:
-            self._bindings[role_id] = session_id
-        else:
-            self._bindings.pop(role_id, None)
+        self._bindings[role_id] = session_id
+        self.properties_panel.refresh()
         self._refresh_binding_panel()
         self.binding_rebound.emit(role_id, session_id)
         return True
@@ -1019,6 +1131,9 @@ class ProgramsArea(QWidget):
         if not handles:
             self._show_problem_key("programs.no_handles_reason")
             return False
+        if errors := self._protocol_errors(self._bindings, check_content=True):
+            self._show_preflight_issues(errors)
+            return False
         if self._ctx.runs is not None:
             return self._prepare_recording(self._ctx.runs)
         ok = self.controller.start(self._editor.model, self._bindings, handles, dry_run=False)
@@ -1062,6 +1177,7 @@ class ProgramsArea(QWidget):
         if (
             self._editor.model is not pending.document
             or self._bindings != pending.bindings
+            or bool(self._protocol_errors(self._bindings))
             or any(
                 not pending.matches(sid, self._handles.get(sid) or self._handles.get(role))
                 for role, sid in pending.bindings.items()
@@ -1349,6 +1465,10 @@ class ProgramsArea(QWidget):
         self.undo_stack.clear()
         editor.set_history(self.history)
         self._editor = editor
+        self._roles = editor.model.roles
+        for bindings in (self._bindings, self._dry_bindings):
+            for key in bindings.keys() - {r.id for r in self._roles}:
+                bindings.pop(key)
         self._selected_step_id = None
         self._selected_fixed = False
         self._unsub_doc = editor.document.subscribe(self._on_doc_changed)
@@ -1707,6 +1827,7 @@ class ProgramsArea(QWidget):
     def _on_doc_changed(self) -> None:
         if self._shut_down:
             return
+        self._sync_role_bindings()
         self.steps_model.set_document(self._editor.model)
         if (
             self._selected_step_id is not None
@@ -1753,6 +1874,7 @@ class ProgramsArea(QWidget):
 
     def _refresh_all(self) -> None:
         self._sync_edit_mode()
+        self._refresh_rules()
         self._refresh_run_ui()
         self._refresh_prompt()
         self._refresh_hold()
@@ -1762,6 +1884,23 @@ class ProgramsArea(QWidget):
         self._update_step_progress()
         self._update_empty_visibility()
         self._render_status()
+
+    def _refresh_rules(self) -> None:
+        t = self._ctx.t
+        self.monitors.command_names = self._command_names
+        self.monitors.command_ids = self._command_ids
+        self.definitions.command_ids = self._command_ids
+        self.definitions.refresh(self._editor)
+        self.property_tabs.setTabText(3, t("programs.definitions.title"))
+        self.property_tabs.setTabText(0, t("programs.props.title"))
+        for index, panel, key in (
+            (1, self.monitors, "programs.rules.monitors"),
+            (2, self.guards, "programs.rules.guards"),
+        ):
+            panel.refresh(self._editor)
+            title = t(key, total=len(panel.items))
+            panel.rules.setAccessibleName(title)
+            self.property_tabs.setTabText(index, title)
 
     def _sync_edit_mode(self) -> None:
         state = self.controller.state
@@ -1852,6 +1991,9 @@ class ProgramsArea(QWidget):
         )
         free = self._editor.can_edit_structure()
         has_sel = self._selected_step_id is not None and not self._selected_fixed
+        self.monitors.sync()
+        self.guards.sync()
+        self.definitions.sync()
         self.add_step.setEnabled(free)
         self.empty_add.setEnabled(free)
         self.remove_step.setEnabled(free and has_sel)
@@ -2039,6 +2181,9 @@ class ProgramsArea(QWidget):
         self._retranslate_prompt(t)
         self._retranslate_tools(t)
         self.properties_panel.retranslate(t)
+        self.monitors.retranslate()
+        self.guards.retranslate()
+        self.definitions.retranslate()
         self.binding_panel.retranslate(t)
         self.hold_panel.retranslate(t)
         self.cleanup_panel.retranslate(t)

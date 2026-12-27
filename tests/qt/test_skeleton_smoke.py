@@ -83,8 +83,12 @@ def test_main_window_with_real_discovery(qtbot: QtBot, ctx: UiContext) -> None:
     tab.show_details()
     assert tab.details.isVisible()
     check(ctx, window, MIN_SIZE)
+    assert not tab.programs.buttons["run"].isEnabled()
+    assert not window.actions_["program_run"].isEnabled()
+    previous = window.statusBar().currentMessage()
     window.actions_["program_run"].trigger()
-    assert window.statusBar().currentMessage() == ctx.t("common.not_implemented")
+    assert window.statusBar().currentMessage() == previous
+    assert not tab.programs.active
     window.actions_["view_exchange"].setChecked(False)
     assert not window.exchange.isVisible()
     window.actions_["view_connection_panel"].setChecked(False)

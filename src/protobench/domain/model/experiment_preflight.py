@@ -837,7 +837,7 @@ def validate_static(
     return st.issues
 
 
-def _command_fields(command: Command) -> set[str]:
+def command_response_fields(command: Command) -> set[str]:
     found: set[str] = set()
     layouts = list(command.response or ()) + [b for alt in command.alternatives for b in alt]
     for item in _walk_nodes(tuple(layouts)):
@@ -895,7 +895,7 @@ class _Compat:
     def fields_for(self, role_id: str, command_id: str, cmd: Command) -> set[str]:
         key = (role_id, command_id)
         if key not in self.fields_cache:
-            self.fields_cache[key] = _command_fields(cmd)
+            self.fields_cache[key] = command_response_fields(cmd)
         return self.fields_cache[key]
 
     def check_command(self, role_id: str, command_id: str, path: str) -> Command | None:

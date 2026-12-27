@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
+from weakref import ReferenceType
 
 from protobench.application.connection_profiles import ChannelDraft
 from protobench.application.library_programs import LibraryProgramEntry, ProgramLibraryItem
@@ -18,8 +19,9 @@ from protobench.domain.devices import DeviceInfo, DeviceKey, ScanResult
 from protobench.domain.formats.descriptors import KIND, VERSION, Tree
 from protobench.domain.formats.document import Finding
 from protobench.domain.frame.builder import BuiltFrame
-from protobench.domain.model.protocol import Overrides
+from protobench.domain.model.protocol import Overrides, Protocol as ProtocolModel
 from protobench.domain.resolve.resolver import ResolvedCommand
+from protobench.domain.receive.settings import Compiler
 from protobench.domain.validation import Issue
 
 
@@ -174,6 +176,9 @@ class Checked:
     reply: tuple[str, ...] = ()
     resolved: ResolvedCommand | None = None
     command_id: str = ""
+    protocol: ProtocolModel | None = None
+    source: ReferenceType[Draft] | None = None
+    compiler: Compiler | None = None
 
 
 @dataclass(frozen=True, slots=True)

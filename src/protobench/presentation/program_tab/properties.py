@@ -6,7 +6,10 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QListWidget,
+    QListWidgetItem,
     QCheckBox,
     QComboBox,
     QFormLayout,
@@ -36,6 +39,7 @@ from protobench.domain.model.experiment import (
     WaitFrameStep,
     WaitStep,
 )
+from protobench.domain.model.experiment_preflight import MAX_RECORD_SERIES
 from protobench.presentation.program_tab.labels import KIND_KEYS, ON_ERROR_KEYS, TFunc, blank_t
 
 CommandNames = Callable[[str, str], tuple[str, ...]]
@@ -332,6 +336,37 @@ class StepPropertiesPanel(QWidget):
         self.widgets["series"] = series_box
         self._add_row("series", "programs.props.series", series_box, free)
 
+        if len(series_ids) > 1:
+            extra = QListWidget(self.form_host)
+            extra.setObjectName("prop_additional_series")
+            extra.setAccessibleName(self._t("programs.definitions.additional"))
+            extra.setMinimumHeight(self.fontMetrics().height() * 4)
+            for name in series_ids:
+                if name == current_series:
+                    continue
+                item = QListWidgetItem(name, extra)
+                included = name in step.series
+                item.setCheckState(Qt.CheckState.Checked if included else Qt.CheckState.Unchecked)
+                if not included and len(step.series) >= MAX_RECORD_SERIES:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            extra.itemChanged.connect(self._toggle_record_series)
+            self.widgets["additional_series"] = extra
+            self._add_row("additional_series", "programs.definitions.additional", extra, free)
+
+    def _toggle_record_series(self, item: QListWidgetItem) -> None:
+        editor, sid = self._editor, self._step_id
+        if not editor or not sid or self._loading:
+            return
+        step = editor.find_step(sid)
+        if not isinstance(step, RecordStep):
+            return
+        name = item.text()
+        selected = tuple(s for s in step.series if s != name)
+        if item.checkState() == Qt.CheckState.Checked:
+            selected += (name,)
+        if len(selected) <= MAX_RECORD_SERIES and editor.update_step(sid, series=selected):
+            self._changed()
+
     def _build_send_fields(self, step: SendStep, free: bool, param_ok: bool) -> None:
         editor = self._editor
         assert editor is not None
@@ -496,7 +531,12 @@ class StepPropertiesPanel(QWidget):
         if editor is None or sid is None or not isinstance(box, QComboBox) or self._loading:
             return
         raw = box.itemData(index)
-        if isinstance(raw, str) and raw and editor.update_step(sid, series=(raw,)):
+        step = editor.find_step(sid)
+        if not isinstance(raw, str) or not raw or not isinstance(step, RecordStep):
+            return
+        # Promoting another selected series swaps it with the primary without losing a column.
+        remaining = tuple(step.series[0] if name == raw else name for name in step.series[1:])
+        if editor.update_step(sid, series=(raw, *remaining)):
             self._changed()
 
     def _program_policy_changed(self, index: int) -> None:

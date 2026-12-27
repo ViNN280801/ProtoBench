@@ -28,7 +28,7 @@ QUICK = SettingKey("terminal/buttons", (), StrListCodec(32, 2048), in_profile=Fa
 PERIOD = SettingKey("terminal/period", 1000, IntCodec(1, 3600000))
 TIMES_SENT = SettingKey("terminal/count", 0, IntCodec(0, 1000000))
 ENDING = SettingKey("terminal/ending", "none", ChoiceCodec(tuple(ENDINGS)))
-MODE = SettingKey("terminal/mode", "hex", ChoiceCodec(("hex", "text")))
+MODE = SettingKey("terminal/mode", "hex", ChoiceCodec(("hex", "text", "command")))
 LAYOUTS = SettingKey("window/layouts", (), StrListCodec(32, 1024), in_profile=False)
 LAST_LAYOUT = SettingKey("window/current_layout", "", StrCodec(1024), in_profile=False)
 KEYS: tuple[AnyKey, ...] = (

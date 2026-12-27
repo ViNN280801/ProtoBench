@@ -4,7 +4,9 @@
 - English manual: [en.md](en.md)
 - Repository overview: [../../README.md](../../README.md)
 
-Both editions describe ProtoBench `0.1.0.0` in its current build, based on actual application behaviour and verified Python API runs. The two manuals share the exact same chapter and section numbering, the same `<a id="...">` anchors, and the same verified protocol (`demo_meter`) and experiment (`demo_temp_scan`) JSON files in sections 11.2 and 11.3. UI labels are quoted in backticks from `ru.toml` and `en.toml` respectively. Both manuals explicitly document current limitations (for example skeleton global shortcuts, virtual trial-run semantics, unconnected GUI run journal/plot feed, protocol `link`/`keepalive` scheduling status, terminal `Command` mode, and library availability only in the Extended edition).
+Both editions cover ProtoBench `0.1.0.0` and use the same section numbers, anchors and example files. Section 3.7 explains how to send protocol requests in `Command` mode. Chapter 6 covers roles, variables, series, monitors, guards and run logs. Chapters 7 and 8 describe live plots and export. Section 9.6 lists the shortcuts for the active session. Sections 11.2 and 11.3 provide a sample protocol (`demo_meter`) and experiment (`demo_temp_scan`).
+
+The screenshots show the build identified in the manifest. Newer controls, including the program definition and rule tabs, may be absent from those images. The manuals quote the English and Russian labels from `en.toml` and `ru.toml` in backticks.
 
 ## Screenshot matrix and manifest
 

@@ -31,6 +31,7 @@ from protobench.application.transport.session import EventKind
 from protobench.domain.transport import ChannelState
 from protobench.application.settings.monitor import LIMIT
 from protobench.domain.devices import ChannelKind
+from protobench.application.protocol_editor import Checked
 from protobench.application.sessions import Session
 from protobench.application.edits import Edit
 from protobench.application.settings.app_keys import DETAILS_OPEN, THEME, language_key
@@ -216,6 +217,7 @@ class SessionTab(QWidget):
         self.protocol = ProtocolArea(
             ctx, self.work, history=history, push_window=push_window, last_scan=self.bridge.last
         )
+        self.terminal.bind_protocol(self._terminal_protocol)
         self.programs = ProgramsArea(ctx, self.work, on_not_implemented)
         self.plots = PlotsArea(ctx, self.work, on_not_implemented)
         self.programs.recording_started.connect(self.plots.bind_recording)
@@ -239,6 +241,17 @@ class SessionTab(QWidget):
         self.retranslate()
         self._apply_details_open(ctx.settings.get(DETAILS_OPEN))
         self._update_connection_mode()
+
+    def _terminal_protocol(self) -> Checked | None:
+        editor = self.protocol
+        checked = editor.checked
+        if editor.pending or editor.poll.isActive() or checked is None:
+            return None
+        if checked.source is None or checked.source() is not editor.draft:
+            return None
+        if any(i.level == Level.ERROR for i in checked.issues):
+            return None
+        return checked
 
     def _on_kind(self) -> None:
         kind = self.panel.kind

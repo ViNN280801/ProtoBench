@@ -20,16 +20,18 @@ from typing import Any, Protocol, cast
 from protobench.application.edits import Document as SnapshotDocument
 from protobench.application.edits import Edit, EditCommand
 from protobench.domain.formats.descriptors import ID
-from protobench.domain.formats.document import FormatError, Node
+from protobench.domain.formats.document import Decoder, FormatError, Frozen, Node
 from protobench.domain.model.experiment import (
     Branch,
     CleanupBlock,
     ExperimentDocument,
     FaultAction,
     FaultPolicy,
+    Guard,
     IfStep,
     LogStep,
     LoopStep,
+    Monitor,
     OnError,
     ParallelStep,
     ParamValue,
@@ -58,7 +60,7 @@ from protobench.domain.model.experiment_preflight import (
     validate_static,
 )
 from protobench.domain.program.runner import ProtocolPin, preflight as runner_preflight
-from protobench.domain.validation import Issue, Level
+from protobench.domain.validation import Issue, Level, issue
 
 DEFAULT_APP_VERSION = "0.1.0.0"
 _KEEP: Any = object()
@@ -304,6 +306,14 @@ def _index_nodes(root: Node) -> dict[str, list[Node]]:
 
 def _compatible_node(old_node: Node, item: Mapping[str, Any]) -> bool:
     old_map = dict(old_node.members)
+    if old_node.descriptor and old_node.descriptor.name in (
+        "ExpMonitor",
+        "ExpGuard",
+        "ExpVariable",
+        "ExpRole",
+        "ExpSeries",
+    ):
+        return False  # Named collections have independent IDs and their own source nodes.
     if ("kind" in old_map) != ("kind" in item):
         return False
     if "kind" in item and old_map.get("kind") != item["kind"]:
@@ -352,18 +362,133 @@ def _merge_new_dict(item: dict[str, Any], index: Mapping[str, list[Node]]) -> di
 
 
 def _merge_node(
-    node: Node, known: Mapping[str, Any], index: Mapping[str, list[Node]]
+    node: Node,
+    known: Mapping[str, Any],
+    index: Mapping[str, list[Node]],
+    collections: Mapping[str, dict[str, Node]] | None = None,
 ) -> dict[str, Any]:
     members = dict(node.members)
     merged = node.tree()
     for stale in members.keys() - known.keys():
         merged.pop(stale, None)
     for key, value in known.items():
-        if key in members:
+        if collections and key in collections:
+            sources = collections[key]
+            merged[key] = [
+                _merge_node(source, item, _index_nodes(source))
+                if (source := sources.get(item["id"]))
+                else item
+                for item in value
+            ]
+        elif key in members:
             merged[key] = _merge_value(members[key], value, index)
         else:
             merged[key] = _merge_value(None, value, index)
     return merged
+
+
+type Rule = Monitor | Guard
+type Definition = Role | Variable | Series
+
+_DEFINITIONS = {
+    Role: ("roles", "ExpRole", "programs.undo.role"),
+    Variable: ("variables", "ExpVariable", "programs.undo.variable"),
+    Series: ("series", "ExpSeries", "programs.definitions.change_series"),
+}
+
+
+def _with_definitions(
+    model: ExperimentDocument, key: str, items: tuple[Definition, ...]
+) -> ExperimentDocument:
+    if key == "roles":
+        return replace(model, roles=cast("tuple[Role, ...]", items))
+    if key == "variables":
+        return replace(model, variables=cast("tuple[Variable, ...]", items))
+    return replace(model, series=cast("tuple[Series, ...]", items))
+
+
+def _has_extensions(value: Frozen) -> bool:
+    if isinstance(value, Node):
+        return bool(value.extras) or any(_has_extensions(child) for _, child in value.members)
+    if isinstance(value, tuple):
+        return any(_has_extensions(child) for child in value)
+    return False
+
+
+class _ExperimentSnapshots(SnapshotDocument[ExperimentDocument]):
+    """Removing and recreating an ID can leave equal model data but lose file extensions."""
+
+    def __init__(self, model: ExperimentDocument, sources: dict[str, dict[str, Node]]) -> None:
+        super().__init__(model)
+        self._sources = sources
+        self._saved_sources = {name: items.copy() for name, items in sources.items()}
+
+    @property
+    def modified(self) -> bool:
+        return super().modified or self._saved_sources != self._sources
+
+    def mark_saved(self) -> None:
+        self._saved_sources = {name: items.copy() for name, items in self._sources.items()}
+        super().mark_saved()
+
+
+class _CollectionEdit(EditCommand[ExperimentDocument]):
+    """Keep file extensions attached across rename, deletion, save and undo."""
+
+    def __init__(
+        self,
+        document: SnapshotDocument[ExperimentDocument],
+        after: ExperimentDocument,
+        sources: dict[str, Node],
+        old: Rule | Definition | None,
+        new: Rule | Definition | None,
+        label: str,
+        item_id: str,
+    ) -> None:
+        super().__init__(document, after, label, {"id": item_id}, None)
+        self.sources = sources
+        self.old = old
+        self.new = new
+        self.source = sources.get(old.id) if old else None
+
+    def redo(self) -> None:
+        if self.source and self.old:
+            self.sources.pop(self.old.id)
+            if self.new:
+                self.sources[self.new.id] = self.source
+        super().redo()
+
+    def undo(self) -> None:
+        if self.source and self.old:
+            if self.new:
+                self.sources.pop(self.new.id)
+            self.sources[self.old.id] = self.source
+        super().undo()
+
+
+def _rule_problem(after: ExperimentDocument, key: str, rule: Rule) -> Issue | None:
+    if isinstance(rule, Monitor):
+        if not _ID_RE.fullmatch(rule.send.command):
+            return issue("programs.rules.command")
+        if rule.send.params_dict().keys() & rule.send.params_expr_dict().keys():
+            return issue("programs.rules.duplicate")
+    path = f"{key}[{rule.id}]"
+    for problem in validate_static(after):
+        if problem.level is Level.ERROR and (
+            problem.path in (key, path) or problem.path.startswith(path + ".")
+        ):
+            return problem
+    if isinstance(rule, Monitor):
+        shape = "ExpMonitor"
+        record = ExperimentDocument("", "", monitors=(rule,)).to_tree()[key][0]
+    else:
+        shape = "ExpGuard"
+        record = ExperimentDocument("", "", guards=(rule,)).to_tree()[key][0]
+    try:
+        Decoder(lambda: None).record(record, shape, path)
+    except FormatError as exc:
+        return exc.problem
+    return None
 
 
 def _walk_with_ancestors(
@@ -403,12 +528,21 @@ class ExperimentEditor:
             model = default_experiment()
         if not model.app_version:
             model = replace(model, app_version=DEFAULT_APP_VERSION)
-        self._doc: SnapshotDocument[ExperimentDocument] = SnapshotDocument(model)
         if self._root is None and codec is not None:
             try:
                 self._root = cast("Node", codec.from_model(model).root)
             except FormatError:
                 self._root = None
+        self._sources: dict[str, dict[str, Node]] = {
+            name: {} for name in ("monitors", "guards", "roles", "variables", "series")
+        }
+        if self._root is not None:
+            for name, records in self._root.members:
+                if name in self._sources and isinstance(records, tuple):
+                    for node in records:
+                        if isinstance(node, Node) and _has_extensions(node):
+                            self._sources[name][str(dict(node.members)["id"])] = node
+        self._doc = _ExperimentSnapshots(model, self._sources)
         self._mode = EditMode.FREE
         self._mode_listeners: list[Callable[[EditMode], None]] = []
         self._serial = 0
@@ -498,7 +632,7 @@ class ExperimentEditor:
         app["version"] = self.model.app_version or DEFAULT_APP_VERSION
         known["app"] = app
         if self._root is not None:
-            return _merge_node(self._root, known, _index_nodes(self._root))
+            return _merge_node(self._root, known, _index_nodes(self._root), self._sources)
         return known
 
     def find_step(self, step_id: str) -> Step | None:
@@ -633,6 +767,7 @@ class ExperimentEditor:
     def _new_series_id(self) -> str:
         existing = {s.id for s in self.model.series}
         n = len(existing) + 1
+        existing.update(v.id for v in self.model.variables)
         while f"series_{n}" in existing:
             n += 1
         return f"series_{n}"
@@ -640,6 +775,7 @@ class ExperimentEditor:
     def _new_variable_id(self) -> str:
         existing = {v.id for v in self.model.variables}
         n = len(existing) + 1
+        existing.update(s.id for s in self.model.series)
         while f"v{n}" in existing:
             n += 1
         return f"v{n}"
@@ -899,6 +1035,95 @@ class ExperimentEditor:
             return updated
 
         return self._replace_program_step(step_id, apply, label_key, allow_params=allow_params)
+
+    def change_rule(self, old: Rule | None, new: Rule | None) -> Issue | None:
+        """Append, replace or remove one rule, returning a problem without partial changes."""
+        rule = new or old
+        if not self.can_edit_structure() or rule is None or (old and type(old) is not type(rule)):
+            return issue("programs.rules.stale")
+        monitor = isinstance(rule, Monitor)
+        key = "monitors" if monitor else "guards"
+        items: list[Rule] = list(self.model.monitors if monitor else self.model.guards)
+        if old is not None:
+            if old not in items:
+                return issue("programs.rules.stale")
+            pos = items.index(old)
+            items.pop(pos)
+        else:
+            pos = len(items)
+        if new is not None:
+            items.insert(pos, new)
+        if monitor:
+            after = replace(self.model, monitors=cast("tuple[Monitor, ...]", tuple(items)))
+        else:
+            after = replace(self.model, guards=cast("tuple[Guard, ...]", tuple(items)))
+        if new is not None:
+            problem = _rule_problem(after, key, new)
+            if problem:
+                return problem
+        if new != old:
+            label = "programs.rules.change_monitor" if monitor else "programs.rules.change_guard"
+            self._history.push(
+                _CollectionEdit(self._doc, after, self._sources[key], old, new, label, rule.id)
+            )
+        return None
+
+    def change_definition(self, old: Definition | None, new: Definition | None) -> Issue | None:
+        """Change one definition without introducing dangling references in other records."""
+        item = new or old
+        if not self.can_edit_structure() or item is None or (old and type(old) is not type(item)):
+            return issue("programs.rules.stale")
+        key, shape, label = _DEFINITIONS[type(item)]
+        items: list[Definition] = list(getattr(self.model, key))
+        if old is not None and old not in items:
+            return issue("programs.rules.stale")
+        pos = len(items) if old is None else items.index(old)
+        items[pos : pos + int(old is not None)] = [new] if new else []
+        after = _with_definitions(self.model, key, tuple(items))
+        problem = self._definition_problem(old, new, after, key, shape)
+        if problem:
+            return problem
+        if new != old:
+            self._history.push(
+                _CollectionEdit(self._doc, after, self._sources[key], old, new, label, item.id)
+            )
+        return None
+
+    def _definition_problem(
+        self,
+        old: Definition | None,
+        new: Definition | None,
+        after: ExperimentDocument,
+        key: str,
+        shape: str,
+    ) -> Issue | None:
+        if not after.roles and isinstance(old, Role):
+            return issue("experiment.no_roles")
+        if isinstance(old, Series) and isinstance(new, Series) and new.source is None:
+            original = self._sources[key].get(old.id)
+            source = dict(original.members).get("source") if original else None
+            if isinstance(source, Node) and source.extras:
+                return issue("programs.definitions.source_extensions")
+        errors = [p for p in validate_static(after) if p.level is Level.ERROR]
+        if errors:
+            previous = set(self.static_issues())
+            path = f"{key}[{new.id}]" if new else ""
+            for problem in errors:
+                if problem.path == path or problem not in previous:
+                    if (
+                        old
+                        and (not new or new.id != old.id)
+                        and problem.code == "experiment.unknown_id"
+                    ):
+                        return issue("programs.definitions.used", id=old.id, location=problem.path)
+                    return problem
+        if new:
+            single = _with_definitions(ExperimentDocument("", ""), key, (new,))
+            try:
+                Decoder(lambda: None).record(single.to_tree()[key][0], shape, f"{key}[{new.id}]")
+            except FormatError as exc:
+                return exc.problem
+        return None
 
     def add_variable(self, variable: Variable) -> bool:
         if not self.can_edit_structure() or any(v.id == variable.id for v in self.model.variables):

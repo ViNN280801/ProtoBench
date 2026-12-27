@@ -36,6 +36,9 @@ class SessionChoice:
     protocol_id: str = ""
     channel: str = ""
 
+    def matches(self, protocol_id: str) -> bool:
+        return bool(self.protocol_id) and self.protocol_id == protocol_id
+
 
 class BindingPanel(QWidget):
     """One row per role with session chooser, channel, state and compatibility."""
@@ -97,13 +100,7 @@ class BindingPanel(QWidget):
                 combo.setObjectName(f"bind_session_{role.id}")
                 combo.addItem(t("programs.bind.compat.unbound"), "")
                 chosen_index = 0
-                compatible = [
-                    ch
-                    for ch in choices
-                    if not role.protocol.id
-                    or not ch.protocol_id
-                    or ch.protocol_id == role.protocol.id
-                ]
+                compatible = [ch for ch in choices if ch.matches(role.protocol.id)]
                 for ch in compatible:
                     combo.addItem(ch.title, ch.session_id)
                     if ch.session_id == bound:
@@ -113,7 +110,7 @@ class BindingPanel(QWidget):
                     combo.insertItem(1, bound, bound)
                     chosen_index = 1
                 combo.setCurrentIndex(chosen_index)
-                combo.setEnabled(not locked and len(compatible) > 0)
+                combo.setEnabled(not locked and combo.count() > 1)
                 combo.currentIndexChanged.connect(partial(self._combo_changed_idx, role.id, combo))
                 self.table.setCellWidget(row, 2, combo)
                 self._session_combos[role.id] = combo
@@ -123,13 +120,7 @@ class BindingPanel(QWidget):
                 state_text = role_state_text(role_states.get(role.id, "unbound"), t)
                 if not bound:
                     compat = t("programs.bind.compat.unbound")
-                elif chosen is None:
-                    compat = t("programs.bind.compat.missing")
-                elif (
-                    role.protocol.id
-                    and chosen.protocol_id
-                    and role.protocol.id != chosen.protocol_id
-                ):
+                elif chosen is None or not chosen.matches(role.protocol.id):
                     compat = t("programs.bind.compat.missing")
                 else:
                     compat = t("programs.bind.compat.ok")

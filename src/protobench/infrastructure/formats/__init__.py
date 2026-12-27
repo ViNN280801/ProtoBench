@@ -29,6 +29,7 @@ from protobench.domain.formats.validate import validate
 from protobench.domain.model.experiment import ExperimentDocument
 from protobench.domain.model.experiment_preflight import validate_static
 from protobench.domain.model.protocol import Protocol
+from protobench.domain.receive.settings import Compiler
 from protobench.domain.validation import Issue, Level, issue
 from protobench.infrastructure.connection_tree import MAX_BYTES, secret_key
 from protobench.infrastructure.formats.ini import Ini, check_assignments, sections
@@ -243,6 +244,10 @@ class Codec(TreeCodec):
     kind = KIND
     shape = "Document"
 
+    def __init__(self, load: Callable[[str], ModuleType], *, compiler: Compiler | None = None):
+        super().__init__(load)
+        self.compiler: Compiler = compiler or partial(compile_pattern, load=load)
+
     def embedded(self, profile: ConnectionProfile, *, source: str = "") -> Document | None:
         """Only for an explicit bind request, after the outer W11 envelope check."""
         return None if profile.protocol is None else self.decode(profile.protocol, source=source)
@@ -254,7 +259,7 @@ class Codec(TreeCodec):
         known = root.tree(known_only=True)
         projector = Projection()
         snapshot = projector.project(known)
-        validate(known, snapshot, partial(compile_pattern, load=self.load), budget.check_time)
+        validate(known, snapshot, self.compiler, budget.check_time)
         return snapshot
 
 
