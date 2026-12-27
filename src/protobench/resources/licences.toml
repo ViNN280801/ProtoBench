@@ -1,7 +1,8 @@
 # Licences record (product spec 14.6): every shipped component.
 # "packages" lists the Python distributions a record covers (checked against pyproject.toml).
-# "files" lists the files of a Linux release folder a record covers (fnmatch patterns relative
+# "files" lists the files of a Linux or Windows release folder a record covers (fnmatch patterns relative
 # to the folder; "*" also matches "/"): the licences stage requires a record for every file.
+# Windows matches ignore case. DLL, PYD and EXE files require a pattern with that suffix.
 [[component]]
 id = "protobench"
 name = "ProtoBench"
@@ -47,11 +48,18 @@ version = "6.9.3"
 licence = "LGPL-3.0-only"
 copyright = "Copyright (C) The Qt Company Ltd."
 source = "https://code.qt.io/cgit/pyside/pyside-setup.git"
-used = "QtCore, QtGui, QtWidgets, QtSvg"
+used = "QtCore, QtGui, QtNetwork, QtWidgets, QtSvg"
 text = "LGPL-3.0.txt"
 extra_texts = ["GPL-3.0.txt"]
 packages = ["pyside6-essentials", "pyside6"]
-files = ["_internal/PySide6/*.abi3.so", "_internal/PySide6/libpyside6*", "_internal/libpyside6*"]
+files = [
+    "_internal/PySide6/*.abi3.so", "_internal/PySide6/libpyside6*", "_internal/libpyside6*",
+    "_internal/PySide6/QtCore.pyd", "_internal/PySide6/QtGui.pyd",
+    "_internal/PySide6/QtNetwork.pyd", "_internal/PySide6/QtOpenGL.pyd",
+    "_internal/PySide6/QtOpenGLWidgets.pyd", "_internal/PySide6/QtSvg.pyd",
+    "_internal/PySide6/QtSvgWidgets.pyd", "_internal/PySide6/QtWidgets.pyd",
+    "_internal/PySide6/QtTest.pyd", "_internal/PySide6/pyside6.abi3.dll",
+]
 
 [[component]]
 id = "shiboken6"
@@ -65,7 +73,10 @@ used = "the Python to C++ binding runtime"
 text = "LGPL-3.0.txt"
 extra_texts = ["GPL-3.0.txt"]
 packages = ["shiboken6"]
-files = ["_internal/shiboken6/*", "_internal/libshiboken6*"]
+files = [
+    "_internal/shiboken6/*", "_internal/libshiboken6*", "_internal/shiboken6/Shiboken.pyd",
+    "_internal/shiboken6/shiboken6.abi3.dll",
+]
 
 [[component]]
 id = "qt6"
@@ -79,7 +90,35 @@ used = "the Qt libraries bundled in the PySide6 wheel"
 text = "LGPL-3.0.txt"
 extra_texts = ["GPL-3.0.txt"]
 packages = []
-files = ["_internal/PySide6/Qt/lib/libQt6*", "_internal/PySide6/Qt/plugins/*", "_internal/PySide6/Qt/translations/*", "_internal/libQt6*"]
+files = [
+    "_internal/PySide6/Qt/lib/libQt6*", "_internal/PySide6/Qt/plugins/*",
+    "_internal/PySide6/Qt/translations/*", "_internal/libQt6*", "_internal/PySide6/Qt6Core.dll",
+    "_internal/PySide6/Qt6Gui.dll", "_internal/PySide6/Qt6Network.dll",
+    "_internal/PySide6/Qt6OpenGL.dll", "_internal/PySide6/Qt6OpenGLWidgets.dll",
+    "_internal/PySide6/Qt6Svg.dll", "_internal/PySide6/Qt6SvgWidgets.dll",
+    "_internal/PySide6/Qt6Widgets.dll", "_internal/PySide6/plugins/platforms/qwindows.dll",
+    "_internal/PySide6/Qt6Test.dll",
+    "_internal/PySide6/plugins/generic/qtuiotouchplugin.dll",
+    "_internal/PySide6/plugins/platforms/qdirect2d.dll",
+    "_internal/PySide6/plugins/platforms/qminimal.dll",
+    "_internal/PySide6/plugins/platforms/qoffscreen.dll",
+    "_internal/PySide6/plugins/styles/qmodernwindowsstyle.dll",
+    "_internal/PySide6/plugins/imageformats/qgif.dll",
+    "_internal/PySide6/plugins/imageformats/qicns.dll",
+    "_internal/PySide6/plugins/imageformats/qico.dll",
+    "_internal/PySide6/plugins/imageformats/qjpeg.dll",
+    "_internal/PySide6/plugins/imageformats/qsvg.dll",
+    "_internal/PySide6/plugins/imageformats/qtga.dll",
+    "_internal/PySide6/plugins/imageformats/qtiff.dll",
+    "_internal/PySide6/plugins/imageformats/qwbmp.dll",
+    "_internal/PySide6/plugins/imageformats/qwebp.dll",
+    "_internal/PySide6/plugins/iconengines/qsvgicon.dll",
+    "_internal/PySide6/plugins/tls/qcertonlybackend.dll",
+    "_internal/PySide6/plugins/tls/qopensslbackend.dll",
+    "_internal/PySide6/plugins/tls/qschannelbackend.dll",
+    "_internal/PySide6/plugins/networkinformation/qnetworklistmanager.dll",
+    "_internal/PySide6/translations/qt_*.qm", "_internal/PySide6/translations/qtbase_*.qm",
+]
 
 # Third-party code compiled into the Qt libraries and plugins of the PySide6 wheel (Qt 6.9.3).
 # Taken from the qt_attribution.json files of qtbase, qtsvg, qtimageformats and qtwayland at v6.9.3; each part
@@ -444,7 +483,17 @@ source = "https://www.python.org"
 used = "the interpreter and the standard library"
 text = "PSF-2.0.txt"
 packages = []
-files = ["_internal/libpython3*", "_internal/base_library.zip", "_internal/lib-dynload/*", "_internal/python3.12/lib-dynload/*"]
+files = [
+    "_internal/libpython3*", "_internal/base_library.zip", "_internal/lib-dynload/*",
+    "_internal/python3.12/lib-dynload/*", "_internal/python3.dll", "_internal/python312.dll",
+    "_internal/python313.dll", "_internal/_asyncio.pyd", "_internal/_bz2.pyd",
+    "_internal/_ctypes.pyd", "_internal/_decimal.pyd", "_internal/_elementtree.pyd",
+    "_internal/_hashlib.pyd", "_internal/_lzma.pyd", "_internal/_multiprocessing.pyd",
+    "_internal/_overlapped.pyd", "_internal/_queue.pyd", "_internal/_socket.pyd",
+    "_internal/_sqlite3.pyd", "_internal/_ssl.pyd", "_internal/_uuid.pyd", "_internal/_wmi.pyd",
+    "_internal/_zoneinfo.pyd", "_internal/pyexpat.pyd", "_internal/select.pyd",
+    "_internal/unicodedata.pyd", "_internal/winsound.pyd",
+]
 
 [[component]]
 id = "icons"
@@ -483,7 +532,7 @@ used = "starts the AppImage and mounts it; a static binary of squashfuse 0.5.2, 
 text = "appimage-runtime.txt"
 packages = []
 
-# Native libraries copied from the build machine into a Linux build (buildtools/package.py
+# Native libraries copied from the build machine (buildtools/package.py
 # drops the Astra-only ones and those every desktop provides). Texts: the Debian copyright
 # files of the packages, with the full GPL/LGPL texts they refer to.
 
@@ -573,10 +622,13 @@ version = "from the build system"
 licence = "Apache-2.0"
 copyright = "Copyright (c) 1995-2020 The OpenSSL Project Authors and others"
 source = "https://www.openssl.org"
-used = "cryptography needed by the Python ssl and hashlib modules on Ubuntu"
+used = "cryptography needed by the Python ssl and hashlib modules on Ubuntu and Windows"
 text = "Apache-2.0.txt"
 packages = []
-files = ["_internal/libcrypto.so*"]
+files = [
+    "_internal/libcrypto.so*", "_internal/libcrypto-3.dll", "_internal/libssl-3.dll",
+    "_internal/libcrypto-3-x64.dll", "_internal/libssl-3-x64.dll",
+]
 
 [[component]]
 id = "system-liblzma"
@@ -798,7 +850,10 @@ source = "https://github.com/giampaolo/psutil"
 used = "the list of network interfaces and their addresses"
 text = "psutil-BSD-3-Clause.txt"
 packages = ["psutil"]
-files = ["_internal/psutil/*", "_internal/psutil-*.dist-info/*"]
+files = [
+    "_internal/psutil/*", "_internal/psutil-*.dist-info/*",
+    "_internal/psutil/_psutil_windows.pyd",
+]
 
 [[component]]
 id = "pyusb"
@@ -865,6 +920,10 @@ source = "https://github.com/trezor/cython-hidapi"
 used = "HID device access on Windows and macOS; used under the BSD option of its three licences"
 text = "hidapi-BSD-3-Clause.txt"
 packages = ["hidapi"]
+files = [
+    "_internal/hid.cp31[23]-win_amd64.pyd", "_internal/hid.cp31[23]-win_arm64.pyd",
+    "_internal/hid.cp31[23]-win32.pyd",
+]
 
 [[component]]
 id = "regex"
@@ -878,7 +937,11 @@ used = "regular expressions with a timeout for receive framing"
 text = "regex.txt"
 extra_texts = ["CNRI-Python.txt"]
 packages = ["regex"]
-files = ["_internal/regex/*", "_internal/regex-*.dist-info/*"]
+files = [
+    "_internal/regex/*", "_internal/regex-*.dist-info/*",
+    "_internal/regex/_regex.cp31[23]-win_amd64.pyd",
+    "_internal/regex/_regex.cp31[23]-win_arm64.pyd",
+]
 
 [[component]]
 id = "pyyaml"
@@ -891,7 +954,11 @@ source = "https://github.com/yaml/pyyaml"
 used = "protocol documents"
 text = "PyYAML.txt"
 packages = ["PyYAML"]
-files = ["_internal/yaml/*", "_internal/pyyaml-*.dist-info/*"]
+files = [
+    "_internal/yaml/*", "_internal/pyyaml-*.dist-info/*",
+    "_internal/yaml/_yaml.cp31[23]-win_amd64.pyd",
+    "_internal/yaml/_yaml.cp31[23]-win_arm64.pyd",
+]
 
 [[component]]
 id = "libyaml"
@@ -941,7 +1008,63 @@ source = "https://github.com/numpy/numpy"
 used = "numeric arrays and pyqtgraph data buffers"
 text = "numpy-BSD-3-Clause.txt"
 packages = ["numpy"]
-files = ["_internal/numpy/*", "_internal/numpy-*.dist-info/*", "_internal/numpy.libs/*", "_internal/libscipy_openblas*"]
+files = [
+    "_internal/numpy/*", "_internal/numpy-*.dist-info/*", "_internal/numpy.libs/*",
+    "_internal/libscipy_openblas*",
+    "_internal/numpy/_core/_multiarray_tests.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_multiarray_tests.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/_core/_operand_flag_tests.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_operand_flag_tests.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/_core/_rational_tests.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_rational_tests.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/_core/_struct_ufunc_tests.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_struct_ufunc_tests.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/_core/_umath_tests.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_umath_tests.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/_core/_multiarray_umath.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_multiarray_umath.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/_core/_simd.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/_core/_simd.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/fft/_pocketfft_umath.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/fft/_pocketfft_umath.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/linalg/_umath_linalg.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/linalg/_umath_linalg.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/linalg/lapack_lite.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/linalg/lapack_lite.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_bounded_integers.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_bounded_integers.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_common.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_common.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_generator.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_generator.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_mt19937.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_mt19937.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_pcg64.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_pcg64.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_philox.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_philox.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/_sfc64.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/_sfc64.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/bit_generator.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/bit_generator.cp31[23]-win_arm64.pyd",
+    "_internal/numpy/random/mtrand.cp31[23]-win_amd64.pyd",
+    "_internal/numpy/random/mtrand.cp31[23]-win_arm64.pyd",
+]
+
+# NumPy 2.5.5 cp312-win_amd64: numpy/__config__.py and the wheel's LICENSE.txt.
+# The other DLL in numpy.libs is a separate runtime with its own terms.
+[[component]]
+id = "numpy-openblas-windows"
+name = "OpenBLAS (NumPy for Windows)"
+group = "runtime"
+version = "0.3.34.237.2"
+licence = "BSD-3-Clause AND BSD-3-Clause-Open-MPI AND (GPL-3.0-or-later WITH GCC-exception-3.1)"
+copyright = "Copyright (c) 2011-2014, The OpenBLAS Project. See numpy-windows.txt for LAPACK and GCC notices."
+source = "https://github.com/OpenMathLib/OpenBLAS/"
+used = "OpenBLAS with LAPACK and the GCC runtime linked into the NumPy linear algebra library"
+text = "numpy-windows.txt"
+packages = []
+files = ["_internal/numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll"]
 
 [[component]]
 id = "colorama"

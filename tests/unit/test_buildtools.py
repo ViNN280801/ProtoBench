@@ -5,6 +5,7 @@ of its numbers."""
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import platform
 import re
@@ -12,7 +13,9 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -918,6 +921,9 @@ def test_check_build_runs_the_lazy_modules_and_on_linux_the_platform_plugin(
         return ["numpy: in the program"]
 
     monkeypatch.setattr(package, "check_lazy_modules", lazy)
+    monkeypatch.setattr(
+        package, "check_windows_version", lambda program: calls.append(program.name)
+    )
     monkeypatch.setattr(package, "check_platform_plugin", lambda folder: calls.append("plugin"))
     monkeypatch.setattr(sys, "platform", "linux")
     notes = package.check_build(tmp_path)
@@ -926,11 +932,76 @@ def test_check_build_runs_the_lazy_modules_and_on_linux_the_platform_plugin(
     calls.clear()
     monkeypatch.setattr(sys, "platform", "win32")
     assert package.check_build(tmp_path) == ["numpy: in the program"]
-    assert calls == ["lazy"]
+    assert calls == ["lazy", "ProtoBench.exe"]
     calls.clear()
     monkeypatch.setattr(sys, "platform", "darwin")
     assert "skipped" in package.check_build(tmp_path)[0]
     assert calls == []
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_version_resource_only_in_windows_work_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    work = tmp_path / "work"
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(package, "generated_entry", lambda: "")
+    monkeypatch.setattr(package, "prune_linux", lambda folder: [])
+    monkeypatch.setattr(shutil, "copytree", lambda *args, **kwargs: None)
+    commands: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: commands.append(cmd))
+    target = package.Target("1.2.3.65535", "6.22.3", "3.12", platform, "x86_64")
+
+    package.pyinstaller(target, work_root=work, release_root=tmp_path / "release")
+
+    (cmd,) = commands
+    if platform != "win32":
+        assert "--version-file" not in cmd
+        return
+    resource = Path(cmd[cmd.index("--version-file") + 1])
+    assert resource.parent == work
+    text = resource.read_text(encoding="utf-8")
+    assert "filevers=(1, 2, 3, 65535)" in text
+    assert "prodvers=(1, 2, 3, 65535)" in text
+    assert "StringStruct('FileVersion', '1.2.3.65535')" in text
+    assert "StringStruct('ProductVersion', '1.2.3.65535')" in text
+    assert "StringStruct('OriginalFilename', 'ProtoBench.exe')" in text
+    assert "StringStruct('ProductName', 'ProtoBench')" in text
+
+
+@pytest.mark.parametrize("value", ["1.2.3", "1.2.3.4.5", "1.0.-1.2", "1.2.3.65536", "1.2.3.x"])
+def test_windows_resource_refuses_invalid_version(value: str) -> None:
+    with pytest.raises(ValueError, match="version"):
+        package.windows_version_resource(value)
+
+
+@pytest.mark.parametrize("defect", ["missing", "file", "product", "none"])
+def test_packaged_windows_version_is_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defect: str
+) -> None:
+    program = tmp_path / "ProtoBench.exe"
+    high, low = (1 << 16) | 2, (3 << 16) | 4
+    info = SimpleNamespace(
+        ffi=SimpleNamespace(
+            fileVersionMS=high,
+            fileVersionLS=0 if defect == "file" else low,
+            productVersionMS=0 if defect == "product" else high,
+            productVersionLS=low,
+        )
+    )
+
+    def read(path: str) -> SimpleNamespace | None:
+        assert path == str(program)
+        return None if defect == "missing" else info
+
+    module = SimpleNamespace(read_version_info_from_executable=read)
+    monkeypatch.setattr(metadata, "version", lambda name: "1.2.3.4")
+    monkeypatch.setattr(importlib, "import_module", lambda name: module)
+    if defect == "none":
+        package.check_windows_version(program)
+    else:
+        with pytest.raises(RuntimeError, match="version"):
+            package.check_windows_version(program)
 
 
 def test_check_start_timeout_is_a_clear_stage_failure(

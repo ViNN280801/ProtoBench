@@ -3,9 +3,9 @@
 Checks the record itself (loads, texts exist), the runtime dependency closure of the
 installed ``protobench`` package and, when a build exists, every distribution and every
 top-level Python package found in its ``_internal`` folder (in a macOS ``.app``: its
-``Contents/Frameworks`` folder). A Linux release folder must have a
-record for every file in it (the records' ``files`` patterns); Windows and macOS builds are
-checked by distribution only until their file lists are known, and the stage says so.
+``Contents/Frameworks`` folder). Linux and Windows release folders must have a record
+for every file in them (the records' ``files`` patterns). macOS builds are checked by
+distribution only.
 """
 
 from __future__ import annotations
@@ -89,12 +89,19 @@ def built_distributions(internal: Path) -> set[str]:
 def uncovered_files(folder: Path, components: Iterable[Component]) -> list[str]:
     """Files (and links) of a release folder that no record's ``files`` pattern matches."""
     patterns = [p for c in components for p in c.files]
+    windows = "-windows-" in folder.name.lower()
+    if windows:
+        patterns = [p.lower() for p in patterns]
+    # A package's data glob must never grant coverage to an arbitrary Windows binary.
+    native = [p for p in patterns if p.endswith((".dll", ".pyd", ".exe"))]
     out: list[str] = []
     for path in sorted(folder.rglob("*")):
         if path.is_dir() and not path.is_symlink():
             continue
         rel = path.relative_to(folder).as_posix()
-        if not any(fnmatchcase(rel, p) for p in patterns):
+        name = rel.lower() if windows else rel
+        binary = windows and name.endswith((".dll", ".pyd", ".exe"))
+        if not any(fnmatchcase(name, p) for p in (native if binary else patterns)):
             out.append(rel)
     return out
 
@@ -142,16 +149,13 @@ def main() -> int:
         needed |= found
     problems = check(components, needed)
     for folder, _internal in builds:
-        if "-linux-" in folder.name:
+        if "-linux-" in folder.name or "-windows-" in folder.name.lower():
             missing = uncovered_files(folder, components)
             problems.extend(f"{folder.name}: no record for {m}" for m in missing)
             if not missing:
                 print(f"build {folder.name}: every file has a record")
         else:
-            print(
-                f"build {folder.name}: per-file records skipped, they are kept for Linux "
-                "builds only (checked by distribution)"
-            )
+            print(f"build {folder.name}: per-file records skipped (checked by distribution)")
     for line in problems:
         print(line)
     if problems:

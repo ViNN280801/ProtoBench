@@ -665,18 +665,132 @@ def test_every_licence_text_is_used_by_a_record() -> None:
     assert {p.name for p in folder.glob("*.txt")} - used == set()
 
 
-def test_check_of_a_windows_build_says_the_file_check_is_skipped(
+WINDOWS_FILE_RECORDS = {
+    "ProtoBench.exe": "pyinstaller-bootloader",
+    "_internal/numpy/random/mtrand.cp312-win_amd64.pyd": "numpy",
+    "_internal/base_library.zip": "python",
+    "_internal/python312.dll": "python",
+    "_internal/_ssl.pyd": "python",
+    "_internal/select.pyd": "python",
+    "_internal/libcrypto-3.dll": "system-openssl",
+    "_internal/libusb_package/libusb-1.0.dll": "libusb",
+    "_internal/hid.cp312-win_amd64.pyd": "hidapi",
+    "_internal/PySide6/QtCore.pyd": "pyside6",
+    "_internal/PySide6/QtTest.pyd": "pyside6",
+    "_internal/PySide6/Qt6Test.dll": "qt6",
+    "_internal/PySide6/plugins/generic/qtuiotouchplugin.dll": "qt6",
+    "_internal/PySide6/plugins/platforms/qdirect2d.dll": "qt6",
+    "_internal/PySide6/pyside6.abi3.dll": "pyside6",
+    "_internal/shiboken6/Shiboken.pyd": "shiboken6",
+    "_internal/PySide6/Qt6Core.dll": "qt6",
+    "_internal/PySide6/plugins/platforms/qwindows.dll": "qt6",
+    "_internal/PySide6/translations/qtbase_ru.qm": "qt6",
+}
+
+
+def test_numpy_windows_extensions_and_openblas_require_their_own_records(tmp_path: Path) -> None:
+    folder = tmp_path / "ProtoBench-windows-x86_64"
+    records = shipped()
+    modules = (
+        "_multiarray_tests",
+        "_operand_flag_tests",
+        "_rational_tests",
+        "_struct_ufunc_tests",
+        "_umath_tests",
+    )
+    extensions = [
+        f"_internal/numpy/_core/{module}.cp{abi}-win_amd64.pyd"
+        for module in modules
+        for abi in ("312", "313")
+    ]
+    binary = "_internal/numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll"
+    for relative in [*extensions, binary]:
+        file = folder / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    assert licences_check.uncovered_files(folder, records) == []
+    assert licences_check.uncovered_files(
+        folder, (c for c in records if c.id != "numpy")
+    ) == sorted(extensions)
+    assert licences_check.uncovered_files(
+        folder, (c for c in records if c.id != "numpy-openblas-windows")
+    ) == [binary]
+    (blas,) = (c for c in records if c.id == "numpy-openblas-windows")
+    assert blas.version == "0.3.34.237.2"
+    text = (_RESOURCES / "licences" / blas.text).read_text(encoding="utf-8")
+    assert text.count(r"Files: numpy.libs\libscipy_openblas*.dll") == 3
+    for part in ("OpenBLAS", "LAPACK", "GCC runtime library"):
+        assert f"Name: {part}" in text
+
+
+def test_windows_file_patterns_identify_the_component() -> None:
+    components = shipped()
+    for relative, expected in WINDOWS_FILE_RECORDS.items():
+        matching = [
+            component.id
+            for component in components
+            if any(fnmatchcase(relative, pattern) for pattern in component.files)
+        ]
+        assert matching == [expected], relative
+
+
+def test_windows_build_checks_file_records_and_distributions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Only Linux builds have per-file records; another build is checked by distribution
-    and the output says that the file check did not run."""
+    """Check a Windows folder on any host, including case variations in DLL names."""
     name = "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-windows-x86_64"
-    (tmp_path / "release" / name / "_internal").mkdir(parents=True)
-    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path / "release")
+    folder = tmp_path / name
+    for relative in (*WINDOWS_FILE_RECORDS, "_internal/LIBSSL-3.DLL"):
+        file = folder / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path)
+
     assert licences_check.main() == 0
     out = capsys.readouterr().out
-    assert f"build {name}: per-file records skipped" in out
-    assert f"build {name}: 0 distributions" in out
+    assert f"build {name}: every file has a record" in out
+    assert re.search(rf"build {re.escape(name)}: [0-9]+ distributions", out)
+    assert "skipped" not in out
+
+
+def test_windows_build_reports_every_unknown_file_and_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    name = "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-windows-aarch64-extended"
+    folder = tmp_path / name
+    unknown = (
+        "extra.exe",
+        "_internal/foreign.dll",
+        "_internal/_foreign.pyd",
+        "_internal/libpython3unknown.dll",
+        "_internal/PySide6/Qt6Unknown.dll",
+        "_internal/PySide6/plugins/platforms/qforeign.dll",
+        "_internal/numpy.libs/foreign.dll",
+        "_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+        "_internal/numpy.libs/libscipy_openblas64_-unverified.dll",
+        "_internal/numpy.libs/extra/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+        "_internal/shiboken6/vcruntime140.dll",
+        "_internal/PySide6/msvcp140.dll",
+        "_internal/PySide6/opengl32sw.dll",
+        "_internal/numpy/random/mtrand.cp312-win_amm64.pyd",
+        "_internal/numpy/random/subdir/mtrand.cp312-win_amd64.pyd",
+        "_internal/regex/_regex.cp312-win_ard64.pyd",
+        "_internal/vendor/hid.cp312-win_amd64.pyd",
+        "_internal/ghostpkg-1.0.dist-info/METADATA",
+    )
+    for relative in unknown:
+        file = folder / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path)
+
+    assert licences_check.main() == 1
+    out = capsys.readouterr().out
+    for relative in unknown:
+        assert f"{name}: no record for {relative}" in out
+    assert "package ghostpkg has no licences record" in out
+    assert "every file has a record" not in out
+    assert "skipped" not in out
 
 
 def test_packaging_tools_never_enter_the_build() -> None:

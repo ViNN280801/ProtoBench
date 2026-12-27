@@ -19,8 +19,8 @@ class LicencesError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Component:
     """One component: ``packages`` are the Python distributions it covers, ``files`` the
-    files of a Linux release folder (fnmatch patterns), ``text`` and ``extra_texts`` licence
-    text files under ``resources/licences``."""
+    files of a Linux or Windows release folder (fnmatch patterns), ``text`` and ``extra_texts``
+    licence text files under ``resources/licences``."""
 
     id: str
     name: str

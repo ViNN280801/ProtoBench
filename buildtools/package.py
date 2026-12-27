@@ -236,6 +236,52 @@ def icon_options(platform: str) -> tuple[str, ...]:
     return ("--icon", str(ICONS / folder / f"protobench.{suffix}"))
 
 
+def _windows_version_parts(version: str) -> tuple[int, ...]:
+    """The PE fixed version contains four unsigned 16-bit words."""
+    parts = version.split(".")
+    if len(parts) != 4 or not all(
+        p.isascii() and p.isdecimal() and len(p) <= 5 and int(p) <= 65535 for p in parts
+    ):
+        raise ValueError(f"invalid Windows version: {version!r}")
+    return tuple(map(int, parts))
+
+
+def windows_version_resource(version: str) -> str:
+    """PyInstaller version file with one Unicode string table (0409, code page 1200)."""
+    parts = _windows_version_parts(version)
+    return f"""VSVersionInfo(
+    ffi=FixedFileInfo(filevers={parts}, prodvers={parts}),
+    kids=[
+        StringFileInfo([StringTable('040904B0', [
+            StringStruct('FileDescription', {NAME!r}),
+            StringStruct('FileVersion', {version!r}),
+            StringStruct('OriginalFilename', '{NAME}.exe'),
+            StringStruct('ProductName', {NAME!r}),
+            StringStruct('ProductVersion', {version!r}),
+        ])]),
+        VarFileInfo([VarStruct('Translation', [1033, 1200])]),
+    ],
+)
+"""
+
+
+def check_windows_version(program: Path) -> None:
+    """Read back both numeric PE versions before running the Windows build."""
+    version = metadata.version("protobench")
+    major, minor, patch, tweak = _windows_version_parts(version)
+    expected = ((major << 16) | minor, (patch << 16) | tweak)
+    reader = importlib.import_module("PyInstaller.utils.win32.versioninfo")
+    info = reader.read_version_info_from_executable(str(program))
+    if info is None or info.ffi is None:
+        raise RuntimeError(f"{program.name}: missing Windows version resource")
+    fixed = info.ffi
+    if (fixed.fileVersionMS, fixed.fileVersionLS) != expected or (
+        fixed.productVersionMS,
+        fixed.productVersionLS,
+    ) != expected:
+        raise RuntimeError(f"{program.name}: expected file and product version {version}")
+
+
 def source_revision() -> str:
     """The source commit embedded in a frozen smoke build, or ``unknown`` outside git."""
     try:
@@ -424,6 +470,8 @@ def _pyinstaller_cmd(
     ]  # fmt: skip
     for src, dest in extra_data:
         cmd.extend(["--add-data", f"{src}{sep}{dest}"])
+    if sys.platform == "win32":
+        cmd.extend(["--version-file", str(work_dir / "version.txt")])
     if sys.platform in ("win32", "darwin"):
         cmd.append("--windowed")
     cmd.append(str(entry))
@@ -448,6 +496,8 @@ def pyinstaller(
     work.mkdir(parents=True, exist_ok=True)
     entry = work / "protobench_entry.py"
     entry.write_text(generated_entry(), "utf-8")
+    if sys.platform == "win32":
+        (work / "version.txt").write_text(windows_version_resource(target.version), "utf-8")
     cmd = _pyinstaller_cmd(entry, extra_data, work=work)
     subprocess.run(cmd, cwd=ROOT, check=True)
     folder = out_root / target.folder
@@ -1015,10 +1065,12 @@ def check_lazy_modules(folder: Path) -> list[str]:
 
 def check_build(folder: Path) -> list[str]:
     """Checks of the built folder before it is started (Windows and Linux; on macOS the
-    program sits inside the ``.app``): the lazy modules, and on Linux the platform plugin."""
+    program sits inside the ``.app``): lazy modules, Windows versions and Linux platform plugin."""
     if sys.platform == "darwin":
         return ["build checks skipped on macOS"]
     notes = check_lazy_modules(folder)
+    if sys.platform == "win32":
+        check_windows_version(folder / exe_name())
     if sys.platform.startswith("linux"):
         check_platform_plugin(folder)
         notes.append("libqxcb.so: every library found")
