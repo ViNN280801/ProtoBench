@@ -1,0 +1,206 @@
+"""The same compiled predicates work on live and archived exchange records."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from protobench.application.exchange import FrameDecode, Record
+from protobench.application.observation import Source
+from protobench.application.observation_filters import (
+    MAX_MASK_BYTES,
+    MAX_QUERY,
+    MAX_RULES,
+    FilterError,
+    Filters,
+    Rule,
+    field_value,
+)
+from protobench.domain.devices import ChannelKind
+
+SOURCE = Source("s", "Probe", "Power Systems", "LX", "ABCD", "0123", "F12", "B", "P", "device")
+RECORD = Record(
+    "s", 1, 121, 240, ChannelKind.USB, "rx", b"\xab\x00\x7e", "device", "pc", 0, command_id="read"
+)
+
+
+def test_unknown_tcp_role_is_not_a_client() -> None:
+    source = replace(SOURCE, origin="pcapng", protocol="TCP")
+    record = replace(RECORD, channel=ChannelKind.TCP_CLIENT)
+    assert field_value("channel", source, record) == "TCP"
+    assert not Filters(channel=ChannelKind.TCP_CLIENT.value).compile()(source, record)
+    assert Filters(rules=(Rule("channel", "TCP"),)).compile()(source, record)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("", True),
+        ("   ", True),
+        (" ab007E ", True),
+        ("\tAB 00\n7e", True),
+        ("ab ?0 7?", True),
+        ("?b??7E", True),
+        ("?? ?? ??", True),
+        ("?? ?? ?? ??", False),
+        ("a? 7?", False),
+        ("ab 0?", True),
+        ("b0", False),
+        ("b?", False),
+        ("AA", False),
+    ],
+)
+def test_hex_search_is_byte_aligned(query: str, expected: bool) -> None:
+    check = Filters(query=query, mode="hex").compile()
+    assert check(SOURCE, RECORD) is expected
+
+
+def test_masked_search_preserves_partial_overlaps_and_has_bounded_width() -> None:
+    check = Filters(query="a? ?? b1", mode="hex").compile()
+    assert check(SOURCE, replace(RECORD, raw=b"\xa2\xa3\x00\xb1"))
+    mask = "??" * (MAX_MASK_BYTES - 1) + "f?"
+    check = Filters(query=mask, mode="hex").compile()
+    data = bytes(100_000)
+    assert not check(SOURCE, replace(RECORD, raw=data))
+    assert check(SOURCE, replace(RECORD, raw=data + b"\xff"))
+    assert not check(SOURCE, RECORD)
+
+
+@pytest.mark.parametrize(
+    ("query", "position"),
+    [
+        ("Z1", 1),
+        (" AB 0g", 6),
+        ("A B", 2),
+        ("AB\nF", 4),
+        ("0x01", 2),
+        ("0\u0660", 2),
+        ("aa" * (MAX_QUERY // 2 + 1), MAX_QUERY + 1),
+        ("??" * (MAX_MASK_BYTES + 1), MAX_MASK_BYTES * 2 + 1),
+    ],
+)
+def test_hex_error_points_into_original_text(query: str, position: int) -> None:
+    with pytest.raises(FilterError) as error:
+        Filters(query=query, mode="hex").compile()
+    assert error.value.position == position
+
+
+def test_text_casefold_does_not_join_bytes_across_invalid_utf8_or_packet_boundaries() -> None:
+    text = "Stra\u00dfe \u0394".encode()
+    check = Filters(query="STRASSE \u03b4").compile()
+    assert check(SOURCE, replace(RECORD, raw=b"\xff" + text + b"\xf0"))
+    assert not check(SOURCE, replace(RECORD, raw=b"stra\xffsse " + text[-2:]))
+    assert not check(SOURCE, replace(RECORD, raw=text[:-2]))
+    assert not check(SOURCE, replace(RECORD, raw=text[-2:]))
+    assert check(SOURCE, replace(RECORD, raw=bytes(65531) + text + bytes(65536)))
+    assert not check(SOURCE, replace(RECORD, raw=bytes(150_000)))
+    assert not Filters(query=" ").compile()(SOURCE, RECORD)
+
+
+def test_metadata_and_inclusive_time_and_size_bounds_are_conjunctive() -> None:
+    check = Filters(
+        manufacturer="WER sys",
+        channel="usb",
+        direction="rx",
+        after_ns=240,
+        before_ns=240,
+        min_bytes=3,
+        max_bytes=3,
+    ).compile()
+    assert check(SOURCE, RECORD)
+    for other in (
+        replace(RECORD, wall_ns=239),
+        replace(RECORD, wall_ns=241),
+        replace(RECORD, raw=b"12"),
+        replace(RECORD, raw=b"1234"),
+        replace(RECORD, channel=ChannelKind.HID),
+        replace(RECORD, direction="tx"),
+    ):
+        assert not check(SOURCE, other)
+    unknown = replace(SOURCE, manufacturer="")
+    assert not check(unknown, RECORD)
+    check = Filters(manufacturer="?").compile()
+    assert check(unknown, RECORD)
+    assert not check(SOURCE, RECORD)
+    assert Filters().compile()(unknown, RECORD)
+
+
+def test_error_filter_includes_transport_and_frame_errors() -> None:
+    check = Filters(errors_only=True).compile()
+    event = replace(RECORD, direction="event", error=True, event="monitor.timeout", raw=b"")
+    assert check(SOURCE, event)
+    assert check(SOURCE, replace(RECORD, problem="crc"))
+    assert check(SOURCE, replace(RECORD, frames=(FrameDecode(None, False, (), "crc"),)))
+    assert not check(SOURCE, RECORD)
+    assert Filters(direction="event", max_bytes=0).compile()(SOURCE, event)
+    assert not Filters(direction="event").compile()(SOURCE, RECORD)
+
+
+def test_context_menu_and_exact_rules_share_the_same_field_values() -> None:
+    expected = dict(
+        name="Probe",
+        manufacturer="Power Systems",
+        model="LX",
+        vid="ABCD",
+        pid="0123",
+        serial="F12",
+        address="B",
+        protocol="P",
+        command="read",
+        length="3",
+        direction="rx",
+        channel="usb",
+        event="",
+        peer="device",
+        local="pc",
+        tx_ref="0",
+        data="AB 00 7E",
+    )
+    for field, value in expected.items():
+        assert field_value(field, SOURCE, RECORD) == value
+        assert Filters(rules=(Rule(field, value),)).compile()(SOURCE, RECORD)
+        assert not Filters(rules=(Rule(field, value, True),)).compile()(SOURCE, RECORD)
+    empty = replace(RECORD, tx_ref=None, command_id=None)
+    assert field_value("tx_ref", SOURCE, empty) == field_value("command", SOURCE, empty) == ""
+    with pytest.raises(FilterError):
+        field_value("unknown", SOURCE, empty)
+
+
+def test_allow_any_in_one_group_and_veto_independently_in_each_group() -> None:
+    check = Filters(
+        rules=(
+            Rule("channel", "usb"),
+            Rule("channel", "hid"),
+            Rule("direction", "rx"),
+            Rule("direction", "tx"),
+            Rule("direction", "tx", True),
+            Rule("peer", "blocked", True),
+        )
+    ).compile()
+    assert check(SOURCE, RECORD)
+    assert check(SOURCE, replace(RECORD, channel=ChannelKind.HID))
+    assert not check(SOURCE, replace(RECORD, channel=ChannelKind.UDP))
+    assert not check(SOURCE, replace(RECORD, direction="tx"))
+    assert not check(SOURCE, replace(RECORD, peer="blocked"))
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        Filters(mode="invalid"),
+        Filters(direction="in"),
+        Filters(channel="unknown"),
+        Filters(after_ns=2, before_ns=1),
+        Filters(min_bytes=3, max_bytes=2),
+        Filters(min_bytes=-1),
+        Filters(max_bytes=-1),
+        Filters(query="a" * (MAX_QUERY + 1)),
+        Filters(rules=(Rule("not-a-field", "x"),)),
+        Filters(rules=(Rule("peer", "x"),) * (MAX_RULES + 1)),
+    ],
+)
+def test_invalid_filter_is_rejected_before_any_records_are_read(spec: Filters) -> None:
+    with pytest.raises(FilterError) as error:
+        spec.compile()
+    assert error.value.position >= 1

@@ -1,0 +1,45 @@
+"""Property checks for untrusted filter strings and byte masks."""
+
+from __future__ import annotations
+
+from hypothesis import example, given, strategies as st
+
+from protobench.application.exchange import Record
+from protobench.application.observation import Source
+from protobench.application.observation_filters import FilterError, Filters
+from protobench.domain.devices import ChannelKind
+
+SOURCE = Source("s", "probe")
+
+
+def check(spec: Filters, raw: bytes) -> bool:
+    return spec.compile()(SOURCE, Record("s", 1, 2, 3, ChannelKind.USB, "rx", raw))
+
+
+@given(st.text(max_size=150), st.binary(max_size=150))
+def test_query_errors_are_local_and_text_matches_folded_unicode(query: str, raw: bytes) -> None:
+    decoded = raw.decode("utf-8", "surrogateescape").casefold()
+    assert check(Filters(query=query), raw) == (query.casefold() in decoded)
+    try:
+        result = check(Filters(query=query, mode="hex"), raw)
+    except FilterError as error:
+        assert 1 <= error.position <= len(query)
+    else:
+        assert isinstance(result, bool)
+
+
+@given(
+    st.lists(st.text(alphabet="0123456789abcdef???", min_size=2, max_size=2), max_size=12),
+    st.binary(max_size=120),
+)
+@example(["a?", "??", "Ab"], b"\xab\xaa\xcd\xab")
+@example(["bc"], b"\xab\xcd")
+def test_hex_search_agrees_with_a_byte_aligned_reference(pairs: list[str], raw: bytes) -> None:
+    pattern = "".join(pairs).lower()
+    data = raw.hex()
+    expected = any(
+        all(digit == "?" or digit == data[start + i] for i, digit in enumerate(pattern))
+        for start in range(0, len(data) - len(pattern) + 1, 2)
+    )
+    for delimiter in ("", " \t"):
+        assert check(Filters(query=delimiter.join(pairs), mode="hex"), raw) == expected

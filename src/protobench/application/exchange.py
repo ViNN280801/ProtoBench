@@ -222,6 +222,18 @@ class Exchange:
         self._previous = 0
         self.stats: Totals = Totals()
         self._sinks: dict[str, Sink] = {}
+        self._observers: set[Callable[[Record], None]] = set()
+
+    def observe(self, receive: Callable[[Record], None]) -> Callable[[], None]:
+        """Enqueue new physical events and later per-sequence frame annotations."""
+        with self._lock:
+            self._observers.add(receive)
+
+        def detach() -> None:
+            with self._lock:
+                self._observers.discard(receive)
+
+        return detach
 
     def configure(self, channel: ChannelKind, tls: bool) -> None:
         with self._lock:
@@ -253,7 +265,7 @@ class Exchange:
                 self._rx_pending.clear()
                 self._chunk_seqs.clear()
 
-    def _append(self, record: Record) -> Record:
+    def _append(self, record: Record, *, physical: bool = True) -> Record:
         self._seq += 1
         if self._start is None:
             self._start = self._previous = record.mono_ns
@@ -263,6 +275,9 @@ class Exchange:
         self._previous = record.mono_ns
         for sink in self._sinks.values():
             sink.offer(record)
+        if physical:
+            for receive in self._observers:
+                receive(record)
         self._ring.append(record)
         self._bytes += record.memory_cost
         self._trim()
@@ -362,6 +377,10 @@ class Exchange:
             self._decoded_cost[target.seq] = delta if prev_cost is None else prev_cost + delta
             self._bytes += delta
             self._revision += 1
+            if self._observers:
+                updated = self._enrich_locked(target)
+                for receive in self._observers:
+                    receive(updated)
             self._trim()
             return
         now = time.monotonic_ns()
@@ -385,7 +404,8 @@ class Exchange:
                 decoded=received.values,
                 problem=received.problem.code if received.problem is not None else "",
                 error=received.problem is not None,
-            )
+            ),
+            physical=False,
         )
 
     def _record(self, event: SessionEvent) -> Record | None:
