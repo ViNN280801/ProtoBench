@@ -951,6 +951,7 @@ def _run_window(
 
         ctx.runs = create_run_coordinator(path)
     window = MainWindow(ctx)
+    window.use_desktop()
     window.first_painted.connect(splash.finish)
     failed = False
     previous_hook = sys.excepthook

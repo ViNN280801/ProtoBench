@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from html import escape
 from typing import Any
 
@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QPersistentModelIndex,
     QRect,
     QSize,
+    Signal,
     Qt,
 )
 from PySide6.QtGui import (
@@ -22,10 +23,12 @@ from PySide6.QtGui import (
     QIcon,
     QImage,
     QImageReader,
+    QKeyEvent,
     QLinearGradient,
     QPainter,
     QPaintEvent,
     QPen,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -33,6 +36,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -46,6 +50,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QStyle,
     QStyleOptionViewItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -57,20 +62,15 @@ from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanRe
 from protobench.domain.network import TcpSettings
 from protobench.domain.serial import FLOW_CONTROLS, PARITIES, STOP_BITS, SerialSettings
 from protobench.domain.usb import HID_LIMITS, REPORT_TYPES, HidSettings
-from protobench.presentation.context import UiContext
-
-
-_CLASSES = (
-    "refractometer",
-    "spectrophotometer",
-    "fluorimeter",
-    "spectrofluorimeter",
-    "capillary_electrophoresis",
-    "autosampler",
-    "pump",
-    "column_thermostat",
-    "degasser",
+from protobench.presentation.connection.catalog_page import (
+    DEVICE_CLASSES as _CLASSES,
+    CatalogFilters,
+    DeviceBanner,
+    ExampleButton,
+    channel_labels,
+    device_order,
 )
+from protobench.presentation.context import UiContext
 
 
 def _tip(*parts: str) -> str:
@@ -139,6 +139,11 @@ class _Preview(QWidget):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         colors = self._ctx.themes.theme.colors
+        if isinstance(self.parentWidget(), DeviceBanner):
+            painter = QPainter(self)
+            _draw_preview(painter, self._image, self.rect())
+            painter.end()
+            return
         gradient = QLinearGradient(0, 0, self.width(), self.height())
         gradient.setColorAt(0, QColor(colors["base"]))
         gradient.setColorAt(1, QColor(colors["highlight_soft"]))
@@ -174,7 +179,8 @@ class _Cards(QStyledItemDelegate):
         # IconMode wraps when the last tile reaches the viewport's right edge.
         width = max(1, self._view.viewport().width() - 1)
         columns = max(1, width // (11 * line))
-        return QSize(width // columns, 10 * line)
+        tile_height = min(10 * line, max(9 * line, self._view.viewport().height() // 3))
+        return QSize(width // columns, tile_height)
 
     def paint(
         self,
@@ -211,10 +217,11 @@ class _Cards(QStyledItemDelegate):
             side = line * 3 // 2
             inset = side + 4
             _draw_preview(painter, image, panel.adjusted(inset, 3, -inset, -3))
-            badge = QRect(panel.left() + 3, panel.top() + 3, side, side)
+            badge = QRect(panel.right() - side - 3, panel.top() + 3, side, side)
             painter.setBrush(QColor(c["base"]))
-            painter.drawRoundedRect(badge, 5, 5)
+            painter.drawEllipse(badge)
             icon.paint(painter, badge.adjusted(2, 2, -2, -2))
+            self._channel_badge(painter, panel, self._visible[row])
         title, _, kind = str(index.data()).rpartition("\n")
         text = QRect(panel.left() + 3, panel.bottom() + 4, panel.width() - 6, line + 2)
         font = self._view.font()
@@ -232,9 +239,30 @@ class _Cards(QStyledItemDelegate):
             text.translate(0, line + 2)
         painter.restore()
 
+    def _channel_badge(self, painter: QPainter, panel: QRect, device: CatalogDevice) -> None:
+        labels = channel_labels(device, self._ctx)
+        if not labels:
+            return
+        painter.save()
+        colors = self._ctx.themes.theme.colors
+        font = self._view.font()
+        font.setPointSizeF(font.pointSizeF() * 0.8)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(labels) + 10
+        if width < panel.width() // 2:
+            badge = QRect(panel.left() + 2, panel.top() + 2, width, metrics.height() + 6)
+            painter.setBrush(QColor(colors["base"]))
+            painter.drawRoundedRect(badge, 5, 5)
+            painter.setPen(QColor(colors["muted_text"]))
+            painter.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), labels)
+        painter.restore()
+
 
 class DeviceCatalog(QDialog):
     """A local form. Only explicit acceptance publishes a selection to the owning session."""
+
+    availability_changed = Signal(bool)
 
     def __init__(
         self,
@@ -244,9 +272,15 @@ class DeviceCatalog(QDialog):
         current: LibraryEntry | None = None,
         draft: ChannelDraft | None = None,
         last_scan: Callable[[ChannelKind], ScanResult | None] = lambda _: None,
+        *,
+        embedded: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("device_catalog")
+        self._embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
+            catalog = tuple(sorted(catalog, key=device_order))
+        self.setObjectName("inline_catalog" if embedded else "device_catalog")
         self.ctx, self._catalog = ctx, catalog
         self._current, self._draft = current, draft
         self._last_scan = last_scan
@@ -270,7 +304,7 @@ class DeviceCatalog(QDialog):
         # Keep a bounded, dialog-local cache. Filtering must not decode the same PNG again.
         self._image = lru_cache(maxsize=16)(_decode_preview)
         illustrated = any(d.entry.preview_png for d in catalog)
-        if illustrated:
+        if illustrated or embedded:
             self.devices.setViewMode(QListView.ViewMode.IconMode)
             self.devices.setMovement(QListView.Movement.Static)
             self.devices.setResizeMode(QListView.ResizeMode.Adjust)
@@ -282,12 +316,21 @@ class DeviceCatalog(QDialog):
         self.category.setIconSize(QSize(side, side) * 0.75)
         self.none_found = _label(self)
         search_box = QVBoxLayout()
-        search_box.addWidget(self.search)
-        search_box.addWidget(self.category)
+        self.filters = None
+        if embedded:
+            self.devices.setObjectName("catalog_devices")
+            self.filters = CatalogFilters(ctx, self, self.search, self.category, catalog)
+            self.filters.groups.currentChanged.connect(self._filter)
+            search_box.addWidget(self.filters)
+        else:
+            search_box.addWidget(self.search)
+            search_box.addWidget(self.category)
         search_box.addWidget(self.none_found)
         search_box.addWidget(self.devices, 1)
         self.card = QFrame(self)
-        self.card.setProperty("role", "card")
+        self.card.setObjectName("catalog_contents")
+        if not embedded:
+            self.card.setProperty("role", "card")
         self.device_type = _label(self.card)
         self.device_type.setProperty("role", "muted")
         self.name = _label(self.card)
@@ -302,62 +345,58 @@ class DeviceCatalog(QDialog):
         self.program = _combo(self.card)
         # Wrap the label above a long preset or program on narrow screens.
         for picker in (self.channel, self.program):
-            picker.setMinimumWidth(14 * picker.fontMetrics().lineSpacing())
+            picker.setMinimumWidth((10 if embedded else 14) * picker.fontMetrics().lineSpacing())
         self.channel.setObjectName("catalog_channel")
         self.program.setObjectName("catalog_program")
+        self._quick = QGridLayout()
+        self._quick.setColumnStretch(0, 1)
+        self._quick.setColumnStretch(1, 1)
+        self._quick_fields: dict[QWidget, QLabel] = {}
         self._form = QFormLayout()
-        self._form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self._form.setRowWrapPolicy(
+            QFormLayout.RowWrapPolicy.WrapAllRows
+            if embedded
+            else QFormLayout.RowWrapPolicy.WrapLongRows
+        )
         self._form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._add("connection.type", self.channel)
         self._build_settings()
-        self._add("catalog.program", self.program)
+        if not embedded:
+            self._add("catalog.program", self.program)
         self.example = _label(self.card)
         self.hint = _label(self.card)
         self.hint.setProperty("role", "muted")
         self.problem = _label(self.card)
         self.problem.setProperty("role", "danger")
         self.problem.hide()
-        content = QVBoxLayout(self.card)
-        heading = QHBoxLayout()
-        title = QVBoxLayout()
-        title.addStretch()
-        title.addWidget(self.device_type)
-        title.addWidget(self.name)
-        title.addWidget(self.details)
-        title.addStretch()
         self.preview = _Preview(ctx, self.card)
-        heading.addLayout(title, 1)
-        heading.addWidget(self.preview, 1)
-        content.addLayout(heading)
-        content.addWidget(self.description)
-        content.addLayout(self._form)
-        content.addWidget(self.example)
-        content.addWidget(self.hint)
-        content.addWidget(self.problem)
-        content.addStretch()
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(self.card)
-        row = QHBoxLayout()
-        row.addLayout(search_box, 11 if illustrated else 2)
-        row.addWidget(scroll, 10 if illustrated else 3)
+        self._example_rows: list[ExampleButton] = []
         self.cancel_button = QPushButton(self)
         self.apply_button = QPushButton(self)
         self.apply_button.setProperty("role", "send")
-        self.apply_button.setDefault(True)
+        self.apply_button.setDefault(not embedded)
         self.reset_button = QPushButton(self)
         self.reset_button.setAutoDefault(False)
         self.reset_button.setObjectName("catalog_channel_defaults")
         self.reset_button.clicked.connect(self._reset_channel)
-        footer = QHBoxLayout()
-        footer.addWidget(self.reset_button)
-        footer.addStretch()
-        footer.addWidget(self.cancel_button)
-        footer.addWidget(self.apply_button)
+        self.detail_scroll = QScrollArea(self)
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        row = QHBoxLayout()
+        row.addLayout(search_box, 27 if embedded else (11 if illustrated else 2))
+        row.addWidget(self.detail_scroll, 20 if embedded else (10 if illustrated else 3))
         layout = QVBoxLayout(self)
         layout.addLayout(row, 1)
-        layout.addLayout(footer)
+        if embedded:
+            layout.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(self.fontMetrics().height())
+            self.detail_scroll.setObjectName("catalog_scroll")
+            self._inline_card()
+        else:
+            self._dialog_card(layout)
+        self.detail_scroll.setWidget(self.card)
+        if embedded:
+            self.card.setAutoFillBackground(False)
         self.search.textChanged.connect(self._filter)
         self.category.currentIndexChanged.connect(self._filter)
         self.devices.currentRowChanged.connect(self._select)
@@ -369,6 +408,9 @@ class DeviceCatalog(QDialog):
         self._unsubscribe: Callable[[], None] | None = ctx.translator.subscribe(
             lambda _: self.retranslate()
         )
+        self.destroyed.connect(self._unsubscribe)
+        if embedded:
+            return
         line = self.fontMetrics().lineSpacing()
         available = self.screen().availableGeometry()
         units = (80, 44) if illustrated else (55, 33)
@@ -377,15 +419,159 @@ class DeviceCatalog(QDialog):
         )
         self.search.setFocus()
 
+    def _dialog_card(self, layout: QVBoxLayout) -> None:
+        content = QVBoxLayout(self.card)
+        heading = QHBoxLayout()
+        title = QVBoxLayout()
+        title.addStretch()
+        title.addWidget(self.device_type)
+        title.addWidget(self.name)
+        title.addWidget(self.details)
+        title.addStretch()
+        heading.addLayout(title, 1)
+        heading.addWidget(self.preview, 1)
+        content.addLayout(heading)
+        content.addWidget(self.description)
+        content.addLayout(self._form)
+        content.addWidget(self.example)
+        content.addWidget(self.hint)
+        content.addWidget(self.problem)
+        content.addStretch()
+        footer = QHBoxLayout()
+        footer.addWidget(self.reset_button)
+        footer.addStretch()
+        footer.addWidget(self.cancel_button)
+        footer.addWidget(self.apply_button)
+        layout.addLayout(footer)
+
+    def _inline_card(self) -> None:
+        self.apply_button.hide()
+        self.cancel_button.hide()
+        self.program.hide()
+        self.hint.hide()
+        self.details.hide()
+        self.detail_scroll.viewport().setAutoFillBackground(False)
+        content = QVBoxLayout(self.card)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(9)
+        banner = DeviceBanner(self.ctx, self.card)
+        heading = QHBoxLayout(banner)
+        line = self.fontMetrics().height()
+        heading.setContentsMargins(line, line, line, line)
+        title = QVBoxLayout()
+        self.eyebrow = _label(banner)
+        self.eyebrow.setProperty("role", "eyebrow")
+        self.class_icon = QLabel(banner)
+        self.class_icon.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.command_count = _label(banner)
+        self.command_count.setProperty("role", "chip")
+        self.command_count.setWordWrap(False)
+        self.protocol = _label(banner)
+        self.protocol.setProperty("role", "chip")
+        for small in (self.eyebrow, self.command_count, self.protocol):
+            font = small.font()
+            font.setPointSizeF(font.pointSizeF() * 0.87)
+            small.setFont(font)
+        title.addStretch()
+        title.addWidget(self.eyebrow)
+        title.addWidget(self.name)
+        title.addWidget(self.description)
+        category = QHBoxLayout()
+        category.addWidget(self.class_icon)
+        category.addWidget(self.device_type, 1)
+        title.addLayout(category)
+        facts = QHBoxLayout()
+        facts.addWidget(self.command_count)
+        facts.addWidget(self.protocol)
+        facts.addStretch()
+        title.addLayout(facts)
+        title.addStretch()
+        heading.addLayout(title, 11)
+        heading.addWidget(self.preview, 10)
+        content.addWidget(banner, 1)
+        content.addWidget(self._inline_settings())
+        self.examples_card = QFrame(self.card)
+        self.examples_card.setProperty("role", "card")
+        self.examples_layout = QVBoxLayout(self.examples_card)
+        self.examples_label = _label(self.examples_card)
+        self.examples_label.setProperty("role", "heading")
+        self.examples_layout.addWidget(self.examples_label)
+        self.examples_layout.addWidget(self.example)
+        content.addWidget(self.examples_card)
+        for heading_label in (self.examples_label, self.connection):
+            font = heading_label.font()
+            font.setPointSizeF(font.pointSizeF() * 1.13)
+            heading_label.setFont(font)
+
+    def _inline_settings(self) -> QFrame:
+        block = QFrame(self.card)
+        block.setProperty("role", "card")
+        fields = QVBoxLayout(block)
+        top = QHBoxLayout()
+        self.connection = _label(block)
+        self.connection.setProperty("role", "heading")
+        top.addWidget(self.connection, 1)
+        self.parameters = QToolButton(block)
+        self.parameters.setObjectName("catalog_parameters")
+        self.parameters.setCheckable(True)
+        self.parameters.setAutoRaise(True)
+        self.parameters.setIcon(self.ctx.icons.icon("settings"))
+        self.parameters.toggled.connect(self._toggle_parameters)
+        self.parameters.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.reset_button.setIcon(self.ctx.icons.icon("profile-reset"))
+        top.addWidget(self.parameters)
+        top.addWidget(self.reset_button)
+        fields.addLayout(top)
+        fields.addLayout(self._quick)
+        self.advanced = QWidget(block)
+        self._form.setContentsMargins(0, 0, 0, 0)
+        self.advanced.setLayout(self._form)
+        self.advanced.hide()
+        fields.addWidget(self.advanced)
+        fields.addWidget(self.problem)
+        return block
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._embedded:
+            style = Qt.ToolButtonStyle
+            wide = self.width() >= 49 * self.fontMetrics().height()
+            self.parameters.setToolButtonStyle(
+                style.ToolButtonTextBesideIcon if wide else style.ToolButtonIconOnly
+            )
+
+    def _toggle_parameters(self, visible: bool) -> None:
+        self.advanced.setVisible(visible)
+
     def _add(self, key: str, widget: QWidget) -> None:
         label = _label(self.card)
         label.setBuddy(widget)
         self._labels[key] = label
-        self._form.addRow(label, widget)
+        quick = {
+            "connection.port": 0,
+            "connection.serial.baud": 1,
+            "connection.network.remote_host": 0,
+            "connection.network.remote_port": 1,
+            "connection.device": 0,
+            "usb.field.report": 1,
+        }
+        if self._embedded and key in quick:
+            self._quick_fields[widget] = label
+            self._quick.addWidget(label, 0, quick[key])
+            self._quick.addWidget(widget, 1, quick[key])
+        else:
+            self._form.addRow(label, widget)
 
     def _build_settings(self) -> None:
         self.serial_port = QLineEdit(self.card)
         self.serial_port.setMaxLength(512)
+        self.ports: QComboBox | None = None
+        if self._embedded:
+            self.ports = _combo(self.card)
+            self.ports.setObjectName("catalog_ports")
+            self.ports.setEditable(True)
+            self.ports.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            self.ports.setLineEdit(self.serial_port)
         self.baud = _combo(self.card)
         self.baud.setEditable(True)
         self.baud.addItems([str(n) for n in (4800, 9600, 19200, 38400, 57600, 115200, 230400)])
@@ -400,7 +586,7 @@ class DeviceCatalog(QDialog):
         self.stop = _combo(self.card)
         self.stop.addItems(list(STOP_BITS))
         self._serial: dict[str, QWidget] = {
-            "connection.port": self.serial_port,
+            "connection.port": self.ports or self.serial_port,
             "connection.serial.baud": self.baud,
             "connection.serial.data_bits": self.bits,
             "connection.serial.parity": self.parity,
@@ -454,12 +640,17 @@ class DeviceCatalog(QDialog):
         self.search.setPlaceholderText(t("catalog.search"))
         self.search.setAccessibleName(t("catalog.search"))
         self.none_found.setText(t("catalog.empty"))
-        self.reset_button.setText(t("common.reset_defaults"))
+        self.reset_button.setAccessibleName(t("common.reset_defaults"))
+        if not self._embedded:
+            self.reset_button.setText(t("common.reset_defaults"))
         self.reset_button.setToolTip(t("catalog.reset_defaults_tip"))
         self.cancel_button.setText(t("common.cancel"))
         self.apply_button.setText(t("catalog.apply"))
         self.hint.setText(t("catalog.hint"))
-        self.serial_port.setPlaceholderText(t("connection.path_placeholder"))
+        self.serial_port.setPlaceholderText(
+            t("connection.port") if self._embedded else t("connection.path_placeholder")
+        )
+        self.serial_port.setToolTip(t("connection.path_placeholder"))
         for name, label in self._labels.items():
             label.setText(t(name))
         for i, key in enumerate(PARITIES):
@@ -480,6 +671,14 @@ class DeviceCatalog(QDialog):
                 self.category.addItem(self._icon(key), self._class_name(key), key)
         self.category.setCurrentIndex(max(0, self.category.findData(selected)))
         self.category.blockSignals(False)
+        if self.filters:
+            self.filters.retranslate()
+            self.examples_label.setText(t("catalog_page.examples"))
+            self.parameters.setText(t("catalog_page.parameters"))
+            self.parameters.setToolTip(t("catalog_page.parameters"))
+            self.connection.setText(t("connection.title"))
+            self.protocol.setText(t("catalog_page.protocol"))
+            self._example_tips()
         self._filter()
         if self._device:
             self._describe(self._device)
@@ -498,6 +697,8 @@ class DeviceCatalog(QDialog):
         for d in self._catalog:
             slug = d.entry.device_class
             kind = self._class_name(slug)
+            if self.filters and not self.filters.matches(slug):
+                continue
             keys = f"{d.name} {d.entry.key} {kind}".casefold()
             if (category and category != slug) or not all(q in keys for q in query):
                 continue
@@ -510,7 +711,7 @@ class DeviceCatalog(QDialog):
         self.devices.setCurrentRow(selected if self._visible else -1)
         self.devices.blockSignals(False)
         self.none_found.setVisible(not self._visible)
-        self.card.setVisible(bool(self._visible))
+        self.detail_scroll.setVisible(bool(self._visible))
         self._select(self.devices.currentRow())
 
     def _describe(self, d: CatalogDevice) -> None:
@@ -530,6 +731,48 @@ class DeviceCatalog(QDialog):
         )
         self.description.setText(d.description)
         self.description.setVisible(bool(d.description))
+        if self.filters:
+            slug = d.entry.device_class
+            group = self.filters.group_title(slug).upper()
+            name, sep, model = d.name.rpartition(" (")
+            if name and sep and model.endswith(")"):
+                self.name.setText(name)
+                group = f"{group} / {model[:-1]}"
+            self.eyebrow.setText(group)
+            self.name.setToolTip(_tip(self.details.text()))
+            self.name.setAccessibleDescription(self.details.text())
+            self.device_type.show()
+            self.command_count.setText(self.ctx.t("catalog_page.commands", count=d.command_count))
+            side = self.fontMetrics().height() * 5 // 4
+            self.class_icon.setPixmap(self._icon(slug).pixmap(side, side))
+
+    def _show_examples(self, device: CatalogDevice) -> None:
+        for row in self._example_rows:
+            self.examples_layout.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        self._example_rows.clear()
+        self.examples_card.setVisible(bool(device.programs))
+        # Keep an unusually large library bounded by using the existing picker.
+        if len(device.programs) > 6:
+            self.examples_layout.addWidget(self.program)
+            self.program.show()
+            return
+        self.program.hide()
+        for index, item in enumerate(device.programs, 1):
+            row = ExampleButton(self.ctx, self.examples_card, item.model.name, device.name, index)
+            row.clicked.connect(partial(self._choose_example, index))
+            self.examples_layout.addWidget(row)
+            self._example_rows.append(row)
+        self._example_tips()
+
+    def _choose_example(self, index: int) -> None:
+        self.program.setCurrentIndex(index if self._example_rows[index - 1].isChecked() else 0)
+
+    def _example_tips(self) -> None:
+        for row in self._example_rows:
+            row.setToolTip(_tip(row.name, self.ctx.t("catalog_page.choose")))
+            row.setAccessibleDescription(self.ctx.t("catalog_page.choose"))
 
     def _restore_channel(self, device: CatalogDevice) -> int:
         """Only name a preset when the current settings identify it unambiguously."""
@@ -558,6 +801,7 @@ class DeviceCatalog(QDialog):
     def _select(self, index: int) -> None:
         d = self._visible[index] if index >= 0 else None
         self.apply_button.setEnabled(bool(d and d.channels))
+        self.availability_changed.emit(self.apply_button.isEnabled())
         self.reset_button.setEnabled(bool(d and d.channels))
         if d is self._device:
             return
@@ -566,6 +810,9 @@ class DeviceCatalog(QDialog):
             self.preview.set_image(QImage())
             return
         self._describe(d)
+        if self._embedded:
+            self._show_examples(d)
+            self.detail_scroll.verticalScrollBar().setValue(0)
         self.channel.blockSignals(True)
         self.channel.clear()
         selected = self._restore_channel(d)
@@ -574,6 +821,8 @@ class DeviceCatalog(QDialog):
         self._name_channels()
         self.channel.setCurrentIndex(selected)
         self.channel.blockSignals(False)
+        if self._embedded:
+            self.parameters.setChecked(len(self._variants) > 1)
         self.program.clear()
         self.program.addItem(self.ctx.t("catalog.no_program"))
         for item in d.programs:
@@ -595,6 +844,8 @@ class DeviceCatalog(QDialog):
         self.problem.hide()
 
     def _program_selected(self, index: int) -> None:
+        for i, button in enumerate(self._example_rows, 1):
+            button.setChecked(i == index)
         self.program.setToolTip(_tip(self.program.currentText()))
         description = ""
         if index > 0 and self._device:
@@ -617,14 +868,21 @@ class DeviceCatalog(QDialog):
             self._rows(None)
 
     def _rows(self, value: object) -> None:
-        self._form.setRowVisible(self.interface, isinstance(value, HidSettings))
+        self._row(self.interface, isinstance(value, HidSettings))
         for fields, kind in (
             (self._serial, SerialSettings),
             (self._tcp, TcpSettings),
             (self._hid, HidSettings),
         ):
             for widget in fields.values():
-                self._form.setRowVisible(widget, isinstance(value, kind))
+                self._row(widget, isinstance(value, kind))
+
+    def _row(self, widget: QWidget, visible: bool) -> None:
+        if widget in self._quick_fields:
+            widget.setVisible(visible)
+            self._quick_fields[widget].setVisible(visible)
+        else:
+            self._form.setRowVisible(widget, visible)
 
     def _tcp_labels(self) -> None:
         server = self._editing and self._editing.kind == ChannelKind.TCP_SERVER
@@ -643,11 +901,26 @@ class DeviceCatalog(QDialog):
                 self.interface.setCurrentIndex(self.interface.count() - 1)
         self.interface.setEnabled(bool(self._options))
 
+    def _suggest_ports(self, draft: ChannelDraft) -> None:
+        """Offer paths already discovered in this session, without selecting or scanning."""
+        if self.ports is None:
+            return
+        self.ports.clear()
+        options = hint_devices(draft, self._last_scan(ChannelKind.SERIAL))
+        seen: set[str] = set()
+        for info in options.values():
+            path = info.open_target
+            if path and path not in seen and len(path) <= self.serial_port.maxLength():
+                seen.add(path)
+                self.ports.addItem(path)
+        self.ports.setCurrentIndex(-1)
+
     def _fill(self, draft: ChannelDraft) -> None:
         self._editing = draft
         value = draft.settings
         self._rows(value)
         if isinstance(value, SerialSettings):
+            self._suggest_ports(draft)
             self.serial_port.setText(value.port)
             self.baud.setCurrentText(str(value.baudrate))
             self.bits.setCurrentText(str(value.data_bits))
@@ -701,6 +974,19 @@ class DeviceCatalog(QDialog):
             )
         return draft
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._embedded:
+            # Leave Escape and Return to the main window rather than closing a session page.
+            QWidget.keyPressEvent(self, event)
+        else:
+            super().keyPressEvent(event)
+
+    def apply_embedded(self) -> None:
+        self.selection = None
+        self.accept()
+        if self.selection is None and self.problem.isVisible():
+            self.detail_scroll.ensureWidgetVisible(self.problem)
+
     def accept(self) -> None:
         if self._device is None or self._editing is None:
             return
@@ -724,10 +1010,16 @@ class DeviceCatalog(QDialog):
         index = self.program.currentIndex()
         example = self._device.programs[index - 1] if index > 0 else None
         self.selection = CatalogChoice(self._device.entry, edited, example)
-        super().accept()
+        if self._embedded:
+            self.accepted.emit()
+        else:
+            super().accept()
 
-    def done(self, result: int) -> None:
+    def dispose(self) -> None:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+
+    def done(self, result: int) -> None:
+        self.dispose()
         super().done(result)

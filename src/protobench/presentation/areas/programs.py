@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from protobench.presentation.areas.workspace_cards import CardCaption, WorkspaceCard
 from protobench.application.experiment_editor import (
     EditMode,
     ExperimentEditor,
@@ -577,9 +578,12 @@ class ProgramsArea(QWidget):
         self.empty_add.setObjectName("programs_empty_add")
         self.empty_add.clicked.connect(self._on_add_clicked)
 
-        left = QWidget(self)
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
+        left = WorkspaceCard(self)
+        self._steps_card = left
+        self._steps_heading = CardCaption(left)
+        self._steps_heading.hide()
+        tools1.insertWidget(0, self._steps_heading, 1)
+        left_layout = left.body
         left_layout.setSpacing(3)
         left_layout.addLayout(tools1)
         left_layout.addLayout(tools2)
@@ -638,7 +642,9 @@ class ProgramsArea(QWidget):
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(left)
-        self.splitter.addWidget(self.property_tabs)
+        self._inspector = WorkspaceCard()
+        self._inspector.body.addWidget(self.property_tabs)
+        self.splitter.addWidget(self._inspector)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
 
@@ -683,6 +689,22 @@ class ProgramsArea(QWidget):
         layout.addWidget(banners_scroll)
         layout.addWidget(self.splitter, 1)
         layout.addWidget(self.status_note)
+
+    def show_workspace(self) -> None:
+        """Keep the command header and the active step inspector visually separate."""
+        self._steps_card.expand()
+        self._inspector.expand()
+        self._steps_heading.show()
+        self._steps_heading.set_caption(self._editor.model.name)
+        self.buttons["run"].hide()
+        self.library_programs_button.hide()
+        for button in (
+            self.add_step,
+            self.buttons["pause"],
+            self.buttons["stop"],
+            self.buttons["step"],
+        ):
+            button.setProperty("role", "pill")
 
     def _attach_undo_shortcuts(self) -> None:
         undo_sc = QShortcut(QKeySequence.StandardKey.Undo, self)
@@ -1876,6 +1898,8 @@ class ProgramsArea(QWidget):
         self.properties_panel.show_step(None)
 
     def _refresh_all(self) -> None:
+        if not self._steps_heading.isHidden():
+            self._steps_heading.set_caption(self._editor.model.name)
         self._sync_edit_mode()
         self._refresh_rules()
         self._refresh_run_ui()

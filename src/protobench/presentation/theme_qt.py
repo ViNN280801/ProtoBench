@@ -84,16 +84,118 @@ def build_stylesheet(colors: Mapping[str, str], base: BaseTokens, *, theme_id: s
 def _lagoon_stylesheet(c: Mapping[str, str], base: BaseTokens) -> str:
     """Soft panels, compact controls and a distinct primary action."""
     radius = base.radius_px * 2
-    pill = radius + base.radius_px
+    pill = radius + 6
     return f"""
 QMainWindow, QDialog {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0.4,
-        stop:0 {c["ok_bg"]}, stop:0.56 {c["window"]}, stop:1 #ebebff);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {c["ok_bg"]}, stop:0.5 {c["window"]}, stop:1 #ebebff);
 }}
 QFrame[role="card"], QFrame[role="rail"] {{
     background: {c["base"]};
+    border: 1px solid transparent;
+    border-radius: {2 * radius + 2}px;
+}}
+QLabel[role="heading"] {{
+    font-weight: bold;
+    color: {c["window_text"]};
+}}
+QLabel[role="chip"], QLabel[role="eyebrow"] {{
+    font-weight: bold;
+    color: {c["accent"]};
+}}
+QLabel[role="chip"] {{
+    background: {c["highlight_soft"]};
+    padding: 2px 8px;
+    border-radius: {radius + 2}px;
+}}
+QFrame[role="segmented"], QTabBar#searchModes {{
+    border-radius: {pill}px;
     border: 1px solid {c["border"]};
-    border-radius: {2 * radius}px;
+    background: {c["alt_base"]};
+}}
+QToolButton[role="icon"] {{
+    background: {c["button"]};
+    border: 1px solid {c["border"]};
+    border-radius: {radius + 3}px;
+    padding: 5px;
+}}
+QToolButton[role="pill"] {{
+    background: {c["button"]};
+    color: {c["button_text"]};
+    border: 1px solid {c["border"]};
+    border-radius: {radius + 5}px;
+    padding: 4px 9px;
+}}
+QToolButton[role="pill"]:focus {{
+    outline: none;
+    border: {base.focus_px}px solid {c["accent"]};
+    padding: 3px 8px;
+}}
+QToolButton[role="pill"]:enabled:hover {{
+    color: {c["accent"]};
+    border-color: {c["ctl"]};
+    background: {c["alt_base"]};
+}}
+QToolButton[role="pill"]:pressed, QToolButton[role="pill"]:checked {{
+    color: {c["accent"]};
+    border-color: {c["accent"]};
+    background: {c["highlight_soft"]};
+}}
+QToolButton[role="pill"]:disabled {{
+    color: {c["disabled_text"]};
+    background: {c["alt_base"]};
+}}
+QToolButton[objectName^="programs_"], QToolButton[objectName^="protocol_"] {{
+    background: {c["button"]};
+    border: 1px solid {c["border"]};
+    border-radius: {radius + 3}px;
+    padding: 3px;
+}}
+QToolButton[objectName^="programs_"]:enabled:hover,
+QToolButton[objectName^="protocol_"]:enabled:hover {{
+    background: {c["highlight_soft"]};
+    border-color: {c["accent"]};
+}}
+QToolButton#programs_emergency_stop:enabled {{
+    border-color: {c["danger"]};
+    color: {c["danger"]};
+}}
+QMenu {{
+    background: {c["base"]};
+    border: 1px solid {c["border"]};
+    padding: 4px;
+}}
+QMenu::item {{
+    padding: 5px 22px;
+    border-radius: {radius}px;
+}}
+QMenu::item:selected {{
+    background: {c["highlight_soft"]};
+    color: {c["accent"]};
+}}
+QToolTip {{
+    color: {c["text"]};
+    background: {c["base"]};
+    padding: 4px;
+    border: 1px solid {c["ctl"]};
+}}
+QStatusBar {{ color: {c["muted_text"]}; }}
+QStatusBar::item {{ border: none; }}
+QDialog#inline_catalog, QDialog#inline_settings,
+QScrollArea#catalog_scroll, QScrollArea#catalog_scroll > QWidget > QWidget#catalog_contents,
+QListWidget#catalog_devices, QListWidget#settings_theme_list, QListWidget#settings_nav {{
+    background: transparent;
+    border: none;
+}}
+QToolButton[role="classFilter"] {{
+    padding: 1px;
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: {radius + 2}px;
+}}
+QToolButton[role="classFilter"]:checked, QToolButton[role="classFilter"]:focus {{
+    border: 1px solid {c["highlight"]};
+    background: {c["highlight_soft"]};
 }}
 QPushButton {{
     background: {c["button"]};
@@ -122,18 +224,19 @@ QPushButton:enabled:pressed, QPushButton:enabled:checked, QToolButton:checked {{
     background: {c["highlight_soft"]};
     border-color: {c["accent"]};
 }}
+QPushButton[role="send"] {{ font-weight: bold; }}
 QPushButton[role="send"]:enabled, QPushButton:default:enabled {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0.5,
         stop:0 {c["accent"]}, stop:1 {c["tx"]});
     color: {c["highlighted_text"]};
     border: 1px solid transparent;
-    padding: 5px 13px;
+    padding: 5px 11px;
     border-radius: {pill}px;
 }}
 QPushButton[role="send"]:enabled:focus, QPushButton:default:enabled:focus {{
     outline: none;
     border: {base.focus_px}px solid {c["window_text"]};
-    padding: 4px 12px;
+    padding: 4px 10px;
 }}
 QPushButton[role="send"]:enabled:hover, QPushButton:default:enabled:hover {{
     background: {c["accent"]};
@@ -142,52 +245,102 @@ QPushButton:disabled {{
     background: {c["alt_base"]};
     color: {c["disabled_text"]};
 }}
+QPushButton[role="segment"] {{
+    padding: 3px 9px;
+    border: 1px solid transparent;
+    color: {c["muted_text"]};
+    background: transparent;
+    border-radius: {radius + 4}px;
+}}
+QPushButton[role="segment"]:enabled:checked {{
+    color: {c["highlighted_text"]};
+    background: {c["accent"]};
+}}
+QPushButton[role="segment"]:focus {{
+    border: {base.focus_px}px solid {c["window_text"]};
+    padding: 2px 8px;
+}}
 QLineEdit {{
     background: {c["base"]};
-    border-radius: {radius}px;
+    border-radius: {radius + 3}px;
     padding: 4px 7px;
 }}
+QLineEdit:focus, QLineEdit[invalid="true"] {{ padding: 3px 6px; }}
+QLineEdit:disabled {{
+    background: {c["alt_base"]};
+    color: {c["disabled_text"]};
+}}
+QLineEdit:hover:enabled {{ border-color: {c["highlight"]}; }}
+QLineEdit[invalid="true"]:enabled {{ border-color: {c["danger"]}; }}
 QComboBox QAbstractItemView {{
     border: 1px solid {c["ctl"]};
     selection-background-color: {c["highlight"]};
     selection-color: {c["highlighted_text"]};
     background: {c["base"]};
 }}
-QComboBox QLineEdit, QAbstractSpinBox QLineEdit {{
+QComboBox QLineEdit, QAbstractSpinBox QLineEdit,
+QComboBox QLineEdit:focus, QAbstractSpinBox QLineEdit:focus {{
     background: transparent;
     border: none;
     padding: 0;
 }}
-QTableView, QListWidget, QTreeWidget, QPlainTextEdit, QTextEdit {{
+QTableView, QListWidget, QTreeView, QPlainTextEdit, QTextEdit {{
     background: {c["base"]};
     alternate-background-color: {c["alt_base"]};
     gridline-color: {c["grid"]};
     border: 1px solid {c["border"]};
     border-radius: {radius}px;
 }}
-QTableView:focus, QListWidget:focus, QTreeWidget:focus, QPlainTextEdit:focus, QTextEdit:focus {{
+QTableView:focus, QListWidget:focus, QTreeView:focus, QPlainTextEdit:focus, QTextEdit:focus {{
     border: {base.focus_px}px solid {c["highlight"]};
+}}
+QTableView, QTreeView, QListWidget {{
+    selection-background-color: {c["highlight_soft"]};
+    selection-color: {c["text"]};
+}}
+QListWidget#settings_nav::item {{
+    background: transparent;
+    color: {c["muted_text"]};
+    border-radius: {pill}px;
+    padding: 6px 11px;
+}}
+QListWidget#settings_nav::item:selected, QListWidget#settings_nav::item:hover {{
+    color: {c["accent"]};
+    background: {c["highlight_soft"]};
 }}
 QHeaderView::section {{
     background: {c["alt_base"]};
     color: {c["muted_text"]};
-    padding: 4px;
+    padding: 4px 2px;
     border: none;
     border-bottom: 1px solid {c["border"]};
+}}
+QTabWidget::pane, QTabBar::base {{
+    border: none;
+}}
+QTabWidget#protocol_props QScrollArea, QScrollArea#programs_right_scroll {{
+    border: none;
+    background: {c["base"]};
+    border-radius: {2 * radius}px;
 }}
 QTabBar::tab {{
     background: transparent;
     color: {c["muted_text"]};
     padding: 5px 10px;
-    border-radius: {pill}px;
+    border-radius: {radius + 3}px;
 }}
 QTabBar::tab:selected, QTabBar::tab:hover {{
     background: {c["highlight_soft"]};
     color: {c["accent"]};
 }}
-QTabBar#searchModes {{
-    background: {c["base"]};
-    border-radius: {pill}px;
+QTabBar#searchModes::tab {{
+    margin: 3px;
+    padding: 5px 7px;
+    border-radius: {radius + 3}px;
+}}
+QTabBar#searchModes::tab:focus {{
+    padding: {5 - base.focus_px}px {7 - base.focus_px}px;
+    border: {base.focus_px}px solid {c["window_text"]};
 }}
 QTabBar#searchModes::tab:selected {{
     background: {c["accent"]};
@@ -197,6 +350,21 @@ QTabBar::tab:focus {{
     border: {base.focus_px}px solid {c["highlight"]};
     padding: {5 - base.focus_px}px {10 - base.focus_px}px;
 }}
+QScrollBar:vertical, QScrollBar:horizontal {{
+    background: transparent;
+    border: none;
+}}
+QScrollBar:vertical {{ width: 14px; }}
+QScrollBar:horizontal {{ height: 14px; }}
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
+    background: {c["ctl"]};
+    border-radius: 3px;
+}}
+QScrollBar::handle:vertical {{ margin: 0 4px; min-height: 24px; }}
+QScrollBar::handle:horizontal {{ margin: 4px 0; min-width: 24px; }}
+QScrollBar::handle:hover {{ background: {c["accent"]}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 """
 
 
@@ -285,7 +453,9 @@ class _ControlStyle(QProxyStyle):
         painter.setPen(QPen(QColor(edge), 2 if focus else 1))
         painter.setBrush(QColor(c["base"] if widget.isEnabled() else c["alt_base"]))
         inset = 1.0 if focus else 0.5
-        painter.drawRoundedRect(QRectF(widget.rect()).adjusted(inset, inset, -inset, -inset), 8, 8)
+        painter.drawRoundedRect(
+            QRectF(widget.rect()).adjusted(inset, inset, -inset, -inset), 11, 11
+        )
         for part in parts:
             rect = self.subControlRect(control, option, part, widget)
             self._indicator(painter, widget, part, rect)
@@ -355,6 +525,10 @@ class ThemeManager(QObject):
     def base(self) -> BaseTokens:
         """Shared tokens."""
         return self._base
+
+    def preview(self, choice: str) -> Theme:
+        """Resolve the colors of a swatch without changing the active theme."""
+        return self._themes[resolve(choice, os_prefers_dark())]
 
     def apply(self, choice: str) -> None:
         """Apply ``choice`` to the application and emit :attr:`changed`."""

@@ -1,0 +1,245 @@
+"""The application bar and the persistent section rail."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+
+from PySide6.QtCore import QByteArray, QSize, Qt
+from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from protobench.presentation.context import UiContext
+
+
+# Stroke geometry uses a common 24-unit view box. The backplates are theme tokens.
+_SYMBOLS = {
+    "catalog": "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    "connection": "M9 15l6-6 M8 10l-3 3a4.25 4.25 0 0 0 6 6l3-3 M10 8l3-3a4.25 4.25 0 0 1 6 6l-3 3",
+    "terminal": "M2 4h20v16H2z M6 9l3 3-3 3 M12 15h5",
+    "protocol": "M7 6l-5 6 5 6 M17 6l5 6-5 6 M14 3l-4 18",
+    "programs": "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+    "plots": "M3 3v18h18 M6 15l5-7 4 5 6-9",
+    "observation": "M2 12Q12-3 22 12Q12 27 2 12z M9 12a3 3 0 1 1 6 0a3 3 0 1 1-6 0",
+    "history": "M2 12a10 10 0 1 1 20 0a10 10 0 1 1-20 0 M12 6v6l5 3",
+    "settings": "M10 2h4l1 3 2 1 3-.5 2 4-2 2v2l2 2-2 4-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5"
+    "-2-4 2-2v-2l-2-2 2-4 3 .5 2-1z M9 12a3 3 0 1 1 6 0a3 3 0 1 1-6 0",
+    "new": "M12 4v16 M4 12h16",
+    "menu": "M3 6h18 M3 12h18 M3 18h18",
+    "about": "M2 12a10 10 0 1 1 20 0a10 10 0 1 1-20 0 M12 7v.5 M12 11v6",
+    "apply": "M3 12l6 6L21 6",
+}
+SECTIONS = tuple(_SYMBOLS)[:9]
+
+
+def symbol(name: str, ink: str, fill: str = "none") -> QPixmap:
+    """Rasterise at double density so text and icon edges stay equally sharp."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">'
+        f'<rect width="40" height="40" rx="13" fill="{fill}"/>'
+        f'<path transform="translate(8 8)" d="{_SYMBOLS[name]}" fill="none" '
+        f'stroke="{ink}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>'
+        "</svg>"
+    )
+    pix = QPixmap(80, 80)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    QSvgRenderer(QByteArray(svg.encode())).render(painter)
+    painter.end()
+    pix.setDevicePixelRatio(2)
+    return pix
+
+
+def _button(parent: QWidget, name: str, action: Callable[[], object]) -> QToolButton:
+    button = QToolButton(parent)
+    button.setObjectName("desktop_" + name)
+    button.setProperty("role", "icon")
+    button.clicked.connect(action)
+    return button
+
+
+def _popup(button: QToolButton, menu: QMenu) -> None:
+    button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    button.setMenu(menu)
+
+
+def _caption(button: QToolButton, label: str) -> None:
+    button.setToolTip(label)
+    button.setAccessibleName(label)
+
+
+class SectionButton(QPushButton):
+    """A second click must not activate a different command after a page change."""
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self.setDown(False)
+        event.accept()
+
+
+class Chrome(QWidget):
+    """A single navigation surface shared by every session."""
+
+    def __init__(self, ctx: UiContext, parent: QWidget, go: Callable[[str], None]) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.bar = QHBoxLayout()
+        self.brand = QToolButton(self)
+        self.brand.setObjectName("desktop_brand")
+        self.brand.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.brand.clicked.connect(partial(go, "home"))
+        self.bar.addWidget(self.brand)
+        self.session = QToolButton(self)
+        self.session.setObjectName("desktop_session")
+        self.session.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.session_menu = QMenu(self.session)
+        _popup(self.session, self.session_menu)
+        self.bar.addWidget(self.session)
+        self.bar.addStretch()
+        self.tools: dict[str, QToolButton] = {}
+        for name in ("new", "history", "settings", "about"):
+            button = _button(self, name, partial(go, name))
+            self.tools[name] = button
+            self.bar.addWidget(button)
+        self.menu_button = QToolButton(self)
+        self.menu_button.setObjectName("desktop_menu")
+        self.menu_button.setProperty("role", "icon")
+        self.menu = QMenu(self.menu_button)
+        _popup(self.menu_button, self.menu)
+        self.bar.addWidget(self.menu_button)
+
+        self.rail = QFrame(self)
+        self.rail.setObjectName("desktop_rail")
+        self.rail.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Expanding)
+        rail = QVBoxLayout(self.rail)
+        self.nav: dict[str, QPushButton] = {}
+        self.group = QButtonGroup(self.rail)
+        for key in SECTIONS:
+            item = QPushButton(self.rail)
+            item.setObjectName("nav_" + key)
+            item.setCheckable(True)
+            item.clicked.connect(partial(go, key))
+            self.group.addButton(item)
+            self.nav[key] = item
+            rail.addWidget(item)
+        rail.addStretch()
+
+        heading = QHBoxLayout()
+        captions = QVBoxLayout()
+        captions.setSpacing(0)
+        self.eyebrow = QLabel(self)
+        self.eyebrow.setTextFormat(Qt.TextFormat.PlainText)
+        self.eyebrow.setObjectName("section_category")
+        self.eyebrow.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.title = QLabel(self)
+        self.title.setObjectName("section_title")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        captions.addWidget(self.eyebrow)
+        captions.addWidget(self.title)
+        heading.addLayout(captions, 1)
+        self.secondary = SectionButton(self)
+        self.secondary.setObjectName("section_secondary")
+        self.primary = SectionButton(self)
+        self.primary.setObjectName("section_primary")
+        self.primary.setProperty("role", "send")
+        heading.addWidget(self.secondary)
+        heading.addWidget(self.primary)
+
+        self.content = QVBoxLayout()
+        self.content.addLayout(heading)
+        self.content.setSpacing(self.fontMetrics().height() * 2 // 3)
+        body = QHBoxLayout()
+        body.addWidget(self.rail)
+        body.addLayout(self.content, 1)
+        layout = QVBoxLayout(self)
+        layout.addLayout(self.bar)
+        layout.addLayout(body, 1)
+        unit = self.fontMetrics().height()
+        layout.setContentsMargins(unit, unit // 2, unit, unit // 3)
+        layout.setSpacing(unit)
+        body.setSpacing(unit)
+        rail.setContentsMargins(*([unit // 2] * 4))
+        rail.setSpacing(unit // 3)
+        self.bar.setSpacing(unit // 2)
+
+    def retranslate(self) -> None:
+        t = self.ctx.t
+        self.brand.setText(t("app.name"))
+        self.brand.setToolTip(t("desktop.home"))
+        _caption(self.menu_button, t("desktop.menu"))
+        _caption(self.session, t("desktop.sessions"))
+        for key, button in self.nav.items():
+            button.setText(t("desktop." + key))
+            button.setAccessibleName(button.text())
+        for key, tool in self.tools.items():
+            label = {"new": "desktop.new_session", "about": "action.help_about"}.get(
+                key, "desktop." + key
+            )
+            _caption(tool, t(label))
+
+    def restyle(self) -> None:
+        theme = self.ctx.themes.theme
+        c = theme.colors
+        em = self.fontMetrics().height()
+        logo = em * 2
+        self.brand.setIconSize(QSize(logo, logo))
+        self.brand.setIcon(self.ctx.icons.app_icon())
+        self.session.setIcon(self.ctx.icons.icon("ch-serial"))
+        for key, tool in {**self.tools, "menu": self.menu_button}.items():
+            tool.setIconSize(QSize(em + em // 3, em + em // 3))
+            tool.setIcon(QIcon(symbol(key, c["window_text"])))
+        for i, (key, button) in enumerate(self.nav.items()):
+            ink = ("accent", "warn", "selection")[i % 3]
+            fill = ("ok_bg", "warn_bg", "alt_base")[i % 3]
+            icon = QIcon(symbol(key, c[ink], c[fill]))
+            icon.addPixmap(
+                symbol(key, c["highlighted_text"], c["highlight"]),
+                QIcon.Mode.Normal,
+                QIcon.State.On,
+            )
+            button.setIcon(icon)
+            button.setIconSize(QSize(em * 5 // 3, em * 5 // 3))
+        self.setStyleSheet(f"""
+        QFrame#desktop_rail {{
+            background: {c["base"]}; border: 1px solid {c["base"]}; border-radius: {em}px;
+        }}
+        QFrame#desktop_rail QPushButton {{
+            background: transparent; color: {c["muted_text"]}; text-align: left;
+            padding: {em // 3}px {em // 2}px; font-weight: 600;
+            border-radius: {em * 2 // 3}px; border: 1px solid transparent;
+        }}
+        QFrame#desktop_rail QPushButton:hover {{ background: {c["alt_base"]}; }}
+        QFrame#desktop_rail QPushButton:checked {{
+            background: {c["highlight_soft"]}; color: {c["accent"]};
+        }}
+        QFrame#desktop_rail QPushButton:focus, QToolButton#desktop_session:focus,
+        QToolButton#desktop_brand:focus {{border: 1px solid {c["accent"]};}}
+        QLabel#section_title {{font-size: {em * 3 // 2}px; font-weight: bold;}}
+        QLabel#section_category {{
+            font-size: {max(10, em * 2 // 3)}px; font-weight: bold; color: {c["accent"]};
+        }}
+        QToolButton#desktop_brand, QToolButton#desktop_session {{
+            background: transparent; border: 1px solid transparent; padding: 2px;
+            color: {c["muted_text"]};
+        }}
+        QToolButton#desktop_brand {{
+            font-size: {em * 6 // 5}px; color: {c["window_text"]}; font-weight: bold;
+        }}
+        QToolButton#desktop_menu::menu-indicator {{image: none; width: 0;}}
+        QTabWidget#session_tabs::pane, QTabWidget#work_tabs::pane {{
+            border: none; background: transparent;
+        }}
+        QDialog#observation_window, QDialog#inline_catalog, QDialog#inline_settings,
+        QDialog#desktop_history {{background: transparent;}}
+        """)

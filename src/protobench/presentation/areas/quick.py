@@ -68,6 +68,9 @@ class QuickButtons(QWidget):
                 continue
             self.items.append(item)
             button = QToolButton(self)
+            button.setProperty("role", "pill")
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setIcon(self.ctx.icons.icon("quick-send"))
             button.setText(item.name.replace("&", "&&"))
             button.setToolTip(item.line.data().hex(" ").upper())
             button.clicked.connect(partial(self._send, item.line))

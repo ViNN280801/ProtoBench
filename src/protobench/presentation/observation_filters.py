@@ -10,9 +10,13 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateTimeEdit,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTabBar,
     QVBoxLayout,
@@ -76,7 +80,7 @@ class _Presets(QWidget):
         super().__init__(parent)
         self._bar = bar
         self._saved: dict[str, Filters] = {}
-        row = QHBoxLayout(self)
+        self._row = row = QGridLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         self.names = QComboBox(self)
         self.names.setEditable(True)
@@ -90,15 +94,21 @@ class _Presets(QWidget):
         self.save = QPushButton(self)
         self.apply = QPushButton(self)
         self.remove = QPushButton(self)
-        row.addWidget(self.names, 1)
-        for widget in (self.save, self.apply, self.remove):
-            row.addWidget(widget)
+        row.addWidget(self.names, 0, 0)
+        row.setColumnStretch(0, 1)
+        for i, widget in enumerate((self.save, self.apply, self.remove), 1):
+            row.addWidget(widget, 0, i)
         self.names.editTextChanged.connect(self._sync)
         self.save.clicked.connect(self._save)
         self.apply.clicked.connect(self._apply)
         self.remove.clicked.connect(self._remove)
         bar.changed.connect(self._sync)
         self._sync()
+
+    def stack_buttons(self) -> None:
+        for i, button in enumerate((self.save, self.apply, self.remove), 1):
+            self._row.removeWidget(button)
+            self._row.addWidget(button, i, 0)
 
     def _metadata(self) -> Filters:
         current = self._bar.filters()
@@ -154,6 +164,7 @@ class FilterBar(QWidget):
     def __init__(self, ctx: UiContext, parent: QWidget) -> None:
         super().__init__(parent)
         self._ctx = ctx
+        self._workspace = False
         self._rules: list[Rule] = []
         self._off: set[Rule] = set()
         self._anchor: int | None = None
@@ -201,7 +212,7 @@ class FilterBar(QWidget):
         self.clear_button.clicked.connect(self.reset)
 
     def _options(self, layout: QVBoxLayout) -> None:
-        panel = QWidget(self)
+        self._options_panel = panel = QWidget(self)
         box = QVBoxLayout(panel)
         box.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(panel)
@@ -243,7 +254,7 @@ class FilterBar(QWidget):
 
     def _rule_picker(self, layout: QVBoxLayout) -> None:
         self.rule_row = QWidget(self)
-        row = QHBoxLayout(self.rule_row)
+        self._rule_grid = row = QGridLayout(self.rule_row)
         row.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.rule_row)
         self.conditions = QComboBox(self.rule_row)
@@ -252,13 +263,74 @@ class FilterBar(QWidget):
         )
         self.rule_enabled = QCheckBox(self.rule_row)
         self.remove_rule = QPushButton(self.rule_row)
-        row.addWidget(self.conditions, 1)
-        row.addWidget(self.rule_enabled)
-        row.addWidget(self.remove_rule)
+        row.addWidget(self.conditions, 0, 0)
+        row.setColumnStretch(0, 1)
+        row.addWidget(self.rule_enabled, 0, 1)
+        row.addWidget(self.remove_rule, 0, 2)
         self.conditions.currentIndexChanged.connect(self._select_rule)
         self.rule_enabled.clicked.connect(self._toggle_rule)
         self.remove_rule.clicked.connect(self._remove_rule)
         self.rule_row.hide()
+
+    def prepare_workspace(self, parent: QWidget) -> QScrollArea:
+        """Leave quick search above the table. Extended filters have their own workspace."""
+        self._workspace = True
+        self.expanded.toggled.disconnect(self._options_panel.setVisible)
+        self._options_panel.hide()
+        self.query.addAction(
+            self._ctx.icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
+        self.expanded.setIcon(self._ctx.icons.icon("filter"))
+        self.clear_button.setIcon(self._ctx.icons.icon("profile-reset"))
+        scroll = QScrollArea(parent)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget(scroll)
+        cards = QHBoxLayout(content)
+        cards.setContentsMargins(0, 0, 0, 0)
+        cards.setSpacing(10)
+        options = QFrame(content)
+        options.setProperty("role", "card")
+        left = QVBoxLayout(options)
+        self._conditions_title = QLabel(options)
+        self._conditions_title.setProperty("role", "heading")
+        left.addWidget(self._conditions_title)
+        main = QGridLayout()
+        for i, widget in enumerate((self.period, self.channel, self.minimum, self.maximum)):
+            main.addWidget(widget, i // 2, i % 2)
+        left.addLayout(main)
+        for bound in (self.since, self.until):
+            row = QHBoxLayout()
+            row.addWidget(bound.check)
+            row.addWidget(bound.edit, 1)
+            left.addLayout(row)
+        left.addWidget(self.manufacturer)
+        left.addWidget(self.errors)
+        rules = QFrame(content)
+        rules.setProperty("role", "card")
+        right = QVBoxLayout(rules)
+        self._rules_title = QLabel(rules)
+        self._rules_title.setProperty("role", "heading")
+        self._rule_help = QLabel(rules)
+        self._rule_help.setWordWrap(True)
+        self._rule_help.setProperty("role", "muted")
+        right.addWidget(self._rules_title)
+        self.presets.stack_buttons()
+        for widget in (self.conditions, self.rule_enabled, self.remove_rule):
+            self._rule_grid.removeWidget(widget)
+        self._rule_grid.addWidget(self.conditions, 0, 0, 1, 2)
+        self._rule_grid.addWidget(self.rule_enabled, 1, 0)
+        self._rule_grid.addWidget(self.remove_rule, 1, 1)
+        right.addWidget(self.rule_row)
+        right.addWidget(self._rule_help)
+        right.addWidget(self.presets)
+        cards.addWidget(options, 1, Qt.AlignmentFlag.AlignTop)
+        cards.addWidget(rules, 1, Qt.AlignmentFlag.AlignTop)
+        scroll.setWidget(content)
+        content.setAutoFillBackground(False)
+        self.rule_row.setVisible(bool(self._rules))
+        return scroll
 
     def _select_rule(self, index: int) -> None:
         if index >= 0:
@@ -415,7 +487,12 @@ class FilterBar(QWidget):
                 self.errors.isChecked(),
             )
         )
-        title = t("observation.filter.active", n=n) if n else t("observation.filter.options")
+        if self._workspace:
+            n += int(bool(self.manufacturer.text().strip()))
+            n += sum(rule not in self._off for rule in self._rules)
+            title = t("observation_page.active", n=n) if n else t("observation_page.filters")
+        else:
+            title = t("observation.filter.active", n=n) if n else t("observation.filter.options")
         self.expanded.setText(title)
 
     def retranslate(self) -> None:
@@ -434,7 +511,14 @@ class FilterBar(QWidget):
         self.manufacturer.setAccessibleName(t("device.prop.manufacturer"))
         self.manufacturer.setToolTip(t("observation.filter.vendor_tip"))
         self._options_title()
-        self.clear_button.setText(t("observation.filter.reset"))
+        if self._workspace:
+            self._conditions_title.setText(t("observation_page.conditions"))
+            self._rules_title.setText(t("observation_page.rules"))
+            self._rule_help.setText(t("observation_page.rule_help"))
+            self.clear_button.setAccessibleName(t("observation.filter.reset"))
+            self.clear_button.setText("")
+        else:
+            self.clear_button.setText(t("observation.filter.reset"))
         self.clear_button.setToolTip(t("observation.filter.reset_tip"))
         self.since.check.setText(t("observation.filter.since"))
         self.until.check.setText(t("observation.filter.until"))

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from protobench.presentation.areas.workspace_cards import CardCaption, WorkspaceCard
 from protobench.application.edits import Document, Edit, EditCommand
 from protobench.application.frame_blocks import (
     LayoutContext,
@@ -241,9 +242,20 @@ class ProtocolArea(QWidget):
             if key == "new":
                 tools.addWidget(self.filter, 1)
             tools.addWidget(button)
-        left = QWidget()
-        box = QVBoxLayout(left)
-        box.setContentsMargins(0, 0, 0, 0)
+        left = WorkspaceCard()
+        self._commands_card = left
+        self._commands_heading = CardCaption(left)
+        self._commands_heading.hide()
+        self._review = QPushButton(left)
+        self._review.setObjectName("protocol_review")
+        self._review.setIcon(self.ctx.icons.icon("validate"))
+        self._review.clicked.connect(self._review_issues)
+        self._review.hide()
+        heading = QHBoxLayout()
+        heading.addWidget(self._commands_heading, 1)
+        heading.addWidget(self._review)
+        box = left.body
+        box.addLayout(heading)
         box.addWidget(self.table, 1)
         box.addWidget(self.empty)
         actions = QHBoxLayout()
@@ -253,7 +265,9 @@ class ProtocolArea(QWidget):
         actions.addStretch()
         box.addLayout(actions)
         self.splitter.addWidget(left)
-        self.splitter.addWidget(self.props)
+        self._inspector = WorkspaceCard()
+        self._inspector.body.addWidget(self.props)
+        self.splitter.addWidget(self._inspector)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         percent = self.ctx.settings.get(PROTOCOL_SPLIT)
@@ -281,6 +295,27 @@ class ProtocolArea(QWidget):
         self.create_copy_button.setVisible(False)
         self.create_copy_button.setEnabled(False)
         layout.addWidget(self.body_splitter, 1)
+
+    def show_workspace(self) -> None:
+        """Promote the protocol name and validation count to the document header."""
+        self._commands_card.expand()
+        for listing in (self.details.rules_list, self.details.overrides, self.problems):
+            listing.setWordWrap(True)
+            listing.setUniformItemSizes(False)
+            listing.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._inspector.expand()
+        self._commands_heading.show()
+        self._review.show()
+        self.buttons["save"].hide()
+        self.buttons["library"].hide()
+        self._commands_heading.set_caption(self.draft.name)
+        self._review.setText(self.props.tabText(2))
+        for key in ("add_command", "add_group"):
+            self.buttons[key].setProperty("role", "pill")
+
+    def _review_issues(self) -> None:
+        self.props.setCurrentIndex(2)
+        self.problems.setFocus()
 
     def _connect(self) -> None:
         self.document.subscribe(self._update)
@@ -739,6 +774,9 @@ class ProtocolArea(QWidget):
                 item.setToolTip(text.replace("<", "&lt;"))
         self.model.refresh(marks_only=True)
         self.props.setTabText(2, t("editor.problems", n=len(visible)))
+        if not self._review.isHidden():
+            self._commands_heading.set_caption(self.draft.name)
+            self._review.setText(self.props.tabText(2) if self.checked else t("editor.checking"))
         error = next((f for f in issues if f.level == Level.ERROR), None)
         self.save.setEnabled(
             bool(self.checked) and not error and not self.pending and self._reference_entry is None

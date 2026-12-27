@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from protobench.application.device_catalog import CatalogChoice
 from protobench.application.exchange import Exchange
 from protobench.application.transport.session import EventKind
 from protobench.domain.transport import ChannelState
@@ -81,6 +82,7 @@ class SessionTab(QWidget):
         self._example_closed = False
         self.example_status_message = ""
         self._details_overlay_mode = False
+        self._workspace: bool | None = None
         self._connection_visible = True
         self._rail_mode = False
         self._connection_overlay_open = False
@@ -259,7 +261,7 @@ class SessionTab(QWidget):
 
     def _on_kind(self) -> None:
         kind = self.panel.kind
-        self.card.setVisible(kind is None)
+        self.card.setVisible(kind is None and self._workspace is None)
         channel = self.panel.channel
         # The editor previews the next open. Never reclassify an active connection.
         if channel is None or channel.state in (ChannelState.CLOSED, ChannelState.FAILED):
@@ -288,7 +290,7 @@ class SessionTab(QWidget):
         pairs = tuple(sorted((k, str(v)) for k, v in args.items()))
         self.panel.status_requested.emit(Issue(code, pairs, level))
 
-    def _catalog_available(self) -> bool:
+    def catalog_available(self) -> bool:
         channel = self.panel.channel
         return (
             not self._example_closed
@@ -305,7 +307,7 @@ class SessionTab(QWidget):
 
         t = self._ctx.t
         title = t("catalog.title")
-        if not self._catalog_available():
+        if not self.catalog_available():
             messages.inform(self, title, t("catalog.busy"), t("common.close"))
             return False
         try:
@@ -330,7 +332,15 @@ class SessionTab(QWidget):
             choice = dialog.selection
         finally:
             dialog.deleteLater()
-        if choice is None or not self._catalog_available():
+        return self.apply_catalog(choice)
+
+    def apply_catalog(self, choice: CatalogChoice | None) -> bool:
+        """Validate again after browsing. Applying never starts a connection or a run."""
+        from protobench.presentation import messages
+
+        t = self._ctx.t
+        title = t("catalog.title")
+        if choice is None or not self.catalog_available():
             return False
         if (
             self.panel.modified()
@@ -348,7 +358,7 @@ class SessionTab(QWidget):
             return False
         if choice.program and not self.programs.confirm_discard_changes(self):
             return False
-        if not self._catalog_available() or not self.protocol.open_reference(choice.entry):
+        if not self.catalog_available() or not self.protocol.open_reference(choice.entry):
             return False
         self.panel.apply_draft(choice.channel, None)
         if choice.program:
@@ -567,7 +577,31 @@ class SessionTab(QWidget):
         adjusted[-1] = max(0, sum(sizes) - width - sum(sizes[1:-1]))
         self.splitter.setSizes(adjusted)
 
+    def show_workspace(self, *, connection: bool) -> None:
+        """Use a full-width connection editor or the selected session tool."""
+        if self._workspace is None:
+            self.hide_connection_overlay(False)
+            if self.splitter.widget(0) is self.rail:
+                self.splitter.replaceWidget(0, self.panel)
+                self.rail.setParent(self)
+            self._rail_mode = False
+            self.rail.hide()
+            self.work.tabBar().hide()
+            self.catalog_button.hide()
+            self.card.hide()
+            self.panel.set_workspace(True)
+            self.terminal.set_workspace(True)
+            self.protocol.show_workspace()
+            self.programs.show_workspace()
+            self.plots.show_workspace()
+        self._workspace = connection
+        self.work.setVisible(not connection)
+        self._update_layout_modes()
+
     def _update_connection_mode(self) -> None:
+        if self._workspace is not None:
+            self.panel.setVisible(self._workspace)
+            return
         narrow = self.width() < 1200
         if not self._connection_visible:
             self.hide_connection_overlay(False)
@@ -648,6 +682,10 @@ class SessionTab(QWidget):
                 self.panel.details_button.setFocus()
 
     def _update_details_mode(self) -> None:
+        if self._workspace is False:
+            self.details.hide()
+            self.details_overlay.hide()
+            return
         if not self._details_open:
             return
         overlay = self._needs_details_overlay()
@@ -670,6 +708,8 @@ class SessionTab(QWidget):
             self.details.tree.setFocus()
 
     def _needs_details_overlay(self) -> bool:
+        if self._workspace is not None:
+            return False
         available = self.splitter.contentsRect().width()
         if self._rail_mode or available <= 0:
             return True

@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from protobench import lazy
+from protobench.presentation.areas.workspace_cards import CardCaption, WorkspaceCard
 from protobench.application.plot_series import (
     PlotSeriesHub,
     PullResult,
@@ -148,8 +150,9 @@ class PlotsArea(QWidget):
         card_outer.setRowStretch(0, 1)
         card_outer.setRowStretch(2, 2)
 
-        self._canvas_host = QWidget(self)
-        self.canvas_layout = QVBoxLayout(self._canvas_host)
+        self._canvas_host = WorkspaceCard(self)
+        self.canvas_layout = self._canvas_host.body
+        self._metrics: list[tuple[CardCaption, CardCaption]] = []
         self.plots_scroll = QScrollArea(self)
         self.plots_scroll.setWidgetResizable(True)
         self.plots_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -202,10 +205,93 @@ class PlotsArea(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(bar)
         layout.addLayout(body, 1)
+        self._main_layout = layout
 
         self.retranslate()
         self._refresh_template_list()
         self._load_initial_last_look()
+
+    def show_workspace(self) -> None:
+        if self._metrics:
+            return
+        self._canvas_host.expand()
+        self.add_plot.hide()
+        self.export.hide()
+        for button in (self.cursor_toggle, self.follow_button, self.settings_toggle):
+            button.setProperty("role", "pill")
+        self._metrics_host = QWidget(self)
+        row = QHBoxLayout(self._metrics_host)
+        row.setContentsMargins(0, 0, 0, 0)
+        for _ in range(3):
+            card = WorkspaceCard(self._metrics_host)
+            card.expand()
+            title = CardCaption(card, role="muted")
+            value = CardCaption(card, role="eyebrow")
+            font = value.font()
+            font.setPointSizeF(font.pointSizeF() * 1.35)
+            value.setFont(font)
+            card.body.setSpacing(0)
+            card.body.addWidget(title)
+            card.body.addWidget(value)
+            self._metrics.append((title, value))
+            row.addWidget(card, 1)
+        self._main_layout.addWidget(self._metrics_host)
+        self._plot_palette()
+        self._update_readouts()
+
+    def _plot_palette(self) -> None:
+        """Inherit the canvas and axes from the surrounding page, retaining custom ticks."""
+        if not self._metrics:
+            return
+        colors = self._ctx.themes.theme.colors
+        for canvas in self._canvases:
+            canvas.widget.setBackground(colors["base"])
+            for side in ("bottom", "left", "right"):
+                axis = canvas.plot_item.getAxis(side)
+                axis.setPen(colors["border"])
+                axis.setTextPen(canvas.settings.fonts.ticks.color or colors["window_text"])
+            title = canvas.plot_item.titleLabel
+            title.setText(
+                title.text, color=canvas.settings.fonts.title.color or colors["window_text"]
+            )
+            if canvas.legend is not None:
+                ink = canvas.settings.fonts.legend.color or colors["window_text"]
+                for _, text in canvas.legend.items:
+                    text.setText(text.text, color=ink)
+
+    def _update_readouts(self) -> None:
+        """Read the first visible series from the active plotted dataset only."""
+        if not self._metrics:
+            return
+        canvas = self._active_canvas
+        if canvas is not None:
+            for curve in canvas.settings.curves:
+                if not curve.visible:
+                    continue
+                item = canvas.curves.get(curve.id)
+                if item is None:
+                    continue
+                xs, ys = item.getOriginalDataset()
+                if xs is None or ys is None or not len(xs) or not len(ys):
+                    continue
+                # Import only when a real graph is already showing samples.
+                fmax = lazy.numpy().fmax
+
+                x_axis = canvas.settings.x
+                t = self._ctx.t
+                entries = (
+                    (curve.title or curve.id, ys[-1], curve.unit),
+                    (t("workspace.maximum"), fmax.reduce(ys), curve.unit),
+                    (x_axis.title or t("plots.axis_time"), xs[-1], x_axis.unit),
+                )
+                for (caption, label), (title, value, unit) in zip(
+                    self._metrics, entries, strict=True
+                ):
+                    caption.set_caption(title)
+                    label.set_caption(f"{value:.7g} {unit}".strip())
+                self._metrics_host.show()
+                return
+        self._metrics_host.hide()
 
     @property
     def canvases(self) -> tuple[Any, ...]:
@@ -682,6 +768,8 @@ class PlotsArea(QWidget):
             source = self._run_source
             if (source is not None and source.pull(canvas.series, canvas.settings)) or dirty:
                 canvas.refresh_data()
+                if canvas is self._active_canvas:
+                    self._update_readouts()
 
     def pause_auto_scroll(self) -> None:
         for canvas in self._canvases:
@@ -878,6 +966,8 @@ class PlotsArea(QWidget):
             return
         t = self._ctx.t
         icons = self._ctx.icons
+        self._plot_palette()
+        self._update_readouts()
         self.add_plot.setText(t("plots.add"))
         self.add_plot.setIcon(icons.icon("add-series"))
         self.add_plot.setToolTip(t("plots.add_tip"))
@@ -993,6 +1083,8 @@ class PlotsArea(QWidget):
         self._sync_chrome_from_settings()
 
     def _sync_chrome_from_settings(self) -> None:
+        self._plot_palette()
+        self._update_readouts()
         model = self.settings
         self.cursor_toggle.blockSignals(True)
         self.cursor_toggle.setChecked(model.cursor_readout)

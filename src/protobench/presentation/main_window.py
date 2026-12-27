@@ -71,6 +71,7 @@ from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter
 from protobench.presentation.window_input import WindowInputFilter
 
 if TYPE_CHECKING:
+    from protobench.presentation.desktop import Desktop
     from protobench.presentation.observation import ObservationWindow
     from protobench.presentation.run_history import RunHistory
     from protobench.presentation.settings_window import ProfileActions
@@ -143,6 +144,7 @@ class MainWindow(QMainWindow):
     def __init__(self, ctx: UiContext) -> None:
         super().__init__()
         self.ctx = ctx
+        self.desktop: Desktop | None = None
         self.setObjectName("main_window")
         self.setMinimumSize(MIN_SIZE)
         self._painted = False
@@ -243,6 +245,14 @@ class MainWindow(QMainWindow):
             app.installEventFilter(self._undo_filter)
 
     # ----- construction -------------------------------------------------------------------
+    def use_desktop(self) -> None:
+        """Install the application navigation around the session workspace."""
+        from protobench.presentation.desktop import Desktop
+
+        if self.desktop is None:
+            self.desktop = Desktop(self, tuple(self._menus.values()))
+            self.desktop.start()
+
     def _load_shortcuts(self) -> ShortcutMap:
         defaults = {s.id: default_keys(s) for s in self.ctx.action_specs}
         return load_shortcuts(self.ctx.settings, self.ctx.action_specs, defaults, normalise)
@@ -253,7 +263,10 @@ class MainWindow(QMainWindow):
         from protobench.presentation.run_history import RunHistory
 
         self._run_history = RunHistory(self.ctx, self.ctx.runs, self.show_status, self)
-        self.run_logs.triggered.connect(self._run_history.show_logs)
+        if self.desktop is not None:
+            self.desktop.install_history(self._run_history)
+        else:
+            self.run_logs.triggered.connect(self._run_history.show_logs)
         self.run_logs.setEnabled(True)
         self._run_history.scan_on_startup()
 
@@ -268,6 +281,9 @@ class MainWindow(QMainWindow):
                 self,
             )
         self.observation.refresh(self.sessions.sessions[self.sessions.current_index].id)
+        if self.desktop is not None:
+            self.desktop.show_observation(self.observation)
+            return
         self.observation.show()
         self.observation.raise_()
         self.observation.activateWindow()
@@ -457,7 +473,13 @@ class MainWindow(QMainWindow):
 
     def _open_forwarded_file(self, session: Session, target: str) -> bool:
         try:
-            return self.tab_for(session).protocol.open_path(Path(target), confirm=False)
+            tab = self.tab_for(session)
+            if not tab.protocol.open_path(Path(target), confirm=False):
+                return False
+            tab.work.setCurrentWidget(tab.protocol)
+            if self.desktop is not None:
+                self.desktop.navigate("protocol")
+            return True
         except FormatError as exc:
             self.show_status(exc.problem)
         except (OSError, ValueError, RuntimeError):
@@ -500,13 +522,19 @@ class MainWindow(QMainWindow):
         if button is None or not button.isEnabled() or not isinstance(tab, SessionTab):
             return
         if key.startswith("program_"):
-            tab.work.setCurrentWidget(tab.programs)
+            if self.desktop is not None:
+                self.desktop.navigate("programs")
+            else:
+                tab.work.setCurrentWidget(tab.programs)
         button.click()
 
     def _protocol_action(self, key: str) -> None:
         tab = self.tabs.currentWidget()
         if isinstance(tab, SessionTab):
-            tab.work.setCurrentWidget(tab.protocol)
+            if self.desktop is not None:
+                self.desktop.navigate("protocol")
+            else:
+                tab.work.setCurrentWidget(tab.protocol)
             tab.protocol.file_action(key)
 
     def _protocol_changed(self, tab: SessionTab) -> None:
@@ -661,6 +689,8 @@ class MainWindow(QMainWindow):
                     unsub()
                 except Exception:
                     pass
+            if self.desktop is not None:
+                self.desktop.forget(tab)
             tab.programs.shutdown()
             tab.shutdown()
             self.undo_group.removeStack(tab.history.stack)
@@ -943,6 +973,8 @@ class MainWindow(QMainWindow):
             index, session.name + mark + self._tab_of[session.id].programs.tab_suffix()
         )
         self.tabs.setTabToolTip(index, session.name)
+        if self.desktop is not None:
+            self.desktop.update_session()
 
     def _on_tab_changed(self, index: int) -> None:
         self._sync_session_actions()
@@ -953,6 +985,8 @@ class MainWindow(QMainWindow):
             tab = self._tab_of[self.sessions.sessions[index].id]
             self.undo_group.setActiveStack(tab.history.stack)
             self._protocol_changed(tab)
+            if self.desktop is not None:
+                self.desktop.select_session(tab)
             self._sync_dock()
             self._refresh_undo()
             self._persist_sessions()
@@ -1016,7 +1050,7 @@ class MainWindow(QMainWindow):
                 settings.reset(stale)
 
     def _refresh_observation(self) -> None:
-        if self.observation and self.observation.isVisible():
+        if self.observation and (self.observation.isVisible() or self.observation.live):
             self.observation.refresh()
 
     def _persist_draft(self, session: Session) -> None:
@@ -1098,6 +1132,8 @@ class MainWindow(QMainWindow):
         for tab in self._tab_of.values():
             tab.retranslate()
         self._check_current(self._theme_group, self.ctx.themes.choice)
+        if self.desktop is not None:
+            self.desktop.restyle()
 
     def retranslate(self) -> None:
         """Every text of the window in the current language."""
@@ -1134,6 +1170,8 @@ class MainWindow(QMainWindow):
         self._check_current(self._language_group, self.ctx.translator.language)
         self._refresh_undo()
         self._sync_dock()
+        if self.desktop is not None:
+            self.desktop.retranslate()
         self.statusBar().showMessage(self.ctx.issue_text(self._status))
 
     @staticmethod
@@ -1275,6 +1313,9 @@ class MainWindow(QMainWindow):
             action.blockSignals(False)
 
     def _show_connection_panels(self, on: bool) -> None:
+        if self.desktop is not None:
+            self.desktop.navigate("connection" if on else "terminal")
+            return
         for tab in self._tab_of.values():
             tab.set_connection_panel_visible(on)
 
@@ -1308,9 +1349,11 @@ class MainWindow(QMainWindow):
         if isinstance(tab, SessionTab):
             dialog = ProfilesWindow(self.ctx, self, panel=tab.panel, push=self.push_window)
             self._dialog_history(dialog, dialog.history_changed)
-            dialog.exec()
+            accepted = dialog.exec()
             dialog.deleteLater()
             self._load_profiles()
+            if accepted and self.desktop is not None:
+                self.desktop.profile_applied(tab)
 
     def open_devices(self) -> None:
         """Session, Devices: every alias of this PC (UX108)."""
@@ -1326,6 +1369,9 @@ class MainWindow(QMainWindow):
         """Open the settings window (Ctrl+,), optionally on ``page``."""
         from protobench.presentation.settings_window import SettingsWindow
 
+        if self.desktop is not None:
+            self.desktop.show_settings(page)
+            return
         dialog = SettingsWindow(self.ctx, self, page)
         dialog.exec()
         dialog.deleteLater()

@@ -9,8 +9,13 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QDateTime, Qt, QTimer
+from PySide6.QtCore import QDateTime, Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QHeaderView,
+    QTableWidget,
+    QTableWidgetItem,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -75,6 +80,8 @@ def _work(
 class RunHistory(QDialog):
     """Offer interrupted runs after startup. Completed runs are also available on request."""
 
+    interrupted_found = Signal()
+
     def __init__(
         self,
         ctx: UiContext,
@@ -89,6 +96,8 @@ class RunHistory(QDialog):
         self._entries: list[RunSummary] = []
         self._notice: Issue | None = None
         self._results: SimpleQueue[RecoveryReport | Issue] = SimpleQueue()
+        self._table: QTableWidget | None = None
+        self._summary: QLabel | None = None
         self._closed = False
         self._auto_show = False
         self._poll = QTimer(self)
@@ -130,6 +139,90 @@ class RunHistory(QDialog):
     def busy(self) -> bool:
         return self._poll.isActive()
 
+    def prepare_workspace(self) -> None:
+        """Share selection and export state with the modeless log viewer."""
+        layout = self.layout()
+        assert isinstance(layout, QVBoxLayout)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.selector.hide()
+        self._close.hide()
+        self.export_button.hide()
+        content = QHBoxLayout()
+        listing = QFrame(self)
+        listing.setProperty("role", "card")
+        box = QVBoxLayout(listing)
+        actions = QHBoxLayout()
+        self._prompt.setProperty("role", "heading")
+        actions.addWidget(self._prompt)
+        actions.addStretch()
+        actions.addWidget(self.refresh_button)
+        box.addLayout(actions)
+        self._table = table = QTableWidget(0, 4, listing)
+        table.setObjectName("history_records")
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.verticalHeader().hide()
+        table.setShowGrid(False)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        table.currentCellChanged.connect(self._selected)
+        self._prompt.setBuddy(table)
+        box.addWidget(table, 1)
+        box.addWidget(self.status)
+        content.addWidget(listing, 2)
+        details = QFrame(self)
+        details.setProperty("role", "card")
+        info = QVBoxLayout(details)
+        self._summary = QLabel(details)
+        self._summary.setTextFormat(Qt.TextFormat.PlainText)
+        self._summary.setProperty("role", "heading")
+        self._summary.setWordWrap(True)
+        info.addWidget(self._summary)
+        info.addWidget(self._details)
+        info.addStretch()
+        content.addWidget(details, 1)
+        layout.insertLayout(0, content, 1)
+        self.retranslate()
+
+    def _selected(self, row: int, _col: int, _old_row: int, _old_col: int) -> None:
+        if row >= 0 and not self.busy:
+            self.selector.setCurrentIndex(row)
+
+    def _fill_table(self) -> None:
+        if self._table is None:
+            return
+        table = self._table
+        t = self._ctx.t
+        with QSignalBlocker(table):
+            table.setAccessibleName(self._prompt.text())
+            table.setHorizontalHeaderLabels(
+                [t(f"desktop.{name}") for name in ("run", "started", "records", "state")]
+            )
+            table.setRowCount(len(self._entries))
+            for row, run in enumerate(self._entries):
+                date = QDateTime.fromMSecsSinceEpoch(run.started_wall_ns // 1_000_000)
+                state = t(
+                    "run_history.interrupted"
+                    if run.status is RunStatusClass.INTERRUPTED
+                    else "run_history.completed"
+                )
+                for column, value in enumerate(
+                    (
+                        run.run_id,
+                        date.toString(Qt.DateFormat.ISODate),
+                        str(run.records_count),
+                        state,
+                    )
+                ):
+                    table.setItem(row, column, QTableWidgetItem(value))
+            table.selectRow(self.selector.currentIndex())
+
+    def reject(self) -> None:
+        if self.isWindow():
+            super().reject()
+
     def scan_on_startup(self) -> None:
         self._auto_show = True
         self._refresh()
@@ -138,9 +231,12 @@ class RunHistory(QDialog):
         if self._closed:
             return
         self._auto_show = False
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        if self.isWindow():
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        else:
+            self._close.hide()
         self._refresh()
 
     def shutdown(self) -> None:
@@ -171,6 +267,7 @@ class RunHistory(QDialog):
             self.selector.addItem(f"{caption} - {run.run_id}")
         self.selector.setCurrentIndex(max(index, 0))
         self.selector.blockSignals(False)
+        self._fill_table()
         self._update_selection()
 
     def _update_selection(self) -> None:
@@ -180,6 +277,9 @@ class RunHistory(QDialog):
         self.export_button.setEnabled(not self.busy and index >= 0)
         self.selector.setToolTip(self.selector.currentText())
         self._details.clear()
+        if self._table is not None and self._summary is not None:
+            self._table.setEnabled(not self.busy)
+            self._summary.setText(self.selector.currentText() or self._ctx.t("run_history.empty"))
         if index >= 0:
             run = self._entries[index]
             started = QDateTime.fromMSecsSinceEpoch(run.started_wall_ns // 1_000_000)
@@ -268,4 +368,7 @@ class RunHistory(QDialog):
             self._notice = issue("run_history.empty")
         self._populate(0)
         if interrupted and self._auto_show:
-            self.show()
+            if self.isWindow():
+                self.show()
+            else:
+                self.interrupted_found.emit()

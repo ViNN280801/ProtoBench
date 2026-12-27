@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, QObject, QEvent
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import Qt, Signal, QTimer, QObject, QEvent
+from PySide6.QtGui import QKeyEvent, QShowEvent
 from protobench.application.settings import monitor
 from protobench.application.exchange import Exchange
 from protobench.application.terminal_commands import PreparedCommand, prepare_command
@@ -39,6 +41,9 @@ from PySide6.QtWidgets import (
 
 from protobench.presentation.context import UiContext
 
+if TYPE_CHECKING:
+    from protobench.presentation.areas.exchange_feed import ExchangeFeed
+
 MODES = ("hex", "text", "command")
 TARGETS = ("all", "selected")
 STATS: dict[str, dict[str, object]] = {
@@ -51,7 +56,9 @@ STATS: dict[str, dict[str, object]] = {
 
 
 class TerminalArea(QWidget):
-    """Sending only: the byte log lives in the Exchange dock (UX19)."""
+    """Send commands with an optional preview of the session log."""
+
+    exchange_requested = Signal()
 
     def __init__(
         self,
@@ -63,7 +70,10 @@ class TerminalArea(QWidget):
         self._ctx = ctx
         del on_not_implemented
         self.setObjectName("terminal_area")
+        self._workspace = False
+        self.feed: ExchangeFeed | None = None
         self._quick_label = QLabel(self)
+        self._quick_label.setProperty("role", "heading")
         self.quick_add = QToolButton(self)
         self.quick_add.setObjectName("terminal_quick_add")
         self.quick_add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -72,6 +82,15 @@ class TerminalArea(QWidget):
         quick = QHBoxLayout()
         quick.addWidget(self._quick_label)
         quick.addStretch(1)
+        self._options = QToolButton(self)
+        self._options.setObjectName("terminal_options")
+        self._options.setProperty("role", "pill")
+        self.quick_add.setProperty("role", "pill")
+        self._options.setCheckable(True)
+        self._options.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._options.setVisible(False)
+        self._options.toggled.connect(self._show_options)
+        quick.addWidget(self._options)
         quick.addWidget(self.quick_add)
 
         self._target_label = QLabel(self)
@@ -104,7 +123,12 @@ class TerminalArea(QWidget):
         self.mode.setCurrentIndex(self.mode.findData(ctx.settings.get(monitor.MODE)))
         self.send.setEnabled(False)
         send_row = QHBoxLayout()
+        self._modes: dict[str, QPushButton] = {}
+        self._selector = QFrame(self)
+        self._selector.setProperty("role", "segmented")
+        self._selector.hide()
         send_row.addWidget(self.mode)
+        send_row.addWidget(self._selector)
         send_row.addWidget(self.line, 1)
         send_row.addWidget(self.ending)
         send_row.addWidget(self.send)
@@ -133,11 +157,17 @@ class TerminalArea(QWidget):
         for widget in (self.repeat, self.period, self._count_label, self.count, self._count_hint):
             repeat_row.addWidget(widget)
         repeat_row.addStretch(1)
+        self._repeat_actions = QHBoxLayout()
         self.defaults = QPushButton(self)
         self.defaults.setObjectName("terminal_defaults")
         self.defaults.clicked.connect(self._reset_defaults)
-        repeat_row.addWidget(self.defaults)
-        repeat_row.addWidget(self.repeat_toggle)
+        self._repeat_actions.addStretch(1)
+        self._repeat_actions.addWidget(self.defaults)
+        self._repeat_actions.addWidget(self.repeat_toggle)
+        self._repeat_controls = QVBoxLayout()
+        self._repeat_controls.addLayout(repeat_row)
+        self._repeat_controls.addLayout(self._repeat_actions)
+        self._repeat_controls.setDirection(QVBoxLayout.Direction.LeftToRight)
 
         self._stats: dict[str, QLabel] = {name: QLabel(self) for name in STATS}
         self.reset = QPushButton(self)
@@ -155,14 +185,27 @@ class TerminalArea(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)  # the session page around it has the margins
-        layout.addLayout(quick)
-        layout.addWidget(self.buttons)
-        layout.addWidget(self.target_row)
-        layout.addLayout(send_row)
-        layout.addWidget(self._not_connected)
-        layout.addLayout(repeat_row)
+        self._layout = layout
+        self._command_card = QFrame(self)
+        command_layout = QVBoxLayout(self._command_card)
+        command_layout.setContentsMargins(0, 0, 0, 0)
+        command_layout.addWidget(self.target_row)
+        command_layout.addLayout(send_row)
+        command_layout.addWidget(self._not_connected)
+        self._quick_card = QFrame(self)
+        quick_layout = QVBoxLayout(self._quick_card)
+        quick_layout.setContentsMargins(0, 0, 0, 0)
+        quick_layout.addLayout(quick)
+        quick_layout.addWidget(self.buttons)
+        self._repeat_card = QFrame(self)
+        repeat_layout = QVBoxLayout(self._repeat_card)
+        repeat_layout.setContentsMargins(0, 0, 0, 0)
+        repeat_layout.addLayout(self._repeat_controls)
+        repeat_layout.addWidget(strip)
+        layout.addWidget(self._quick_card)
+        layout.addWidget(self._command_card)
+        layout.addWidget(self._repeat_card)
         layout.addStretch(1)
-        layout.addWidget(strip)
         self.channel: ChannelSession | None = None
         self.log = Exchange("standalone")
         self._history: list[CommandLine] = []
@@ -201,6 +244,64 @@ class TerminalArea(QWidget):
         self.line.returnPressed.connect(self.send.click)
         self.send.clicked.connect(self._send_current)
         self.retranslate()
+
+    def set_workspace(self, enabled: bool) -> None:
+        """Arrange the existing send controls as cards, without changing the draft."""
+        if enabled == self._workspace:
+            return
+        self._workspace = enabled
+        if enabled and self.feed is None:
+            from protobench.presentation.areas.exchange_feed import ExchangeFeed
+
+            self.feed = ExchangeFeed(self._ctx, self)
+            self.feed.expand.clicked.connect(self.exchange_requested.emit)
+            self._layout.addWidget(self.feed, 1)
+            buttons = QHBoxLayout(self._selector)
+            buttons.setContentsMargins(2, 2, 2, 2)
+            buttons.setSpacing(1)
+            for mode in ("text", "hex", "command"):
+                button = QPushButton(self._selector)
+                button.setObjectName("send_mode_" + mode)
+                button.setProperty("role", "segment")
+                button.setCheckable(True)
+                button.setAutoExclusive(True)
+                button.clicked.connect(partial(self.mode.setCurrentIndex, self.mode.findData(mode)))
+                buttons.addWidget(button)
+                self._modes[mode] = button
+        line = self.fontMetrics().height()
+        for frame in (self._quick_card, self._command_card, self._repeat_card):
+            frame.setProperty("role", "card" if enabled else None)
+            frame.style().unpolish(frame)
+            frame.style().polish(frame)
+            x, y = (line, line * 2 // 3) if enabled else (0, 0)
+            layout = frame.layout()
+            assert layout is not None
+            layout.setContentsMargins(x, y, x, y)
+        self._layout.insertWidget(0, self._command_card if enabled else self._quick_card)
+        self._layout.setStretch(3, 0 if enabled else 1)
+        self._layout.setSpacing(line * 3 // 4 if enabled else -1)
+        self._selector.setVisible(enabled)
+        self.mode.setVisible(not enabled)
+        self._options.setVisible(enabled)
+        self._repeat_controls.setDirection(
+            QVBoxLayout.Direction.TopToBottom if enabled else QVBoxLayout.Direction.LeftToRight
+        )
+        if self.feed is not None:
+            self.feed.setVisible(enabled)
+        if self.repeat.isChecked():
+            self._options.setChecked(True)
+        self._show_options()
+        self.retranslate()
+
+    def _show_options(self) -> None:
+        if self._workspace and self.repeat.isChecked() and not self._options.isChecked():
+            self._options.setChecked(True)
+        self._repeat_card.setVisible(not self._workspace or self._options.isChecked())
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self.feed is not None and self._workspace:
+            self.feed.refresh(self.log)
 
     def bind_protocol(self, provider: Callable[[], Checked | None]) -> None:
         self._protocol = provider
@@ -301,6 +402,8 @@ class TerminalArea(QWidget):
         t = self._ctx.t
         line = self.current()
         self.ending.setVisible(line.mode == "text")
+        if self._modes:
+            self._modes[line.mode].setChecked(True)
         self.peer.setEnabled(self.target.currentIndex() == 1)
         reason = self._reason()
         n, error = self._preview(line)
@@ -315,6 +418,8 @@ class TerminalArea(QWidget):
         self.buttons.setEnabled(raw and not self._timer.isActive())
         self.repeat_toggle.setEnabled(self._timer.isActive() or self.send.isEnabled())
         hint = error or (t(reason) if reason else t("monitor.length", n=n))
+        if self._workspace and not error and reason == "terminal.not_connected":
+            hint = t("workspace.disconnected")
         self._not_connected.setText(hint)
         self.send.setToolTip(
             t("terminal.send_reason") if reason == "terminal.not_connected" else hint
@@ -420,6 +525,7 @@ class TerminalArea(QWidget):
         self._repeat_request = self._request
         self._destination = self.peer.currentText()
         self.repeat.setChecked(True)
+        self._show_options()
         for w in self._locked():
             w.setEnabled(False)
         self._timer.start(self.period.value())
@@ -443,6 +549,7 @@ class TerminalArea(QWidget):
             self.count,
             self.line,
             self.mode,
+            self._selector,
             self.ending,
             self.target_row,
             self.defaults,
@@ -478,6 +585,8 @@ class TerminalArea(QWidget):
 
     def refresh(self) -> None:
         self._validate()
+        if self.feed is not None and self._workspace and self.isVisible():
+            self.feed.refresh(self.log)
         stats = self.log.stats
         now = time.monotonic()
         dt = now - self._rate_start
@@ -517,7 +626,14 @@ class TerminalArea(QWidget):
     def retranslate(self) -> None:
         """Every text in the current language."""
         t = self._ctx.t
-        self._quick_label.setText(t("terminal.quick"))
+        self._quick_label.setText(t("workspace.quick" if self._workspace else "terminal.quick"))
+        self._options.setText(t("workspace.repeat"))
+        self._options.setIcon(self._ctx.icons.icon("settings"))
+        self._selector.setAccessibleName(t("terminal.mode.label"))
+        for mode, button in self._modes.items():
+            button.setText(t(f"terminal.mode.{mode}"))
+        if self.feed is not None:
+            self.feed.retranslate()
         self.quick_add.setText(t("terminal.quick_add"))
         self.quick_add.setIcon(self._ctx.icons.icon("quick-send"))
         self.quick_add.setToolTip(t("terminal.quick_add_tip"))

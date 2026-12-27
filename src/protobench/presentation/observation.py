@@ -10,16 +10,19 @@ from threading import Event, Thread
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTableView,
@@ -113,6 +116,7 @@ class ObservationWindow(QDialog):
         self._opening = False
         self._closing = False
         self._receiver: Receiver | None = None
+        self._workspace = False
         self._layout()
         self._refresh_sources(initial)
         self._timer = QTimer(self)
@@ -136,8 +140,8 @@ class ObservationWindow(QDialog):
         return self._writer is not None and not self._writer.wait(0.0)
 
     def _layout(self) -> None:
-        layout = QVBoxLayout(self)
-        actions = QHBoxLayout()
+        self._root = layout = QVBoxLayout(self)
+        self._actions = actions = QHBoxLayout()
         layout.addLayout(actions)
         self.devices = QComboBox(self)
         self.devices.setSizeAdjustPolicy(
@@ -159,7 +163,7 @@ class ObservationWindow(QDialog):
         layout.addWidget(self.info)
         self.filters = FilterBar(self.ctx, self)
         layout.addWidget(self.filters)
-        split = QSplitter(self)
+        self._split = split = QSplitter(self)
         layout.addWidget(split, 1)
         self.table = QTableView(split)
         self.model = ObservationTable(self.ctx, self.table)
@@ -190,7 +194,7 @@ class ObservationWindow(QDialog):
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.summary)
-        recording = QHBoxLayout()
+        self._recording = recording = QHBoxLayout()
         layout.addLayout(recording)
         self.record = QPushButton(self)
         self.size_limit = QSpinBox(self)
@@ -222,6 +226,113 @@ class ObservationWindow(QDialog):
         self.devices.currentIndexChanged.connect(self._show_source)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
+
+    def prepare_workspace(self) -> None:
+        """Use the desktop header for file actions and retain a single live event model."""
+        if self._workspace:
+            return
+        self._workspace = True
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(8)
+        self._root.removeItem(self._actions)
+        self._root.removeItem(self._recording)
+        self._actions.removeWidget(self.open_file)
+        self._recording.removeWidget(self.export)
+        self.open_file.hide()
+        self.export.hide()
+        source = QFrame(self)
+        source.setProperty("role", "card")
+        # Its two rows can wrap when resized, so a wide layout must not set the parent minimum.
+        source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._recording.setStretch(1, 1)
+        self._recording.setStretch(2, 1)
+        card = QVBoxLayout(source)
+        card.setContentsMargins(12, 7, 12, 7)
+        self._bars = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._bars.addLayout(self._actions, 1)
+        self._bars.addLayout(self._recording)
+        card.addLayout(self._bars)
+        status = QHBoxLayout()
+        status.addWidget(self.info, 3)
+        status.addWidget(self.file_status, 2)
+        self.info.setProperty("role", "muted")
+        self.file_status.setProperty("role", "muted")
+        card.addLayout(status)
+        self._root.insertWidget(0, source)
+        self._root.removeWidget(self.filters)
+        search = QFrame(self)
+        search.setProperty("role", "card")
+        controls = QHBoxLayout(search)
+        controls.setContentsMargins(12, 7, 12, 7)
+        controls.addWidget(self.filters)
+        self._root.insertWidget(1, search)
+        self._options = self.filters.prepare_workspace(self)
+        self._options.hide()
+        self._root.insertWidget(2, self._options, 1)
+        self.filters.expanded.toggled.connect(self._show_filters)
+        self._show_filters(self.filters.expanded.isChecked())
+        self._workspace_inspector()
+        for button, name in (
+            (self.external, "session-new"),
+            (self.reset_limits, "profile-reset"),
+            (self.record, "save"),
+            (self.pause, "pause"),
+        ):
+            button.setIcon(self.ctx.icons.icon(name))
+        self._reflow()
+        self.retranslate()
+
+    def _show_filters(self, expanded: bool) -> None:
+        old, new = (self._split, self._options) if expanded else (self._options, self._split)
+        old.hide()
+        new.show()
+
+    def _workspace_inspector(self) -> None:
+        # Keep every column available while leading with the time, direction and payload.
+        self.model.direction_icons = True
+        header = self.table.horizontalHeader()
+        for target, index in enumerate((0, 1, 3, 5, 4)):
+            header.moveSection(header.visualIndex(index), target)
+        self.table.verticalHeader().setDefaultSectionSize(2 * self.fontMetrics().height())
+        self.inspector.setParent(self)
+        inspector = QFrame(self._split)
+        inspector.setProperty("role", "card")
+        detail = QVBoxLayout(inspector)
+        self._inspect_title = QLabel(inspector)
+        self._inspect_title.setProperty("role", "heading")
+        detail.addWidget(self._inspect_title)
+        self.inspector.prepare_workspace()
+        detail.addWidget(self.inspector, 1)
+        detail.addWidget(self.related)
+        self._split.addWidget(inspector)
+        self._split.setChildrenCollapsible(False)
+        self._split.setStretchFactor(1, 1)
+        unit = self.fontMetrics().horizontalAdvance("0")
+        self._split.setHandleWidth(self.fontMetrics().height() // 2)
+        self._split.setSizes([unit * 94, unit * 43])
+
+    def _reflow(self) -> None:
+        width = self._actions.minimumSize().width() + self._recording.minimumSize().width()
+        narrow = self.width() < width + 3 * self.fontMetrics().height()
+        direction = QBoxLayout.Direction
+        target = direction.TopToBottom if narrow else direction.LeftToRight
+        if target != self._bars.direction():
+            self._bars.setDirection(target)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._workspace:
+            self._reflow()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._workspace:
+            if event.key() == Qt.Key.Key_Escape and self.filters.expanded.isChecked():
+                self.filters.expanded.setChecked(False)
+                event.accept()
+            else:
+                QWidget.keyPressEvent(self, event)
+        else:
+            super().keyPressEvent(event)
 
     def _refresh_sources(self, selected: str) -> None:
         available = self._sources()
@@ -563,8 +674,31 @@ class ObservationWindow(QDialog):
         self.size_limit.setValue(monitor.SIZE.default)
         self.segments.setValue(monitor.COUNT.default)
 
-    def _controls(self) -> None:
+    def _button_text(self, live: bool, writing: bool) -> None:
         t = self.ctx.t
+        start = t("observation.stop") if live else t("observation.start")
+        if self._workspace:
+            self.start.setToolTip(start)
+            start = t("observation_page.stop") if live else t("observation_page.start")
+            pause = (
+                t("observation_page.resume")
+                if self.pause.isChecked()
+                else t("observation_page.pause")
+            )
+            record = t("observation_page.record_stop") if writing else t("observation_page.record")
+            opening = t("observation_page.open")
+        else:
+            pause = t("observation.resume") if self.pause.isChecked() else t("observation.pause")
+            record = t("observation.record_stop") if writing else t("observation.record")
+            opening = t("observation.open")
+        self.start.setText(start)
+        self.pause.setText(pause)
+        self.record.setText(record)
+        self.open_file.setText(t("common.cancel") if self.busy and self._opening else opening)
+        if self._workspace:
+            self._reflow()
+
+    def _controls(self) -> None:
         live, writing = self.live, self.writing
         pending = self._page is None or self._page.revision != self._revision
         idle = not live and not self.busy and not writing
@@ -576,25 +710,18 @@ class ObservationWindow(QDialog):
         self.start.setEnabled(
             (live and not stopping) or (idle and self.devices.currentIndex() >= 0)
         )
-        self.start.setText(t("observation.stop") if live else t("observation.start"))
+        self._button_text(live, writing)
         self.open_file.setEnabled(not live and not writing and (not self.busy or self._opening))
-        self.open_file.setText(
-            t("common.cancel") if self.busy and self._opening else t("observation.open")
-        )
         self.export.setEnabled(
             bool(self.model.rows) and not self.busy and not pending and self._invalid is None
         )
         self.pause.setEnabled(live)
-        self.pause.setText(
-            t("observation.resume") if self.pause.isChecked() else t("observation.pause")
-        )
         self.record.setEnabled(
             live
             and ready
             and not stopping
             and (not writing or bool(self._writer and self._writer.progress.state != "stopping"))
         )
-        self.record.setText(t("observation.record_stop") if writing else t("observation.record"))
         for control in (self.size_limit, self.segments, self.reset_limits):
             control.setEnabled(not writing)
         self._status(live, pending)
@@ -635,6 +762,12 @@ class ObservationWindow(QDialog):
         status = "  ·  ".join(parts)
         if self.summary.text() != status:
             self.summary.setText(status)
+            if self._workspace:
+                self.summary.setVisible(bool(status))
+        self._file_status()
+
+    def _file_status(self) -> None:
+        t = self.ctx.t
         text = t("observation.no_recording")
         if self._writer:
             progress = self._writer.progress
@@ -660,7 +793,16 @@ class ObservationWindow(QDialog):
         self.record.setToolTip(t("observation.sensitive"))
         self.devices.setAccessibleName(t("observation.device"))
         self.devices.setPlaceholderText(t("observation.device"))
-        self.reset_limits.setText(t("common.reset_defaults"))
+        if self._workspace:
+            self._inspect_title.setText(t("observation_page.inspector"))
+            self.external.setText(t("observation_page.source"))
+            self.external.setToolTip(t("observation.external"))
+            self.export.setText(t("observation_page.export"))
+            self.reset_limits.setAccessibleName(t("common.reset_defaults"))
+            self.reset_limits.setText("")
+            self.summary.setVisible(bool(self.summary.text()))
+        else:
+            self.reset_limits.setText(t("common.reset_defaults"))
         self.reset_limits.setToolTip(t("observation.reset_limits_tip"))
         self.size_limit.setSuffix(t("observation.mib"))
         self.segments.setPrefix(t("observation.parts"))
@@ -717,7 +859,8 @@ class ObservationWindow(QDialog):
         self._message = ""
 
     def reject(self) -> None:
-        self.close()
+        if not self._workspace:
+            self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.finish_io()

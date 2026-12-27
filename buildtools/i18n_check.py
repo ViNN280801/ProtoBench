@@ -46,6 +46,11 @@ SAME_EVERYWHERE = frozenset(
         "terminal.mode.hex",
         "monitor.end.crlf",
         "usb.hex",
+        "workspace.serial",
+        "workspace.udp",
+        "workspace.usb",
+        "workspace.hid",
+        "workspace.ethernet",
     }
 )
 WIDGET_METHODS = frozenset(

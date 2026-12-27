@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -68,6 +69,7 @@ class ObservationTable(QAbstractTableModel):
         self.rows: tuple[Record, ...] = ()
         self.source = Source("", "")
         self._revision = -1
+        self.direction_icons = False
 
     def update_page(self, page: Page | None) -> None:
         old = len(self.rows)
@@ -119,13 +121,21 @@ class ObservationTable(QAbstractTableModel):
             return None
         return field, field_value(field, self.source, row)
 
+    def _decoration(self, row: Record, field: str, role: int) -> Any:
+        if self.direction_icons and field == "direction" and role == Qt.ItemDataRole.DecorationRole:
+            if row.direction in ("tx", "rx"):
+                return self.ctx.icons.mark(row.direction)
+        return None
+
     def data(
         self, index: QModelIndex | QPersistentModelIndex, role: int = Qt.ItemDataRole.DisplayRole
     ) -> Any:
-        if not index.isValid() or role != Qt.ItemDataRole.DisplayRole:
+        if not index.isValid():
             return None
         row = self.rows[index.row()]
         field = _COLUMNS[index.column()]
+        if role != Qt.ItemDataRole.DisplayRole:
+            return self._decoration(row, field, role)
         if field == "time":
             return stamp(row.wall_ns)
         if field == "seq":
@@ -154,7 +164,8 @@ class Inspector(QWidget):
         self.ctx = ctx
         self._row: Record | None = None
         self._offset = 0
-        layout = QVBoxLayout(self)
+        self._workspace = False
+        self._layout = layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         controls = QHBoxLayout()
         layout.addLayout(controls)
@@ -180,6 +191,15 @@ class Inspector(QWidget):
         self.fields.activated.connect(self._highlight)
         self.retranslate()
 
+    def prepare_workspace(self) -> None:
+        self._workspace = True
+        for view in (self.text, self.hex_view):
+            view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+            view.setMinimumHeight(2 * view.fontMetrics().lineSpacing())
+        self._layout.removeWidget(self.text)
+        self._layout.insertWidget(self._layout.indexOf(self.hex_view), self.text, 1)
+        self.display(self._row)
+
     def retranslate(self) -> None:
         self.previous.setText(self.ctx.t("observation.previous"))
         self.next_page.setText(self.ctx.t("observation.next"))
@@ -203,6 +223,11 @@ class Inspector(QWidget):
                     (item.start, item.end) if row.raw[item.start : item.end] == item.raw else None,
                 )
         self.fields.setEnabled(self.fields.count() > 1)
+        if self._workspace:
+            self.fields.setVisible(self.fields.count() > 1)
+            paged = bool(row and len(row.raw) > _PAGE_SIZE)
+            for control in (self.previous, self.next_page, self.position):
+                control.setVisible(paged)
         self._page(0)
 
     def _page(self, offset: int) -> None:

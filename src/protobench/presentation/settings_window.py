@@ -4,22 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QPainter, QPaintEvent
-from protobench.application.settings import monitor
 from PySide6.QtWidgets import (
-    QSpinBox,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListView,
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QRadioButton,
+    QSpinBox,
     QStackedWidget,
     QStyle,
     QVBoxLayout,
@@ -27,12 +30,17 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.application.settings import app_keys as keys
+from protobench.application.settings import monitor
 from protobench.application.settings.keys import SettingKey
 from protobench.application.settings.profile import ProfileFormatError, ProfileImportError
-from protobench.application.themes import THEME_ORDER
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
 from protobench.presentation.shortcut_editor import ShortcutEditor
+from protobench.presentation.theme_preview import ThemeSample, theme_picker
+
+
+if TYPE_CHECKING:
+    from protobench.presentation.panel_layouts import PanelLayouts
 
 
 def choose_save_path(parent: QWidget, title: str, start: str, file_filter: str) -> str:
@@ -210,14 +218,25 @@ class SettingsWindow(QDialog):
     """Changes apply at once. Defaults apply only to the current page."""
 
     def __init__(
-        self, ctx: UiContext, parent: QWidget | None = None, page: str | None = None
+        self,
+        ctx: UiContext,
+        parent: QWidget | None = None,
+        page: str | None = None,
+        *,
+        embedded: bool = False,
+        layouts: PanelLayouts | None = None,
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
-        self.setObjectName("settings_window")
+        self._embedded = embedded
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
+        self.setObjectName("inline_settings" if embedded else "settings_window")
         self.nav = QListWidget(self)
         self.nav.setObjectName("settings_nav")
         self.stack = QStackedWidget(self)
+        # Leave enough room for the profile explanation at the narrowest dialog width.
+        self.stack.setMinimumHeight(self.fontMetrics().lineSpacing() * 14)
         self._texts: list[tuple[Callable[[str], None], str]] = []
         self._build_view_page()
         self._build_language_page()
@@ -225,13 +244,24 @@ class SettingsWindow(QDialog):
         self.stack.addWidget(self.keys_page)
         self._build_profile_page()
         self._build_behaviour_page()
-        for _ in keys.SETTINGS_PAGES:
+        self._layouts = layouts if embedded else None
+        self._pages: list[str] = list(keys.SETTINGS_PAGES)
+        if self._layouts is not None:
+            self._pages.append("panels")
+            self._build_panels_page(self._layouts)
+        for _ in self._pages:
             self.nav.addItem(QListWidgetItem())
         self.close_button = QPushButton(self)
         self.close_button.setObjectName("settings_close")
         self.close_button.clicked.connect(self.accept)
-        body = QHBoxLayout()
-        body.addWidget(self.nav, 1)
+        if embedded:
+            self.nav.setFlow(QListView.Flow.LeftToRight)
+            self.nav.setResizeMode(QListView.ResizeMode.Adjust)
+            self.nav.setWrapping(False)
+            self.nav.setSpacing(max(1, self.nav.fontMetrics().height() // 6))
+            self.close_button.hide()
+        body = QVBoxLayout() if embedded else QHBoxLayout()
+        body.addWidget(self.nav, 0 if embedded else 1)
         body.addWidget(self.stack, 4)
         self.reset_page = QPushButton(self)
         self.reset_page.setObjectName("settings_page_defaults")
@@ -244,6 +274,8 @@ class SettingsWindow(QDialog):
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
         layout = QVBoxLayout(self)
+        if embedded:
+            layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(body)
         layout.addLayout(buttons)
         self.nav.currentRowChanged.connect(self._on_page)
@@ -253,18 +285,31 @@ class SettingsWindow(QDialog):
         ]
         self.finished.connect(self._save_and_detach)
         geometry = ctx.settings.get(keys.SETTINGS_GEOMETRY)
-        if not geometry or not self.restoreGeometry(geometry):
+        if not embedded and (not geometry or not self.restoreGeometry(geometry)):
             self.resize(820, 560)
-        start = page if page in keys.SETTINGS_PAGES else ctx.settings.get(keys.SETTINGS_PAGE)
+        start = (
+            page
+            if page is not None and page in self._pages
+            else ctx.settings.get(keys.SETTINGS_PAGE)
+        )
         self.retranslate()
-        self.nav.setCurrentRow(keys.SETTINGS_PAGES.index(start))
+        self.nav.setCurrentRow(self._pages.index(start))
 
     # ----- pages --------------------------------------------------------------------------
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget(self.stack)
-        layout = QVBoxLayout(page)
         self.stack.addWidget(page)
-        return page, layout
+        body = QVBoxLayout(page)
+        body.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(page)
+        card.setProperty("role", "card")
+        body.addWidget(card)
+        body.addStretch(1)
+        layout = QVBoxLayout(card)
+        em = self.fontMetrics().height()
+        layout.setContentsMargins(em, em, em, em)
+        layout.setSpacing(em * 2 // 3)
+        return card, layout
 
     def _label(self, parent: QWidget, key: str, role: str = "") -> QLabel:
         label = QLabel(parent)
@@ -276,36 +321,68 @@ class SettingsWindow(QDialog):
         return label
 
     def _build_view_page(self) -> None:
-        page, layout = self._page()
-        layout.addWidget(self._label(page, "settings.view.theme"))
-        self.theme_list = QListWidget(page)
-        self.theme_list.setObjectName("settings_theme_list")
-        for theme_id in THEME_ORDER:
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, theme_id)
-            self.theme_list.addItem(item)
-        # Not itemClicked: the arrow keys move the current row without a click.
+        page = QWidget(self.stack)
+        self.stack.addWidget(page)
+        columns = QHBoxLayout(page)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(self.fontMetrics().height())
+
+        choices = QFrame(page)
+        choices.setProperty("role", "card")
+        layout = QVBoxLayout(choices)
+        layout.addWidget(self._label(choices, "settings.view.theme", "heading"))
+        self.theme_list = theme_picker(self._ctx, choices)
+        # Arrow keys also change the selection.
         self.theme_list.currentRowChanged.connect(self._on_theme_row)
         layout.addWidget(self.theme_list)
+        columns.addWidget(choices, 1)
+
+        sample = QFrame(page)
+        sample.setProperty("role", "card")
+        preview = QVBoxLayout(sample)
+        preview.addWidget(self._label(sample, "settings.view.preview", "heading"))
+        self.preview = ThemeSample(self._ctx, sample)
+        preview.addWidget(self.preview, 1)
+        self.preview_caption = QLabel(sample)
+        self.preview_caption.setWordWrap(True)
+        self.preview_caption.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_caption.setProperty("role", "muted")
+        preview.addWidget(self.preview_caption)
+        columns.addWidget(sample, 1)
 
     def _build_language_page(self) -> None:
         page, layout = self._page()
-        layout.addWidget(self._label(page, "settings.language.title"))
+        layout.addWidget(self._label(page, "settings.language.title", "heading"))
+        choices = QFrame(page)
+        choices.setProperty("role", "segmented")
+        row = QHBoxLayout(choices)
+        inset = max(1, self.fontMetrics().height() // 5)
+        row.setContentsMargins(inset, inset, inset, inset)
+        row.setSpacing(inset)
         self.language_group = QButtonGroup(page)
-        self.language_buttons: dict[str, QRadioButton] = {}
+        self.language_buttons: dict[str, QPushButton] = {}
         for lang in self._ctx.translator.languages():
-            button = QRadioButton(page)
+            button = QPushButton(choices)
+            button.setCheckable(True)
+            button.setAutoDefault(False)
+            button.setProperty("role", "segment")
             button.setObjectName(f"settings_language_{lang}")
             self.language_buttons[lang] = button
             self.language_group.addButton(button)
-            layout.addWidget(button)
+            row.addWidget(button)
             button.toggled.connect(self._language_toggler(lang))
+        layout.addWidget(choices, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._label(page, "settings.language.hint", "muted"))
-        layout.addStretch(1)
+        examples = QHBoxLayout()
+        examples.addWidget(self._label(page, "settings.view.preview", "muted"))
+        for key in ("action.session_connect", "action.file_new_session", "action.file_save"):
+            examples.addWidget(self._label(page, key, "chip"))
+        examples.addStretch(1)
+        layout.addLayout(examples)
 
     def _build_profile_page(self) -> None:
         page, layout = self._page()
-        layout.addWidget(self._label(page, "settings.profile.title"))
+        layout.addWidget(self._label(page, "settings.profile.title", "heading"))
         path = PathLabel(str(self._ctx.settings_path), page)
         path.setObjectName("settings_profile_path")
         layout.addWidget(path)
@@ -319,13 +396,13 @@ class SettingsWindow(QDialog):
             ("reset", "action.settings_reset_profile", actions.reset_profile),
         ):
             button = QPushButton(page)
+            button.setAutoDefault(False)
             button.setObjectName(f"settings_profile_{name}")
             self._texts.append((button.setText, key))
             button.clicked.connect(handler)
             row.addWidget(button)
         row.addStretch(1)
         layout.addLayout(row)
-        layout.addStretch(1)
 
     def _build_behaviour_page(self) -> None:
         page, layout = self._page()
@@ -348,7 +425,93 @@ class SettingsWindow(QDialog):
             lambda: self._ctx.settings.set(monitor.LIMIT, self.record_limit.value())
         )
         layout.addWidget(self.record_limit)
-        layout.addStretch(1)
+
+    def _build_panels_page(self, layouts: PanelLayouts) -> None:
+        page = QWidget(self.stack)
+        self.stack.addWidget(page)
+        columns = QHBoxLayout(page)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(self.fontMetrics().height())
+        left, right = QFrame(page), QFrame(page)
+        for card in (left, right):
+            card.setProperty("role", "card")
+            columns.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
+        presets = QVBoxLayout(left)
+        presets.addWidget(self._label(left, "settings.page.panels", "heading"))
+        self.layout_buttons: dict[str, QPushButton] = {}
+        for action in (
+            "view_layout_terminal",
+            "view_layout_protocol",
+            "view_layout_measure",
+            "view_reset_layout",
+        ):
+            button = QPushButton(left)
+            button.setObjectName("settings_" + action)
+            button.setAutoDefault(False)
+            self._texts.append((button.setText, "action." + action))
+            button.clicked.connect(layouts.window.actions_[action].trigger)
+            self.layout_buttons[action] = button
+            presets.addWidget(button)
+
+        saved = QVBoxLayout(right)
+        saved.addWidget(self._label(right, "monitor.layouts", "heading"))
+        title = self._label(right, "monitor.layout_name")
+        saved.addWidget(title)
+        self.layout_name = QLineEdit(right)
+        self.layout_name.setObjectName("settings_layout_name")
+        title.setBuddy(self.layout_name)
+        saved.addWidget(self.layout_name)
+        self.save_layout = QPushButton(right)
+        self.save_layout.setProperty("role", "send")
+        self.save_layout.setAutoDefault(False)
+        self._texts.append((self.save_layout.setText, "action.file_save"))
+        self.save_layout.clicked.connect(self._save_layout)
+        saved.addWidget(self.save_layout)
+        self.layout_error = self._label(right, "monitor.layout_error", "danger")
+        self.layout_error.hide()
+        self.layout_name.textChanged.connect(self.layout_error.hide)
+        saved.addWidget(self.layout_error)
+        row = QHBoxLayout()
+        self.layout_choices = QComboBox(right)
+        self.layout_choices.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._texts.append((self.layout_choices.setAccessibleName, "monitor.layouts"))
+        row.addWidget(self.layout_choices, 1)
+        self.apply_layout = QPushButton(right)
+        self.apply_layout.setAutoDefault(False)
+        self._texts.append((self.apply_layout.setText, "monitor.apply_layout"))
+        self.apply_layout.clicked.connect(self._apply_layout)
+        row.addWidget(self.apply_layout)
+        saved.addLayout(row)
+
+    def _save_layout(self) -> None:
+        assert self._layouts is not None
+        name = self.layout_name.text().strip()
+        try:
+            self._layouts.save(name)
+        except ValueError:
+            self.layout_error.show()
+            self.layout_name.setFocus()
+            return
+        self.layout_name.clear()
+        self.layout_choices.setCurrentText(name)
+
+    def _apply_layout(self) -> None:
+        assert self._layouts is not None
+        name = self.layout_choices.currentText()
+        if name in self._layouts.saved:
+            self._layouts.apply(name)
+
+    def _refresh_layouts(self, layouts: PanelLayouts) -> None:
+        items = self.layout_choices
+        if list(layouts.saved) != [items.itemText(i) for i in range(items.count())]:
+            selected = items.currentText()
+            items.clear()
+            items.addItems(list(layouts.saved))
+            items.setCurrentText(selected)
+        self.apply_layout.setEnabled(bool(layouts.saved))
+        items.setEnabled(bool(layouts.saved))
 
     def _language_toggler(self, code: str) -> Callable[[bool], None]:
         def toggled(on: bool) -> None:
@@ -367,7 +530,7 @@ class SettingsWindow(QDialog):
         """Every text in the current language."""
         t = self._ctx.t
         self.setWindowTitle(t("settings.title"))
-        for row, page in enumerate(keys.SETTINGS_PAGES):
+        for row, page in enumerate(self._pages):
             self.nav.item(row).setText(t(f"settings.page.{page}"))
         for setter, key in self._texts:
             setter(t(key))
@@ -384,16 +547,23 @@ class SettingsWindow(QDialog):
 
     def _fit_nav(self) -> None:
         """The page list is as wide as its longest entry in the current language."""
-        self.nav.setMinimumWidth(
-            self.nav.sizeHintForColumn(0)
-            + 2 * self.nav.frameWidth()
-            + self.nav.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) // 2
-        )
+        if self._embedded:
+            self.nav.setFixedHeight(
+                2 * self.nav.fontMetrics().height() + 2 * self.nav.frameWidth() + 6
+            )
+        else:
+            self.nav.setMinimumWidth(
+                self.nav.sizeHintForColumn(0)
+                + 2 * self.nav.frameWidth()
+                + self.nav.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent) // 2
+            )
         self.sync_from_settings()
 
     def sync_from_settings(self) -> None:
         """Show the stored values."""
         settings = self._ctx.settings
+        if self._layouts is not None:
+            self._refresh_layouts(self._layouts)
         theme = settings.get(keys.THEME)
         self.theme_list.blockSignals(True)  # showing the theme must not write it back
         for row in range(self.theme_list.count()):
@@ -401,6 +571,10 @@ class SettingsWindow(QDialog):
             if item.data(Qt.ItemDataRole.UserRole) == theme:
                 self.theme_list.setCurrentRow(row)
         self.theme_list.blockSignals(False)
+        self.preview.choose(theme)
+        caption = self._ctx.t("settings.view.caption", theme=self._ctx.t(f"theme.{theme}"))
+        self.preview_caption.setText(caption)
+        self.preview.setAccessibleName(caption)
         button = self.language_buttons.get(self._ctx.translator.language)
         if button is not None and not button.isChecked():
             button.blockSignals(True)
@@ -424,7 +598,7 @@ class SettingsWindow(QDialog):
 
     def _reset_current_page(self) -> None:
         settings = self._ctx.settings
-        page = keys.SETTINGS_PAGES[self.stack.currentIndex()]
+        page = self._pages[self.stack.currentIndex()]
         if page == "view":
             settings.reset(keys.THEME)
         elif page == "language":
@@ -448,15 +622,17 @@ class SettingsWindow(QDialog):
             settings.reset(monitor.LIMIT)
 
     def _on_page(self, row: int) -> None:
-        if 0 <= row < len(keys.SETTINGS_PAGES):
+        if 0 <= row < len(self._pages):
             self.stack.setCurrentIndex(row)
-            self.reset_page.setVisible(
-                keys.SETTINGS_PAGES[row] in ("view", "language", "behaviour")
-            )
-            self._ctx.settings.set(keys.SETTINGS_PAGE, keys.SETTINGS_PAGES[row])
+            page = self._pages[row]
+            self.reset_page.setVisible(page in ("view", "language", "behaviour"))
+            # The standalone settings dialog has no live panel controller.
+            if page in keys.SETTINGS_PAGES:
+                self._ctx.settings.set(keys.SETTINGS_PAGE, page)
 
     def _save_and_detach(self, _result: int = 0) -> None:
-        self._ctx.settings.set(keys.SETTINGS_GEOMETRY, bytes(self.saveGeometry().data()))
+        if not self._embedded:
+            self._ctx.settings.set(keys.SETTINGS_GEOMETRY, bytes(self.saveGeometry().data()))
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe.clear()

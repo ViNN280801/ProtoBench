@@ -246,8 +246,11 @@ class PanelLayouts:
         tab = w.tabs.currentWidget()
         if not isinstance(tab, SessionTab):
             return
-        w.actions_["view_connection_panel"].setChecked(bool(item.panel))
-        tab.work.setCurrentIndex(item.work)
+        if w.desktop is None:
+            w.actions_["view_connection_panel"].setChecked(bool(item.panel))
+            tab.work.setCurrentIndex(item.work)
+        else:
+            w.desktop.select_work(item.work)
         d = w.exchange
         if not restore:
             d.setFloating(False)

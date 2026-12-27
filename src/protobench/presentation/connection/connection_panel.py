@@ -24,13 +24,15 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QKeyEvent, QPainter, QPalette, QStandardItemModel
+from PySide6.QtGui import QResizeEvent, QKeyEvent, QPainter, QPalette, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -104,6 +106,8 @@ from protobench.domain.transport import (
     StateChanged,
     TlsNegotiatedChanged,
 )
+from protobench.application.protocol_editor import LibraryEntry
+from protobench.presentation.connection.channel_workspace import ChannelBar, ReferenceCard
 from protobench.presentation.connection.device_text import (
     entry_lines,
     key_text,
@@ -280,6 +284,9 @@ class ConnectionPanel(QWidget):
     """One session's connection panel."""
 
     profiles_requested = Signal()
+    protocol_requested = Signal()
+    programs_requested = Signal()
+    devices_requested = Signal()
     draft_changed = Signal()
     details_requested = Signal()
     selection_changed = Signal()
@@ -340,6 +347,7 @@ class ConnectionPanel(QWidget):
         self.channel = channel_session
         self._pump: QtSessionPump | None = None
         self.setObjectName("connection_panel")
+        self._workspace = False
         self._build()
         self._connect()
         if self.channel is not None:
@@ -366,6 +374,7 @@ class ConnectionPanel(QWidget):
         self.reconnect_button.setIcon(self._ctx.icons.icon("reconnect"))
         self.reconnect_button.clicked.connect(self.reconnect)
         self._heading = QLabel(self)
+        self._heading.setProperty("role", "heading")
         font = self._heading.font()
         font.setBold(True)
         self._heading.setFont(font)
@@ -447,9 +456,16 @@ class ConnectionPanel(QWidget):
         self.connect_reason.setWordWrap(True)
         self.connect_reason.setProperty("role", "muted")
         inner = QWidget(self)
-        layout = QVBoxLayout(inner)
+        self._columns = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self._channel_bar = ChannelBar(self._ctx, inner)
+        self._channel_bar.hide()
+        self._channel_bar.selected.connect(self._shortcut)
+        self._fields = QFrame(inner)
+        layout = QVBoxLayout(self._fields)
         spacing = self.fontMetrics().height() // 5
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(spacing)
+        self._field_layout = layout
         heading = _form()
         heading.addRow(self._heading, self.profile_button)
         layout.addLayout(heading)
@@ -459,8 +475,6 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.endpoint)
         layout.addLayout(canonical_row)
         layout.addWidget(self.scan_state)
-        layout.addWidget(self._about)
-        layout.addWidget(self.alias_error)
         layout.addWidget(self.connect_reason)
         layout.addWidget(self.basic)
         settings = QHBoxLayout()
@@ -475,8 +489,34 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.more_hint)
         layout.addWidget(self.advanced)
         layout.addWidget(self.network_advanced)
-        layout.addWidget(self.retry)
-        layout.addStretch(1)
+        self._retry_group = QFrame(inner)
+        self._retry_heading = QLabel(self._retry_group)
+        self._retry_heading.setProperty("role", "heading")
+        self._retry_heading.hide()
+        self._retry_layout = QVBoxLayout(self._retry_group)
+        self._retry_layout.setContentsMargins(0, 0, 0, 0)
+        self._retry_layout.addWidget(self._retry_heading)
+        self._retry_layout.addWidget(self.retry)
+        self._reference = ReferenceCard(self._ctx, inner)
+        self._reference.hide()
+        self._reference.protocol.clicked.connect(self.protocol_requested.emit)
+        self._reference.programs.clicked.connect(self.programs_requested.emit)
+        self._reference.devices.clicked.connect(self.devices_requested.emit)
+        self._right = QVBoxLayout()
+        self._right.setSpacing(spacing)
+        self._right.addWidget(self._reference)
+        self._right.addWidget(self._about)
+        self._right.addWidget(self.alias_error)
+        self._right.addWidget(self._retry_group)
+        self._right.addStretch()
+        self._columns.setSpacing(spacing)
+        self._columns.addWidget(self._fields, 0, Qt.AlignmentFlag.AlignTop)
+        self._columns.addLayout(self._right)
+        body = QVBoxLayout(inner)
+        body.setSpacing(spacing)
+        body.addWidget(self._channel_bar)
+        body.addLayout(self._columns, 1)
+        self._body = body
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -485,7 +525,7 @@ class ConnectionPanel(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll, 1)
         footer = QHBoxLayout()
-        margin = layout.contentsMargins().left()
+        margin = body.contentsMargins().left()
         footer.setContentsMargins(margin, 0, margin, margin)
         footer.addWidget(self.connection_state, 1)
         footer.addWidget(self.connect_button, 1)
@@ -494,6 +534,79 @@ class ConnectionPanel(QWidget):
         self.type_combo.addItem("", None)
         for kind in KIND_ORDER:
             self.type_combo.addItem("", kind.value)
+
+    def _shortcut(self, kind: ChannelKind) -> None:
+        if self.type_combo.isEnabled() and self.kind != kind:
+            self.set_kind(kind)
+        else:
+            self._channel_bar.synchronize(self.kind, self.type_combo.isEnabled())
+
+    def set_workspace(self, enabled: bool) -> None:
+        """Use the same settings and device models in full-page and compact views."""
+        if self._workspace == enabled:
+            return
+        self._workspace = enabled
+        self.connect_button.setVisible(not enabled)
+        self._reference.setVisible(enabled)
+        self._retry_heading.setVisible(enabled)
+        line = self.fontMetrics().height()
+        gap = line * 3 // 4 if enabled else line // 5
+        self._columns.setSpacing(gap)
+        self._right.setSpacing(gap)
+        self._body.setSpacing(gap)
+        self._field_layout.setSpacing(line // 2 if enabled else line // 5)
+        for frame, layout in (
+            (self._fields, self._field_layout),
+            (self._retry_group, self._retry_layout),
+        ):
+            frame.setProperty("role", "card" if enabled else None)
+            frame.style().unpolish(frame)
+            frame.style().polish(frame)
+            padding = line if enabled else 0
+            layout.setContentsMargins(padding, padding, padding, padding)
+        self._arrange_workspace()
+        self._workspace_texts()
+        self._layout_serial(enabled)
+        self.retry.set_workspace(enabled)
+        self.profile_button.setSizePolicy(
+            QSizePolicy.Policy.Maximum if enabled else QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+        for button in (self.more_button, self.device_settings, self.refresh_button):
+            button.setProperty("role", "pill" if enabled else None)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _arrange_workspace(self) -> None:
+        width = self.width()
+        wide = self._workspace and width >= self.fontMetrics().averageCharWidth() * 103
+        self._columns.setDirection(
+            QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom
+        )
+        self._columns.setStretch(0, 8 if wide else 0)
+        self._columns.setStretch(1, 5 if wide else 1)
+        show_bar = (
+            self._workspace
+            and width > self._channel_bar.sizeHint().width() + self.fontMetrics().height() * 3
+        )
+        self._channel_bar.setVisible(show_bar)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._workspace:
+            self._arrange_workspace()
+
+    def set_reference(
+        self, entry: LibraryEntry | None, title: str = "", commands: int | None = None
+    ) -> None:
+        self._reference.set_reference(entry, title, commands)
+
+    def _workspace_texts(self) -> None:
+        t = self._ctx.t
+        self._heading.setText(t("workspace.channel" if self._workspace else "connection.title"))
+        self._retry_heading.setText(t("workspace.reconnect"))
+        self._channel_bar.retranslate()
+        self._reference.retranslate()
 
     def _build_about(self) -> QFrame:
         frame = QFrame(self)
@@ -579,7 +692,9 @@ class ConnectionPanel(QWidget):
         self._none_page.setProperty("role", "muted")
         stack.addWidget(self._none_page)
         serial = QWidget(stack)
-        self.serial_form = _form(serial)
+        self.serial_form = QGridLayout(serial)
+        self.serial_form.setContentsMargins(0, 0, 0, 0)
+        self.serial_form.setVerticalSpacing(self.fontMetrics().height() // 5)
         self.baud = QComboBox(serial)
         self.baud.setEditable(True)
         for rate in BAUD_RATES:
@@ -597,13 +712,13 @@ class ConnectionPanel(QWidget):
         for combo, items in ((self.parity, _PARITY), (self.flow, _FLOW)):
             for item in items:
                 combo.addItem("", item)
-        for widget in (self.baud, self.data_bits, self.parity, self.stop_bits, self.flow):
-            self.serial_form.addRow(QLabel(serial), widget)
+        self._serial_fields = (self.baud, self.data_bits, self.parity, self.stop_bits, self.flow)
+        self._serial_labels = [QLabel(serial) for _ in self._serial_fields]
         self.stop_bits_reason = QLabel(serial)
         self.stop_bits_reason.setObjectName("serial_stop_bits_reason")
         self.stop_bits_reason.setWordWrap(True)
         self.stop_bits_reason.setProperty("role", "muted")
-        self.serial_form.addRow(self.stop_bits_reason)
+        self._layout_serial(False)
         self._restore_serial_basics()
         # The stack measures hidden pages too. Hide the inactive forms inside their
         # pages so the serial rows never reserve space on the shorter network page.
@@ -1723,7 +1838,7 @@ class ConnectionPanel(QWidget):
         self.retry.retranslate()
         self.profile_button.setText(t("action.session_profiles"))
         self.reconnect_button.setText(t("action.session_reconnect"))
-        self._heading.setText(t("connection.title"))
+        self._workspace_texts()
         self.type_combo.setToolTip(t("connection.type"))
         self.device_combo.setPlaceholderText(t("connection.device"))
         self.type_combo.setAccessibleName(t("connection.type"))
@@ -1755,7 +1870,7 @@ class ConnectionPanel(QWidget):
             "serial.flow",
         )
         for row, key in enumerate(labels):
-            self._label_at(self.serial_form, row).setText(t(f"connection.{key}"))
+            self._serial_labels[row].setText(t(f"connection.{key}"))
         for i, item in enumerate(_PARITY):
             self.parity.setItemText(i, t(f"connection.parity.{item}"))
         for i, item in enumerate(_FLOW):
@@ -1798,11 +1913,22 @@ class ConnectionPanel(QWidget):
         self._fill_types()
         self._sync()
 
-    @staticmethod
-    def _label_at(form: QFormLayout, row: int) -> QLabel:
-        widget = form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget()
-        assert isinstance(widget, QLabel)
-        return widget
+    def _layout_serial(self, wide: bool) -> None:
+        grid = self.serial_form
+        for i, (label, editor) in enumerate(
+            zip(self._serial_labels, self._serial_fields, strict=True)
+        ):
+            label.setBuddy(editor)
+            if wide:
+                row, col = divmod(i, 2)
+                grid.addWidget(label, row * 2, col)
+                grid.addWidget(editor, row * 2 + 1, col)
+            else:
+                grid.addWidget(label, i, 0)
+                grid.addWidget(editor, i, 1)
+        grid.addWidget(self.stop_bits_reason, 6, 0, 1, 2)
+        grid.setColumnStretch(0, int(wide))
+        grid.setColumnStretch(1, 1)
 
     def _sync_serial_capabilities(self) -> None:
         capabilities = capabilities_for(self._platform, self._serial_port())
@@ -1823,6 +1949,7 @@ class ConnectionPanel(QWidget):
         state = self.channel.state if self.channel is not None else ChannelState.CLOSED
         supported = self._kind in (ChannelKind.SERIAL, *_NETWORK, *_DEVICES)
         self.retry.setVisible(supported)
+        self._retry_group.setVisible(supported)
         self.reset_button.setVisible(supported)
         self.reset_button.setEnabled(self._can_reset())
         self.retry.setEnabled(state in (ChannelState.CLOSED, ChannelState.FAILED))
@@ -1838,6 +1965,7 @@ class ConnectionPanel(QWidget):
         self.advanced.set_connected(state is ChannelState.OPEN)
         self.network_advanced.set_connected(state is ChannelState.OPEN)
         self.type_combo.setEnabled(not connected)
+        self._channel_bar.synchronize(self.kind, not connected)
         self.usb.setEnabled(not connected)
         self.hid.setEnabled(not connected)
         request = self._device_editor().request_key() if self.kind in _USB else ""

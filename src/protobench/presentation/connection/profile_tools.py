@@ -9,7 +9,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 from PySide6.QtCore import QEventLoop, QThreadPool, QTimer, Signal
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QFormLayout, QLabel, QSpinBox, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QGridLayout, QLabel, QSpinBox, QWidget
 
 from protobench.application.connection_profiles import MAX_DELAY, Retry, ImportIssue
 from protobench.application.devices.aliases import AliasBook, AliasRecord, AliasRegistry
@@ -114,23 +114,33 @@ class RetryEditor(QWidget):
         self.maximum = QSpinBox(self)
         self.initial_label = QLabel(self)
         self.maximum_label = QLabel(self)
-        form = QFormLayout(self)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        form.addRow(self.enabled)
+        self._form = QGridLayout(self)
+        self._form.setContentsMargins(0, 0, 0, 0)
+        self._form.addWidget(self.enabled, 0, 0, 1, 2)
         for label, editor in (
             (self.initial_label, self.initial),
             (self.maximum_label, self.maximum),
         ):
             editor.setRange(1, MAX_DELAY)
             label.setBuddy(editor)
-            form.addRow(label, editor)
+        self.set_workspace(False)
         self.initial.valueChanged.connect(self.maximum.setMinimum)
         self.load(Retry())
         self.enabled.toggled.connect(self._toggle)
         self.initial.valueChanged.connect(lambda: self.changed.emit())
         self.maximum.valueChanged.connect(lambda: self.changed.emit())
         self.retranslate()
+
+    def set_workspace(self, wide: bool) -> None:
+        self.initial_label.setWordWrap(wide)
+        self.maximum_label.setWordWrap(wide)
+        grid = self._form
+        grid.addWidget(self.initial_label, 1, 0)
+        grid.addWidget(self.initial, 2, 0)
+        grid.addWidget(self.maximum_label, 1 if wide else 3, 1 if wide else 0)
+        grid.addWidget(self.maximum, 2 if wide else 4, 1 if wide else 0)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, int(wide))
 
     def _toggle(self) -> None:
         self._reveal()
