@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from functools import partial
+from functools import lru_cache, partial
 from typing import Any
 from pathlib import Path
 
@@ -490,9 +490,15 @@ class SingleInstanceServer(QObject):
                     pass
 
 
+@lru_cache(maxsize=len(LANGUAGES))
+def _catalogue(data: bytes) -> Catalogue:
+    """Reuse validated splash translations when the window loads the same resources."""
+    return load_catalogue(data)
+
+
 def load_catalogues() -> dict[str, Catalogue]:
     """The shipped dictionaries."""
-    return {lang: load_catalogue(read_resource("locales", f"{lang}.toml")) for lang in LANGUAGES}
+    return {lang: _catalogue(read_resource("locales", f"{lang}.toml")) for lang in LANGUAGES}
 
 
 def startup_issues(
@@ -552,11 +558,11 @@ def make_splash(path: Path) -> Splash:
     stored_language, stored_theme = splash_choices(path)
     language = stored_language or pick_language(QLocale.system().name(), frozenset(LANGUAGES))
     catalogues = {
-        lang: load_catalogue(read_resource("locales", f"{lang}.toml"))
+        lang: _catalogue(read_resource("locales", f"{lang}.toml"))
         for lang in {language, FALLBACK_LANGUAGE}
     }
     translator = Translator(catalogues, language)
-    theme_id = resolve(stored_theme or SYSTEM, os_prefers_dark())
+    theme_id = resolve(stored_theme or THEME.default, os_prefers_dark())
     theme = load_theme(read_resource("themes", f"{theme_id}.toml"), theme_id)
     icons = IconProvider(resources_dir() / "icons", theme)
     app = QApplication.instance()

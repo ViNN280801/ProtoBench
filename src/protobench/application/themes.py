@@ -23,6 +23,7 @@ THEME_ORDER = (
     "sepia",
     "dusk",
     "sunrise",
+    "lagoon",
 )
 SYSTEM = "system"
 

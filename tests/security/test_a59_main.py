@@ -401,7 +401,7 @@ def test_a_payload_put_in_place_after_the_start_is_refused_by_the_guard(case: Ca
 def test_a_settings_file_replaced_while_running_conflicts_without_decoding(case: Case) -> None:
     report = case.start("replace", case.settings)
     assert not case.marker.exists()
-    assert report["theme"] == "system"
+    assert report["theme"] == "lagoon"
     assert report["sync"] == "settings.save_failed"
     assert report["refused_during"] == 0
 

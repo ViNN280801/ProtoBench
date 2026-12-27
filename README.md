@@ -331,6 +331,13 @@ Add `--no-package` for the executable alone. The default client edition ships
 without a device library. To bundle a validated library, pass
 `--edition extended --library-input PATH`.
 
+Optional fields on protocol entries in the library manifest control the
+catalog display. Use `device_class` for the class filter and `preview_png`
+for a Base64-encoded PNG up to 520 by 344 pixels and 64 KiB decoded.
+Keep the complete manifest within 1 MiB. Neither field changes the
+protocol file or the digest that example programs reference. A library
+without these fields remains usable.
+
 <details>
 <summary>Optional PyInstaller folder build</summary>
 

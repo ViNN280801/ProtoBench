@@ -87,6 +87,14 @@ class ChannelDraft:
     def effective_key(self) -> DeviceKey | None:
         return self.device or self.default_key()
 
+    def equivalent(self, other: ChannelDraft) -> bool:
+        """The panel may store an explicit key for the same path or network endpoint."""
+        return (
+            self.settings == other.settings
+            and self.retry == other.retry
+            and self.effective_key == other.effective_key
+        )
+
     def check_identity(self) -> None:
         key = self.device
         if not key:

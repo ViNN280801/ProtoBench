@@ -209,7 +209,7 @@ def test_pickle_guard_stops_a_payload_read_again_at_run_time(home: Path) -> None
     write_payload(evil, marker, "ui/theme")
     done = run(RUNTIME_REREAD, str(ini), str(evil), home=home)
     assert done.returncode == 0, done.stderr[-2000:]
-    assert "THEME system" in done.stdout
+    assert "THEME lagoon" in done.stdout
     assert not marker.exists()
 
 
@@ -220,7 +220,7 @@ def test_a_bom_before_at_is_refused_at_start(home: Path) -> None:
     done = run(BOM_START, str(ini), home=home)
     assert done.returncode == 0, done.stderr[-2000:]
     assert "ISSUES ['settings.startup.reset']" in done.stdout
-    assert "THEME system" in done.stdout
+    assert "THEME lagoon" in done.stdout
     assert not ini.exists() or b"@" not in ini.read_bytes()
 
 

@@ -65,7 +65,8 @@ from protobench.presentation.panel_layouts import PanelLayouts
 from protobench.presentation.protocol.library_browser import MaterializedProgram
 from protobench.presentation.session_tab import SessionTab
 from protobench.presentation.settings_window import PathLabel
-from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
+from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter
+from protobench.presentation.window_input import WindowInputFilter
 
 if TYPE_CHECKING:
     from protobench.presentation.observation import ObservationWindow
@@ -208,14 +209,11 @@ class MainWindow(QMainWindow):
         self.run_logs.setEnabled(False)
         self._build_menus()
         self._connect()
-        self._undo_filter = UndoShortcutFilter(
+        self._undo_filter = WindowInputFilter(
             partial(_action_shortcuts, self.actions_, "edit_undo"),
             partial(_action_shortcuts, self.actions_, "edit_redo"),
         )
         self._undo_filter.setParent(self)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self._undo_filter)
         self._restore()
         self.first_painted.connect(self._schedule_protocols)
         if ctx.runs is not None:
@@ -224,6 +222,10 @@ class MainWindow(QMainWindow):
         if ctx.settings.get(monitor.COLLAPSED):
             self.exchange.collapse_panel()
         self.retranslate()
+        # Avoid a Python callback for every construction event during session restore.
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._undo_filter)
 
     # ----- construction -------------------------------------------------------------------
     def _load_shortcuts(self) -> ShortcutMap:
@@ -1081,8 +1083,6 @@ class MainWindow(QMainWindow):
         for tab in self._tab_of.values():
             tab.retranslate()
         self._check_current(self._theme_group, self.ctx.themes.choice)
-        for tab in self._tab_of.values():
-            tab.sync_from_settings()
 
     def retranslate(self) -> None:
         """Every text of the window in the current language."""

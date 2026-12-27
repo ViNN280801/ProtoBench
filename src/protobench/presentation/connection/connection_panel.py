@@ -297,6 +297,7 @@ class ConnectionPanel(QWidget):
         self._not_implemented = on_not_implemented
         self._clock = clock
         self.saved: ProfileEntry | None = None
+        self._draft_baseline: ChannelDraft | None = None
         self._applying = False
         self._profile_device: DeviceKey | None = None
         self._selection: DeviceInfo | UsbLocation | None = None
@@ -730,6 +731,8 @@ class ConnectionPanel(QWidget):
         if kind in _NETWORK:
             self._save_network_settings()
         self._sync()
+        if not self._applying and kind is not None and self._draft_baseline is None:
+            self._draft_baseline = self.draft()
         self.kind_changed.emit()
 
     def select(self, identity: str) -> None:
@@ -845,13 +848,12 @@ class ConnectionPanel(QWidget):
         return key
 
     def modified(self) -> bool:
-        if self.saved is None:
-            return False
-        saved = self.saved.profile.channel
+        """Compare edits against the saved profile or the initial session draft."""
+        saved = self.saved.profile.channel if self.saved is not None else self._draft_baseline
+        if saved is None:
+            return self.kind is not None
         current = self.draft()
-        return current is None or replace(saved, device=saved.effective_key) != replace(
-            current, device=current.effective_key
-        )
+        return current is None or not saved.equivalent(current)
 
     def _sync_profile(self) -> None:
         self.profile_name.setVisible(self.saved is not None)
@@ -878,6 +880,7 @@ class ConnectionPanel(QWidget):
     def set_profiles(self, entries: list[ProfileEntry]) -> None:
         """Make stored network targets available without adding them to recent history."""
         if self.saved is not None:
+            self._draft_baseline = self.saved.profile.channel
             path = self.saved.path
             self.saved = next((e for e in entries if e.path == path), None)
         self._profile_names.clear()
@@ -924,6 +927,8 @@ class ConnectionPanel(QWidget):
             self._sync()
         finally:
             self._applying = False
+        # Capture the panel's normalized settings, including any resolved device identity.
+        self._draft_baseline = self.draft() or draft
         self._sync_profile()
         self.selection_changed.emit()
 

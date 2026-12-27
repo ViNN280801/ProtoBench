@@ -164,6 +164,25 @@ def test_icon_is_cached_per_theme_state_and_scale(
     assert pixel(fresh, QIcon.Mode.Normal, QIcon.State.Off).name() == dark.colors["text"]
 
 
+def test_icon_reads_each_master_once_across_states_and_themes(
+    ui_ctx: UiContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    light, dark = themes_of(ui_ctx)
+    provider = IconProvider(resources_dir() / "icons", light)
+    masters: list[bool] = []
+    source = provider.svg_text
+
+    def read(name: str, small: bool, kind: Kind = "actions") -> str:
+        masters.append(small)
+        return source(name, small, kind)
+
+    monkeypatch.setattr(provider, "svg_text", read)
+    provider.icon("save")
+    provider.set_theme(dark)
+    provider.icon("save")
+    assert sorted(masters) == [False, True]
+
+
 def test_context_icons_provide_every_action_icon(ui_ctx: UiContext) -> None:
     for spec in ui_ctx.action_specs:
         assert ui_ctx.icons.has_file(spec.icon or spec.id), spec.id

@@ -42,6 +42,7 @@ THEME_IDS: tuple[str, ...] = (
     "sepia",
     "dusk",
     "sunrise",
+    "lagoon",
 )
 LANGS: tuple[str, ...] = ("ru", "en")
 SCREEN_NAMES: tuple[str, ...] = (

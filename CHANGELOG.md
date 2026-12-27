@@ -18,6 +18,12 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- The Device catalog groups bundled profiles by instrument class. Search
+  by name or ID, preview an instrument, edit its connection settings and
+  choose a compatible example before connecting.
+- New settings profiles start with the light Lagoon theme. Existing
+  profiles keep their saved theme.
+
 - The read-only Observation window shows both directions of a selected
   session. Filter live traffic or recordings by payload, time, manufacturer
   and other fields. Record the complete stream or export a separate view.
@@ -177,6 +183,10 @@ experiment programs, live plots and image, CSV and XLSX export.
   adapter, atomic send counter staging and lease release after cleanup.
 
 ### Changed
+
+- Opening the workspace and switching themes take less time. Observation
+  keeps all three display modes visible, and Shift+wheel scrolls wide
+  panels horizontally.
 
 - PySide6 6.9.x on every OS, not only on Linux: the pickle guard is proven on that line.
   Python 3.12 or 3.13, as PySide6 6.9 does not install on 3.14.

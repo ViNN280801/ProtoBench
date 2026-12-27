@@ -206,9 +206,9 @@ def test_app_registry() -> None:
 # ----- facade ------------------------------------------------------------------------------
 def test_get_set_and_invalid_stored_values(make_settings: MakeSettings) -> None:
     settings, store = make_settings({"ui/theme": "neon", "behaviour/confirm_exit": "false"})
-    assert settings.get(app_keys.THEME) == "system"
+    assert settings.get(app_keys.THEME) == "lagoon"
     assert not settings.has(app_keys.THEME)
-    assert settings.text_of(app_keys.THEME) == "system"
+    assert settings.text_of(app_keys.THEME) == "lagoon"
     assert settings.get(app_keys.CONFIRM_EXIT) is False
     assert settings.has(app_keys.CONFIRM_EXIT)
     settings.set(app_keys.THEME, "dark")
@@ -344,7 +344,7 @@ def test_export_import_roundtrip(make_settings: MakeSettings, tmp_path: Path) ->
     assert names == {"ui/theme", "keys/file_new_session"}
     assert plan.source == path
     change = next(c for c in plan.changes if c.name == "ui/theme")
-    assert (change.old_text, change.new_text) == ("system", "nord")
+    assert (change.old_text, change.new_text) == ("lagoon", "nord")
     other.apply(plan)
     assert target.get(app_keys.THEME) == "nord"
     assert target.get(app_keys.shortcut_key("file_new_session")) == ("Ctrl+Shift+N",)
@@ -382,6 +382,7 @@ def test_import_of_unchanged_values_has_no_changes(
 ) -> None:
     settings, _ = make_settings()
     path = tmp_path / "p.ini"
+    settings.set(app_keys.THEME, "system")
     path.write_text(render_ini({"ui/theme": "system", "meta/format": "1"}), encoding="utf-8")
     assert ProfileService(settings, IniProfileFile()).plan_import(path).changes == ()
 

@@ -12,7 +12,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 from protobench.application.themes import Theme
 
-Kind = Literal["actions", "marks", "app"]
+Kind = Literal["actions", "marks", "app", "devices"]
 DISABLED_MIX = 0.45
 MARK_TONES = {
     "connected": "ok",
@@ -61,6 +61,7 @@ class IconProvider:
         self._folder = folder
         self._theme = theme
         self._cache: dict[tuple[Kind, str, str], QIcon] = {}
+        self._sources: dict[tuple[Kind, str, bool], str] = {}
 
     def set_theme(self, theme: Theme) -> None:
         """Use the colours of ``theme`` for newly requested icons."""
@@ -71,6 +72,8 @@ class IconProvider:
     def _path(self, kind: Kind, name: str, size: int) -> Path:
         if not _NAME_RE.fullmatch(name):
             raise IconError(f"invalid icon name: {name!r}")
+        if kind == "devices":
+            return self._folder / kind / "24" / f"{name}.svg"
         if kind == "app":
             master = 16 if size <= 16 else 32 if size <= 32 else 64 if size <= 64 else 256
             return self._folder / "app" / f"{name}-{master}.svg"
@@ -110,6 +113,10 @@ class IconProvider:
             raise IconError(f"unknown status mark: {name!r}")
         return self._icon("marks", name)
 
+    def device_icon(self, name: str) -> QIcon:
+        """A full-colour device class symbol from its 24 px master."""
+        return self._icon("devices", name)
+
     def app_icon(self) -> QIcon:
         """The application icon from its own 16, 32, 64 and 256 px masters."""
         return self._icon("app", "app")
@@ -137,7 +144,7 @@ class IconProvider:
         return result
 
     def _color(self, kind: Kind, name: str, mode: QIcon.Mode, state: QIcon.State) -> str:
-        if kind == "app":
+        if kind in ("app", "devices"):
             return ""
         if kind == "marks":
             return self._theme.colors[MARK_TONES[name]]
@@ -150,7 +157,12 @@ class IconProvider:
         return self._theme.colors["text"]
 
     def _render(self, kind: Kind, name: str, size: int, color: str) -> QPixmap:
-        source = self.svg_text(name, size <= 16, kind).replace("currentColor", color)
+        # Keep only untinted masters across theme changes, scoped to this resource folder.
+        small = size <= 16 and kind != "devices"
+        key = (kind, name, small)
+        if key not in self._sources:
+            self._sources[key] = self.svg_text(name, small, kind)
+        source = self._sources[key].replace("currentColor", color)
         renderer = QSvgRenderer(QByteArray(source.encode("utf-8")))
         if not renderer.isValid():
             raise IconError(f"invalid SVG: {kind}/{name} at {size}px")

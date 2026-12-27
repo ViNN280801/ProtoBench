@@ -177,7 +177,8 @@ def test_onefile_rejects_stale_or_missing_licences(tmp_path: Path) -> None:
 def test_check_unpacked_resources_and_library_cleanliness(tmp_path: Path) -> None:
     unpacked = _fake_unpacked_resources(tmp_path / "unpacked")
     notes = nuitka_build.check_unpacked_resources(unpacked, check_qt_ldd=False)
-    assert any("9 themes" in n for n in notes)
+    assert "resources: 10 themes plus base tokens loaded" in notes
+    assert (unpacked / "protobench" / "resources" / "themes" / "lagoon.toml").is_file()
     assert any("5 JSON schemas" in n for n in notes)
     assert any("libusb-1.0.so" in n for n in notes) == sys.platform.startswith("linux")
 

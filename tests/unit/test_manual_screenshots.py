@@ -101,7 +101,10 @@ def _make_valid_set(tmp_path: Path) -> tuple[Path, list[dict[str, Any]]]:
 
 
 def test_validate_themes_langs_and_screens() -> None:
-    assert len(THEME_IDS) == 9 and "system" not in THEME_IDS
+    from protobench.application.themes import THEME_ORDER
+
+    assert THEME_IDS == tuple(key for key in THEME_ORDER if key != "system")
+    assert validate_themes(["lagoon"]) == ("lagoon",)
     assert validate_themes(["dark", "light"]) == ("dark", "light")
     assert validate_themes(["dark", "dark"]) == ("dark",)
     assert validate_themes(list(reversed(THEME_IDS))) == tuple(reversed(THEME_IDS))

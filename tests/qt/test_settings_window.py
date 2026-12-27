@@ -443,7 +443,7 @@ def test_reset_without_export(actions: ProfileActions, dialogs: Dialogs, ui_ctx:
     ui_ctx.settings.set(keys.THEME, "dark")
     dialogs.answers = [1]
     assert actions.reset_profile() is True
-    assert ui_ctx.settings.get(keys.THEME) == "system"
+    assert ui_ctx.settings.get(keys.THEME) == "lagoon"
 
 
 def test_reset_with_export_writes_then_resets(
@@ -454,7 +454,7 @@ def test_reset_with_export_writes_then_resets(
     dialogs.save_path = str(tmp_path / "before.ini")
     assert actions.reset_profile() is True
     assert "dark" in (tmp_path / "before.ini").read_text("utf-8")
-    assert ui_ctx.settings.get(keys.THEME) == "system"
+    assert ui_ctx.settings.get(keys.THEME) == "lagoon"
 
 
 def test_reset_with_cancelled_export_keeps_settings(

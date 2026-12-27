@@ -69,7 +69,7 @@ This manual describes what the program actually does in this build. Button capti
   - [8.4 XLSX workbook: data sheet and meta sheet](#sec-export-xlsx)
   - [8.5 Full run bundle and safe CSV opening](#sec-run-bundle-safety)
 - [9. Settings, appearance, keys, and licences](#sec-settings)
-  - [9.1 Colour themes and gallery of all nine themes](#sec-themes)
+  - [9.1 Colour themes and screenshot gallery](#sec-themes)
   - [9.2 Interface language and live retranslation](#sec-language)
   - [9.3 Settings pages and behaviour options](#sec-settings-pages)
   - [9.4 Panel layouts](#sec-panel-layouts)
@@ -208,6 +208,14 @@ Two delivery editions are built from the same application code, with the same wi
 A protocol manifest is an object with an `entries` array; each entry has `kind: "protocol"`, `id`, a frozen `version` string (date or revision), `digest` (canonical document sha256, 64 lowercase hex digits), and `path` (flat file name `<id>.json` beside the manifest). The starter-program manifest is structured similarly (`kind: "program"`, `key` matching 1-64 characters of letters, digits, `_`, or `-`, `version`, `digest` = sha256 of the exact program file bytes, and flat `path`). Manifest reads are capped at `1` MiB; duplicate keys and duplicate paths in program manifests are rejected. If `programs_manifest.json` is absent, the starter-program list is simply empty without a read error.
 
 Reference entries are described in this manual in generic terms - as a reference protocol from the library and a starter program. The concrete composition of a library set depends on the Extended delivery. Private reference tables are deliberately not listed in this public manual or shown in public screenshots (all screenshots in this manual come from a Client build without library manifests).
+
+**Prepare a device session**
+
+In the Extended build, stop the program and disconnect the channel. Select `Device catalog` to the right of the session tabs. Search by name or protocol ID. Use `Device class` to narrow the results. The icon next to each name identifies its class. When a picture is available, compare it with your instrument. For similar models, check the protocol ID and the connection type. Select `All classes` to include devices without a class. The Client build has no bundled profiles.
+
+Choose a device and review the channel settings. The `Example program` list contains compatible single-device programs. Select `Keep current program` to preserve the program in the editor. For programs with multiple roles, use the program library.
+
+Select `Use in session`. The application opens the read-only reference protocol, fills in the connection settings and loads the example if you selected one. After checking the settings, connect the device and run the program manually. To inspect just the protocol, open the library on the protocol tab.
 
 ### 2.2 Read-only reference protocols
 
@@ -2432,12 +2440,12 @@ Protection against formula injection and control characters in Excel / LibreOffi
 <a id="sec-settings"></a>
 ## 9. Settings, appearance, keys, and licences
 
-### 9.1 Colour themes and gallery of all nine themes
+### 9.1 Colour themes and screenshot gallery
 
 <a id="sec-themes"></a>
-The program offers 10 theme choices in settings: `System` (follows OS light/dark mode) and **9 colour themes** from token files `resources/themes/<id>.toml`. Theme lists (`View` -> `Theme` submenu, `Theme:` combo on start card, and theme list on `Appearance` settings page) follow strict order `THEME_ORDER` in `application/themes.py`:
+The program offers 11 theme choices in settings: `System` (follows OS light/dark mode) and **10 colour themes** from token files `resources/themes/<id>.toml`. Theme lists (`View` -> `Theme` submenu, `Theme:` combo on start card, and theme list on `Appearance` settings page) follow strict order `THEME_ORDER` in `application/themes.py`:
 
-`system`, `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, `sunrise`.
+`system`, `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, `sunrise`, `lagoon`.
 
 Exact localized theme names from `[theme]` dictionary section and their `ui/theme` INI values:
 
@@ -2453,16 +2461,17 @@ Exact localized theme names from `[theme]` dictionary section and their `ui/them
 | `sepia` | `Sepia` | `Сепия` | Warm paper palette with beige background and brown text shades - comfortable for long reading under artificial light. |
 | `dusk` | `Dusk` | `Сумерки` | Evening theme with warm twilight accents on dark background. |
 | `sunrise` | `Sunrise` | `Рассвет` | Light warm theme with rosy-peach shades and soft dawn accents. |
+| `lagoon` | `Lagoon` | `Лагуна` | Light with teal accents. This is the default on first launch. Upgrades keep your saved theme. |
 
 Three equivalent ways to switch theme (all apply immediately without restart):
 
-1. Main menu `View` -> `Theme` (`menu.theme` - shown as `Theme` without `&` on screen) - lists all 10 theme names with checkmark on active one.
-2. On first-launch start card field `Theme:` (`start.theme`) - combo with same 10 names.
-3. Settings window (`Ctrl+,` or `Settings` -> `Preferences...`) -> `Appearance` page -> list labelled `Theme` (`settings.view.theme`) showing all 10 names.
+1. Main menu `View` -> `Theme` (`menu.theme` - shown as `Theme` without `&` on screen) - lists all 11 theme names with checkmark on active one.
+2. On first-launch start card field `Theme:` (`start.theme`) - combo with same 11 names.
+3. Settings window (`Ctrl+,` or `Settings` -> `Preferences...`) -> `Appearance` page -> list labelled `Theme` (`settings.view.theme`) showing all 11 names.
 
-On switch `ThemeManager` rebuilds `QPalette` and QSS style sheet from tokens of chosen colour file and shared base token file `tokens.base.toml` (interface font, monospace font, sizes and radii shared across themes), repaints custom-drawn widgets (frame-block preview using block tokens for `prefix`, `code`, `length`, `payload`, `checksum`, `suffix` and pyqtgraph plots using `canvas_bg`/`grid`/`series_1..8` tokens), and refreshes action icon colours (`refresh_icons`). Contrast of text, buttons, borders, tooltips, and block colours against background is verified by automated WCAG tests for all 9 colour themes (at least 4.5:1 for text and 3.0:1 for borders/elements in `CONTRAST_PAIRS` of `themes.py`). Selected choice is written to `ui/theme` and already shown on the splash screen of the next launch.
+On switch `ThemeManager` rebuilds `QPalette` and QSS style sheet from tokens of chosen colour file and shared base token file `tokens.base.toml` (interface font, monospace font, sizes and radii shared across themes), repaints custom-drawn widgets (frame-block preview using block tokens for `prefix`, `code`, `length`, `payload`, `checksum`, `suffix` and pyqtgraph plots using `canvas_bg`/`grid`/`series_1..8` tokens), and refreshes action icon colours (`refresh_icons`). Contrast of text, buttons, borders, tooltips, and block colours against background is verified by automated WCAG tests for all 10 colour themes (at least 4.5:1 for text and 3.0:1 for borders/elements in `CONTRAST_PAIRS` of `themes.py`). Selected choice is written to `ui/theme` and already shown on the splash screen of the next launch.
 
-Gallery of all nine colour themes. Below are live screenshots of all nine colour themes from the built Client binary at 100% UI scale, taken on an isolated temporary settings file without personal computer paths:
+**Theme gallery.** These images show the nine colour themes available in the reference Client build at 100% scale. Lagoon was added later.
 
 | EN theme name (ID) | Screenshot of start window in this theme |
 | --- | --- |
@@ -2517,7 +2526,7 @@ Window title is `Settings` (`settings.title`). Left side has navigation list wit
 
 Contents of each page:
 
-- `Appearance` (`view`): label `Theme` (`settings.view.theme`) and theme list `theme_list` of all 10 names (`System`, `Light`, `Dark`, `Ocean`, `Forest`, `Graphite`, `Nord`, `Sepia`, `Dusk`, `Sunrise` in `THEME_ORDER` after `system`). Clicking a row applies theme immediately.
+- `Appearance` (`view`): label `Theme` (`settings.view.theme`) and theme list `theme_list` of all 11 names (`System`, `Light`, `Dark`, `Ocean`, `Forest`, `Graphite`, `Nord`, `Sepia`, `Dusk`, `Sunrise`, `Lagoon` in `THEME_ORDER` after `system`). Clicking a row applies theme immediately.
 - `Language` (`language`): heading `Interface language`, two choice buttons `English` and `Русский`, and explanation `Open windows switch at once, without a restart. The decimal separator is always a point.`
 - `Keys` (`keys`): full shortcut editor (`ShortcutEditor`) described in 9.5 and 9.6.
 - `Profile` (`profile`): heading `Settings profile file` (`settings.profile.title`), label displaying full path of the actual INI settings file in use (including custom `--settings-file` path when launched with one), explanatory text `The profile holds the look of windows and panels, theme, language and keys. Connection profiles, protocols and programs are not in it and stay as they are on a reset.` (`settings.profile.hint`), and three buttons in a row: `Export profile...`, `Import profile...`, and `Reset profile...` (`objectName` `settings_profile_export`, `settings_profile_import`, `settings_profile_reset`, labels from `action.settings_export_profile`, `action.settings_import_profile`, `action.settings_reset_profile`). Their dialogs are detailed in 3.6.
@@ -3427,7 +3436,7 @@ Provenance and honesty of screenshots in this manual. All illustrations in `scre
 
 Across all screenshots:
 
-- each image uses the theme named in its path (all 9 colour themes from `resources/themes`: `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, and `sunrise`) and stated language (`ru` or `en`) at interface scale 100% (`scale` = `1.0`) for committed illustrations. A separate set of screenshots at `QT_SCALE_FACTOR=2` (200%) is built for CI artefacts (per policy of keeping theme-and-scale screenshot sets as CI artefacts without pixel-diff comparison, since font rendering differs across machines and would cause false pixel-diff failures);
+- each image uses the theme named in its path (the 9 colour themes available in that build from `resources/themes`: `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, and `sunrise`) and stated language (`ru` or `en`) at interface scale 100% (`scale` = `1.0`) for committed illustrations. A separate set of screenshots at `QT_SCALE_FACTOR=2` (200%) is built for CI artefacts (per policy of keeping theme-and-scale screenshot sets as CI artefacts without pixel-diff comparison, since font rendering differs across machines and would cause false pixel-diff failures);
 - the bundle is public Client build - `_internal/protobench/resources/library` contains no `manifest.json` and no `programs_manifest.json`, so no reference or private library protocol can physically appear on screenshots (capture script refuses to run against a bundle containing library manifests). All protocol content used (synthetic `demo_meter` from 11.2 or built-in `w30_photometer` teaching protocol) and channel/environment settings are synthetic, and simulator serving connection/program/exchange shots is the public built-in photometer simulator UX35 on loopback `127.0.0.1`;
 - settings of every child process were passed via isolated `--settings-file` inside a fresh temporary directory with separate isolated `XDG_CONFIG_HOME` (so even Qt's own `QtProject.conf` never touches real user configuration directory). Temporary paths used by the capture script live outside the user home and contain no personal directory names. After capture each child process is terminated cleanly and its simulator server closes;
 - window content was driven from outside the process via OS accessibility interface AT-SPI and X11 XTest on that child window only (plus keyboard shortcuts `Alt+1`..`Alt+4`, `Ctrl+J` and AT-SPI default button actions), with no test-only flags, hidden commands, or debug buttons added to application code;

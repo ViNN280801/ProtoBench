@@ -128,7 +128,7 @@ def test_program_start_never_hands_the_payload_to_qt(payload: tuple[Path, Path])
     ini, marker = payload
     found = report(run(PROGRAM_START, str(ini)))
     assert not marker.exists()
-    assert found == {"issues": ["settings.startup.dropped"], "theme": "system", "language": "en"}
+    assert found == {"issues": ["settings.startup.dropped"], "theme": "lagoon", "language": "en"}
     rejected = list(ini.parent.glob("ProtoBench.ini.rejected-*"))
     assert len(rejected) == 1
     assert "@Variant(" not in ini.read_text(encoding="utf-8")

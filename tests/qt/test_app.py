@@ -109,7 +109,7 @@ def test_build_with_clean_file(qtbot: QtBot, tmp_path: Path) -> None:
     assert ctx.version == version()
     assert ctx.settings_path == tmp_path / "fresh.ini"
     assert ctx.translator.language in app_keys.LANGUAGES
-    assert ctx.themes.theme.id in {"light", "dark"} or ctx.themes.choice != "system"
+    assert ctx.themes.choice == ctx.themes.theme.id == "lagoon"
     assert ctx.licences
     assert ctx.licence_text(ctx.licences[0].text)
 
@@ -462,7 +462,7 @@ def test_build_with_an_unusable_settings_path_starts_on_defaults(
         ctx = app_module.build(app, path)
         assert [i.code for i in ctx.startup_issues] == ["settings.startup.unreadable"]
         assert ctx.issue_text(ctx.startup_issues[0])
-        assert ctx.settings.get(app_keys.THEME) == "system"
+        assert ctx.settings.get(app_keys.THEME) == app_keys.THEME.default
         ctx.settings.set(app_keys.THEME, "dark")
         assert ctx.settings.get(app_keys.THEME) == "dark"
         assert ctx.settings.sync() is None
@@ -571,6 +571,46 @@ def test_splash_choices_survive_an_unreadable_file(
 
     monkeypatch.setattr(app_module, "read_limited", refuse)
     assert app_module.splash_choices(path) == (None, None)
+
+
+def test_splash_uses_the_new_profile_theme_and_honors_explicit_system(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.ini"
+    monkeypatch.setattr(app_module, "os_prefers_dark", lambda: True)
+    for theme_id in ("lagoon", "dark"):
+        splash = app_module.make_splash(path)
+        qtbot.addWidget(splash)
+        expected = load_theme(read_resource("themes", f"{theme_id}.toml"), theme_id)
+        assert splash._colors == expected.colors
+        path.write_text("[ui]\ntheme=system\n", "utf-8")
+
+
+def test_splash_and_window_parse_each_catalogue_once(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from protobench.application.i18n.catalogue import Catalogue, load_catalogue
+
+    path = tmp_path / "settings.ini"
+    path.write_text("[ui]\nlanguage=ru\n", "utf-8")
+    languages: list[str] = []
+
+    def read(*parts: str) -> bytes:
+        data = read_resource(*parts)
+        # Supply fresh but valid dictionary contents independently of test order.
+        return data + b"\n# instance\n" if parts[0] == "locales" else data
+
+    def record(data: bytes) -> Catalogue:
+        catalogue = load_catalogue(data)
+        languages.append(catalogue.language)
+        return catalogue
+
+    monkeypatch.setattr(app_module, "read_resource", read)
+    monkeypatch.setattr(app_module, "load_catalogue", record)
+    qtbot.addWidget(app_module.make_splash(path))
+    assert sorted(languages) == sorted(app_keys.LANGUAGES)
+    assert app_module.load_catalogues().keys() == set(app_keys.LANGUAGES)
+    assert sorted(languages) == sorted(app_keys.LANGUAGES)
 
 
 def test_make_splash_uses_the_stored_language_and_theme(qtbot: QtBot, tmp_path: Path) -> None:

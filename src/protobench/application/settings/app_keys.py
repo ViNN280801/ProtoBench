@@ -26,7 +26,7 @@ from protobench.application.themes import THEME_ORDER
 LANGUAGES = ("en", "ru")
 SETTINGS_PAGES = ("view", "language", "keys", "profile", "behaviour")
 
-THEME = SettingKey("ui/theme", "system", ChoiceCodec(THEME_ORDER))
+THEME = SettingKey("ui/theme", "lagoon", ChoiceCodec(THEME_ORDER))
 MAIN_GEOMETRY = SettingKey("window/main/geometry", b"", BytesCodec(), in_profile=False)
 MAIN_STATE = SettingKey("window/main/state", b"", BytesCodec(), in_profile=False)
 SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec(), in_profile=False)

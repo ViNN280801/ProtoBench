@@ -32,6 +32,18 @@ SHOTS_DIR = MANUAL_DIR / "screenshots"
 MANIFEST_PATH = SHOTS_DIR / "manifest.json"
 LOCALES_DIR = ROOT / "src" / "protobench" / "resources" / "locales"
 
+# The reference images and digest are pinned to the build that produced them.
+CAPTURED_THEMES = (
+    "light",
+    "dark",
+    "ocean",
+    "forest",
+    "graphite",
+    "nord",
+    "sepia",
+    "dusk",
+    "sunrise",
+)
 EXPECTED_BUILD_SHA = "c865be572f2463e61be17543389b31f8f7128120"
 EXPECTED_DIGEST = "822024f11231168f998d1bb4b1f2ac8721d9c218aeaab81a2ff3024227d9234b"
 MAX_COMMITTED_BYTES = 30_000_000
@@ -65,8 +77,9 @@ CURATED_LABEL_KEYS: tuple[str, ...] = tuple(
     action.session_profiles action.session_devices action.program_run action.program_pause
     action.program_stop action.program_step common.ok common.cancel common.close
     common.not_implemented start.title start.example_button start.language start.theme
+    catalog.title catalog.category catalog.all catalog.program catalog.no_program catalog.apply
     theme.light theme.dark theme.ocean theme.forest theme.graphite theme.nord theme.sepia
-    theme.dusk theme.sunrise theme.system settings.title settings.page.view
+    theme.dusk theme.sunrise theme.lagoon theme.system settings.title settings.page.view
     settings.page.language settings.page.keys settings.page.profile settings.page.behaviour
     settings.view.theme settings.language.title settings.behaviour.confirm_exit
     settings.behaviour.restore_sessions library.create_copy library.reference_title
@@ -391,12 +404,13 @@ def test_manifest_full_matrix_verification_and_budget() -> None:
     assert manifest["scale"] == 1.0
 
     entries = manifest["images"]
+    assert set(CAPTURED_THEMES) <= set(THEME_IDS)
     assert len(entries) == 108
     by_pair = {(str(e["lang"]), str(e["theme"]), str(e["screen"])) for e in entries}
     expected_pairs = {
         (lang, theme, screen)
         for lang in ("ru", "en")
-        for theme in THEME_IDS
+        for theme in CAPTURED_THEMES
         for screen in SCREEN_NAMES
     }
     assert by_pair == expected_pairs
@@ -410,7 +424,7 @@ def test_manifest_full_matrix_verification_and_budget() -> None:
     assert jpg_files == manifest_rel
 
     ru, en = _read(RU_PATH), _read(EN_PATH)
-    for theme in THEME_IDS:
+    for theme in CAPTURED_THEMES:
         assert f"screenshots/ru/{theme}/" in ru, theme
         assert f"screenshots/en/{theme}/" in en, theme
 

@@ -142,6 +142,10 @@ class SessionTab(QWidget):
         self.work = QTabWidget(self.splitter)
         self.work.setObjectName("work_tabs")
         self.work.setDocumentMode(True)
+        self.catalog_button = QPushButton(self.work)
+        self.catalog_button.setObjectName("open_device_catalog")
+        self.catalog_button.clicked.connect(self.open_catalog)
+        self.work.setCornerWidget(self.catalog_button)
         self.details_overlay = QFrame(self.work)
         self.details_overlay.setObjectName("device_details_overlay")
         self.details_overlay.setProperty("role", "card")
@@ -284,6 +288,77 @@ class SessionTab(QWidget):
         pairs = tuple(sorted((k, str(v)) for k, v in args.items()))
         self.panel.status_requested.emit(Issue(code, pairs, level))
 
+    def _catalog_available(self) -> bool:
+        channel = self.panel.channel
+        return (
+            not self._example_closed
+            and not self.programs.active
+            and (channel is None or channel.state in (ChannelState.CLOSED, ChannelState.FAILED))
+        )
+
+    def open_catalog(self) -> bool:
+        """Stage a protocol, channel settings and an optional example. Never open a port."""
+        from protobench.presentation import messages
+        from protobench.application.device_catalog import read_catalog
+        from protobench.presentation.connection.device_catalog import DeviceCatalog
+        from protobench.presentation.connection.profile_tools import file_task
+
+        t = self._ctx.t
+        title = t("catalog.title")
+        if not self._catalog_available():
+            messages.inform(self, title, t("catalog.busy"), t("common.close"))
+            return False
+        try:
+            catalog = file_task(lambda: read_catalog(self._ctx.protocol_files()))
+        except (OSError, ValueError):
+            messages.inform(self, title, t("catalog.read_error"), t("common.close"), error=True)
+            return False
+        if not catalog:
+            messages.inform(self, title, t("editor.no_library"), t("common.close"))
+            return False
+        dialog = DeviceCatalog(
+            self._ctx,
+            catalog,
+            self,
+            self.protocol.reference_entry,
+            self.panel.draft(),
+            self.bridge.last,
+        )
+        try:
+            if not dialog.exec():
+                return False
+            choice = dialog.selection
+        finally:
+            dialog.deleteLater()
+        if choice is None or not self._catalog_available():
+            return False
+        if (
+            self.panel.modified()
+            and messages.ask(
+                self,
+                title,
+                t("connection_profiles.discard"),
+                [(t("catalog.apply"), "destructive"), (t("common.cancel"), "reject")],
+                default=1,
+            )
+            != 0
+        ):
+            return False
+        if not self.panel.network_advanced.confirm_profile(choice.channel.settings):
+            return False
+        if choice.program and not self.programs.confirm_discard_changes(self):
+            return False
+        if not self._catalog_available() or not self.protocol.open_reference(choice.entry):
+            return False
+        self.panel.apply_draft(choice.channel, None)
+        if choice.program:
+            self.programs.open_catalog_program(choice.program.model)
+            self.work.setCurrentWidget(self.programs)
+        else:
+            self.work.setCurrentWidget(self.protocol)
+        self.panel.status_requested.emit(Issue("catalog.ready", (), Level.WARNING))
+        return True
+
     def open_photometer_example(self) -> bool:
         """Start or reuse the loopback simulator and load its profile, protocol and program."""
         factory = self._ctx.photometer_server_factory
@@ -378,6 +453,10 @@ class SessionTab(QWidget):
         ):
             self.work.setTabText(index, t(key))
         self.work.setAccessibleName(t("work.tabs"))
+        self.catalog_button.setText(t("catalog.title"))
+        self.catalog_button.setIcon(self._ctx.icons.icon("conn-profile"))
+        self.catalog_button.setToolTip(t("catalog.hint"))
+        self.work.tabBar().setMinimumHeight(self.catalog_button.sizeHint().height())
         self.panel.retranslate()
         self.rail.setAccessibleName(t("action.view_connection_panel"))
         self.rail_button.setText(t("action.view_connection_panel"))

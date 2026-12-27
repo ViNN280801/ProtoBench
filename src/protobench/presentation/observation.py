@@ -144,6 +144,7 @@ class ObservationWindow(QDialog):
         )
         actions.addWidget(self.devices, 1)
         self.start = QPushButton(self)
+        self.start.setProperty("role", "send")
         self.external = QPushButton(self)
         self.external.clicked.connect(self._choose_external)
         self.open_file = QPushButton(self)
@@ -151,14 +152,7 @@ class ObservationWindow(QDialog):
         self.pause.setCheckable(True)
         self.related = QPushButton(self)
         self.export = QPushButton(self)
-        for button in (
-            self.start,
-            self.external,
-            self.open_file,
-            self.pause,
-            self.related,
-            self.export,
-        ):
+        for button in (self.start, self.external, self.open_file, self.pause):
             actions.addWidget(button)
         self.info = PathLabel("", self)
         layout.addWidget(self.info)
@@ -173,6 +167,8 @@ class ObservationWindow(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 10)
         self.table.setWordWrap(False)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.horizontalHeader().setSectionsMovable(True)
@@ -181,7 +177,7 @@ class ObservationWindow(QDialog):
         header.customContextMenuRequested.connect(self._columns)
         unit = self.fontMetrics().horizontalAdvance("0")
         for i, width in enumerate(
-            (6, 23, 10, 8, 8, 25, 18, 12, 20, 16, 14, 15, 15, 16, 16, 16, 8, 8, 14, 8)
+            (5, 23, 9, 11, 8, 24, 18, 12, 20, 16, 14, 15, 15, 16, 16, 16, 8, 8, 14, 8)
         ):
             self.table.setColumnWidth(i, unit * width)
         self.inspector = Inspector(self.ctx, split)
@@ -207,6 +203,8 @@ class ObservationWindow(QDialog):
         recording.addWidget(self.size_limit)
         recording.addWidget(self.segments)
         recording.addWidget(self.file_status, 1)
+        recording.addWidget(self.related)
+        recording.addWidget(self.export)
         self.start.clicked.connect(self._toggle)
         self.open_file.clicked.connect(self._choose_file)
         self.record.clicked.connect(self._toggle_recording)

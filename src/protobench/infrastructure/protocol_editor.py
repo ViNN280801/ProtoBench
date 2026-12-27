@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import re
+import base64
 import hashlib
 import json
+import re
+import struct
+import zlib
 from typing import Any, cast
 from uuid import uuid4
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import lru_cache, partial
 from weakref import ref
@@ -188,7 +191,83 @@ def _preview(
     )
 
 
-def _entry(raw: object) -> LibraryEntry:
+_PREVIEW_LIMIT = 64 * 1024
+_PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+
+def _image_stream(raw: bytes, color: int, depth: int) -> bytearray:
+    """Check the chunk boundaries and CRCs. Permit only static raster data."""
+    cursor = 8
+    stream = bytearray()
+    # Consume each permitted metadata chunk once. No text, embedded profiles or animation.
+    sizes: dict[bytes, Sequence[int]] = {b"IHDR": (13,), b"pHYs": (9,)}
+    if color == 3:
+        sizes[b"PLTE"] = range(3, 3 * (1 << depth) + 1, 3)
+    else:
+        sizes[b"bKGD"] = (2 if color in (0, 4) else 6,)
+        if color in (0, 2):
+            sizes[b"tRNS"] = sizes[b"bKGD"]
+    while cursor + 12 <= len(raw):
+        size, tag = struct.unpack_from(">I4s", raw, cursor)
+        end = cursor + 8 + size
+        if end + 4 > len(raw) or zlib.crc32(raw[cursor + 4 : end]) != int.from_bytes(
+            raw[end : end + 4]
+        ):
+            break
+        if tag == b"IDAT":
+            if b"PLTE" in sizes:
+                break
+            stream.extend(raw[cursor + 8 : end])
+        elif tag == b"IEND" and not size and end + 4 == len(raw):
+            return stream
+        elif stream or size not in sizes.pop(tag, ()):
+            break
+        elif tag == b"PLTE":
+            sizes[b"bKGD"] = (1,)
+            sizes[b"tRNS"] = range(1, size // 3 + 1)
+        cursor = end + 4
+    raise ValueError
+
+
+def _valid_preview(raw: bytes) -> bool:
+    """Bound the decoded row size as well as the input, before any GUI image load."""
+    if not 45 <= len(raw) <= _PREVIEW_LIMIT or not raw.startswith(_PNG_HEADER):
+        return False
+    width, height, depth, color, compression, filtering, interlace = struct.unpack_from(
+        ">IIBBBBB", raw, 16
+    )
+    if not (1 <= width <= 520 and 1 <= height <= 344) or compression or filtering or interlace:
+        return False
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
+    if not channels or depth not in (1, 2, 4, 8, 16):
+        return False
+    if (color == 3 and depth == 16) or (color not in (0, 3) and depth < 8):
+        return False
+    stride = 1 + (width * depth * channels + 7) // 8
+    expected = stride * height
+    inflater = zlib.decompressobj()
+    pixels = inflater.decompress(_image_stream(raw, color, depth), expected + 1)
+    return (
+        len(pixels) == expected
+        and inflater.eof
+        and not inflater.unused_data
+        and all(method <= 4 for method in pixels[::stride])
+    )
+
+
+def _preview_png(value: object) -> bytes:
+    if not isinstance(value, str) or not 0 < len(value) <= 4 * ((_PREVIEW_LIMIT + 2) // 3):
+        return b""
+    try:
+        raw = base64.b64decode(value, validate=True)
+        if _valid_preview(raw) and base64.b64encode(raw).decode("ascii") == value:
+            return raw
+    except (ValueError, zlib.error):
+        pass
+    return b""
+
+
+def _entry(raw: object, *, previews: bool = True) -> LibraryEntry:
     if not isinstance(raw, dict):
         fail("entries")
     item = cast(Tree, raw)
@@ -204,7 +283,11 @@ def _entry(raw: object) -> LibraryEntry:
         for part in path.split("/")
     ):
         fail("entries")
-    return LibraryEntry(item["id"], item["version"], item["digest"], path)
+    slug = item.get("device_class", "")
+    if not isinstance(slug, str) or not re.fullmatch("[a-z][a-z0-9_]{0,47}", slug):
+        slug = ""
+    preview = _preview_png(item.get("preview_png")) if previews else b""
+    return LibraryEntry(item["id"], item["version"], item["digest"], path, slug, preview)
 
 
 class DraftDecoder(Decoder):
@@ -349,6 +432,9 @@ class EditorFiles:
         return path
 
     def entries(self) -> tuple[LibraryEntry, ...]:
+        return self._entries(previews=True)
+
+    def _entries(self, *, previews: bool) -> tuple[LibraryEntry, ...]:
         try:
             path = self._resource("manifest.json")
             if not path.exists():
@@ -362,7 +448,9 @@ class EditorFiles:
                 cast(Tree, manifest).get("entries"), list
             ):
                 fail("entries")
-            entries = tuple(_entry(obj) for obj in cast(Tree, manifest)["entries"])
+            entries = tuple(
+                _entry(obj, previews=previews) for obj in cast(Tree, manifest)["entries"]
+            )
             if len({e.key for e in entries}) != len(entries):
                 fail("entries", "frame.error.identity")
             return entries
@@ -370,6 +458,8 @@ class EditorFiles:
             raise FormatError(Finding("formats.io")) from exc
 
     def _verified_library_doc(self, entry: LibraryEntry) -> Document:
+        if entry not in self._entries(previews=False):
+            fail("entries")
         doc = self.files.read(self._resource(entry.relative))
         tree = doc.root.tree()
         info = tree["protocol"]
@@ -382,8 +472,6 @@ class EditorFiles:
         return doc
 
     def copy(self, entry: LibraryEntry) -> Draft:
-        if entry not in self.entries():
-            fail("entries")
         doc = self._verified_library_doc(entry)
         tree = doc.root.tree()
         info = tree["protocol"]
@@ -393,8 +481,6 @@ class EditorFiles:
 
     def read_entry(self, entry: LibraryEntry) -> Stored:
         """Return the verified library protocol unchanged, without ``x-library`` or writes."""
-        if entry not in self.entries():
-            fail("entries")
         return _stored(self._verified_library_doc(entry))
 
     def program_entries(self) -> tuple[LibraryProgramEntry, ...]:

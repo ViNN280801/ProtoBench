@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from string import hexdigits
 
-from PySide6.QtCore import QDateTime, QLocale, QSignalBlocker, QTimeZone, Signal
+from PySide6.QtCore import QDateTime, QLocale, QSignalBlocker, QTimeZone, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSpinBox,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +25,7 @@ from protobench.presentation.context import UiContext
 
 _NS_PER_MS = 1_000_000
 _MAX_RULE_CHARS = 4096 * 3
+_MODES = ("text", "hex", "fields")
 _DIRECTIONS = ("rx", "tx", "event")
 _PERIODS = (10, 60, 3600)
 
@@ -160,14 +162,21 @@ class FilterBar(QWidget):
         self._search_row(layout)
         self._options(layout)
         self._rule_picker(layout)
+        for combo in (self.direction, self.period, self.channel):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.retranslate()
 
     def _search_row(self, layout: QVBoxLayout) -> None:
         row = QHBoxLayout()
         layout.addLayout(row)
-        self.mode = QComboBox(self)
-        for mode in ("text", "hex", "fields"):
-            self.mode.addItem("", mode)
+        self.mode = QTabBar(self)
+        self.mode.setObjectName("searchModes")
+        self.mode.setDrawBase(False)
+        self.mode.setExpanding(False)
+        self.mode.setUsesScrollButtons(False)
+        self.mode.setElideMode(Qt.TextElideMode.ElideNone)
+        for _ in _MODES:
+            self.mode.addTab("")
         self.query = QLineEdit(self)
         self.query.setClearButtonEnabled(True)
         self.direction = QComboBox(self)
@@ -184,8 +193,8 @@ class FilterBar(QWidget):
         row.addWidget(self.manufacturer, 1)
         row.addWidget(self.expanded)
         row.addWidget(self.clear_button)
-        self.mode.currentIndexChanged.connect(self._search_hint)
-        self.mode.currentIndexChanged.connect(self._changed)
+        self.mode.currentChanged.connect(self._search_hint)
+        self.mode.currentChanged.connect(self._changed)
         self.query.textChanged.connect(self._changed)
         self.manufacturer.textChanged.connect(self._changed)
         self.direction.currentIndexChanged.connect(self._changed)
@@ -328,7 +337,7 @@ class FilterBar(QWidget):
     def filters(self) -> Filters:
         return Filters(
             query=self.query.text(),
-            mode=str(self.mode.currentData()),
+            mode=_MODES[self.mode.currentIndex()],
             direction=str(self.direction.currentData()),
             manufacturer=self.manufacturer.text().strip(),
             channel=str(self.channel.currentData()),
@@ -345,7 +354,7 @@ class FilterBar(QWidget):
 
     def restore(self, selected: Filters) -> None:
         with QSignalBlocker(self):
-            self.mode.setCurrentIndex(self.mode.findData(selected.mode))
+            self.mode.setCurrentIndex(_MODES.index(selected.mode))
             self.query.setText(selected.query)
             self.direction.setCurrentIndex(self.direction.findData(selected.direction))
             self.manufacturer.setText(selected.manufacturer)
@@ -379,10 +388,10 @@ class FilterBar(QWidget):
 
     def _search_hint(self) -> None:
         t = self._ctx.t
-        if self.mode.currentData() == "hex":
+        if _MODES[self.mode.currentIndex()] == "hex":
             self.query.setPlaceholderText(t("observation.filter.hex"))
             self.query.setToolTip(t("observation.filter.hex_tip"))
-        elif self.mode.currentData() == "fields":
+        elif _MODES[self.mode.currentIndex()] == "fields":
             self.query.setPlaceholderText(t("observation.filter.find_fields"))
             self.query.setToolTip(t("observation.filter.find_fields"))
         else:
@@ -411,9 +420,9 @@ class FilterBar(QWidget):
 
     def retranslate(self) -> None:
         t = self._ctx.t
-        self.mode.setItemText(0, t("terminal.mode.text"))
-        self.mode.setItemText(1, t("monitor.view.hex"))
-        self.mode.setItemText(2, t("observation.filter.fields"))
+        self.mode.setTabText(0, t("terminal.mode.text"))
+        self.mode.setTabText(1, t("terminal.mode.hex"))
+        self.mode.setTabText(2, t("observation.filter.fields"))
         self.mode.setAccessibleName(t("monitor.view_mode"))
         self.query.setAccessibleName(t("observation.filter.search"))
         self._search_hint()

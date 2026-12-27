@@ -1459,6 +1459,15 @@ class ProgramsArea(QWidget):
         self.editor_changed.emit()
         return True
 
+    def open_catalog_program(self, model: ExperimentDocument) -> None:
+        """Install a verified example after the session has confirmed replacement."""
+        self._bindings.clear()
+        self._dry_bindings.clear()
+        self._install_editor(ExperimentEditor(model, codec=self._codec, files=self._files))
+        self._set_status("programs.file.opened", name=model.name)
+        self._clear_problem()
+        self.editor_changed.emit()
+
     def _install_editor(self, editor: ExperimentEditor) -> None:
         if self._unsub_doc is not None:
             self._unsub_doc()

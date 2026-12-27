@@ -206,7 +206,7 @@ def test_build_without_run_is_guarded(tmp_path: Path, payload: tuple[Path, Path]
     evil, marker = payload
     ini = tmp_path / "config" / "ProtoBench" / "ProtoBench.ini"
     found = report(BUILD_ONLY, str(ini), str(marker), str(evil), home=tmp_path)
-    assert found == {"theme": "system", "marker": False}
+    assert found == {"theme": "lagoon", "marker": False}
 
 
 @pytest.mark.skipif(

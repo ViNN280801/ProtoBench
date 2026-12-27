@@ -138,7 +138,7 @@ def test_startup_survives_replacement_after_check_and_reports_on_sync(tmp_path: 
         app.check_settings_file = replace_after_check
         application = QApplication([])
         ctx = app.build(application, path)
-        assert ctx.settings.get(app_keys.THEME) == "system"
+        assert ctx.settings.get(app_keys.THEME) == "lagoon"
         found = ctx.settings.sync()
         assert found is not None and found.code == "settings.save_failed"
         """,

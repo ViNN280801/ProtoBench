@@ -13,7 +13,7 @@ The screenshots show the build identified in the manifest. Newer controls, inclu
 Committed illustrations live in `screenshots/` at path layout `<lang>/<theme>/<screen>.jpg`:
 
 - languages (`lang`): `ru`, `en`;
-- colour themes (`theme`, all 9 colour themes): `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, `sunrise`;
+- colour themes (`theme`, 9 themes in the reference build): `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, `sunrise`;
 - screens (`screen`): `start`, `protocol`, `connection`, `programs`, `exchange`, `plots`;
 - 9 themes x 2 languages x 6 screens = 108 JPEG files at interface scale 100% (`QT_SCALE_FACTOR` unset, `scale` = `1.0`).
 
@@ -30,6 +30,8 @@ Every committed image is captured from a real running PyInstaller Client executa
 200% interface scaling (`QT_SCALE_FACTOR=2`, manifest `scale` = `2.0`) is captured as a separate verification matrix packaged into a compressed archive artefact for CI and release gates, not committed per-theme into the documentation repository tree. Keeping 200% sets as build artefacts follows the screenshot policy of avoiding cross-machine pixel-diff (`pixel diff`) comparisons where host font rendering differs. The CI scale archive pairs `scale-1.0/` (with its `manifest.json`) and `scale-2.0/` (with its own `manifest.json` and `scale: 2.0` entries) together with build/check-start metadata, so both scale sets can be verified by `verify_manifest`.
 
 ## Regenerating and verifying
+
+The current capture tool also includes Lagoon. A new full capture contains 120 images. Use the nine IDs above with `--themes` to reproduce the original selection.
 
 From the repository root, with a built Client PyInstaller bundle available (auto-discovered under `build/release` or sibling `ProtoBench/build/release`, or passed via `--binary`):
 

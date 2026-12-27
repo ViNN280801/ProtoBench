@@ -197,6 +197,8 @@ class LibraryEntry:
     version: str
     digest: str
     relative: str
+    device_class: str = ""
+    preview_png: bytes = field(default=b"", repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
