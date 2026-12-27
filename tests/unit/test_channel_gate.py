@@ -9,11 +9,27 @@ from buildtools import bench
 
 pytestmark = pytest.mark.unit
 
-BASE = dict(mb_s=1.0, frames_s=1000.0, batch_p99_ms=33.33, busy_signal_p99_ms=1000.0)
+BASE = dict(
+    mb_s=1.0,
+    frames_s=1000.0,
+    batch_p99_ms=33.33,
+    switch_ms=1.0,
+    busy_wake_p99_ms=10.0,
+    busy_signal_p99_ms=20.0,
+    default_wake_p99_ms=100.0,
+    idle_signal_p99_ms=100.0,
+)
 
 
 @pytest.mark.parametrize(
-    "metric,value", [("mb_s", 0.999), ("frames_s", 999), ("batch_p99_ms", 33.34)]
+    "metric,value",
+    [
+        ("mb_s", 0.999),
+        ("frames_s", 999),
+        ("batch_p99_ms", 33.34),
+        ("busy_wake_p99_ms", 10.01),
+        ("busy_signal_p99_ms", 20.01),
+    ],
 )
 def test_confirmed_failure_is_recorded_twice(tmp_path: Path, metric: str, value: float) -> None:
     path = tmp_path / "history.jsonl"
@@ -33,8 +49,28 @@ def test_only_the_same_failure_counts(tmp_path: Path) -> None:
     assert bench.channel_verdict(tmp_path / "bench", lambda: next(samples)) == 0
 
 
+def test_worker_wake_and_signal_delivery_are_independent(tmp_path: Path) -> None:
+    samples = iter([{**BASE, "busy_wake_p99_ms": 11}, {**BASE, "busy_signal_p99_ms": 21}])
+    assert bench.channel_verdict(tmp_path / "bench", lambda: next(samples)) == 0
+
+
+@pytest.mark.parametrize("missing", ["busy_wake_p99_ms", "busy_signal_p99_ms", "switch_ms"])
+def test_busy_probe_requires_both_timings_at_the_application_interval(
+    tmp_path: Path, missing: str
+) -> None:
+    sample = BASE.copy()
+    del sample[missing]
+    with pytest.raises(ValueError):
+        bench.channel_verdict(tmp_path / "bench", partial(dict, sample))
+
+
 def test_incomplete_and_invalid_samples_do_not_pass(tmp_path: Path) -> None:
-    for sample in [{}, {**BASE, "mb_s": float("nan")}, {**BASE, "batch_p99_ms": -1.0}]:
+    for sample in [
+        {},
+        {**BASE, "mb_s": float("nan")},
+        {**BASE, "batch_p99_ms": -1.0},
+        {**BASE, "switch_ms": 5.0},
+    ]:
         with pytest.raises(ValueError):
             bench.channel_verdict(tmp_path / "bench", partial(dict, sample))
 

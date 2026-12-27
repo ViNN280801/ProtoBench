@@ -479,16 +479,19 @@ def measure_channels() -> dict[str, float]:
 
 def channel_verdict(path: Path, measure_once: Callable[[], dict[str, float]]) -> int:
     """Require the same limit to be missed twice. History never changes the limits."""
+    floors = {"mb_s": 1.0, "frames_s": 1000.0}
+    ceilings = {"batch_p99_ms": 33.33, "busy_wake_p99_ms": 10.0, "busy_signal_p99_ms": 20.0}
     previous: list[str] = []
     for attempt in (1, 2):
         sample = measure_once()
-        if not {"mb_s", "frames_s", "batch_p99_ms"} <= sample.keys() or any(
-            not math.isfinite(value) or value < 0 for value in sample.values()
+        if (
+            sample.get("switch_ms") != 1.0
+            or not (floors.keys() | ceilings.keys()) <= sample.keys()
+            or any(not math.isfinite(value) or value < 0 for value in sample.values())
         ):
             raise ValueError("invalid channel benchmark")
-        found = [key for key, low in (("mb_s", 1.0), ("frames_s", 1000)) if sample[key] < low]
-        if sample["batch_p99_ms"] > 33.33:
-            found.append("batch_p99_ms")
+        found = [key for key, low in floors.items() if sample[key] < low]
+        found.extend(key for key, high in ceilings.items() if sample[key] > high)
         data = {
             "when": utc_now(),
             **provenance(),
