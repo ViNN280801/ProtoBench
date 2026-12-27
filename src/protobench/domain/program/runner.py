@@ -1325,6 +1325,7 @@ class ProgramRunner:
         self._journal: list[JournalEntry] = []
         self._journal_seq = 0
         self._frame_journal_count = 0
+        self._oldest_frame_seq = 0
         self._journal_acked_seq = -1
         self._journal_sync_attached = False
         self._guard_last_sample_ns: dict[str, int] = {}
@@ -1470,8 +1471,7 @@ class ProgramRunner:
     def acknowledge_journal(self, up_to_seq: int) -> None:
         self._journal_sync_attached = True
         self._journal_acked_seq = max(self._journal_acked_seq, up_to_seq)
-        if self._frame_journal_count > MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK:
-            self._compact_frame_journal()
+        self._maybe_compact_frame_journal()
 
     @property
     def verdicts(self) -> Mapping[str, CleanupVerdict]:
@@ -1695,9 +1695,18 @@ class ProgramRunner:
         )
         self._journal_seq += 1
         if kind == "frame":
+            if not self._frame_journal_count:
+                self._oldest_frame_seq = self._journal_seq - 1
             self._frame_journal_count += 1
-            if self._frame_journal_count > MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK:
-                self._compact_frame_journal()
+            self._maybe_compact_frame_journal()
+
+    def _maybe_compact_frame_journal(self) -> None:
+        if self._frame_journal_count <= MAX_FRAME_JOURNAL_ENTRIES + FRAME_JOURNAL_COMPACT_SLACK:
+            return
+        # Ordered frames cannot be evicted until the writer acknowledges the oldest one.
+        if self._journal_sync_attached and self._oldest_frame_seq > self._journal_acked_seq:
+            return
+        self._compact_frame_journal()
 
     def _compact_frame_journal(self) -> None:
         target_drop = self._frame_journal_count - MAX_FRAME_JOURNAL_ENTRIES
@@ -1717,6 +1726,7 @@ class ProgramRunner:
         if dropped:
             self._journal = kept
             self._frame_journal_count -= dropped
+            self._oldest_frame_seq = next(e.seq for e in kept if e.kind == "frame")
 
     def _emit_log(self, iss: Issue, now: int, step: Step | None = None) -> None:
         self._queue.append(

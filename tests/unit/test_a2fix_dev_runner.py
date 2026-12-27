@@ -314,6 +314,30 @@ def test_service_pump_frame_budget_fifo_carryover_and_stop_bypass() -> None:
     svc.close()
 
 
+def test_backlogged_journal_compacts_only_when_a_frame_can_be_removed() -> None:
+    runner = _boot(_doc(guards=(), series=()))
+    first = runner._journal_seq
+    runner.acknowledge_journal(first - 1)
+    with (
+        patch("protobench.domain.program.runner.MAX_FRAME_JOURNAL_ENTRIES", 2),
+        patch("protobench.domain.program.runner.FRAME_JOURNAL_COMPACT_SLACK", 1),
+        patch.object(runner, "_compact_frame_journal", wraps=runner._compact_frame_journal) as scan,
+    ):
+        for i in range(10):
+            runner.on_event(FrameEvent("sess", "cmdA", {"f1": i}, at_ns=T0 + i, role="r1"))
+            runner.on_event(ValueEvent({"k": i}, at_ns=T0 + i))
+        frames = [e.seq for e in runner.journal if e.kind == "frame"]
+        assert len(frames) == 10
+        assert not scan.called
+        runner.acknowledge_journal(frames[2])
+        runner.acknowledge_journal(frames[3] - 1)
+        assert [e.seq for e in runner.journal if e.kind == "frame"] == frames[3:]
+        assert scan.call_count == 1
+        runner.acknowledge_journal(frames[-1])
+        assert [e.seq for e in runner.journal if e.kind == "frame"] == frames[-2:]
+        assert sum(e.kind == "values" for e in runner.journal) == 10
+
+
 def test_runner_frame_journal_bounded_and_seq_monotonic() -> None:
     r = _boot(_doc(guards=(), series=()))
     for i in range(30_000):
