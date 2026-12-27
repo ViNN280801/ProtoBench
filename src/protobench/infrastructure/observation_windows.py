@@ -41,8 +41,12 @@ def addresses(output: str) -> tuple[int, ...]:
     return tuple(int(value) for value in values if 1 <= int(value) <= 127)
 
 
+def _windows() -> bool:
+    return sys.platform == "win32"
+
+
 def _tool() -> Path:
-    if sys.platform != "win32":
+    if not _windows():
         raise FileNotFoundError("USBPcap")
     shell = vars(c)["WinDLL"]("shell32.dll", winmode=0x800)
     path = c.create_unicode_buffer(260)

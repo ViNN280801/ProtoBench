@@ -24,6 +24,30 @@ _REPORT = b"private-report"
 _HEADER = pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 249)
 
 
+def test_tool_lookup_is_platform_guarded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(windows, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(windows, "c", SimpleNamespace())
+    with pytest.raises(FileNotFoundError, match="USBPcap"):
+        windows._tool()
+
+    monkeypatch.setattr(windows, "sys", SimpleNamespace(platform="win32"))
+    shell = SimpleNamespace(SHGetFolderPathW=lambda *_: 0)
+    monkeypatch.setattr(
+        windows,
+        "c",
+        SimpleNamespace(
+            WinDLL=lambda *args, **kw: shell,
+            create_unicode_buffer=lambda _: SimpleNamespace(value=str(tmp_path)),
+        ),
+    )
+    with pytest.raises(FileNotFoundError, match="USBPcap"):
+        windows._tool()
+    exe = tmp_path / "USBPcap" / "USBPcapCMD.exe"
+    exe.parent.mkdir()
+    exe.touch()
+    assert windows._tool() == exe
+
+
 def _capture(address: int = 3) -> bytes:
     packet = pack("<HQIHBHHBBI", 27, 42, 0, 9, 1, 2, address, 0x81, 1, len(_REPORT)) + _REPORT
     return _HEADER + pack("<4I", 100, 1, len(packet), len(packet)) + packet
