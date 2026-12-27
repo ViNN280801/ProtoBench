@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support import needs_symlinks
 
 from protobench.application.i18n.translator import Translator
 from protobench.application.ports import TransactionHandle
@@ -1043,21 +1044,29 @@ def test_extra_reader_safety_nets_and_format_overflow(
     monkeypatch.undo()
 
 
+@needs_symlinks
+def test_scanner_rejects_linked_journal_and_folder(tmp_path: Path) -> None:
+    w = make_run(tmp_path, "run-sc-ok", clean=False)
+    sym_j = tmp_path / "run-sym-j"
+    sym_j.mkdir()
+    (sym_j / "journal.jsonl").symlink_to(w.layout.journal)
+    (tmp_path / "_badname").symlink_to(w.run_dir, target_is_directory=True)
+    rep = RecoveryScanner(tmp_path).scan()
+    assert {r.run_id for r in rep.runs} == {"run-sc-ok", "run-sym-j"}
+    linked = next(r for r in rep.runs if r.run_id == "run-sym-j")
+    assert linked.header is None
+    assert any(i.code == "journal.retention.unsafe_path" for i in linked.issues)
+
+
 def test_extra_scanner_folder_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import protobench.application.run_journal_recovery as rmod
 
-    w = make_run(tmp_path, "run-sc-ok", clean=False)
+    make_run(tmp_path, "run-sc-ok", clean=False)
     only_m = tmp_path / "run-only-manifest"
     only_m.mkdir()
     (only_m / "run.json").write_text(
         json.dumps({"format": "protobench-run-journal", "state": "running"}), encoding="utf-8"
     )
-    sym_j = tmp_path / "run-sym-j"
-    sym_j.mkdir()
-    (sym_j / "journal.jsonl").symlink_to(w.layout.journal)
-    bad_name_link = tmp_path / "_badname"
-    bad_name_link.symlink_to(w.run_dir, target_is_directory=True)
-
     orig_summary = rmod._summary_from_folder
 
     def flaky_summary(entry: Path, *a: Any, **kw: Any) -> Any:
@@ -1068,7 +1077,7 @@ def test_extra_scanner_folder_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(rmod, "_summary_from_folder", flaky_summary)
     rep = RecoveryScanner(tmp_path).scan()
     ids = {r.run_id for r in rep.runs}
-    assert "run-sc-ok" in ids and "run-sym-j" in ids and "run-only-manifest" not in ids
+    assert "run-sc-ok" in ids and "run-only-manifest" not in ids
     assert any(i.code == "journal.recovery.bad_header" for i in rep.issues)
     monkeypatch.undo()
 
@@ -1098,6 +1107,32 @@ def test_extra_export_destination_guards_and_cleanup(
     # Direct custom export dir at data_root top level is refused.
     with pytest.raises(ValueError):
         export_run(a.run_dir, dest_dir=data / "direct-export")
+
+    nested_dest = a.run_dir / "nested" / "exp"
+    b1 = export_run(a.run_dir, dest_dir=nested_dest)
+    (nested_dest / ".rows.csv.old.tmp").write_bytes(b"stale")
+    b2 = export_run(a.run_dir, dest_dir=nested_dest)
+    assert b2.row_count == b1.row_count
+    assert not (nested_dest / ".rows.csv.old.tmp").exists()
+
+    orig_rcm = rmod._read_capped_manifest
+
+    def flaky_rcm(path: Path, *a: Any, **kw: Any) -> Any:
+        if path.parent.name == "run-g-b":
+            raise OSError("stat race")
+        return orig_rcm(path, *a, **kw)
+
+    monkeypatch.setattr(rmod, "_read_capped_manifest", flaky_rcm)
+    assert rmod._is_run_source_dir(data / "run-g-b") is False
+
+
+@needs_symlinks
+def test_export_symlink_guards_and_cleanup(tmp_path: Path) -> None:
+    import protobench.application.run_journal_recovery as rmod
+
+    data = tmp_path / "data"
+    data.mkdir()
+    a = make_run(data, "run-g-a", clean=True)
 
     # Custom dest_dir that is itself a symlink is refused.
     real_target = tmp_path / "real-target"
@@ -1142,18 +1177,6 @@ def test_extra_export_destination_guards_and_cleanup(
     with pytest.raises(ValueError):
         rmod._atomic_copy_prefix(a.layout.journal, f_link, 50, platform="linux")
     assert f_victim.read_text(encoding="utf-8") == "old"
-
-    # _is_run_source_dir OSError isolation branch.
-    orig_rcm = rmod._read_capped_manifest
-
-    def flaky_rcm(path: Path, *a: Any, **kw: Any) -> Any:
-        if path.parent.name == "run-g-b":
-            raise OSError("stat race")
-        return orig_rcm(path, *a, **kw)
-
-    monkeypatch.setattr(rmod, "_read_capped_manifest", flaky_rcm)
-    assert rmod._is_run_source_dir(data / "run-g-b") is False
-    monkeypatch.undo()
 
 
 def test_extra_recording_flush_and_fallback_branches(
@@ -1292,6 +1315,7 @@ def test_p3_axis_alignment_runner_and_journal_header_same_origin(tmp_path: Path)
     j.close(timeout_s=2.0)
 
 
+@needs_symlinks
 def test_p3_2_symlinked_ancestors_allowed_but_run_targets_still_safe(tmp_path: Path) -> None:
     real_parent = tmp_path / "real_parent"
     real_parent.mkdir()

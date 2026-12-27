@@ -623,6 +623,7 @@ def test_w30_t13_crash_sigkill_journal_recovery_and_export(tmp_path: Path) -> No
         assert grew, "world journal did not grow durably before kill"
 
         t_kill_before = time.time_ns()
+        assert proc.poll() is None
         proc.kill()
         proc.wait(timeout=10)
         t_kill_after = time.time_ns()
@@ -636,7 +637,8 @@ def test_w30_t13_crash_sigkill_journal_recovery_and_export(tmp_path: Path) -> No
             proc.stderr.close()
     wall_s = time.perf_counter() - wall0
 
-    assert proc.returncode == -9
+    # Popen.kill uses TerminateProcess(..., 1) on Windows and SIGKILL on POSIX.
+    assert proc.returncode == (1 if sys.platform == "win32" else -9)
     scanner = RecoveryScanner(tmp_path)
     recoverable = scanner.recoverable_runs()
     assert [r.run_id for r in recoverable] == [run_id]

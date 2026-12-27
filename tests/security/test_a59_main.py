@@ -184,6 +184,7 @@ class RegistrySnapshot:
 
 def registry_snapshot(path: str = FILE_DIALOG_REGISTRY) -> RegistrySnapshot | None:
     """Capture every value and child of the native file-dialog key on Windows."""
+    snapshot = None
     if sys.platform == "win32":
         import winreg
 
@@ -202,8 +203,8 @@ def registry_snapshot(path: str = FILE_DIALOG_REGISTRY) -> RegistrySnapshot | No
                 found = registry_snapshot(f"{path}\\{child}")
                 if found is not None:
                     children[child] = found
-        return RegistrySnapshot(values, children)
-    return None
+        snapshot = RegistrySnapshot(values, children)
+    return snapshot
 
 
 def restore_registry(path: str, snapshot: RegistrySnapshot | None) -> None:

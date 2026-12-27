@@ -22,6 +22,7 @@ from protobench.domain.simulator.world_scenarios import (
 from protobench.infrastructure.simulator_world_net import WorldTcpPtyRig
 
 from integration.w30_helpers import MODEL_NOISE_BOUND, emit_evidence, load_doc, num
+from support import needs_pty
 
 
 def _fd_count() -> int:
@@ -29,6 +30,7 @@ def _fd_count() -> int:
     return len(list(fd_dir.iterdir())) if fd_dir.is_dir() else -1
 
 
+@needs_pty
 def test_w30_s9_thermostat_tcp_photometer_serial_pty_shared_world(tmp_path: Path) -> None:
     doc = load_doc(t1_experiment_tree(), tmp_path)
     base_threads = {t.name for t in threading.enumerate() if t.is_alive()}

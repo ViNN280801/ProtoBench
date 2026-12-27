@@ -185,7 +185,9 @@ SCALE_SCRIPT = textwrap.dedent(
     from protobench.app import build
     from protobench.presentation.main_window import MIN_SIZE, MainWindow
     from qt.layout_probe import clipped_widgets
+    from qt.offscreen import configure_offscreen_font
 
+    configure_offscreen_font()
     app = QApplication(sys.argv[:1])
     with tempfile.TemporaryDirectory() as scratch:
         ctx = build(app, Path(scratch) / "s.ini")
@@ -242,7 +244,9 @@ FRAME_OPEN_SCALE_SCRIPT = textwrap.dedent(
     from protobench.domain.devices import ChannelKind, DeviceInfo, Prop
     from protobench.presentation.main_window import MIN_SIZE, MainWindow
     from qt.layout_probe import clipped_widgets
+    from qt.offscreen import configure_offscreen_font
 
+    configure_offscreen_font()
     app = QApplication(sys.argv[:1])
     with tempfile.TemporaryDirectory() as scratch:
         ctx = build(app, Path(scratch) / "s.ini")

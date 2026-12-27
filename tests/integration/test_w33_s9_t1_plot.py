@@ -27,7 +27,9 @@ from integration.w33_t1_sim import (
     run_t1_experiment,
 )
 
-pytestmark = pytest.mark.integration
+from support import needs_pty
+
+pytestmark = [pytest.mark.integration, needs_pty]
 
 
 def _val(row: RowRecord, key: str) -> float:

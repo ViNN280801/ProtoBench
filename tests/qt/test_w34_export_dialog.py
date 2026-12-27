@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 import pytest
+from support import needs_symlinks
 import shiboken6
 from PySide6.QtCore import QThread, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -446,8 +447,9 @@ def test_run_preset_dialog_xlsx_and_folder_bundle(
     assert not (bundle_dir / "journal.jsonl").is_symlink()
 
 
+@pytest.mark.parametrize("use_link", [False, pytest.param(True, marks=needs_symlinks)])
 def test_no_stray_qmessagebox_default_buttons_and_error_path(
-    qtbot: QtBot, ui_ctx: UiContext, tmp_path: Path
+    qtbot: QtBot, ui_ctx: UiContext, tmp_path: Path, use_link: bool
 ) -> None:
     source = _make_source(10)
     ui_ctx.translator.set_language("ru")
@@ -456,11 +458,14 @@ def test_no_stray_qmessagebox_default_buttons_and_error_path(
         qtbot.addWidget(dlg)
         dlg.show()
         dlg.set_segment("data")
-        # Target inside non-existent forbidden path? Use symlink target to force refusal.
+        # A directory at the file path is also invalid on systems without symlinks.
         real = tmp_path / "real.csv"
         real.write_bytes(b"keep")
         link = tmp_path / "link.csv"
-        link.symlink_to(real)
+        if use_link:
+            link.symlink_to(real)
+        else:
+            link.mkdir()
         dlg.target_path_override = link
         _mouse_click(dlg.export_button, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(lambda: dlg.last_error != "" and dlg.worker is None, timeout=10000)

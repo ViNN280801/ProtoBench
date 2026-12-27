@@ -6,6 +6,7 @@ from pathlib import Path
 
 import openpyxl  # type: ignore[import-untyped]
 import pytest
+from support import needs_symlinks
 
 from integration.w34_run_fixtures import build_run
 from collections.abc import Callable
@@ -140,6 +141,23 @@ def test_xlsx_writer_more_edge_branches(tmp_path: Path) -> None:
     assert not [p for p in tmp_path.iterdir() if p.suffix == ".tmp"]
 
 
+@needs_symlinks
+def test_recording_and_run_export_reject_links(tmp_path: Path) -> None:
+    rec = tmp_path / "rec.csv"
+    rec.write_text(",".join(LONG_HEADER) + "\n", encoding="utf-8")
+    assert recording_delimiter(rec) == ","
+    link = tmp_path / "link_rec.csv"
+    link.symlink_to(rec)
+    assert recording_delimiter(link) is None
+
+    run_dir = build_run(tmp_path / "data")
+    fake_run = tmp_path / "fake_run"
+    fake_run.mkdir()
+    (fake_run / "journal.jsonl").symlink_to(run_dir / "journal.jsonl")
+    with pytest.raises(ValueError):
+        export_run_data(tmp_path / "nope.xlsx", fake_run, format="xlsx")
+
+
 def test_recording_and_plot_iterators_edge_rows(tmp_path: Path) -> None:
     rec = tmp_path / "rec.csv"
     rec.write_text("wrong,header\n1,2\n", encoding="utf-8")
@@ -164,10 +182,6 @@ def test_recording_and_plot_iterators_edge_rows(tmp_path: Path) -> None:
     semi = tmp_path / "semi.csv"
     semi.write_text(";".join(LONG_HEADER) + "\n", encoding="utf-8")
     assert recording_delimiter(semi) == ";"
-
-    link = tmp_path / "link_rec.csv"
-    link.symlink_to(rec)
-    assert recording_delimiter(link) is None
 
     src = PlotSeriesSource(series={"a": ((0.0, 1.0), (1.0, 2.0)), "b": ((1.0, 5.0),)})
     plot_rows = list(iter_plot_rows_cells(src, ["a", "b"], True))
@@ -211,14 +225,10 @@ def test_run_and_plot_export_more_branches(tmp_path: Path) -> None:
             cancel_check=lambda: True,
         )
 
-    # Corrupt header (empty journal) and symlink journal refused.
+    # Corrupt header (empty journal) refused.
     fake_run = tmp_path / "fake_run"
     fake_run.mkdir()
     (fake_run / "journal.jsonl").write_text("", encoding="utf-8")
-    with pytest.raises(ValueError):
-        export_run_data(tmp_path / "nope.xlsx", fake_run, format="xlsx")
-    (fake_run / "journal.jsonl").unlink()
-    (fake_run / "journal.jsonl").symlink_to(run_dir / "journal.jsonl")
     with pytest.raises(ValueError):
         export_run_data(tmp_path / "nope.xlsx", fake_run, format="xlsx")
 

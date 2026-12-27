@@ -12,6 +12,7 @@ import zipfile
 
 import openpyxl  # type: ignore[import-untyped]
 import pytest
+from support import needs_symlinks
 
 from protobench.application.export_common import CellValue
 from protobench.application.export_layouts import guard_formula_text
@@ -175,7 +176,8 @@ def test_atomic_failure_and_cancel_leave_target_untouched(tmp_path: Path) -> Non
     assert _leftover_tmp(tmp_path) == []
 
 
-def test_symlink_and_protected_path_refused(tmp_path: Path) -> None:
+@needs_symlinks
+def test_symlink_path_refused(tmp_path: Path) -> None:
     real = tmp_path / "real.xlsx"
     real.write_bytes(b"original")
     link = tmp_path / "link.xlsx"
@@ -184,6 +186,8 @@ def test_symlink_and_protected_path_refused(tmp_path: Path) -> None:
         write_xlsx(link, [SheetSpec("rows", [(1,)])])
     assert real.read_bytes() == b"original"
 
+
+def test_protected_path_refused(tmp_path: Path) -> None:
     source = tmp_path / "journal.jsonl"
     source.write_bytes(b"live journal")
     with pytest.raises(ValueError):

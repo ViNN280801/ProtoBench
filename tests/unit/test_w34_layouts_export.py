@@ -11,6 +11,7 @@ import zipfile
 
 import openpyxl  # type: ignore[import-untyped]
 import pytest
+from support import needs_symlinks
 
 from integration.w34_run_fixtures import build_run
 from protobench.application.alignment import Sample
@@ -328,6 +329,11 @@ def test_folder_bundle_files_run_json_unchanged_and_optional_xlsx(tmp_path: Path
         export_run_bundle(run_dir, dest_dir=run_dir)
     with pytest.raises(ValueError):
         export_run_bundle(run_dir, dest_dir=tmp_path / "data")
+
+
+@needs_symlinks
+def test_folder_bundle_refuses_symlink_destination(tmp_path: Path) -> None:
+    run_dir = build_run(tmp_path / "data")
     link_dir = tmp_path / "link_dest"
     link_dir.symlink_to(tmp_path / "safe_real", target_is_directory=True)
     with pytest.raises(ValueError):

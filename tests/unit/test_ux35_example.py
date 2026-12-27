@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from support import needs_symlinks
 
 from protobench.application.connection_profiles import (
     ProfileConflict,
@@ -173,6 +174,13 @@ def test_protocol_draft_and_ensure_protocol_file(tmp_path: Path) -> None:
     ensure_protocol_file(files, draft, path)
     assert files.read(path).draft.name == "Photometer simulator"
 
+
+@needs_symlinks
+def test_example_protocol_refuses_symlink(tmp_path: Path) -> None:
+    files = EditorFiles(importlib.import_module, VERSION, tmp_path / "library", tmp_path / "drafts")
+    draft = photometer_protocol_draft("Photometer simulator", VERSION)
+    path = tmp_path / EXAMPLE_PROTOCOL_FILENAME
+    ensure_protocol_file(files, draft, path)
     link = tmp_path / "linked.json"
     link.symlink_to(path)
     with pytest.raises(ValueError):
@@ -232,14 +240,22 @@ def test_program_model_schema_roundtrip_and_ensure_program_file(
     ensure_program_file(codec, files, model, path)
     assert files.read(path).experiment.name == model.name
 
+    for bad_loop, bad_pause in ((0, 40), (101, 40), (3, 0), (3, 5001)):
+        with pytest.raises(ValueError):
+            photometer_program_model("Bad", VERSION, loop_count=bad_loop, pause_ms=bad_pause)
+
+
+@needs_symlinks
+def test_example_program_refuses_symlink(tmp_path: Path) -> None:
+    model = photometer_program_model("Photometer example", VERSION)
+    codec = ExperimentCodec(importlib.import_module)
+    files: Files = Files(codec, VERSION)
+    path = tmp_path / EXAMPLE_PROGRAM_FILENAME
+    ensure_program_file(codec, files, model, path)
     link = tmp_path / "program_link.json"
     link.symlink_to(path)
     with pytest.raises(ValueError):
         ensure_program_file(codec, files, model, link)
-
-    for bad_loop, bad_pause in ((0, 40), (101, 40), (3, 0), (3, 5001)):
-        with pytest.raises(ValueError):
-            photometer_program_model("Bad", VERSION, loop_count=bad_loop, pause_ms=bad_pause)
 
 
 def test_example_file_paths_and_protocol_format_constants(tmp_path: Path) -> None:

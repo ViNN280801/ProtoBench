@@ -55,6 +55,11 @@ needs_symlinks = pytest.mark.skipif(
     reason="this process may not create symlinks (Windows without Developer Mode or admin)",
 )
 
+needs_pty = pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "openpty") or not hasattr(os, "ttyname"),
+    reason="Serial integration requires POSIX openpty and ttyname",
+)
+
 #: Tests of the Linux sysfs readers over a fake tree in ``tmp_path``. The tree has ``:`` in
 #: file names and symlinks, which Windows file systems refuse; the Windows branches of the
 #: same readers have their own tests.

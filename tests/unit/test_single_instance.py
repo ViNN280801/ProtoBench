@@ -281,7 +281,9 @@ def test_unlink_guards_on_regular_symlink_and_inode_mismatch(tmp_path: Path) -> 
 )
 def test_stale_socket_unlink_and_inode_guard(short_dir: Path) -> None:
     tmp_path = short_dir
-    raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    unix_family = getattr(socket, "AF_UNIX", None)
+    assert unix_family is not None
+    raw = socket.socket(unix_family, socket.SOCK_STREAM)
     sock_path = tmp_path / "stale.sock"
     raw.bind(str(sock_path))
     raw.close()
@@ -290,14 +292,14 @@ def test_stale_socket_unlink_and_inode_guard(short_dir: Path) -> None:
     assert si.unlink_if_same_socket(sock_path, si.capture_socket_inode(sock_path))
     assert not sock_path.exists()
 
-    raw2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    raw2 = socket.socket(unix_family, socket.SOCK_STREAM)
     raw2.bind(str(sock_path))
     raw2.close()
     inode = si.capture_socket_inode(sock_path)
     assert inode is not None
     # Replacement socket at the same path has a different inode.
     replacement = tmp_path / "replacement_target.sock"
-    other = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    other = socket.socket(unix_family, socket.SOCK_STREAM)
     other.bind(str(replacement))
     other.close()
     os.unlink(sock_path)
@@ -308,7 +310,7 @@ def test_stale_socket_unlink_and_inode_guard(short_dir: Path) -> None:
     assert not sock_path.exists()
 
     # A regular file placed after inode capture is never unlinked.
-    raw3 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    raw3 = socket.socket(unix_family, socket.SOCK_STREAM)
     raw3.bind(str(sock_path))
     raw3.close()
     inode3 = si.capture_socket_inode(sock_path)

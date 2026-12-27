@@ -434,7 +434,9 @@ SCALE_PROBE = textwrap.dedent(
     from protobench.application.settings import app_keys as keys
     from protobench.presentation.main_window import MainWindow, MIN_SIZE
     from qt.layout_probe import clipped_widgets
+    from qt.offscreen import configure_offscreen_font
 
+    configure_offscreen_font()
     app = QApplication(sys.argv[:1])
     lang, theme, scale_tag, out_dir = sys.argv[1:5]
     with tempfile.TemporaryDirectory() as scratch:

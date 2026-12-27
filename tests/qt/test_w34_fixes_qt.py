@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import importlib
 import json
 import os
 from pathlib import Path
@@ -31,11 +32,8 @@ pytestmark = pytest.mark.qt
 
 
 def _rss_kib() -> int:
-    with open("/proc/self/status", encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1])
-    return 0
+    psutil = importlib.import_module("psutil")
+    return int(psutil.Process().memory_info().rss) // 1024
 
 
 def _pump(ms: float = 30) -> None:

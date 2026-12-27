@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from typing import Any, Mapping, cast
 
 import pytest
+from support import needs_symlinks
 
 from protobench.application import run_journal_recovery as rec_mod
 from protobench.application.ports import SessionHandle, TimerHandle, TransactionHandle
@@ -885,14 +886,6 @@ def test_scanner_extra_folder_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     (noj / "run.json").write_text(
         json.dumps({"format": "protobench-run-journal", "state": "running", "started_wall_ns": 123})
     )
-    # Folder with journal symlink -> UNREADABLE and symlink never followed.
-    jlink_dir = root / "run-jlink"
-    jlink_dir.mkdir()
-    outside_j = tmp_path / "external.jsonl"
-    outside_j.write_bytes(
-        encode_record(JournalRecord(0, "header", 0, 1, hdr("external").to_data()))
-    )
-    (jlink_dir / "journal.jsonl").symlink_to(outside_j)
     # Folder with journal directory instead of file -> also unsafe branch.
     jdir = root / "run-jdir"
     jdir.mkdir()
@@ -922,10 +915,23 @@ def test_scanner_extra_folder_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     by = {r.run_id: r for r in rep.runs}
     assert by["run-nojournal"].status is RunStatusClass.UNREADABLE
-    assert by["run-jlink"].status is RunStatusClass.UNREADABLE
     assert by["run-jdir"].status is RunStatusClass.UNREADABLE
     assert by["run-mismatch"].status is RunStatusClass.UNREADABLE
     assert "run-escape-res" not in by and rep.issues
+
+
+@needs_symlinks
+def test_scanner_never_follows_external_journal(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    jlink_dir = root / "run-jlink"
+    jlink_dir.mkdir(parents=True)
+    outside_j = tmp_path / "external.jsonl"
+    outside_j.write_bytes(
+        encode_record(JournalRecord(0, "header", 0, 1, hdr("run-jlink").to_data()))
+    )
+    (jlink_dir / "journal.jsonl").symlink_to(outside_j)
+    by = {r.run_id: r for r in RecoveryScanner(root).scan().runs}
+    assert by["run-jlink"].status is RunStatusClass.UNREADABLE
 
 
 def test_export_input_variants_and_hostile_recording_csv(
@@ -1021,6 +1027,13 @@ def test_export_input_variants_and_hostile_recording_csv(
     dst = tmp_path / "prefix-copy.jsonl"
     rec_mod._atomic_copy_prefix(w2.layout.journal, dst, limit=10**9, platform=sys.platform)
     assert dst.read_bytes() == w2.layout.journal.read_bytes()
+
+
+@needs_symlinks
+def test_export_and_scanner_refuse_symlinked_run_files(tmp_path: Path) -> None:
+    w2 = RunJournalWriter.create(tmp_path, header=hdr("run-exp-atomic"), clock=ClockStub())
+    w2.record_row(values={"a": 1}, row_id=1)
+    assert w2.finish("completed", timeout_s=3.0)
 
     # journal_src.is_symlink refusal in export_run.
     jlink_run = tmp_path / "jlink-export"

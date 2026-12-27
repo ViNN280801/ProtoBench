@@ -15,6 +15,8 @@ import sys
 from collections.abc import Callable, Iterator, MutableMapping
 from pathlib import Path
 
+from qt.offscreen import configure_offscreen_font
+
 
 def _set_platform_fontdir(platform: str, environ: MutableMapping[str, str]) -> None:
     """Give the offscreen plugin real fonts on platforms whose wheels carry none."""
@@ -34,6 +36,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # lib/fonts, which the wheels lack); without fonts every glyph measures as a 12 px box
 # and the layout and paint tests see text that is not there. Subprocesses inherit it.
 _set_platform_fontdir(sys.platform, os.environ)
+
+configure_offscreen_font()
 
 from typing import TYPE_CHECKING  # noqa: E402
 

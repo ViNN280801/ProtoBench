@@ -14,6 +14,7 @@ import sys
 
 import openpyxl  # type: ignore[import-untyped]
 import pytest
+from support import needs_symlinks
 
 from integration.w34_run_fixtures import build_run
 from protobench.application import export_common as common
@@ -144,13 +145,19 @@ def test_r2_run_csv_sidecar_collision_and_atomic_pair_rules(tmp_path: Path) -> N
     assert csv_path.read_bytes() == sentinel_csv and sidecar.read_bytes() == custom_side
     assert _no_tmp_left(out)
 
-    # Corrupt or symlinked existing run.json refused.
+    # Corrupt existing run.json refused.
     sidecar.write_bytes(b"{not json")
     with pytest.raises(ValueError):
         export_run_data(out / "third.csv", run_a, format="csv")
     assert csv_path.read_bytes() == sentinel_csv and not (out / "third.csv").exists()
 
-    sidecar.unlink()
+
+@needs_symlinks
+def test_run_csv_refuses_symlinked_sidecar(tmp_path: Path) -> None:
+    run_a = build_run(tmp_path / "data_a", "run_a")
+    out = tmp_path / "pair_out"
+    out.mkdir()
+    sidecar = out / "run.json"
     elsewhere = tmp_path / "elsewhere.json"
     elsewhere.write_text('{"run_id": "run_a"}', encoding="utf-8")
     sidecar.symlink_to(elsewhere)
@@ -327,6 +334,10 @@ from protobench.application.export_xlsx import export_plot_data
 from protobench.application.alignment import align, Sample, AlignmentConfig
 
 def rss_line(prefix):
+    if sys.platform == "win32":
+        import psutil
+        memory = psutil.Process().memory_info()
+        return (memory.peak_wset if prefix == "VmHWM:" else memory.rss) // 1024
     with open("/proc/self/status", encoding="utf-8") as f:
         for line in f:
             if line.startswith(prefix):
@@ -611,16 +622,6 @@ def test_r10_run_export_containment_rules(tmp_path: Path) -> None:
                 export_run_data(bt, run_dir, format=fmt, data_root=data_root)
             assert not bt.exists()
 
-    # Symlinked parent resolving into data_root or other run is refused.
-    link_root = tmp_path / "link_to_dataroot"
-    link_root.symlink_to(data_root, target_is_directory=True)
-    with pytest.raises(ValueError):
-        export_run_data(link_root / "via_link.xlsx", run_dir, format="xlsx", data_root=data_root)
-    link_other = tmp_path / "link_to_other"
-    link_other.symlink_to(other_run_dir, target_is_directory=True)
-    with pytest.raises(ValueError):
-        export_run_data(link_other / "via_link.xlsx", run_dir, format="xlsx", data_root=data_root)
-
     # Normal external folders still work for run xlsx, run csv and plot csv.
     ext = tmp_path / "exports"
     x = export_run_data(ext / "run_table", run_dir, format="xlsx", data_root=data_root)
@@ -644,11 +645,27 @@ def test_r10_run_export_containment_rules(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         common.validate_bundle_dest_dir(rc, None, tmp_path / "other_root")
     assert common.chain_has_symlink(Path("/nonexistent/child"), Path("/nonexistent")) is False
+    assert common.is_run_source_dir(run_dir) is True
+    assert common.is_run_source_dir(ext) is False
+
+
+@needs_symlinks
+def test_run_export_refuses_symlinked_parents(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    run_dir = build_run(data_root, "run_own")
+    other_run_dir = build_run(data_root, "run_other")
+    link_root = tmp_path / "link_to_dataroot"
+    link_root.symlink_to(data_root, target_is_directory=True)
+    with pytest.raises(ValueError):
+        export_run_data(link_root / "via_link.xlsx", run_dir, format="xlsx", data_root=data_root)
+    link_other = tmp_path / "link_to_other"
+    link_other.symlink_to(other_run_dir, target_is_directory=True)
+    with pytest.raises(ValueError):
+        export_run_data(link_other / "via_link.xlsx", run_dir, format="xlsx", data_root=data_root)
+
     real_dir = tmp_path / "real_chain_parent"
     real_dir.mkdir()
     sub_link = real_dir / "sub_link"
     sub_link.symlink_to(real_dir, target_is_directory=True)
     assert common.chain_has_symlink(sub_link / "deep", real_dir) is True
-    assert common.is_run_source_dir(run_dir) is True
-    assert common.is_run_source_dir(ext) is False
     assert common.is_run_source_dir(link_root) is False  # symlinked dir not a run source dir

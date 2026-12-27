@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support import needs_symlinks
 
 from protobench import lazy
 from protobench.application.library_programs import (
@@ -313,7 +314,8 @@ def test_program_entries_manifest_rules_via_editor(tmp_path: Path, mutation: str
         files.program_entries()
 
 
-def test_program_entries_symlinks_and_io_errors(tmp_path: Path) -> None:
+@needs_symlinks
+def test_program_entries_symlinks(tmp_path: Path) -> None:
     outside = tmp_path / "outside.json"
     outside.write_text('{"entries":[]}', encoding="utf-8")
     root = tmp_path / "library"
@@ -329,8 +331,11 @@ def test_program_entries_symlinks_and_io_errors(tmp_path: Path) -> None:
     with pytest.raises(FormatError):
         EditorFiles(lazy.load, "0.1.0.0", linked_root).program_entries()
 
-    manifest.unlink()
-    manifest.mkdir()
+
+def test_program_entries_manifest_is_directory(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    (root / "programs_manifest.json").mkdir(parents=True)
+    files = EditorFiles(lazy.load, "0.1.0.0", root)
     with pytest.raises(FormatError):
         files.program_entries()
 
@@ -436,25 +441,32 @@ def test_read_program_entry_refuses_static_preflight_error(tmp_path: Path) -> No
         files.read_program_entry(entry)
 
 
-def test_read_program_entry_missing_oversize_and_symlink(tmp_path: Path) -> None:
+@needs_symlinks
+def test_read_program_entry_dangling_symlink(tmp_path: Path) -> None:
     root = tmp_path / "library"
     root.mkdir()
     files = EditorFiles(lazy.load, "0.1.0.0", root)
-    entry, raw = _write_program(root)
+    entry, _ = _write_program(root)
     _write_program_manifest(root, [_manifest_item(entry)])
-
     target = root / entry.relative
-    saved = raw
     target.unlink()
-    with pytest.raises(FormatError):
-        files.read_program_entry(entry)
-
     target.symlink_to(tmp_path / "outside_missing.json")
     assert files.program_entries() == (entry,)
     with pytest.raises(FormatError):
         files.read_program_entry(entry)
+
+
+def test_read_program_entry_missing_and_oversize(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    root.mkdir()
+    files = EditorFiles(lazy.load, "0.1.0.0", root)
+    entry, _ = _write_program(root)
+    _write_program_manifest(root, [_manifest_item(entry)])
+
+    target = root / entry.relative
     target.unlink()
-    target.write_bytes(saved)
+    with pytest.raises(FormatError):
+        files.read_program_entry(entry)
 
     big = b"x" * (16 * 1024 * 1024 + 1)
     target.write_bytes(big)
@@ -466,6 +478,7 @@ def test_read_program_entry_missing_oversize_and_symlink(tmp_path: Path) -> None
         files.read_program_entry(big_entry)
 
 
+@needs_symlinks
 def test_read_program_entry_post_resource_symlink_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -533,9 +546,9 @@ def test_read_entry_rejects_digest_version_x_library_and_tampering(tmp_path: Pat
         files.read_entry(marked_entry)
 
 
-def test_read_entry_rejects_bad_and_symlinked_paths(tmp_path: Path) -> None:
+def test_read_entry_rejects_bad_paths(tmp_path: Path) -> None:
     root = tmp_path / "library"
-    files, _, raw, manifest_item = _protocol_fixture(root)
+    files, _, _, manifest_item = _protocol_fixture(root)
 
     for bad_path in ("../proto_sample.json", "/tmp/proto_sample.json", "C:/x.json"):
         (root / "manifest.json").write_text(
@@ -544,6 +557,11 @@ def test_read_entry_rejects_bad_and_symlinked_paths(tmp_path: Path) -> None:
         with pytest.raises(FormatError):
             files.read_entry(files.entries()[0])
 
+
+@needs_symlinks
+def test_read_entry_rejects_symlinked_paths(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    files, _, raw, manifest_item = _protocol_fixture(root)
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
     (outside_dir / "nested.json").write_bytes(raw)

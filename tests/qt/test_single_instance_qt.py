@@ -123,7 +123,9 @@ def test_server_start_close_and_second_bind(
 def test_stale_socket_removed_but_regular_file_and_symlink_kept(
     tmp_path: Path, clean_servers: Any
 ) -> None:
-    raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    unix_family = getattr(socket, "AF_UNIX", None)
+    assert unix_family is not None
+    raw = socket.socket(unix_family, socket.SOCK_STREAM)
     stale_path = tmp_path / "stale.sock"
     raw.bind(str(stale_path))
     raw.close()
@@ -478,9 +480,11 @@ def test_stale_probe_keeps_a_replacement_socket(
     path = _endpoint_for_ep(endpoint)
     ensure_private_dir(path.parent)
     other = path.with_suffix(".replacement")
-    with socket.socket(socket.AF_UNIX) as stale:
+    unix_family = getattr(socket, "AF_UNIX", None)
+    assert unix_family is not None
+    with socket.socket(unix_family) as stale:
         stale.bind(str(path))
-    with socket.socket(socket.AF_UNIX) as replacement:
+    with socket.socket(unix_family) as replacement:
         replacement.bind(str(other))
         expected = other.stat().st_ino
 

@@ -222,11 +222,11 @@ def spy_collect(*a, **kw):
     return orig_collect(*a, **kw)
 area.collect_plot_export_data = spy_collect
 
+import psutil
+process = psutil.Process()
+
 def rss_mib():
-    for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1]) / 1024.0
-    return 0.0
+    return process.memory_info().rss / (1024.0 * 1024.0)
 
 gaps = []
 peak_rss = []

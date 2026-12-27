@@ -12,18 +12,17 @@ from protobench import lazy
 from protobench.domain.serial import SerialSettings
 from protobench.infrastructure.transports.serial.backend import PySerialBackend
 
-pytestmark = pytest.mark.skipif(
-    os.name != "posix" or not hasattr(os, "openpty"),
-    reason="PTY integration requires POSIX openpty and a native pyserial POSIX backend",
-)
+from support import needs_pty
 
 
+@needs_pty
 def test_native_pty_pair_exchanges_both_directions() -> None:
     openpty = getattr(os, "openpty", None)
-    if openpty is None:
-        pytest.skip("os.openpty is unavailable on this platform")
+    ttyname = getattr(os, "ttyname", None)
+    if openpty is None or ttyname is None:
+        pytest.skip("PTY functions are unavailable on this platform")
     master, slave = openpty()
-    path = os.ttyname(slave)
+    path = ttyname(slave)
     backend = PySerialBackend(
         SerialSettings(port=path, exclusive=False), lazy.serial, platform=sys.platform
     )

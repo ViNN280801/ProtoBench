@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from support import needs_pty
+
 from protobench.application.ports import TransactionHandle
 from protobench.application.simulator_world import (
     SchedulerClock,
@@ -393,12 +395,6 @@ def test_net_harness_timer_loop_and_failure_cleanup(monkeypatch: pytest.MonkeyPa
         ch.open(timeout_s=0.01)
     ch.close()
 
-    with net.WorldTcpPtyRig(scale=50.0) as rig:
-        assert rig.serial_path.startswith("/dev/pts/")
-        rig_handle = rig.th_handle
-        assert rig_handle is not None
-    rig.close()
-
     def bad_open(self: Any, timeout_s: float = 5.0) -> None:
         raise RuntimeError("open failed")
 
@@ -410,3 +406,13 @@ def test_net_harness_timer_loop_and_failure_cleanup(monkeypatch: pytest.MonkeyPa
     with pytest.raises(RuntimeError):
         wrig.open()
     assert wrig.closed
+
+
+@needs_pty
+def test_net_harness_pty_cleanup() -> None:
+    from protobench.infrastructure import simulator_world_net as net
+
+    with net.WorldTcpPtyRig(scale=50.0) as rig:
+        assert rig.serial_path.startswith("/dev/pts/")
+        assert rig.th_handle is not None
+    rig.close()
