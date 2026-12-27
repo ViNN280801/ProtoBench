@@ -34,7 +34,7 @@ import os
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -79,6 +79,10 @@ __all__ = [
     "RecoveryReport",
     "RecoveryScanner",
     "RunSummary",
+    "RunExportData",
+    "iter_journal_sample_rows",
+    "iter_recording_rows",
+    "recording_delimiter",
     "export_run",
     "read_journal",
 ]
@@ -755,55 +759,47 @@ def _complete_recording_lines(stream: TextIO) -> Iterator[str]:
         yield line
 
 
-def _recording_rows_stream(
-    path: Path, csv_issues: list[Issue] | None = None
-) -> tuple[Iterator[list[str]], bool]:
-    """Stream recording.csv rows with cell size cap; returns (rows, header_ok)."""
+def recording_delimiter(path: Path) -> str | None:
+    """Detect a supported recording header before reading any samples."""
     if not path.is_file() or path.is_symlink():
-        return iter(()), False
+        return None
     with open(path, "rb") as probe:
         first = probe.readline(4096).decode("utf-8-sig", errors="replace").rstrip("\r\n")
-    found_delim = ""
     for delim in (",", ";", "\t"):
         probe_row = next(csv.reader([first], delimiter=delim), None)
         if probe_row is not None and tuple(probe_row) == LONG_CSV_HEADER:
-            found_delim = delim
-            break
-    if not found_delim:
-        return iter(()), False
+            return delim
+    return None
 
-    def _gen() -> Iterator[list[str]]:
-        row_no = 1
-        f: TextIO | None = None
-        try:
-            f = open(path, "r", encoding="utf-8-sig", newline="", errors="replace")
-            reader = csv.reader(_complete_recording_lines(f), delimiter=found_delim)
-            next(reader, None)  # header already verified above
-            while True:
-                try:
-                    row = _next_csv_row_locked(reader)
-                except csv.Error:
-                    row_no += 1
-                    if csv_issues is not None:
-                        csv_issues.append(
-                            issue(
-                                "journal.recovery.corrupt_line",
-                                level=Level.WARNING,
-                                line=row_no,
-                                offset=0,
-                            )
-                        )
-                    return
-                if row is None:
-                    return
+
+def iter_recording_rows(
+    path: Path, delimiter: str, csv_issues: list[Issue] | None = None
+) -> Iterator[list[str]]:
+    """Yield complete recording rows up to the first read error."""
+    row_no = 1
+    with open(path, "r", encoding="utf-8-sig", newline="", errors="replace") as f:
+        reader = csv.reader(_complete_recording_lines(f), delimiter=delimiter)
+        next(reader, None)  # header already verified above
+        while True:
+            try:
+                row = _next_csv_row_locked(reader)
+            except csv.Error:
                 row_no += 1
-                if len(row) == len(LONG_CSV_HEADER):
-                    yield _normalize_recording_row(row)
-        finally:
-            if f is not None:
-                f.close()
-
-    return _gen(), True
+                if csv_issues is not None:
+                    csv_issues.append(
+                        issue(
+                            "journal.recovery.corrupt_line",
+                            level=Level.WARNING,
+                            line=row_no,
+                            offset=0,
+                        )
+                    )
+                return
+            if row is None:
+                return
+            row_no += 1
+            if len(row) == len(LONG_CSV_HEADER):
+                yield _normalize_recording_row(row)
 
 
 def _row_export_chunks(
@@ -829,9 +825,10 @@ def _row_export_chunks(
         yield render_csv_row(cells, delimiter)
 
 
-def _sample_journal_long_rows(
-    records: tuple[JournalRecord, ...], t0_mono_ns: int
+def iter_journal_sample_rows(
+    records: Iterable[JournalRecord], t0_mono_ns: int, *, csv_text: bool
 ) -> Iterator[list[str]]:
+    text = safe_csv_text if csv_text else str
     for rec in records:
         if rec.type != "sample":
             continue
@@ -846,12 +843,12 @@ def _sample_journal_long_rows(
         step = d.get("step_id") if isinstance(d.get("step_id"), str) else ""
         yield [
             format_csv_seconds(t_mono - t0_mono_ns if t_mono is not None else rec.run_ns),
-            safe_csv_text(str(name)),
+            text(str(name)),
             format_csv_number(d.get("value")),
-            safe_csv_text(str(unit)),
-            safe_csv_text(str(role)),
+            text(str(unit)),
+            text(str(role)),
             str(row_id) if row_id is not None and row_id > 0 else "",
-            safe_csv_text(str(step)),
+            text(str(step)),
             format_csv_seconds(t_tx - t0_mono_ns if t_tx is not None else None),
             format_csv_seconds(t_rx - t0_mono_ns if t_rx is not None else None),
         ]
@@ -921,12 +918,115 @@ class _SampleRecovery:
             yield journal[index]
 
 
-def _long_csv_chunks(
-    rows: Iterator[list[str]], delimiter: str, counter: list[int]
-) -> Iterator[str]:
+class RunExportData:
+    """Single pass over both sample sources for a run and its export metadata.
+
+    Exhaust iter_long_rows() before serializing the manifest. Its counters describe the
+    actual rows consumed, even when the recording has a partially written tail.
+    """
+
+    def __init__(self, run_root: Path, res: JournalReadResult) -> None:
+        if res.header is None:
+            raise ValueError("journal.recovery.bad_header")
+        self.header = res.header
+        self.rows = res.rows()
+        self._res = res
+        fin = res.final_record
+        manifest, self._manifest_bad = _read_capped_manifest(run_root / MANIFEST_FILENAME)
+        state = manifest.get("state") if manifest else None
+        self.clean_finished = (
+            classify_run_status(
+                res.is_clean_finished, True, state if isinstance(state, str) else None
+            )
+            is RunStatusClass.CLEAN
+        )
+        final_data: Mapping[str, object] = fin.data if fin is not None else {}
+        extra = _map(final_data.get("extra")) or {}
+        self._journal_dropped = max(0, _strict_int(final_data.get("dropped_samples")) or 0)
+        self._csv_dropped = max(0, _strict_int(extra.get("csv_dropped_samples")) or 0)
+        # Each writer reports its own losses. A sample can survive in the other copy.
+        self.dropped_samples = self._journal_dropped + self._csv_dropped
+        self._csv_issues: list[Issue] = []
+        self._recovery = _SampleRecovery()
+        self.sample_count = 0
+        self._recording = run_root / RECORDING_FILENAME
+
+    def iter_long_rows(self, *, csv_text: bool = True) -> Iterator[list[str]]:
+        self._csv_issues.clear()
+        self._recovery = _SampleRecovery()
+        self.sample_count = 0
+        delimiter = recording_delimiter(self._recording)
+        # Recorded text already carries the CSV guard. Match like for like.
+        rows = iter_journal_sample_rows(
+            self._res.records, self.header.t0_mono_ns, csv_text=csv_text or delimiter is not None
+        )
+        if delimiter is not None:
+            recording = iter_recording_rows(self._recording, delimiter, self._csv_issues)
+            rows = self._recovery.reconcile(recording, rows)
+        for row in rows:
+            self.sample_count += 1
+            yield row
+
+    @property
+    def samples_from_journal(self) -> int:
+        return self._recovery.restored
+
+    @property
+    def issues(self) -> tuple[Issue, ...]:
+        issues = list(self._res.issues) + self._csv_issues
+        if self._manifest_bad:
+            issues.append(issue("journal.recovery.manifest_invalid", level=Level.WARNING))
+        return tuple(issues)
+
+    def manifest_text(self) -> str:
+        header = self.header
+        res = self._res
+        fin = res.final_record
+        csv_dropped = self._csv_dropped
+        diagnostics: dict[str, int] = {}
+        if csv_dropped or self.samples_from_journal:
+            diagnostics = {
+                "samples_from_journal": self.samples_from_journal,
+                "journal_dropped_samples": self._journal_dropped,
+                "csv_dropped_samples": csv_dropped,
+            }
+        meta: dict[str, object] = {
+            "format": JOURNAL_FORMAT,
+            "version": JOURNAL_VERSION,
+            "run_id": header.run_id,
+            "header": header.to_data(),
+            "alignment_method": header.alignment_method,
+            "dropped_samples": self.dropped_samples,
+            "counts": {
+                "rows": len(self.rows),
+                "samples": self.sample_count,
+                "journal_records": len(res.records),
+                "dropped_samples": self.dropped_samples,
+            },
+            "clean_finished": self.clean_finished,
+            "outcome": fin.data.get("outcome") if fin is not None else None,
+            "cleanup": fin.data.get("verdicts") if fin is not None else {},
+            "unsafe_roles": fin.data.get("unsafe_roles") if fin is not None else [],
+            "recovery": {
+                "interrupted": not self.clean_finished,
+                "last_committed_wall_ns": res.records[-1].wall_ns
+                if res.records
+                else header.started_wall_ns,
+                "last_committed_run_ns": res.records[-1].run_ns if res.records else 0,
+                "torn_tail": res.torn_tail,
+                "corrupt_lines": res.corrupt_lines,
+                "recording_truncated": bool(
+                    self._csv_issues or self.samples_from_journal or csv_dropped
+                ),
+                **diagnostics,
+            },
+        }
+        return json.dumps(meta, sort_keys=True, ensure_ascii=True, indent=2) + "\n"
+
+
+def _long_csv_chunks(rows: Iterator[list[str]], delimiter: str) -> Iterator[str]:
     yield render_csv_row(LONG_CSV_HEADER, delimiter)
     for row in rows:
-        counter[0] += 1
         yield render_csv_row(row, delimiter)
 
 
@@ -1089,12 +1189,11 @@ def export_run(
     if journal_src.is_symlink() or not journal_src.is_file():
         raise ValueError("journal.error.path_escape")
     res = read_journal(journal_src)
-    header = res.header
-    if header is None:
-        raise ValueError("journal.recovery.bad_header")
+    data = RunExportData(run_root, res)
+    header = data.header
     dest = _validate_export_dest(run_root, dest_dir, data_root, new_dest_only=new_dest_only)
     t0 = header.t0_mono_ns
-    rows = res.rows()
+    rows = data.rows
     series_ids = _ordered_series_ids(header, rows)
 
     rows_csv_path = dest / "rows.csv"
@@ -1106,75 +1205,14 @@ def export_run(
     )
 
     long_csv_path = dest / "long.csv"
-    counter = [0]
-    csv_issues: list[Issue] = []
-    rec_rows, rec_ok = _recording_rows_stream(run_root / RECORDING_FILENAME, csv_issues)
-    journal_rows = _sample_journal_long_rows(res.records, t0)
-    recovery = _SampleRecovery()
-    source_rows = recovery.reconcile(rec_rows, journal_rows) if rec_ok else journal_rows
     _atomic_write_csv_chunks(
         long_csv_path,
-        _long_csv_chunks(source_rows, delimiter, counter),
+        _long_csv_chunks(data.iter_long_rows(), delimiter),
         bom=bom,
         platform=platform,
     )
-    sample_count = counter[0]
-
-    fin = res.final_record
-    manifest, manifest_bad = _read_capped_manifest(run_root / MANIFEST_FILENAME)
-    state = manifest.get("state") if manifest else None
-    clean = (
-        classify_run_status(res.is_clean_finished, True, state if isinstance(state, str) else None)
-        is RunStatusClass.CLEAN
-    )
-    final_data: Mapping[str, object] = fin.data if fin is not None else {}
-    extra = _map(final_data.get("extra")) or {}
-    journal_dropped = max(0, _strict_int(final_data.get("dropped_samples")) or 0)
-    csv_dropped = max(0, _strict_int(extra.get("csv_dropped_samples")) or 0)
-    # Counts are writer drop reports. The same sample may be present in the other copy.
-    manifest_dropped = journal_dropped + csv_dropped
-    diagnostics: dict[str, int] = {}
-    if csv_dropped or recovery.restored:
-        diagnostics = {
-            "samples_from_journal": recovery.restored,
-            "journal_dropped_samples": journal_dropped,
-            "csv_dropped_samples": csv_dropped,
-        }
-    meta: dict[str, object] = {
-        "format": JOURNAL_FORMAT,
-        "version": JOURNAL_VERSION,
-        "run_id": header.run_id,
-        "header": header.to_data(),
-        "alignment_method": header.alignment_method,
-        "dropped_samples": manifest_dropped,
-        "counts": {
-            "rows": len(rows),
-            "samples": sample_count,
-            "journal_records": len(res.records),
-            "dropped_samples": manifest_dropped,
-        },
-        "clean_finished": clean,
-        "outcome": fin.data.get("outcome") if fin is not None else None,
-        "cleanup": fin.data.get("verdicts") if fin is not None else {},
-        "unsafe_roles": fin.data.get("unsafe_roles") if fin is not None else [],
-        "recovery": {
-            "interrupted": not clean,
-            "last_committed_wall_ns": res.records[-1].wall_ns
-            if res.records
-            else header.started_wall_ns,
-            "last_committed_run_ns": res.records[-1].run_ns if res.records else 0,
-            "torn_tail": res.torn_tail,
-            "corrupt_lines": res.corrupt_lines,
-            "recording_truncated": bool(csv_issues or recovery.restored or csv_dropped),
-            **diagnostics,
-        },
-    }
     run_json_path = dest / MANIFEST_FILENAME
-    atomic_write_bytes(
-        run_json_path,
-        (json.dumps(meta, sort_keys=True, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
-        platform=platform,
-    )
+    atomic_write_bytes(run_json_path, data.manifest_text().encode("utf-8"), platform=platform)
     experiment_json_path = dest / EXPERIMENT_FILENAME
     from protobench.domain.program.journal import canonical_json_bytes
 
@@ -1186,9 +1224,6 @@ def export_run(
     journal_out = dest / JOURNAL_FILENAME
     _atomic_copy_prefix(journal_src, journal_out, res.last_valid_offset, platform=platform)
     _clean_export_tmp_files(dest)
-    issues = list(res.issues) + csv_issues
-    if manifest_bad:
-        issues.append(issue("journal.recovery.manifest_invalid", level=Level.WARNING))
     return ExportBundle(
         folder=dest,
         rows_csv=rows_csv_path,
@@ -1197,10 +1232,10 @@ def export_run(
         experiment_json=experiment_json_path,
         journal_jsonl=journal_out,
         row_count=len(rows),
-        sample_count=sample_count,
+        sample_count=data.sample_count,
         journal_record_count=len(res.records),
-        clean_finished=clean,
-        dropped_samples=manifest_dropped,
-        issues=tuple(issues),
-        samples_from_journal=recovery.restored,
+        clean_finished=data.clean_finished,
+        dropped_samples=data.dropped_samples,
+        issues=data.issues,
+        samples_from_journal=data.samples_from_journal,
     )

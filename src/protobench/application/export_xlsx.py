@@ -60,9 +60,8 @@ from protobench.application.export_layouts import (
     iter_plot_long_cells,
     iter_plot_rows_cells,
     iter_plot_samples,
-    journal_long_cells,
+    iter_long_cells,
     ordered_series_ids,
-    recording_has_csv_error,
     rows_layout_header,
     stream_aligned_rows,
     StreamingAlignedRows,
@@ -70,6 +69,7 @@ from protobench.application.export_layouts import (
 )
 from protobench.application.run_journal_recovery import (
     JournalReadResult,
+    RunExportData,
     RunSummary,
     export_run,
     read_journal,
@@ -79,7 +79,6 @@ from protobench.domain.program.journal import (
     JOURNAL_FORMAT,
     JOURNAL_VERSION,
     MANIFEST_FILENAME,
-    RECORDING_FILENAME,
 )
 
 XLSX_META_VERSION = 1
@@ -184,84 +183,12 @@ def _read_run(run_dir: Path) -> tuple[JournalReadResult, tuple[int, int]]:
     return res, (res.header.t0_mono_ns, len(res.records))
 
 
-def _manifest_dropped(res: JournalReadResult) -> int:
-    fin = res.final_record
-    if fin is None:
-        return 0
-    raw = fin.data.get("dropped_samples")
-    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
-
-
 def _manifest_outcome(res: JournalReadResult) -> CellValue:
     fin = res.final_record
     if fin is None:
         return None
     raw = fin.data.get("outcome")
     return raw if isinstance(raw, str) else None
-
-
-def _count_samples(run_root: Path, res: JournalReadResult) -> int:
-    return sum(1 for _ in journal_long_cells(run_root, res))
-
-
-def _w29_manifest_dropped(res: JournalReadResult) -> int:
-    fin = res.final_record
-    if fin is None:
-        return 0
-    raw = fin.data.get("dropped_samples")
-    return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
-
-
-def _build_w29_run_manifest(
-    run_root: Path,
-    res: JournalReadResult,
-    *,
-    rows_count: int,
-    sample_count: int,
-) -> dict[str, Any]:
-    """Exact ``export_run`` ``run.json`` structure (``run_journal_recovery.py:1040-1070``)."""
-    header = res.header
-    assert header is not None
-    fin = res.final_record
-    manifest_dropped = _w29_manifest_dropped(res)
-    last_rec = res.records[-1] if res.records else None
-    return {
-        "format": JOURNAL_FORMAT,
-        "version": JOURNAL_VERSION,
-        "run_id": header.run_id,
-        "header": header.to_data(),
-        "alignment_method": header.alignment_method,
-        "dropped_samples": manifest_dropped,
-        "counts": {
-            "rows": rows_count,
-            "samples": sample_count,
-            "journal_records": len(res.records),
-            "dropped_samples": manifest_dropped,
-        },
-        "clean_finished": res.is_clean_finished,
-        "outcome": fin.data.get("outcome") if fin is not None else None,
-        "cleanup": fin.data.get("verdicts") if fin is not None else {},
-        "unsafe_roles": fin.data.get("unsafe_roles") if fin is not None else [],
-        "recovery": {
-            "interrupted": not res.is_clean_finished,
-            "last_committed_wall_ns": (
-                last_rec.wall_ns if last_rec is not None else header.started_wall_ns
-            ),
-            "last_committed_run_ns": last_rec.run_ns if last_rec is not None else 0,
-            "torn_tail": res.torn_tail,
-            "corrupt_lines": res.corrupt_lines,
-            "recording_truncated": recording_has_csv_error(run_root / RECORDING_FILENAME),
-        },
-    }
-
-
-def _run_json_sidecar_text(
-    run_root: Path, res: JournalReadResult, rows_count: int, long_sample_count: int
-) -> str:
-    meta = _build_w29_run_manifest(
-        run_root, res, rows_count=rows_count, sample_count=long_sample_count
-    )
-    return json.dumps(meta, sort_keys=True, ensure_ascii=True, indent=2) + "\n"
 
 
 def _check_run_csv_sidecar_target(
@@ -397,21 +324,24 @@ def export_run_data(
     validate_export_file_dir(run_root, pre_target.parent, dr)
 
     res, (t0, journal_records) = _read_run(run_root)
-    header = res.header
-    assert header is not None
-    rows_tuple = res.rows()
+    data = RunExportData(run_root, res)
+    header = data.header
+    rows_tuple = data.rows
     series_ids = ordered_series_ids(header, rows_tuple)
-    long_sample_count = _count_samples(run_root, res)
-    manifest_dropped = _manifest_dropped(res)
+    if opts.layout != "long" and (format == "csv" or opts.layout == "rows"):
+        # Only metadata needs the sample count for these layouts.
+        for _ in data.iter_long_rows():
+            if data.sample_count % 256 == 0:
+                check_cancel(cancel_check)
 
-    dropped_getter: Callable[[], int] = _const_int_getter(manifest_dropped)
+    dropped_getter: Callable[[], int] = _const_int_getter(data.dropped_samples)
     extra_dropped_getter: Callable[[], dict[str, CellValue]] = _empty_extra_getter
     align_label = header.alignment_method or ""
     base_series = ""
     method_req = opts.method
     gap_val: float | None = opts.max_gap_ms
     skew_limit = opts.max_row_skew_ms
-    count_samples = long_sample_count
+    aligned_samples: int | None = None
     count_journal = journal_records
     expected_rows = 0
 
@@ -423,8 +353,7 @@ def export_run_data(
         expected_rows = len(rows_tuple)
     elif opts.layout == "long":
         cols = LONG_HEADER
-        data_rows = journal_long_cells(run_root, res)
-        expected_rows = count_samples
+        data_rows = iter_long_cells(data.iter_long_rows(csv_text=format == "csv"))
     else:
         base_series = opts.base_series or (series_ids[0] if series_ids else "")
         same_rec = opts.same_record_step or _single_step_rows(rows_tuple)
@@ -442,7 +371,7 @@ def export_run_data(
         align_label = stream.method_resolved
         gap_val = stream.max_gap_ms
         expected_rows = stream.stats.base_count
-        count_samples = stream.stats.sample_count
+        aligned_samples = stream.stats.sample_count
         dropped_getter = partial(_stream_dropped_total, stream)
         extra_dropped_getter = partial(_stream_extra_dropped, stream)
 
@@ -459,10 +388,10 @@ def export_run_data(
             method=method_req,
             max_gap_ms=gap_val,
             max_row_skew_ms=skew_limit,
-            count_samples=count_samples,
+            count_samples=data.sample_count if aligned_samples is None else aligned_samples,
             count_journal_records=count_journal,
             dropped_samples=dropped_getter(),
-            clean_finished=res.is_clean_finished,
+            clean_finished=data.clean_finished,
             outcome=_manifest_outcome(res),
         )
         m.update(extra_dropped_getter())
@@ -470,7 +399,6 @@ def export_run_data(
 
     if format == "csv":
         sidecar_path = pre_target.parent / MANIFEST_FILENAME
-        sidecar_text = _run_json_sidecar_text(run_root, res, len(rows_tuple), long_sample_count)
         _check_run_csv_sidecar_target(sidecar_path, header.run_id, protected)
 
         def before_csv_commit() -> None:
@@ -489,7 +417,7 @@ def export_run_data(
             layout=opts.layout,
             dropped_samples=dropped_getter,
             total_hint=expected_rows,
-            sidecar=(MANIFEST_FILENAME, sidecar_text),
+            sidecar=(MANIFEST_FILENAME, data.manifest_text),
             before_commit=before_csv_commit,
         )
     return _write_workbook_export(

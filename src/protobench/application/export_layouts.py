@@ -30,13 +30,21 @@ from protobench.application.export_common import (
     AtomicFile,
     CancelCheck,
     CellValue,
+    CsvFilePair,
     ExportSummary,
     ProgressCallback,
     check_cancel,
     report_progress,
     validate_target_path,
 )
-from protobench.application.run_journal_recovery import JournalReadResult
+from protobench.application.run_journal_recovery import (
+    JournalReadResult,
+    RunExportData,
+    iter_journal_sample_rows,
+    iter_recording_rows,
+    recording_delimiter as recording_delimiter,
+)
+from protobench.domain.validation import Issue
 from protobench.domain.alignment import (
     AlignmentConfigError,
     default_max_gap_ms,
@@ -44,7 +52,6 @@ from protobench.domain.alignment import (
 )
 from protobench.domain.program.journal import (
     LONG_CSV_HEADER,
-    RECORDING_FILENAME,
     JournalHeader,
     JournalRecord,
     RowRecord,
@@ -239,122 +246,50 @@ def iter_journal_rows_cells(
 def iter_journal_sample_long_cells(
     records: Iterable[JournalRecord], t0_mono_ns: int
 ) -> Iterator[tuple[CellValue, ...]]:
-    for rec in records:
-        if rec.type != "sample":
-            continue
-        d = rec.data
-        t_mono = d.get("t_mono_ns")
-        t_offset: int | None = None
-        if isinstance(t_mono, int) and not isinstance(t_mono, bool):
-            t_offset = t_mono - t0_mono_ns
-        else:
-            t_offset = rec.run_ns
-        raw_series = d.get("series")
-        raw_unit = d.get("unit")
-        raw_role = d.get("role")
-        raw_step = d.get("step_id")
-        series = raw_series if isinstance(raw_series, str) else ""
-        unit = raw_unit if isinstance(raw_unit, str) else ""
-        role = raw_role if isinstance(raw_role, str) else ""
-        step = raw_step if isinstance(raw_step, str) else ""
-        rid_raw = d.get("row_id")
-        rid = (
-            rid_raw
-            if isinstance(rid_raw, int) and not isinstance(rid_raw, bool) and rid_raw > 0
-            else None
-        )
-        t_tx = d.get("t_tx_ns")
-        t_rx = d.get("t_rx_ns")
+    return iter_long_cells(iter_journal_sample_rows(records, t0_mono_ns, csv_text=False))
+
+
+def iter_long_cells(rows: Iterable[list[str]]) -> Iterator[tuple[CellValue, ...]]:
+    """Keep sample times and values numeric and preserve empty cells."""
+    for row in rows:
+        row_s = row[5].strip()
+        rid: int | None = None
+        if row_s and len(row_s) < 20:
+            try:
+                parsed = int(row_s)
+                rid = parsed if parsed > 0 else None
+            except ValueError:
+                rid = None
         yield (
-            ns_to_seconds(t_offset),
-            series,
-            _finite_or_none(d.get("value")),
-            unit,
-            role,
+            _parse_float_or_none(row[0]),
+            row[1],
+            _parse_float_or_none(row[2]),
+            row[3],
+            row[4],
             rid,
-            step,
-            ns_to_seconds(
-                t_tx - t0_mono_ns if isinstance(t_tx, int) and not isinstance(t_tx, bool) else None
-            ),
-            ns_to_seconds(
-                t_rx - t0_mono_ns if isinstance(t_rx, int) and not isinstance(t_rx, bool) else None
-            ),
+            row[6],
+            _parse_float_or_none(row[7]),
+            _parse_float_or_none(row[8]),
         )
-
-
-def recording_delimiter(path: Path) -> str | None:
-    """Return the recording CSV delimiter when the file is a valid recording, else None."""
-    if not path.is_file() or path.is_symlink():
-        return None
-    with open(path, "rb") as probe:
-        first = probe.readline(4096).decode("utf-8-sig", errors="replace").rstrip("\r\n")
-    for delim in (",", ";", "\t"):
-        probe_row = next(csv.reader([first], delimiter=delim), None)
-        if probe_row is not None and tuple(probe_row) == LONG_HEADER:
-            return delim
-    return None
 
 
 def iter_recording_long_cells(path: Path, delimiter: str) -> Iterator[tuple[CellValue, ...]]:
-    with open(path, "r", encoding="utf-8-sig", newline="", errors="replace") as f:
-        reader = csv.reader(f, delimiter=delimiter)
-        next(reader, None)
-        while True:
-            try:
-                row = next(reader, None)
-            except csv.Error:
-                return
-            if row is None:
-                return
-            if len(row) != len(LONG_HEADER):
-                continue
-            row_s = row[5].strip()
-            rid: int | None = None
-            if row_s and len(row_s) < 20:
-                try:
-                    parsed = int(row_s)
-                    rid = parsed if parsed > 0 else None
-                except ValueError:
-                    rid = None
-            yield (
-                _parse_float_or_none(row[0]),
-                row[1],
-                _parse_float_or_none(row[2]),
-                row[3],
-                row[4],
-                rid,
-                row[6],
-                _parse_float_or_none(row[7]),
-                _parse_float_or_none(row[8]),
-            )
+    return iter_long_cells(iter_recording_rows(path, delimiter))
 
 
 def journal_long_cells(run_root: Path, res: JournalReadResult) -> Iterator[tuple[CellValue, ...]]:
-    """Full stored long samples from recording.csv with journal-sample fallback."""
-    header = res.header
-    t0 = header.t0_mono_ns if header is not None else 0
-    rec_path = run_root / RECORDING_FILENAME
-    delim = recording_delimiter(rec_path)
-    if delim is not None:
-        return iter_recording_long_cells(rec_path, delim)
-    return iter_journal_sample_long_cells(res.records, t0)
+    """Merge independently persisted samples from the recording and journal."""
+    return iter_long_cells(RunExportData(run_root, res).iter_long_rows(csv_text=False))
 
 
 def recording_has_csv_error(path: Path) -> bool:
-    """True when recording.csv hits a csv.Error (matches W29 ``recording_truncated``)."""
-    delim = recording_delimiter(path)
-    if delim is None:
+    delimiter = recording_delimiter(path)
+    if delimiter is None:
         return False
-    with open(path, "r", encoding="utf-8-sig", newline="", errors="replace") as f:
-        reader = csv.reader(f, delimiter=delim)
-        next(reader, None)
-        while True:
-            try:
-                row = next(reader, None)
-            except csv.Error:
-                return True
-            if row is None:
-                return False
+    issues: list[Issue] = []
+    for _ in iter_recording_rows(path, delimiter, issues):
+        pass
+    return bool(issues)
 
 
 def _points_time_sorted(points: Sequence[tuple[float, float]]) -> bool:
@@ -578,30 +513,35 @@ def write_csv_rows(
     layout: str = "",
     dropped_samples: int | Callable[[], int] = 0,
     total_hint: int = 0,
-    sidecar: tuple[str, str] | None = None,
+    sidecar: tuple[str, str | Callable[[], str]] | None = None,
     before_commit: Callable[[], None] | None = None,
 ) -> ExportSummary:
     """Stream typed rows to CSV atomically with progress, Cancel and formula guard.
 
     When ``sidecar=(name, text)`` is given, the sidecar file is fully staged in its own
-    temp file in the same directory before either temp file is committed. Both commit
-    paths re-check ``cancel_check`` and leave pre-existing targets untouched on failure
-    or Cancel before commit.
+    temp file in the same directory. A failed or cancelled CSV replacement rolls
+    back the manifest unless another writer has already changed it.
     """
     validate_csv_delimiter(delimiter)
     encoding = "utf-8-sig" if bom else "utf-8"
     count = 0
     atomic = AtomicFile(
-        target, protected=protected, expected_suffix=".csv", cancel_check=cancel_check
+        target,
+        protected=protected,
+        expected_suffix=".csv",
+        cancel_check=cancel_check,
+        guard_temp=sidecar is not None,
     )
-    side_atomic: AtomicFile | None = None
-    side_tmp: Path | None = None
+    pair: CsvFilePair | None = None
     with ExitStack() as stack:
         tmp = stack.enter_context(atomic)
         if sidecar is not None:
             side_dest = validate_target_path(atomic.target.parent / sidecar[0], protected=protected)
-            side_atomic = AtomicFile(side_dest, protected=protected, cancel_check=cancel_check)
-            side_tmp = stack.enter_context(side_atomic)
+            side_atomic = AtomicFile(
+                side_dest, protected=protected, cancel_check=cancel_check, guard_temp=True
+            )
+            stack.enter_context(side_atomic)
+            pair = CsvFilePair(atomic, side_atomic)
         with open(tmp, "w", encoding=encoding, newline="") as f:
             writer = csv.writer(f, delimiter=delimiter, lineterminator="\r\n")
             writer.writerow([guard_formula_text(h) for h in header])
@@ -614,17 +554,20 @@ def write_csv_rows(
                     hint_total = max(total_hint, count + 1) if total_hint > 0 else count + 1
                     report_progress(progress, count, hint_total)
             f.flush()
-        if side_atomic is not None and side_tmp is not None and sidecar is not None:
-            with open(side_tmp, "w", encoding="utf-8", newline="") as sf:
-                sf.write(sidecar[1])
+        if pair is not None and sidecar is not None:
+            text = sidecar[1]
+            contents = text() if callable(text) else text
+            with open(pair.manifest.staged_path(), "w", encoding="utf-8", newline="") as sf:
+                sf.write(contents)
                 sf.flush()
         check_cancel(cancel_check)
         if before_commit is not None:
             before_commit()
         report_progress(progress, count, count)
-        if side_atomic is not None:
-            side_atomic.commit()
-        atomic.commit()
+        if pair is None:
+            atomic.commit()
+        else:
+            pair.commit()
     dest = atomic.target
     dropped_val = dropped_samples() if callable(dropped_samples) else dropped_samples
     return ExportSummary(

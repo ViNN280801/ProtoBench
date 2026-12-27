@@ -9,10 +9,13 @@ Atomic file writes use a temporary file in the destination directory followed by
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import tempfile
 from types import TracebackType
 from typing import Any, cast
@@ -186,6 +189,7 @@ class AtomicFile:
         suffix: str = ".tmp",
         expected_suffix: str | None = None,
         cancel_check: CancelCheck | None = None,
+        guard_temp: bool = False,
     ) -> None:
         self.target = validate_target_path(
             target, protected=protected, expected_suffix=expected_suffix
@@ -193,6 +197,8 @@ class AtomicFile:
         self.suffix = suffix
         self.cancel_check = cancel_check
         self.tmp: Path | None = None
+        self._guard_temp = guard_temp
+        self._temp_identity: os.stat_result | None = None
         self._fd: int | None = None
 
     def __enter__(self) -> Path:
@@ -202,9 +208,26 @@ class AtomicFile:
         )
         os.close(fd)
         self.tmp = Path(name)
+        if self._guard_temp:
+            self._temp_identity = self.tmp.lstat()
         return self.tmp
 
-    def commit(self) -> None:
+    def _owns_temp(self) -> bool:
+        if self.tmp is None:
+            return False
+        if self._temp_identity is None:
+            return True
+        try:
+            return os.path.samestat(self._temp_identity, self.tmp.lstat())
+        except FileNotFoundError:
+            return False
+
+    def staged_path(self) -> Path:
+        if self.tmp is None or not self._owns_temp():
+            raise ValueError("missing or replaced staged export")
+        return self.tmp
+
+    def commit(self, *, before_replace: Callable[[], None] | None = None) -> None:
         """Close temp descriptor and atomically move it over ``target`` (no symlink)."""
         if self._fd is not None:
             os.close(self._fd)
@@ -214,7 +237,9 @@ class AtomicFile:
         if self.tmp is None or not self.tmp.is_file():
             raise ValueError("export produced no output file")
         check_cancel(self.cancel_check)
-        os.replace(self.tmp, self.target)
+        if before_replace is not None:
+            before_replace()
+        os.replace(self.staged_path(), self.target)
         self.tmp = None
 
     def __exit__(
@@ -226,9 +251,86 @@ class AtomicFile:
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
-        if self.tmp is not None:
+        if self.tmp is not None and self._owns_temp():
             self.tmp.unlink(missing_ok=True)
-            self.tmp = None
+        self.tmp = None
+
+
+@dataclass(frozen=True, slots=True)
+class _FileVersion:
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+
+    @staticmethod
+    def read(path: Path) -> _FileVersion | None:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or path.is_junction():
+            raise ValueError("export target is not a regular file")
+        # A rename can advance ctime even when all file contents are unchanged.
+        return _FileVersion(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+class CsvFilePair:
+    """Restore the previous manifest if publication of the CSV fails.
+
+    Each rename is atomic individually. Only the small manifest needs a backup.
+    A concurrent replacement belongs to its writer and must not be rolled back.
+    """
+
+    def __init__(self, csv: AtomicFile, manifest: AtomicFile):
+        if csv.target == manifest.target or csv.target.parent != manifest.target.parent:
+            raise ValueError("CSV and manifest must be distinct files in the same directory")
+        self.csv = csv
+        self.manifest = manifest
+        self._directory = csv.target.parent.stat()
+        self._csv_version = _FileVersion.read(csv.target)
+        self._manifest_version = _FileVersion.read(manifest.target)
+
+    def _check_manifest(self) -> None:
+        path = self.manifest.target
+        if (
+            not os.path.samestat(self._directory, path.parent.lstat())
+            or _FileVersion.read(path) != self._manifest_version
+        ):
+            raise ValueError("export manifest changed")
+
+    def _check_pair(self) -> None:
+        self._check_manifest()
+        _check_live_names(self.manifest.target)
+        if _FileVersion.read(self.csv.target) != self._csv_version:
+            raise ValueError("export CSV changed")
+
+    def commit(self) -> None:
+        self._check_pair()
+        installed = _FileVersion.read(self.manifest.staged_path())
+        if installed is None:
+            raise ValueError("missing staged manifest")
+        with ExitStack() as stack:
+            backup = None
+            if self._manifest_version is not None:
+                backup = AtomicFile(self.manifest.target, guard_temp=True)
+                shutil.copy2(self.manifest.target, stack.enter_context(backup))
+            self.manifest.commit(before_replace=self._check_pair)
+            self._manifest_version = installed
+            try:
+                self.csv.commit(before_replace=self._check_pair)
+            except BaseException:
+                self._check_manifest()
+                if backup is None:
+                    self.manifest.target.unlink()
+                else:
+                    try:
+                        backup.commit(before_replace=self._check_manifest)
+                    except OSError:
+                        # Keep the original bytes if even the rollback rename fails.
+                        backup.tmp = None
+                        raise
+                raise
 
 
 def _reject_json_constant(token: str) -> Any:
