@@ -1,0 +1,638 @@
+"""Read-only observation of a selected session or a local recording."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from concurrent.futures import Future
+from html import escape
+from pathlib import Path
+from threading import Event, Thread
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from protobench.application.exchange import MIB
+from protobench.application.observation import LiveFeed, ReadOnlyExchange, Recorder, Source, Trace
+from protobench.application.observation_filters import FilterError
+from protobench.application.observation_index import ObservationIndex, Page
+from protobench.domain.devices import ChannelKind
+from protobench.domain.network import TcpSettings, UdpSettings
+from protobench.domain.serial import SerialSettings
+from protobench.domain.transport import ChannelState
+from protobench.presentation import messages
+from protobench.presentation.context import UiContext
+from protobench.presentation.observation_filters import FilterBar
+from protobench.presentation.observation_table import Inspector, ObservationTable
+from protobench.presentation.settings_window import PathLabel
+
+if TYPE_CHECKING:
+    from protobench.presentation.session_tab import SessionTab
+
+type Inputs = Callable[[], list[tuple[Source, ReadOnlyExchange]]]
+
+
+def source_for(tab: SessionTab, ctx: UiContext) -> Source:
+    """Snapshot labels without polling a device or touching its transport."""
+    entry = tab.panel.current_entry()
+    info = entry.info if entry is not None and entry.present else None
+    draft = tab.panel.draft()
+    channel = tab.panel.channel
+    if channel and channel.state == ChannelState.OPEN and ctx.channel_kinds:
+        snapshot = ctx.channel_kinds.device(channel.session_id)
+        if snapshot:
+            draft, info = snapshot
+    settings = draft.settings if draft else None
+    name = tab.session.name
+    address = info.open_target if info else ""
+    if isinstance(settings, TcpSettings):
+        address = f"{settings.host}:{settings.port}"
+    elif isinstance(settings, UdpSettings):
+        address = f"{settings.remote_host}:{settings.remote_port}"
+    elif isinstance(settings, SerialSettings):
+        address = settings.port
+    protocol = tab.protocol.draft.name
+    if info is None or info.kind not in (ChannelKind.USB, ChannelKind.HID, ChannelKind.SERIAL):
+        return Source(tab.session.id, name, address=address, protocol=protocol)
+    vendor_source = next((p.source for p in info.properties if p.key == "manufacturer"), "")
+    return Source(
+        tab.session.id,
+        f"{name} · {info.system_name}",
+        info.prop("manufacturer"),
+        info.prop("product") or info.description,
+        info.prop("vid"),
+        info.prop("pid"),
+        info.prop("serial_number"),
+        info.open_target,
+        protocol,
+        vendor_source,
+    )
+
+
+def _execute(job: Callable[[], Trace | None], result: Future[Trace | None]) -> None:
+    try:
+        result.set_result(job())
+    except Exception as exc:
+        result.set_exception(exc)
+
+
+class ObservationWindow(QDialog):
+    def __init__(
+        self, ctx: UiContext, sources: Inputs, initial: str, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Window)
+        self.ctx = ctx
+        self._sources = sources
+        self._index: ObservationIndex | None = None
+        self._page: Page | None = None
+        self._writer: Recorder | None = None
+        self._task: Future[Trace | None] | None = None
+        self._cancel = Event()
+        self._invalid: int | None = None
+        self._revision = 0
+        self._message = ""
+        self._origin = ""
+        self._path = ""
+        self._opening = False
+        self._closing = False
+        self._layout()
+        self._refresh_sources(initial)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start(50)
+        self.retranslate()
+        self.resize(
+            self.fontMetrics().horizontalAdvance("0") * 138, self.fontMetrics().height() * 38
+        )
+
+    @property
+    def live(self) -> bool:
+        return bool(self._index and self._index.feed and not self._index.feed.ended)
+
+    @property
+    def busy(self) -> bool:
+        return self._task is not None
+
+    @property
+    def writing(self) -> bool:
+        return self._writer is not None and not self._writer.wait(0.0)
+
+    def _layout(self) -> None:
+        layout = QVBoxLayout(self)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        self.devices = QComboBox(self)
+        self.devices.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        actions.addWidget(self.devices, 1)
+        self.start = QPushButton(self)
+        self.open_file = QPushButton(self)
+        self.pause = QPushButton(self)
+        self.pause.setCheckable(True)
+        self.related = QPushButton(self)
+        self.export = QPushButton(self)
+        for button in (self.start, self.open_file, self.pause, self.related, self.export):
+            actions.addWidget(button)
+        self.info = PathLabel("", self)
+        layout.addWidget(self.info)
+        self.filters = FilterBar(self.ctx, self)
+        layout.addWidget(self.filters)
+        split = QSplitter(self)
+        layout.addWidget(split, 1)
+        self.table = QTableView(split)
+        self.model = ObservationTable(self.ctx, self.table)
+        self.table.setModel(self.model)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.horizontalHeader().setSectionsMovable(True)
+        unit = self.fontMetrics().horizontalAdvance("0")
+        for i, width in enumerate(
+            (6, 23, 10, 8, 8, 25, 18, 12, 20, 16, 14, 15, 15, 16, 16, 16, 8, 8, 14, 8)
+        ):
+            self.table.setColumnWidth(i, unit * width)
+        self.inspector = Inspector(self.ctx, split)
+        self.hex_view = self.inspector.hex_view
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        split.setSizes([unit * 94, unit * 40])
+        self.summary = QLabel(self)
+        self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.summary)
+        recording = QHBoxLayout()
+        layout.addLayout(recording)
+        self.record = QPushButton(self)
+        self.size_limit = QSpinBox(self)
+        self.size_limit.setRange(1, 4096)
+        self.size_limit.setValue(64)
+        self.segments = QSpinBox(self)
+        self.segments.setRange(1, 1000)
+        self.segments.setValue(10)
+        self.file_status = PathLabel("", self)
+        recording.addWidget(self.record)
+        recording.addWidget(self.size_limit)
+        recording.addWidget(self.segments)
+        recording.addWidget(self.file_status, 1)
+        self.start.clicked.connect(self._toggle)
+        self.open_file.clicked.connect(self._choose_file)
+        self.record.clicked.connect(self._toggle_recording)
+        self.pause.toggled.connect(self._pause_scroll)
+        self.related.clicked.connect(self._related)
+        self.export.clicked.connect(self._export)
+        self.filters.changed.connect(self._search)
+        self.table.selectionModel().currentRowChanged.connect(self._selection)
+        self.table.customContextMenuRequested.connect(self._menu)
+        self.devices.currentIndexChanged.connect(self._show_source)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+
+    def _refresh_sources(self, selected: str) -> None:
+        available = self._sources()
+        if self.live and self._index:
+            active = self._index.page.source
+            current = next((s for s, _ in available if s.session == active.session), None)
+            if current is None or current.identity != active.identity:
+                self._stop()
+        self.devices.blockSignals(True)
+        self.devices.clear()
+        for source, _ in available:
+            self.devices.addItem(
+                " · ".join(
+                    x
+                    for x in (
+                        source.name,
+                        source.manufacturer,
+                        source.model,
+                        source.address,
+                        source.vid,
+                        source.pid,
+                        source.serial,
+                    )
+                    if x
+                ),
+                source.session,
+            )
+        self.devices.setCurrentIndex(self.devices.findData(selected))
+        self.devices.blockSignals(False)
+        self._show_source()
+
+    def _show_source(self) -> None:
+        t = self.ctx.t
+        text = t("observation.scope")
+        self.devices.setToolTip(escape(self.devices.currentText()))
+        if self._index:
+            source = self._index.page.source
+            vendor = source.manufacturer or t("observation.unknown")
+            if source.origin and source.manufacturer:
+                vendor += f" ({source.origin})"
+            text = " · ".join(
+                x
+                for x in (
+                    self._origin,
+                    source.name,
+                    vendor,
+                    source.model,
+                    source.vid,
+                    source.pid,
+                    source.address,
+                    source.serial,
+                    source.protocol,
+                )
+                if x
+            )
+            if source.origin == "pcapng" and source.protocol == "TCP":
+                text += " · " + t("observation.tcp_role")
+        self.info.setText(text)
+        self.info.setToolTip(escape(text))
+
+    def _toggle(self) -> None:
+        if self.live:
+            self._stop()
+            return
+        selected = self.devices.currentData()
+        for source, log in self._sources():
+            if source.session == selected:
+                self._replace(Trace(source, ()), LiveFeed(log), "")
+                return
+        self._refresh_sources("")
+        self._message = "observation.missing"
+
+    def _stop(self) -> None:
+        if self._index and self._index.feed:
+            self._index.feed.close()
+        self._message = "observation.ended"
+        self._controls()
+
+    def refresh(self, selected: str = "") -> None:
+        key = self.devices.currentData() if self.live or not selected else selected
+        self._refresh_sources(str(key or ""))
+        if not self._timer.isActive():
+            self._timer.start()
+        self._controls()
+
+    def _replace(self, trace: Trace, feed: LiveFeed | None, origin: str) -> None:
+        if self._index:
+            self._index.close()
+        self._page = None
+        self._origin = origin
+        self._message = self._path = ""
+        self._writer = None
+        self.model.update_page(None)
+        self.inspector.display(None)
+        self.filters.set_anchor(None)
+        self._index = ObservationIndex(trace, feed)
+        self._revision = -2
+        self._search()
+        self._show_source()
+        self._controls()
+
+    def _search(self) -> None:
+        if self._index is None:
+            return
+        try:
+            self._revision = self._index.search(self.filters.filters())
+            self._invalid = None
+        except FilterError as exc:
+            self._invalid = exc.position
+        self.filters.show_error(self._invalid)
+        self._controls()
+
+    def _pause_scroll(self) -> None:
+        if not self.pause.isChecked() and self.live:
+            self.table.scrollToBottom()
+        self._controls()
+
+    def _selection(self) -> None:
+        index = self.table.currentIndex()
+        row = (
+            self.model.rows[index.row()]
+            if index.isValid() and index.row() < len(self.model.rows)
+            else None
+        )
+        self.inspector.display(row)
+        self.related.setEnabled(bool(row and row.tx_ref is not None))
+
+    def _related(self) -> None:
+        current = self.table.currentIndex().row()
+        if current < 0:
+            return
+        row = self.model.rows[current]
+        for index, other in enumerate(self.model.rows):
+            if other.tx_ref == row.tx_ref and other.direction != row.direction:
+                self.table.selectRow(index)
+                self.table.scrollTo(self.model.index(index, 0))
+                return
+        self._message = "observation.no_pair"
+
+    def _menu(self, point: QPoint) -> None:
+        index = self.table.indexAt(point)
+        pair = self.model.rule_at(index)
+        selected = self.table.selectionModel().selectedRows()
+        menu = QMenu(self.table)
+        t = self.ctx.t
+        if pair:
+            field, value = pair
+            for key, negative in (("only", False), ("exclude", True)):
+                action = menu.addAction(t(f"observation.{key}"))
+                action.setEnabled(self.filters.can_add_rule(field, value, negative))
+                action.triggered.connect(
+                    lambda _checked=False, flag=negative: self.filters.add_rule(field, value, flag)
+                )
+        if len(selected) >= 2:
+            times = [self.model.rows[item.row()].wall_ns for item in selected]
+            menu.addAction(t("observation.between")).triggered.connect(
+                lambda: self.filters.set_range(min(times), max(times))
+            )
+        if menu.actions():
+            menu.exec(self.table.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def _choose_file(self) -> None:
+        if self.busy:
+            self._cancel.set()
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.ctx.t("observation.open"), "", self.ctx.t("observation.formats")
+        )
+        if path:
+            self.open_path(Path(path))
+
+    def _target(self, action: str) -> Path | None:
+        t = self.ctx.t
+        if (
+            messages.ask(
+                self,
+                t("observation.title"),
+                t("observation.sensitive"),
+                [(t(action), "accept"), (t("common.cancel"), "reject")],
+                default=1,
+            )
+            != 0
+        ):
+            return None
+        path, _ = QFileDialog.getSaveFileName(self, t(action), "", t("observation.format"))
+        if not path:
+            return None
+        return Path(path if path.lower().endswith(".pbtrace") else path + ".pbtrace")
+
+    def _toggle_recording(self) -> None:
+        if self.writing:
+            self.stop_recording()
+        elif path := self._target("observation.record"):
+            self.record_to(path)
+
+    def record_to(self, path: Path) -> None:
+        files = self.ctx.trace_files
+        index = self._index
+        if not files or not index or not index.feed or not self.live or self.writing:
+            return
+        writer = files.writer(
+            path, index.page.source, self.size_limit.value() * MIB, self.segments.value()
+        )
+        if not index.feed.record(writer):
+            writer.stop()
+            return
+        self._path = str(path)
+        self._writer = writer
+        self._controls()
+
+    def stop_recording(self) -> None:
+        if self._index and self._index.feed:
+            self._index.feed.stop_recording()
+        self._controls()
+
+    def _export(self) -> None:
+        if path := self._target("observation.export"):
+            self.export_to(path)
+
+    def export_to(self, path: Path) -> None:
+        files = self.ctx.trace_files
+        if not files or not self._page or self.busy:
+            return
+        selection = self._page.export()
+        self._job(lambda: files.export(path, selection), False)
+
+    def open_path(self, path: Path) -> None:
+        files = self.ctx.trace_files
+        if not files or self.live or self.busy or self.writing:
+            return
+        self._cancel = Event()
+        check = self._cancel.is_set
+        self._input_name = path.name
+        self._job(lambda: files.read(path, check), True)
+
+    def _job(self, job: Callable[[], Trace | None], opening: bool) -> None:
+        self._opening = opening
+        self._message = "observation.loading" if opening else "observation.saving"
+        self._task = Future()
+        Thread(
+            target=_execute, args=(job, self._task), name="observation-file", daemon=True
+        ).start()
+        self._controls()
+
+    def _complete(self, task: Future[Trace | None]) -> None:
+        self._task = None
+        if self._opening and self._cancel.is_set():
+            self._message = ""
+            return
+        try:
+            trace = task.result()
+        except Exception:
+            self._message = (
+                "observation.read_failed" if self._opening else "observation.write_failed"
+            )
+            return
+        if trace is not None:
+            self._replace(trace, None, self._input_name)
+        else:
+            self._message = "observation.saved"
+
+    def _poll(self) -> None:
+        if self._task and self._task.done():
+            self._complete(self._task)
+        if self._closing and self.flushed():
+            self.close()
+            return
+        self._update_page()
+        self._controls()
+
+    def _update_page(self) -> None:
+        index = self._index
+        if index is not None:
+            page = index.page
+            if page is not self._page and page.revision == self._revision:
+                self._page = page
+                self.model.update_page(page)
+                self.filters.set_anchor(page.last_ns)
+                if self.live and not self.pause.isChecked():
+                    self.table.scrollToBottom()
+                if not self.table.currentIndex().isValid():
+                    self.inspector.display(None)
+                    self.related.setEnabled(False)
+            if index.feed:
+                if index.feed.ended:
+                    index.feed.close()
+                    if not self._message:
+                        self._message = "observation.ended"
+                if self._writer and not self.writing:
+                    index.feed.stop_recording()
+
+    def _controls(self) -> None:
+        t = self.ctx.t
+        live, writing = self.live, self.writing
+        pending = self._page is None or self._page.revision != self._revision
+        self.devices.setEnabled(not live and not self.busy and not writing)
+        self.start.setEnabled(
+            live or (not self.busy and not writing and self.devices.currentIndex() >= 0)
+        )
+        self.start.setText(t("observation.stop") if live else t("observation.start"))
+        self.open_file.setEnabled(not live and not writing and (not self.busy or self._opening))
+        self.open_file.setText(
+            t("common.cancel") if self.busy and self._opening else t("observation.open")
+        )
+        self.export.setEnabled(
+            bool(self.model.rows) and not self.busy and not pending and self._invalid is None
+        )
+        self.pause.setEnabled(live)
+        self.pause.setText(
+            t("observation.resume") if self.pause.isChecked() else t("observation.pause")
+        )
+        self.record.setEnabled(
+            live
+            and (not writing or bool(self._writer and self._writer.progress.state != "stopping"))
+        )
+        self.record.setText(t("observation.record_stop") if writing else t("observation.record"))
+        for spin in (self.size_limit, self.segments):
+            spin.setEnabled(not writing)
+        self._status(live, pending)
+
+    def _status(self, live: bool, pending: bool) -> None:
+        t = self.ctx.t
+        parts: list[str] = []
+        if self._page:
+            p = self._page
+            parts.append(t("observation.count", shown=len(p.rows), total=p.received, lost=p.lost))
+            if p.incomplete:
+                parts.append(t("observation.partial"))
+            if self._index and self._index.feed is None and p.filtered:
+                parts.append(t("observation.filtered"))
+            if p.received and not p.rows:
+                parts.append(t("observation.empty"))
+        if self._invalid is not None:
+            parts.append(t("observation.invalid", position=self._invalid))
+        elif pending and self._index:
+            parts.append(t("observation.searching"))
+        if self._message:
+            parts.append(t(self._message))
+        if live:
+            parts.append(t("observation.live"))
+        status = "  ·  ".join(parts)
+        if self.summary.text() != status:
+            self.summary.setText(status)
+        text = t("observation.no_recording")
+        if self._writer:
+            progress = self._writer.progress
+            state = progress.state
+            text = t(
+                "observation.progress",
+                state=t(f"observation.writer.{state}"),
+                count=progress.confirmed,
+                part=progress.segment,
+                lost=self._writer.lost,
+            )
+        if self.file_status.text() != text:
+            self.file_status.setText(text)
+        self.file_status.setToolTip(escape(text + " " + self._path))
+
+    def retranslate(self) -> None:
+        t = self.ctx.t
+        self.setWindowTitle(t("observation.title"))
+        self.export.setText(t("observation.export"))
+        self.related.setText(t("observation.related"))
+        self.related.setEnabled(False)
+        self.record.setToolTip(t("observation.sensitive"))
+        self.devices.setAccessibleName(t("observation.device"))
+        self.devices.setPlaceholderText(t("observation.device"))
+        self.size_limit.setSuffix(t("observation.mib"))
+        self.segments.setPrefix(t("observation.parts"))
+        self.size_limit.setToolTip(t("observation.rotation"))
+        self.segments.setToolTip(t("observation.rotation"))
+        self.filters.retranslate()
+        self.inspector.retranslate()
+        self.model.headerDataChanged.emit(
+            Qt.Orientation.Horizontal, 0, self.model.columnCount() - 1
+        )
+        if self.model.rows:
+            self.model.dataChanged.emit(
+                self.model.index(0, 0),
+                self.model.index(len(self.model.rows) - 1, self.model.columnCount() - 1),
+            )
+        self._selection()
+        self._show_source()
+        self._controls()
+
+    def shutdown(self) -> None:
+        self._closing = False
+        self._timer.stop()
+        self._cancel.set()
+        if self._index:
+            self._index.close()
+            self._index = None
+        self._page = None
+        self.model.update_page(None)
+        self.inspector.display(None)
+        self.hide()
+
+    def flushed(self) -> bool:
+        return not self.writing and (self._task is None or self._task.done())
+
+    def finish_io(self) -> None:
+        self._cancel.set()
+        if self.live:
+            self._stop()
+
+    def report_failure(self) -> None:
+        if self._task and self._task.done():
+            self._complete(self._task)
+        key = self._message if self._message == "observation.write_failed" else ""
+        if self._writer and self._writer.progress.state in ("io_error", "limit", "overflow"):
+            key = "observation.writer." + self._writer.progress.state
+        if key:
+            t = self.ctx.t
+            messages.inform(self, t("observation.title"), t(key), t("common.close"), error=True)
+        self._writer = None
+        self._message = ""
+
+    def reject(self) -> None:
+        self.close()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.finish_io()
+        if not self.flushed():
+            self._closing = True
+            event.ignore()
+            return
+        self._closing = False
+        self.report_failure()
+        self.shutdown()
+        event.accept()

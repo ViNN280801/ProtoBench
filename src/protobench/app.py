@@ -745,6 +745,9 @@ def build(app: QApplication, path: Path) -> UiContext:
         return ChannelSession(session_id, make_worker, clock)
 
     from protobench.infrastructure.capture import Writer
+    from protobench.application.observation import TraceFiles
+    from protobench.infrastructure.observation import TraceWriter, export_trace, read_trace
+    from protobench.infrastructure.observation_pcap import read_pcap
     from protobench.infrastructure.formats import ExperimentCodec
     from protobench.infrastructure.formats.files import Files
 
@@ -765,6 +768,15 @@ def build(app: QApplication, path: Path) -> UiContext:
         return PhotometerExampleServer()
 
     return UiContext(
+        trace_files=TraceFiles(
+            lambda file, cancelled: (read_pcap if file.suffix.lower() == ".pcapng" else read_trace)(
+                file, cancelled
+            ),
+            export_trace,
+            lambda file, source, size, count: TraceWriter(
+                file, source, segment_bytes=size, segments=count
+            ),
+        ),
         protocol_files=protocol_files,
         capture_factory=lambda options: Writer(
             options, Translator(catalogues, translator.language)

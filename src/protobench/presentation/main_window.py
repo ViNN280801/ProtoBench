@@ -68,6 +68,7 @@ from protobench.presentation.settings_window import PathLabel
 from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter, UndoShortcutFilter
 
 if TYPE_CHECKING:
+    from protobench.presentation.observation import ObservationWindow
     from protobench.presentation.run_history import RunHistory
     from protobench.presentation.settings_window import ProfileActions
 
@@ -200,6 +201,10 @@ class MainWindow(QMainWindow):
         self._language_group = QActionGroup(self)
         self._run_history: RunHistory | None = None
         self.run_logs = QAction(self)
+        self.observation: ObservationWindow | None = None
+        self.observe_action = QAction(self)
+        self.observe_action.setObjectName("observe_session")
+        self.observe_action.triggered.connect(self._show_observation)
         self.run_logs.setEnabled(False)
         self._build_menus()
         self._connect()
@@ -235,6 +240,21 @@ class MainWindow(QMainWindow):
         self.run_logs.setEnabled(True)
         self._run_history.scan_on_startup()
 
+    def _show_observation(self) -> None:
+        from protobench.presentation.observation import ObservationWindow, source_for
+
+        if self.observation is None:
+            self.observation = ObservationWindow(
+                self.ctx,
+                lambda: [(source_for(tab, self.ctx), tab.log) for tab in self._tab_of.values()],
+                self.sessions.sessions[self.sessions.current_index].id,
+                self,
+            )
+        self.observation.refresh(self.sessions.sessions[self.sessions.current_index].id)
+        self.observation.show()
+        self.observation.raise_()
+        self.observation.activateWindow()
+
     def _build_menus(self) -> None:
         bar = self.menuBar()
         for name in _MENUS:
@@ -267,6 +287,7 @@ class MainWindow(QMainWindow):
         )
         m["view"].addSeparator()
         m["view"].addActions([a["view_exchange"], a["view_events"], a["view_problems"]])
+        m["view"].addAction(self.observe_action)
         m["view"].addSeparator()
         self.layouts = PanelLayouts(self, m["view"])
         m["view"].addMenu(self._theme_menu)
@@ -640,6 +661,7 @@ class MainWindow(QMainWindow):
             self._update_tab_title(session)
         self.tabs.setCurrentIndex(self.sessions.current_index)
         self.tabs.blockSignals(False)
+        self._refresh_observation()
         self._sync_program_sessions()
         self._on_tab_changed(self.sessions.current_index)
         self._persist_sessions()
@@ -892,6 +914,7 @@ class MainWindow(QMainWindow):
 
     def _on_session_changed(self, session: Session) -> None:
         if session.id in self._tab_of:
+            self._refresh_observation()
             self._update_tab_title(session)
             self._sync_dock()
             self._persist_sessions()
@@ -975,6 +998,10 @@ class MainWindow(QMainWindow):
             for stale in keys.SESSION_DRAFTS[len(self.sessions.sessions) :]:
                 settings.reset(stale)
 
+    def _refresh_observation(self) -> None:
+        if self.observation and self.observation.isVisible():
+            self.observation.refresh()
+
     def _persist_draft(self, session: Session) -> None:
         if (
             self._restoring
@@ -982,6 +1009,7 @@ class MainWindow(QMainWindow):
             or session not in self.sessions.sessions
         ):
             return
+        self._refresh_observation()
         order = self.sessions.sessions
         panel = self._tab_of[session.id].panel
         settings = self.ctx.settings
@@ -1061,6 +1089,9 @@ class MainWindow(QMainWindow):
         t = self.ctx.t
         self.setWindowTitle(t("app.name"))
         self.run_logs.setText(t("run_history.action"))
+        self.observe_action.setText(t("observation.action"))
+        if self.observation is not None:
+            self.observation.retranslate()
         if self._run_history is not None:
             self._run_history.retranslate()
         for name, menu in self._menus.items():
@@ -1395,6 +1426,13 @@ class MainWindow(QMainWindow):
         ):
             event.ignore()
             return
+        if self.observation is not None:
+            self.observation.finish_io()
+            _drain_until(self.observation.flushed, 1500)
+            if not self.observation.flushed():
+                event.ignore()
+                return
+            self.observation.report_failure()
         self.shutdown()
         if self._capture_close_failed:
             t = self.ctx.t
@@ -1417,6 +1455,13 @@ class MainWindow(QMainWindow):
             )
         event.accept()
 
+    def _stop_auxiliary_windows(self) -> None:
+        if self.observation is not None:
+            self.observation.shutdown()
+            _drain_until(self.observation.flushed, 1500)
+        if self._run_history is not None:
+            self._run_history.shutdown()
+
     def shutdown(self) -> None:
         """Save the window state and detach from the application and the services, without
         asking (the close event calls it after the confirmation; ``--check-start`` directly).
@@ -1427,8 +1472,7 @@ class MainWindow(QMainWindow):
         self._sync_session_actions()
         # The bridge joins discovery and flushes aliases before the final settings sync.
         self._rate_timer.stop()
-        if self._run_history is not None:
-            self._run_history.shutdown()
+        self._stop_auxiliary_windows()
         tabs = tuple(self._tab_of.values())
         for tab in tabs:
             tab.programs.request_shutdown()

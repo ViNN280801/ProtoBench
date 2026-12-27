@@ -27,6 +27,7 @@ from protobench.presentation.icons import IconProvider
 from protobench.presentation.theme_qt import ThemeManager
 
 if TYPE_CHECKING:
+    from protobench.application.observation import TraceFiles
     from protobench.application.run_recording import RunCoordinator
 
 _CHECKSUM_FIELD_KEYS = frozenset(
@@ -67,6 +68,7 @@ class UiContext:
     photometer_server_factory: Callable[[], ExampleServerPort] | None = None
 
     runs: RunCoordinator | None = None
+    trace_files: TraceFiles | None = None
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

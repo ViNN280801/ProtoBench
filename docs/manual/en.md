@@ -632,6 +632,15 @@ Capture folders, files, and limits:
 - status indicator format is `{session} · {format} · {state} · #{seq}` showing the last confirmed written sequence number, or `<session> · Capture off` (`{session} · Capture off`) when idle. Capture states (`monitor.state.*`): `Opening` (`starting`), `Recording` (`active`), `Saved` (`done`), `Queue full` (`overflow`), `Segment limit reached` (`limit`), `File error. Check folder and free space.` (`io_error`), `Check endpoints, record size and TLS permission.` (`invalid`), `Finishing` (`stopping`), `Flush incomplete` (`timeout`);
 - `Capture status and recent errors...` opens a summary window of all writers and the last `32` close errors kept until application exit. When a session tab closes, active writers get a shared short `0.5` s close grace period; a writer still flushing reports its status after tab close without freezing the GUI.
 
+#### Read-only observation and trace files
+
+1. Choose **View > Observe device traffic...** and select a session. **Start observing** subscribes to new requests, replies and channel events. It does not open the port, change line settings or request administrator rights. A disconnect ends observation. A session in another application requires a compatible recording from that application or a separate passive source.
+2. For a full recording, choose **Record all...** and a new `.pbtrace` file before sending the first request. The default limit is ten files of 64 MiB each. Existing files stay intact. The writer stops at the limit, on a disk error or when its 16 MiB queue fills. Check the recording status and loss count before closing. Traces can contain identifiers and cleartext application data even on TLS channels.
+3. Search for text or HEX such as `20 ?? ?? ?? ?? 00`. Use `?` in **Manufacturer** for devices without a known maker. **More filters** includes UTC dates, lengths, errors and channel type. Right-click a cell to include or exclude a value, or select two rows to set the time range. Presets last for this window and omit payload searches. **Pause scrolling** leaves recording active.
+4. **Export view...** creates a separate selection from the matching rows still in memory. The live history retains at most 200,000 events or 64 MiB. Its loss counter is separate from the writer. **Stop recording** finishes the file. After **Stop observing**, use **Open dump...** on the first part to read a recording without the device.
+
+The reader also accepts single-session ProtoBench JSON Lines and reconstructed ProtoBench pcapng. It marks incomplete data, including an interrupted recording or a history limited by the reader (200,000 rows or 128 MiB). Keep the original parts together.
+
 ### 3.9 Reconnection, channel lease, and safe closing
 
 <a id="sec-lease-reconnect"></a>
