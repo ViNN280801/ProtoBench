@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QApplication,
     QCheckBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMenu,
@@ -55,7 +57,6 @@ from protobench.application.experiment_open_index import (
 )
 from protobench.application.ports import Clock, SessionHandle, Timer
 from protobench.domain.expr import Value
-from protobench.application.program_defaults import add_w27_default_step
 from protobench.application.programs import ChannelSessionHandle, PerfCounterClock
 from protobench.application.settings.app_keys import (
     PROGRAM_FOLLOW,
@@ -88,6 +89,8 @@ from protobench.domain.program.runner import (
 from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
+from protobench.presentation.program_tab.branches import BranchTools
+from protobench.presentation.program_tab.builder import NewProgramDialog, ProgramSource
 from protobench.presentation.program_tab.definitions import DefinitionPanel
 from protobench.presentation.program_tab.form import ProgramPage
 from protobench.presentation.program_tab.labels import (
@@ -283,6 +286,8 @@ class ProgramsArea(QWidget):
         self._bindings: dict[str, str] = dict(bindings or {})
         self._dry_bindings: dict[str, str] = {}
         self._roles = self._editor.model.roles
+        self._initial_draft = editor is None
+        self._program_source: ProgramSource | None = None
         self._session_choices = session_choices
         self._command_names = command_names
         self._command_ids = command_ids
@@ -525,6 +530,10 @@ class ProgramsArea(QWidget):
         self.redo_button.setObjectName("programs_redo")
         self.redo_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.redo_button.clicked.connect(self.redo_edit)
+        self.new_button = QToolButton(self)
+        self.new_button.setObjectName("programs_new")
+        self.new_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.new_button.clicked.connect(self.new_dialog)
         self.open_button = QToolButton(self)
         self.open_button.setObjectName("programs_open")
         self.open_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
@@ -542,11 +551,20 @@ class ProgramsArea(QWidget):
         self.library_programs_button.clicked.connect(self.open_library_programs)
 
         tools1 = QHBoxLayout()
-        for b in (self.add_step, self.remove_step, self.move_up, self.move_down):
+        tools1.setSpacing(2)
+        for b in (
+            self.add_step,
+            self.remove_step,
+            self.move_up,
+            self.move_down,
+            self.undo_button,
+            self.redo_button,
+        ):
             tools1.addWidget(b)
         tools1.addStretch(1)
         tools2 = QHBoxLayout()
-        for b in (self.undo_button, self.redo_button, self.open_button, self.save_button):
+        tools2.setSpacing(2)
+        for b in (self.new_button, self.open_button, self.save_button):
             tools2.addWidget(b)
         tools2.addWidget(self.save_as_button)
         tools2.addWidget(self.library_programs_button)
@@ -564,14 +582,15 @@ class ProgramsArea(QWidget):
         self.steps.header().setStretchLastSection(False)
         em = self.fontMetrics().averageCharWidth()
         self.steps.header().resizeSection(0, em * 8)
-        self.steps.header().resizeSection(1, em * 12)
-        self.steps.header().resizeSection(4, em * 8)
-        self.steps.header().setStretchLastSection(True)
+        self.steps.header().resizeSection(1, em * 20)
+        self.steps.header().resizeSection(3, em * 16)
+        self.steps.header().resizeSection(4, em * 12)
+        self.steps.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.steps.setMinimumHeight(self.fontMetrics().height() * 5)
         self.steps.selectionModel().currentChanged.connect(self._on_tree_current_changed)
 
         self._empty = QLabel(self)
-        self._empty.setWordWrap(False)
+        self._empty.setWordWrap(True)
         self._empty.setProperty("role", "muted")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_add = QPushButton(self)
@@ -596,6 +615,7 @@ class ProgramsArea(QWidget):
         left_layout.addLayout(empty_row)
 
         self.properties_panel = StepPropertiesPanel(self)
+        self.properties_panel.command_labels = self._command_labels
         self.properties_panel.bind(
             self._editor,
             self._on_properties_changed,
@@ -623,6 +643,15 @@ class ProgramsArea(QWidget):
 
         props = ProgramPage(self)
         props.setObjectName("programs_right_scroll")
+        self.branch_tools = BranchTools(
+            self._ctx,
+            self.steps_model,
+            _ADD_KIND_ORDER,
+            self._insert_step,
+            self._select_step,
+            props,
+        )
+        props.body.addWidget(self.branch_tools)
         props.body.addWidget(self.properties_panel)
         props.body.addWidget(self._vars_title)
         props.body.addWidget(self.variables, 1)
@@ -695,9 +724,11 @@ class ProgramsArea(QWidget):
         self._steps_card.expand()
         self._inspector.expand()
         self._steps_heading.show()
-        self._steps_heading.set_caption(self._editor.model.name)
+        self._set_step_heading()
         self.buttons["run"].hide()
         self.library_programs_button.hide()
+        for file_button in (self.new_button, self.save_button):
+            file_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         for button in (
             self.add_step,
             self.buttons["pause"],
@@ -936,6 +967,28 @@ class ProgramsArea(QWidget):
         self._refresh_binding_panel()
         self._update_buttons()
 
+    def set_program_source(self, source: ProgramSource) -> None:
+        self._program_source = source
+        field = QApplication.focusWidget()
+        if self._selected_step_id and (not field or not self.properties_panel.isAncestorOf(field)):
+            self.properties_panel.refresh()
+
+    def offline_protocol(self, role_id: str) -> Protocol | None:
+        source = self._program_source
+        role = self._editor.model.role(role_id)
+        if source and source.protocol_id and role and role.protocol.id == source.protocol_id:
+            return source.protocol
+        return None
+
+    def _command_labels(self, role_id: str, requests_only: bool) -> Mapping[str, str] | None:
+        source = self._program_source
+        if source is None or self.offline_protocol(role_id) is None:
+            return None
+        handle = self._handles.get(self._bindings.get(role_id, ""))
+        if handle is not None and handle.protocol() is not source.protocol:
+            return None
+        return source.labels(requests_only=requests_only)
+
     def set_command_callbacks(
         self, command_names: CommandNames | None, command_ids: CommandIds | None
     ) -> None:
@@ -1004,11 +1057,14 @@ class ProgramsArea(QWidget):
         )
 
     def _protocol_ids(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(c.protocol_id for c in self._choices() if c.protocol_id))
+        ids = [c.protocol_id for c in self._choices() if c.protocol_id]
+        if self._program_source and self._program_source.protocol_id:
+            ids.insert(0, self._program_source.protocol_id)
+        return tuple(dict.fromkeys(ids))
 
     def _response_fields(self, role: str, command_id: str) -> tuple[str, ...]:
         handle = self._handles.get(self._bindings.get(role, ""))
-        protocol = handle.protocol() if handle else None
+        protocol = handle.protocol() if handle else self.offline_protocol(role)
         if isinstance(protocol, Protocol):
             for command in protocol.commands:
                 if command.id == command_id:
@@ -1061,15 +1117,33 @@ class ProgramsArea(QWidget):
     def add_step_of_kind(self, kind: StepKind) -> str | None:
         if kind not in _ADD_KIND_ORDER or self._shut_down:
             return None
+        source = self._program_source
+        if (
+            self._initial_draft
+            and source
+            and source.protocol_id
+            # A matching role may already be bound or explicitly disconnected.
+            and not any(role.protocol.id == source.protocol_id for role in self._editor.model.roles)
+            and self._editor.can_edit_structure()
+            and not self._editor.document.modified
+            and not self._editor.path
+            and not self._editor.can_redo()
+        ):
+            blank = source.document(self._ctx.t("program_builder.new"))
+            self._replace_with_new(ExperimentEditor(blank))
+        return self._insert_step(kind, None, "steps")
+
+    def _insert_step(self, kind: StepKind, parent_id: str | None, slot: str) -> str | None:
+        if self._shut_down or self._closing or not self._editor.can_edit_structure():
+            return None
         role_id = self._editor.model.roles[0].id if self._editor.model.roles else None
-        if kind in (StepKind.PARALLEL, StepKind.SETTLE, StepKind.WAIT_FRAME):
-            sid = add_w27_default_step(self._editor, kind, role_id)
-            if sid is not None:
-                self._select_step(sid)
-            return sid
-        sid = self._editor.add_step(kind, role_id=role_id)
-        if sid is not None:
-            self._select_step(sid)
+        sid = self._editor.add_step(kind, parent_id=parent_id, slot=slot, role_id=role_id)
+        if sid is None:
+            self._show_problem_key("program_builder.limit")
+            return None
+        self.property_tabs.setCurrentIndex(0)
+        self._select_step(sid)
+        self.steps.scrollTo(self.steps.currentIndex())
         return sid
 
     def remove_selected_step(self) -> bool:
@@ -1111,6 +1185,7 @@ class ProgramsArea(QWidget):
     def start_run(self) -> bool:
         if self._shut_down or self._closing or self._pending is not None:
             return False
+        self._finish_step_edit()
         state = self.controller.state
         if state is RunState.PAUSED:
             if not self.controller.update_pending_params(self._editor.model):
@@ -1350,6 +1425,9 @@ class ProgramsArea(QWidget):
             self.problem_label.setText(self._ctx.t(self._problem_info[1], **self._problem_info[2]))
         elif kind == "recording":
             reason = self._ctx.issue_text(self._problem_info[1])
+            if self._problem_info[1].code == "journal.error.incomplete_series":
+                self.problem_label.setText(reason)
+                return
             self.problem_label.setText(self._ctx.t("programs.recording.failed", reason=reason))
         elif kind == "issues":
             _tag, issues, count = self._problem_info
@@ -1397,7 +1475,13 @@ class ProgramsArea(QWidget):
             key, args = self._status_pair
             self.status_note.setText(self._ctx.t(key, **args))
 
+    def _finish_step_edit(self) -> None:
+        field = QApplication.focusWidget()
+        if field is not None and self.properties_panel.isAncestorOf(field):
+            field.clearFocus()
+
     def save_to_path(self, path: Path | None = None) -> SaveResult:
+        self._finish_step_edit()
         self._editor.attach_services(self._codec, self._files)
         target = path
         if target is None and self._editor.path is None:
@@ -1429,6 +1513,7 @@ class ProgramsArea(QWidget):
         return "; ".join(parts)
 
     def confirm_discard_changes(self, parent: QWidget | None = None) -> bool:
+        self._finish_step_edit()
         if not self._editor.document.modified:
             return True
         t = self._ctx.t
@@ -1448,6 +1533,38 @@ class ProgramsArea(QWidget):
         if choice == 2:
             return self.save_dialog()
         return False
+
+    def new_dialog(self) -> bool:
+        if self.active or self._closing or self._shut_down or not self._editor.can_edit_structure():
+            return False
+        source = self._program_source
+        if source is None:
+            role = next(iter(self._roles), None)
+            pid = role.protocol.id if role else ""
+            source = ProgramSource(pid, role.title if role else "", Protocol((), ()))
+        previous = self._editor
+        dialog = NewProgramDialog(self._ctx, source, self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            editor = dialog.new_editor()
+        finally:
+            dialog.deleteLater()
+        if self._editor is not previous or self.active or not self.confirm_discard_changes():
+            return False
+        if self._closing or self._shut_down or self.active or self._editor is not previous:
+            return False
+        self._replace_with_new(editor)
+        self._set_status("program_builder.created", name=editor.model.name)
+        return True
+
+    def _replace_with_new(self, editor: ExperimentEditor) -> None:
+        self._bindings.clear()
+        self._dry_bindings.clear()
+        self.property_tabs.setCurrentIndex(0)
+        self._install_editor(editor)
+        self._clear_problem()
+        self.editor_changed.emit()
 
     def open_from_path(self, path: Path, *, discard: bool = False) -> bool:
         if self.active or self._closing:
@@ -1485,11 +1602,20 @@ class ProgramsArea(QWidget):
         self.editor_changed.emit()
 
     def _install_editor(self, editor: ExperimentEditor) -> None:
+        self.controller.clear_result()
+        self._ran_once = False
+        self._last_state = self.controller.state
+        if not self.cleanup_panel.failed:
+            self.cleanup_panel.acknowledge()
+            self._sync_banners_visibility()
+        self._last_dry_result = None
+        self._dry_run_completed = False
         if self._unsub_doc is not None:
             self._unsub_doc()
         self.undo_stack.clear()
         editor.set_history(self.history)
         self._editor = editor
+        self._initial_draft = False
         self._roles = editor.model.roles
         for bindings in (self._bindings, self._dry_bindings):
             for key in bindings.keys() - {r.id for r in self._roles}:
@@ -1525,7 +1651,10 @@ class ProgramsArea(QWidget):
 
     def _ask_save_path(self) -> Path | None:
         base = self._default_open_dir()
-        suggested = f"{base}/program.json" if base else f"{self._editor.model.id}.json"
+        label = self._editor.model.name.strip()[:48]
+        slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in label).strip("_")
+        filename = f"program_{slug}.json" if slug else "program.json"
+        suggested = str(Path(base) / filename)
         chosen, _filter = QFileDialog.getSaveFileName(
             self,
             self._ctx.t("programs.save_title"),
@@ -1845,7 +1974,9 @@ class ProgramsArea(QWidget):
         fixed = bool(current.data(STEP_FIXED_ROLE)) if current.isValid() else False
         self._selected_step_id = sid or None
         self._selected_fixed = fixed
-        self.properties_panel.show_step(self._selected_step_id, fixed=fixed)
+        self.branch_tools.sync(current)
+        branch = fixed and not self.branch_tools.isHidden()
+        self.properties_panel.show_step(self._selected_step_id, fixed=fixed, branch=branch)
         self._update_buttons()
         self._update_empty_visibility()
 
@@ -1876,6 +2007,10 @@ class ProgramsArea(QWidget):
     def _select_step(self, step_id: str) -> None:
         index = self.steps_model.index_of_step(step_id, 0)
         if index.isValid():
+            parent = index.parent()
+            while parent.isValid():
+                self.steps.expand(parent)
+                parent = parent.parent()
             self.steps.selectionModel().setCurrentIndex(
                 index, self.steps.selectionModel().SelectionFlag.ClearAndSelect
             )
@@ -1897,9 +2032,14 @@ class ProgramsArea(QWidget):
         self._selected_step_id = None
         self.properties_panel.show_step(None)
 
+    def _set_step_heading(self) -> None:
+        suffix = " *" if self._editor.document.modified else ""
+        self._steps_heading.set_caption(self._editor.model.name + suffix)
+
     def _refresh_all(self) -> None:
         if not self._steps_heading.isHidden():
-            self._steps_heading.set_caption(self._editor.model.name)
+            self._set_step_heading()
+        self.branch_tools.sync(self.steps.currentIndex())
         self._sync_edit_mode()
         self._refresh_rules()
         self._refresh_run_ui()
@@ -1980,8 +2120,11 @@ class ProgramsArea(QWidget):
                 rem_s = format_hms(remaining / 1_000_000_000)
                 state_text += f" - {t('programs.time.remaining', value=rem_s)}"
         self._state.setText(state_text)
-        if self.buttons["run"].text() != self._expected_run_label():
-            self._retranslate_run_bar(self._ctx.t)
+        run = self.buttons["run"]
+        label = self._expected_run_label()
+        hint = label if self._editor.model.program else t("programs.no_steps_reason")
+        if run.text() != label or run.toolTip() != hint:
+            self._retranslate_run_bar(t)
         self.run_banner.setVisible(state is RunState.RUNNING)
         self._sync_banners_visibility()
 
@@ -2023,12 +2166,14 @@ class ProgramsArea(QWidget):
         self.guards.sync()
         self.definitions.sync()
         self.add_step.setEnabled(free)
+        self.branch_tools.setEnabled(free and not self._closing)
         self.empty_add.setEnabled(free)
         self.remove_step.setEnabled(free and has_sel)
         self.move_up.setEnabled(free and has_sel)
         self.move_down.setEnabled(free and has_sel)
         self.undo_button.setEnabled(self._editor.can_undo())
         self.redo_button.setEnabled(self._editor.can_redo())
+        self.new_button.setEnabled(free and not self.active and not self._closing)
         self.open_button.setEnabled(not self.active)
         self.save_button.setEnabled(free)
         self.save_as_button.setEnabled(free)
@@ -2180,8 +2325,6 @@ class ProgramsArea(QWidget):
         self.follow.blockSignals(True)
         self.follow.setChecked(self._ctx.settings.get(PROGRAM_FOLLOW))
         self.follow.blockSignals(False)
-        self._split_pct = self._ctx.settings.get(PROGRAM_SPLIT)
-        self._split_applied = False
         self.splitter.splitterMoved.connect(self._on_splitter_moved)
 
     def _on_splitter_moved(self, _pos: int, _index: int) -> None:
@@ -2192,13 +2335,15 @@ class ProgramsArea(QWidget):
         pct = max(15, min(85, int(round(sizes[0] * 100 / total))))
         self._ctx.settings.set(PROGRAM_SPLIT, pct)
 
-    def resizeEvent(self, event: Any) -> None:
-        super().resizeEvent(event)
-        if not self._split_applied and event.size().width() > 0:
-            self._split_applied = True
-            pct = self._ctx.settings.get(PROGRAM_SPLIT)
-            total = event.size().width()
-            self.splitter.setSizes([int(total * pct / 100), int(total * (100 - pct) / 100)])
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self._apply_split)
+
+    def _apply_split(self) -> None:
+        # Wait until both pages have their final size hints before restoring the ratio.
+        pct = self._ctx.settings.get(PROGRAM_SPLIT)
+        total = self.splitter.width()
+        self.splitter.setSizes([total * pct // 100, total * (100 - pct) // 100])
 
     def _t(self) -> TFunc:
         return self._ctx.t
@@ -2304,6 +2449,7 @@ class ProgramsArea(QWidget):
             (self.move_down, "move-down", t("programs.move_down")),
             (self.undo_button, "undo", t("programs.undo_action")),
             (self.redo_button, "redo", t("programs.redo_action")),
+            (self.new_button, "session-new", t("program_builder.new")),
             (self.open_button, "open", t("programs.open_file")),
             (self.save_button, "save", t("programs.save_file")),
             (self.save_as_button, "save-as", t("programs.save_as")),
@@ -2314,6 +2460,8 @@ class ProgramsArea(QWidget):
             button.setIcon(icons.icon(icon_name))
             button.setToolTip(label)
             button.setAccessibleName(label)
+        self.add_step.setToolTip(t("program_builder.root_hint"))
+        self.branch_tools.retranslate()
         for kind, action in self.add_kind_actions.items():
             action.setText(t(KIND_KEYS[kind]))
         self.steps.setAccessibleName(t("programs.steps"))

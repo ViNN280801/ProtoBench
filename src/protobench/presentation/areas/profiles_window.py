@@ -6,16 +6,19 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -31,6 +34,7 @@ from protobench.presentation.connection.profile_tools import import_error, exten
 from protobench.presentation.connection.connection_panel import ConnectionPanel
 from protobench.presentation.connection.device_text import escape_tooltip, seen_text
 from protobench.presentation.connection.profile_tools import choose_json, file_task, import_names
+from protobench.presentation.connection.profile_photo import choose_photo, edit_photo, photo_pixmap
 from protobench.presentation.context import UiContext
 
 ACTIONS = (
@@ -119,6 +123,9 @@ class ProfilesWindow(QDialog):
             "apply": self._apply,
             "save": self._save,
             "recover": self._recover,
+            "photo": self._choose_photo,
+            "photo_edit": self._edit_photo,
+            "photo_remove": self._remove_photo,
         }
         self.setObjectName("profiles_window")
         self.search = QLineEdit(self)
@@ -126,6 +133,9 @@ class ProfilesWindow(QDialog):
         self.search.setClearButtonEnabled(True)
         self.profiles = QListWidget(self)
         self.profiles.setObjectName("profiles_list")
+        unit = self.fontMetrics().height()
+        self.profiles.setIconSize(QSize(3 * unit, 2 * unit))
+        self.profiles.setSpacing(2)
         self._empty = QLabel(self)
         self._empty.setProperty("role", "muted")
         self._empty.setWordWrap(True)
@@ -157,6 +167,39 @@ class ProfilesWindow(QDialog):
             row.addWidget(button)
         return row
 
+    def _photo_card(self) -> QFrame:
+        card = QFrame(self)
+        card.setProperty("role", "card")
+        self.photo_preview = QLabel(card)
+        self.photo_preview.setObjectName("profiles_photo_preview")
+        self.photo_preview.setProperty("role", "muted")
+        self.photo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.photo_heading = QLabel(card)
+        self.photo_heading.setProperty("role", "eyebrow")
+        controls = QVBoxLayout()
+        controls.addWidget(self.photo_heading)
+        controls.addLayout(self._row("photo"))
+        controls.addLayout(self._row("photo_edit", "photo_remove"))
+        body = QHBoxLayout(card)
+        body.addWidget(self.photo_preview, 1)
+        body.addLayout(controls, 2)
+        return card
+
+    def _show_photo(self, entry: ProfileEntry | None) -> None:
+        data = entry.profile.image_png if entry else None
+        t = self._ctx.t
+        unit = self.fontMetrics().height()
+        image = photo_pixmap(data, 8 * unit, 6 * unit)
+        if image.isNull():
+            self.photo_preview.setText(t("profile_card.empty"))
+        else:
+            self.photo_preview.setPixmap(image)
+        self.buttons["photo"].setText(
+            t("profile_card.replace") if data else t("profile_card.choose")
+        )
+        self.buttons["photo_edit"].setEnabled(not image.isNull())
+        self.buttons["photo_remove"].setEnabled(bool(data))
+
     def _layout(self) -> None:
         left = QVBoxLayout()
         left.addWidget(self.search)
@@ -165,6 +208,7 @@ class ProfilesWindow(QDialog):
         left.addLayout(self._row("new", "import"))
         left.addLayout(self._row("duplicate", "rename", "delete"))
         right = QVBoxLayout()
+        right.addWidget(self._photo_card())
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         for name in DETAILS:
@@ -204,6 +248,12 @@ class ProfilesWindow(QDialog):
         self.profiles.setAccessibleName(t("profiles_window.title"))
         self._empty.setText(t("profiles_window.empty"))
         self.close_button.setText(t("common.close"))
+        self.photo_heading.setText(t("profile_card.title"))
+        self.photo_preview.setAccessibleName(t("profile_card.title"))
+        self.buttons["photo_edit"].setText(t("profile_card.edit"))
+        self.buttons["photo_remove"].setText(t("profile_card.remove"))
+        self.buttons["photo"].setIcon(self._ctx.icons.icon("open"))
+        self.buttons["photo_remove"].setIcon(self._ctx.icons.icon("delete"))
         self.include.setText(t("connection_profiles.include"))
         for name, icon in ACTIONS:
             self.buttons[name].setText(t(f"profiles_window.{name}"))
@@ -265,7 +315,13 @@ class ProfilesWindow(QDialog):
             self._tell("connection_profiles.invalid")
         self.profiles.blockSignals(True)
         self.profiles.clear()
-        self.profiles.addItems([e.profile.name for e in self.entries])
+        size = self.profiles.iconSize()
+        fallback = self._ctx.icons.icon("conn-profile")
+        for entry in self.entries:
+            data = entry.profile.image_png
+            picture = photo_pixmap(data, size.width(), size.height())
+            icon = fallback if picture.isNull() else QIcon(picture)
+            self.profiles.addItem(QListWidgetItem(icon, entry.profile.name))
         self.profiles.blockSignals(False)
         self.search.clear()
         self.profiles.setCurrentRow(
@@ -297,6 +353,7 @@ class ProfilesWindow(QDialog):
             if name not in ("new", "import", "recover"):
                 button.setEnabled(bool(entry))
                 button.setToolTip("" if entry else self._ctx.t("profiles_window.select_reason"))
+        self._show_photo(entry)
         self.buttons["detach"].setEnabled(has_protocol)
         self.buttons["save"].setEnabled(
             bool(entry and self.panel and self.panel.saved and self.panel.saved.path == entry.path)
@@ -379,6 +436,7 @@ class ProfilesWindow(QDialog):
                 replace(hint, entry_id="") if hint else None,
                 base.profile.protocol if base else None,
                 base.profile.extras if base else "",
+                image_png=entry.profile.image_png if entry else None,
             ),
             bind=True,
         )
@@ -464,6 +522,48 @@ class ProfilesWindow(QDialog):
             return
         self.panel.apply_draft(entry.profile.channel, entry)
         self.accept()
+
+    def _save_photo(self, entry: ProfileEntry, image: bytes | None) -> None:
+        query = self.search.text()
+        include = self.include.isChecked()
+        self._change(entry, replace(entry.profile, image_png=image))
+        current = self.current()
+        if current and current.path == entry.path:
+            row = self.profiles.currentRow()
+            self.search.setText(query)
+            self.profiles.setCurrentRow(row)
+            self.include.setChecked(include)
+
+    def _choose_photo(self) -> None:
+        entry = self.current()
+        if entry:
+            image = choose_photo(self._ctx, self)
+            if image is not None and image != entry.profile.image_png:
+                self._save_photo(entry, image)
+
+    def _edit_photo(self) -> None:
+        entry = self.current()
+        if entry and entry.profile.image_png:
+            image = edit_photo(self._ctx, self, entry.profile.image_png)
+            if image is not None and image != entry.profile.image_png:
+                self._save_photo(entry, image)
+
+    def _remove_photo(self) -> None:
+        entry = self.current()
+        if not entry or not entry.profile.image_png:
+            return
+        t = self._ctx.t
+        if (
+            messages.ask(
+                self,
+                t("profile_card.title"),
+                t("profile_card.confirm", name=entry.profile.name),
+                [(t("profile_card.remove"), "destructive"), (t("common.cancel"), "reject")],
+                default=1,
+            )
+            == 0
+        ):
+            self._save_photo(entry, None)
 
     def _attach(self) -> None:
         entry = self.current()

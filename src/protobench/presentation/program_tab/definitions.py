@@ -270,12 +270,13 @@ class DefinitionDialog(ProgramForm):
             if isinstance(self.original, Series) and not self.expression.document().isModified():
                 expression = self.original.expression
             return replace(item, expression=expression)
-        return replace(
-            item,
-            source=SeriesSource(
-                self.role.currentText(), _identifier(self.command), _identifier(self.field)
-            ),
+        source = SeriesSource(
+            self.role.currentText(), _identifier(self.command), _identifier(self.field)
         )
+        original = self.original.source if isinstance(self.original, Series) else None
+        if original and replace(original, counted_csv=None) == source:
+            source = original
+        return replace(item, source=source)
 
     def accept(self) -> None:
         if self.panel.editor is not self.editor or self.editor.model is not self.snapshot:

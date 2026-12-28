@@ -181,6 +181,8 @@ def upsert_example_profile(
     existing = next((e for e in entries if e.path == path), None)
     name = _example_profile_name(entries, path, profile.name)
     after = profile if name == profile.name else replace(profile, name=name)
+    if existing is not None and existing.profile.image_png and not after.image_png:
+        after = replace(after, image_png=existing.profile.image_png)
     if existing is not None and existing.profile == after:
         return existing, tuple(entries)
     before = existing.profile if existing is not None else None

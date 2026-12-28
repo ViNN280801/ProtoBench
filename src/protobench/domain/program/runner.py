@@ -224,6 +224,7 @@ from protobench.domain.program.schedule import (
     PeriodGrid,
 )
 from protobench.domain.validation import Issue, issue
+from protobench.domain.sample_block import SampleWindow
 
 
 class RunState(StrEnum):
@@ -1320,6 +1321,7 @@ class ProgramRunner:
         self._ext: dict[str, Value] = {}
         self._var_types: dict[str, VariableType] = {}
         self._series_by_id: dict[str, Series] = {}
+        self._sample_windows: dict[str, SampleWindow] = {}
         self._expr_cache: dict[str, Expression] = {}
         self._queue: list[Action] = []
         self._journal: list[JournalEntry] = []
@@ -1412,6 +1414,11 @@ class ProgramRunner:
             self._var_types[var.id] = var.type
             self._vars[var.id] = _var_default(var)
         self._series_by_id = {s.id: s for s in program.series}
+        self._sample_windows = {
+            s.id: SampleWindow(s.source.counted_csv, now)
+            for s in program.series
+            if s.source is not None and s.source.counted_csv
+        }
         self._parallel_lead_ns = int(round(parallel_lead_ms * NS_PER_MS))
         for m in program.monitors:
             m_send: Any = m.send
@@ -2109,6 +2116,8 @@ class ProgramRunner:
         if series.expression:
             return self._eval(series.expression, step)
         if series.source is not None:
+            if series.source.counted_csv is not None:
+                return self._ext.get(sid)
             key = f"{series.source.role}.{series.source.command}.{series.source.field}"
             return self._ext.get(key)
         return None
@@ -3963,6 +3972,7 @@ class ProgramRunner:
             step.timeout_ms if step.timeout_ms is not None else (send.timeout_ms if send else None)
         )
         t_ms = timeout_ms if type(timeout_ms) is int and timeout_ms > 0 else 1
+        self._journal_entry("step", step_id=step.id, detail="wait_frame")
         return _Active(
             kind="wait_frame",
             step=step,
@@ -4054,6 +4064,7 @@ class ProgramRunner:
             and step.period_ms >= MIN_PERIOD_MS
             else None
         )
+        self._journal_entry("step", step_id=step.id, detail="settle")
         return _Active(
             kind="settle",
             step=step,
@@ -4238,7 +4249,13 @@ class ProgramRunner:
                 and ser.source.command == command
             ):
                 if ser.source.field in values:
-                    self._record_series_point(ser.id, sample_t, values[ser.source.field])
+                    value = values[ser.source.field]
+                    window = self._sample_windows.get(ser.id)
+                    if window is None:
+                        self._record_series_point(ser.id, sample_t, value)
+                    else:
+                        for timestamp, point in window.read(value, sample_t):
+                            self._record_series_point(ser.id, timestamp, point)
         self._update_expr_series(sample_t)
 
     def _record_response_series(

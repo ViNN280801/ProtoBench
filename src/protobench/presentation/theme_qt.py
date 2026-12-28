@@ -73,6 +73,8 @@ def build_stylesheet(colors: Mapping[str, str], base: BaseTokens, *, theme_id: s
         f'QLabel[role="danger"] {{ color: {c["danger"]}; }}\n'
         f'QFrame[role="banner"] {{ background: {c["danger_bg"]}; border: 1px solid {c["danger"]};'
         f" border-radius: {base.radius_px}px; }}\n"
+        f'QFrame[role="cleanupSuccess"] {{ background: {c["ok_bg"]}; border: 1px solid {c["ok"]};'
+        f" border-radius: {base.radius_px}px; }}\n"
         f'QFrame[role="card"] {{ background: {c["base"]}; border: 1px solid {c["border"]};'
         f" border-radius: {base.radius_px}px; }}\n"
         f'QFrame[role="rail"] {{ background: {c["base"]};'

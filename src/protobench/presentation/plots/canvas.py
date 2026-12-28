@@ -130,6 +130,7 @@ class PlotCanvas(QObject):
         *,
         parent: Any = None,
         on_auto_scroll_change: Callable[[], None] | None = None,
+        fit_initial_time: bool = False,
     ) -> None:
         super().__init__(parent if isinstance(parent, QObject) else None)
         pg: Any = lazy.pyqtgraph()
@@ -137,6 +138,7 @@ class PlotCanvas(QObject):
         self._ctx = ctx
         self._series = series
         self._on_auto_scroll_change = on_auto_scroll_change
+        self._fit_initial_time = fit_initial_time
         self.settings = settings
         self.widget: Any = pg.PlotWidget(parent=parent)
         self.plot_item: Any = self.widget.getPlotItem()
@@ -422,14 +424,20 @@ class PlotCanvas(QObject):
         s = self.settings
         x = s.x
         window = x.follow_seconds if x.range_mode == "follow" else s.auto_scroll_window_s
-        max_t: float | None = None
+        first, last = math.inf, -math.inf
         for curve in s.curves:
             xs_c, _ys_c = self._curve_points(curve)
-            last = xs_c[-1] if xs_c else None
-            if last is not None:
-                max_t = last if max_t is None else max(max_t, last)
-        if max_t is not None and x.range_mode != "fixed":
-            lo, hi = max_t - window, max_t
+            if xs_c:
+                first = min(first, xs_c[0])
+                last = max(last, xs_c[-1])
+        if math.isfinite(last) and x.range_mode != "fixed":
+            lo, hi = last - window, last
+            if self._fit_initial_time and x.range_mode == "auto" and s.x_mode == "time":
+                # Keep an isolated marker fully visible and spread the first readings out.
+                lo = max(first, lo)
+                pad = (hi - lo) * 0.04 if hi > lo else min(0.5, window / 2)
+                lo -= pad
+                hi += pad
             cur = self.vb.viewRange()[0]
             if abs(cur[0] - lo) > 1e-9 or abs(cur[1] - hi) > 1e-9:
                 self.vb.setXRange(lo, hi, padding=0)
@@ -851,7 +859,7 @@ class PlotCanvas(QObject):
             self.curves[curve.id] = item
         label = self.end_labels.get(curve.id)
         if label is None:
-            label = pg.TextItem(text="", anchor=(0.0, 0.5))
+            label = pg.TextItem(text="", anchor=(1.0, 1.0))
             self.end_labels[curve.id] = label
         target_vb = self._target_vb(curve, use_right)
         moved_item = self._place_in_vb(item, target_vb, ignore_bounds=False)

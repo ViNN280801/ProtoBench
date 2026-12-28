@@ -7,6 +7,7 @@ the controller is driven by fake timers in unit tests and ``QTimer`` in producti
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -128,7 +129,7 @@ def _estimate_ns(steps: tuple[Step, ...]) -> int | None:
 class _Track:
     started_ns: int = 0
     finished_ns: int | None = None
-    journal_len: int = 0
+    next_journal_seq: int = 0
     current_step: str = ""
     done_steps: set[str] = field(default_factory=set[str])
     sends_by_step: dict[str, int] = field(default_factory=dict[str, int])
@@ -173,6 +174,20 @@ class ProgramRunController:
         self._warnings: list[Issue] = []
         self._warning_keys: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
 
+    def clear_result(self) -> None:
+        """Detach a finished run before displaying a different program."""
+        if self.state not in (RunState.IDLE, RunState.FINISHED):
+            return
+        if self.state is RunState.FINISHED:
+            self._service = self._factory(self._clock, self._timer, self._on_action)
+        self._recording = None
+        self._preflight_issues = ()
+        self._dry_run = False
+        self._track = _Track()
+        self._active_handles.clear()
+        self._warnings.clear()
+        self._warning_keys.clear()
+
     def set_callbacks(
         self,
         on_change: Callable[[], None] | None,
@@ -208,7 +223,7 @@ class ProgramRunController:
 
     @property
     def current_step_id(self) -> str:
-        return self._track.current_step
+        return "" if self.state is RunState.STOPPING else self._track.current_step
 
     @property
     def done_step_ids(self) -> frozenset[str]:
@@ -579,10 +594,11 @@ class ProgramRunController:
         if runner is None:
             return
         entries = runner.journal
-        seen = self._track.journal_len
+        # Frame compaction can shorten the journal between refreshes, even before Done.
+        seen = bisect_left(entries, self._track.next_journal_seq, key=lambda item: item.seq)
         for entry in entries[seen:]:
             self._apply_journal(entry.kind, entry.step_id, entry.role, entry.detail)
-        self._track.journal_len = len(entries)
+            self._track.next_journal_seq = entry.seq + 1
 
     def _apply_journal(self, kind: str, step_id: str, role: str, detail: str) -> None:
         track = self._track
@@ -590,6 +606,7 @@ class ProgramRunController:
             if track.current_step and track.current_step != step_id:
                 track.done_steps.add(track.current_step)
             track.current_step = step_id
+            track.done_steps.discard(step_id)
             if kind == "step" and detail == "prompt_timeout_continue":
                 self._drop_prompts_for_step(step_id)
         elif kind == "answer":
@@ -602,10 +619,19 @@ class ProgramRunController:
                 del track.in_flight[track.last_role]
         elif kind == "log":
             track.last_log = detail
+            if detail == "program.warning.step_skipped" and step_id == track.current_step:
+                track.current_step = ""
         elif kind == "done":
-            track.prompts.clear()
-            track.in_flight.clear()
-            track.cleanup_active = False
+            self._finish_progress(detail)
+
+    def _finish_progress(self, outcome: str) -> None:
+        track = self._track
+        if track.current_step and outcome == RunOutcome.COMPLETED.value:
+            track.done_steps.add(track.current_step)
+        track.current_step = ""
+        track.prompts.clear()
+        track.in_flight.clear()
+        track.cleanup_active = False
 
     def _drop_prompts_for_step(self, step_id: str) -> None:
         stale = [pid for pid, req in self._track.prompts.items() if req.step_id == step_id]

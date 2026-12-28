@@ -8,10 +8,8 @@ series into the editor undo stack (single undo removes both, like W26 ``record``
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Any, cast
+from typing import TYPE_CHECKING
 
-from protobench.application.experiment_editor import ExperimentEditor
 from protobench.domain.model.experiment import (
     Branch,
     ExperimentDocument,
@@ -24,6 +22,9 @@ from protobench.domain.model.experiment import (
     StepKind,
     WaitFrameStep,
 )
+
+if TYPE_CHECKING:
+    from protobench.application.experiment_editor import ExperimentEditor
 
 W27_ADD_STEP_KINDS: tuple[StepKind, ...] = (
     StepKind.PARALLEL,
@@ -94,18 +95,6 @@ def add_w27_default_step(
     role_id: str | None = None,
 ) -> str | None:
     """Add a preflight-valid W27 default step to ``editor`` in one undo command."""
-    if not editor.can_edit_structure():
-        return None
-    model = editor.model
-    rid = role_id or (model.roles[0].id if model.roles else "meter")
-    ed_any = cast("Any", editor)
-    sid: str = ed_any._new_id()
-    node, extra_series = w27_default_step(kind, sid, rid, model)
-    after = replace(
-        model,
-        program=model.program + (node,),
-        series=model.series + extra_series,
-    )
-    if not ed_any._commit(after, "programs.undo.add_step"):
-        return None
-    return sid
+    if kind not in W27_ADD_STEP_KINDS:
+        raise ValueError(f"not a W27 add-step kind: {kind}")
+    return editor.add_step(kind, role_id=role_id)

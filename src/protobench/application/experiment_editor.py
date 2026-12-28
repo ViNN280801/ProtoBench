@@ -19,6 +19,7 @@ from typing import Any, Protocol, cast
 
 from protobench.application.edits import Document as SnapshotDocument
 from protobench.application.edits import Edit, EditCommand
+from protobench.application.program_defaults import W27_ADD_STEP_KINDS, w27_default_step
 from protobench.domain.formats.descriptors import ID
 from protobench.domain.formats.document import Decoder, FormatError, Frozen, Node
 from protobench.domain.model.experiment import (
@@ -44,12 +45,10 @@ from protobench.domain.model.experiment import (
     SendSpec,
     SendStep,
     SetStep,
-    SettleStep,
     Step,
     StepKind,
     Variable,
     VariableType,
-    WaitFrameStep,
     WaitStep,
     iter_steps,
 )
@@ -705,14 +704,6 @@ class ExperimentEditor:
             return SendStep(id=sid, send=SendSpec(role=rid, command="cmd"))
         if kind is StepKind.WAIT:
             return WaitStep(id=sid, duration_ms=1000)
-        if kind is StepKind.WAIT_FRAME:
-            return WaitFrameStep(id=sid, role=rid, command="cmd")
-        if kind is StepKind.SETTLE:
-            return SettleStep(id=sid, value="0", tolerance=0.1, hold_ms=100)
-        if kind is StepKind.PARALLEL:
-            return ParallelStep(
-                id=sid, branches=(Branch(id=f"{sid}b1", steps=()),), timeout_ms=5000
-            )
         if kind is StepKind.LOOP:
             return LoopStep(id=sid, count=10)
         if kind is StepKind.IF:
@@ -740,9 +731,14 @@ class ExperimentEditor:
         if container is None:
             return None
         sid = self._new_id()
-        node = self._default_step(kind, sid, role_id)
         series = self.model.series
         variables = self.model.variables
+        if kind in W27_ADD_STEP_KINDS:
+            rid = role_id or (self.model.roles[0].id if self.model.roles else "meter")
+            node, extra = w27_default_step(kind, sid, rid, self.model)
+            series += extra
+        else:
+            node = self._default_step(kind, sid, role_id)
         if kind is StepKind.RECORD:
             if series:
                 series_id = series[0].id

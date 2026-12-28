@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 from protobench.application.devices.aliases import AliasRecord, AliasRegistry
+from protobench.application.static_png import valid_png
 from protobench.domain.devices import (
     ChannelKind,
     DeviceKey,
@@ -26,6 +27,9 @@ from protobench.domain.usb import UsbSettings, HidSettings
 from protobench.domain.serial import SerialSettings
 
 MAX_DELAY = 600_000
+MAX_IMAGE_BYTES = 600 * 1024
+MAX_IMAGE_SIDE = 384
+MAX_PHOTO_FILE_BYTES = 24 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,10 +141,18 @@ class ConnectionProfile:
     # Canonical UTF-8 protocol document, never interpreted or executed on import.
     protocol: bytes | None = None
     extras: str = ""
+    image_png: bytes | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.name or clean_text(self.name, 120) != self.name:
             raise ValueError("name")
+        if self.image_png is not None and not valid_png(
+            self.image_png,
+            max_bytes=MAX_IMAGE_BYTES,
+            max_width=MAX_IMAGE_SIDE,
+            max_height=MAX_IMAGE_SIDE,
+        ):
+            raise ValueError("$.image_png")
         self.channel.check_identity()
         if self.channel.error():
             raise ValueError("settings")
@@ -183,6 +195,7 @@ class ProfileFiles(Protocol):
     def new_path(self) -> Path: ...
     def read(self, path: Path) -> tuple[ConnectionProfile, bool]: ...
     def read_protocol(self, path: Path) -> bytes: ...
+    def read_photo(self, path: Path) -> bytes: ...
     def read_aliases(self, path: Path) -> tuple[AliasRegistry, bool]: ...
     def export(self, path: Path, profile: ConnectionProfile) -> None: ...
     def export_aliases(self, path: Path, registry: AliasRegistry) -> None: ...

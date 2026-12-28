@@ -400,7 +400,8 @@ _record(
     "ExpSeries",
     "id:ident title?:str unit?:str source?:ExpSeriesSource expression?:expr base?:ident",
 )
-_record("ExpSeriesSource", "role:ident command:id field:id")
+_record("ExpSampleBlock", "period_ms:positive samples:positive")
+_record("ExpSeriesSource", "role:ident command:id field:id counted_csv?:ExpSampleBlock")
 _record(
     "ExpSend",
     "role:ident command:id params?:{param_value} params_expr?:{expr} override?:Overrides "

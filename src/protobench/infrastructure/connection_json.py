@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from dataclasses import asdict, fields
@@ -9,6 +10,7 @@ from typing import Any, cast
 
 from protobench.application.connection_profiles import (
     MAX_DELAY,
+    MAX_IMAGE_BYTES,
     ChannelDraft,
     ChannelSettings,
     ConnectionProfile,
@@ -204,7 +206,13 @@ def _profile_shape(kind: ChannelKind) -> Tree:
             **_draft_shape(kind),
             "alias": _obj(_ALIAS),
             "protocol": _PROTOCOL,
+            "image_png": {
+                **_text(4 * ((MAX_IMAGE_BYTES + 2) // 3), 1),
+                "contentEncoding": "base64",
+                "contentMediaType": "image/png",
+            },
         },
+        "image_png",
         "alias",
         "protocol",
         "device",
@@ -473,7 +481,22 @@ def encode_profile(profile: ConnectionProfile, version: str) -> bytes:
         tree["alias"] = _alias_tree(profile.alias)
     if profile.protocol is not None:
         tree["protocol"] = protocol_tree(profile.protocol)
+    if profile.image_png is not None:
+        tree["image_png"] = base64.b64encode(profile.image_png).decode("ascii")
     return render(_restore(tree, profile.extras))
+
+
+def _image(obj: Tree) -> bytes | None:
+    if "image_png" not in obj:
+        return None
+    value = cast(str, obj["image_png"])
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError as exc:
+        raise ValueError("$.image_png") from exc
+    if base64.b64encode(raw).decode("ascii") != value:
+        raise ValueError("$.image_png")
+    return raw
 
 
 def decode_profile(data: bytes) -> tuple[ConnectionProfile, bool]:
@@ -486,7 +509,8 @@ def decode_profile(data: bytes) -> tuple[ConnectionProfile, bool]:
     draft = decode_draft(obj, profile=True)
     alias = _alias(obj["alias"]) if "alias" in obj else None
     protocol = render(mapping(obj["protocol"])) if "protocol" in obj else None
-    return ConnectionProfile(str(obj["name"]), draft, alias, protocol, extras), migrated
+    profile = ConnectionProfile(str(obj["name"]), draft, alias, protocol, extras, _image(obj))
+    return profile, migrated
 
 
 def from_hint(hint: dict[str, Any]) -> ChannelDraft:

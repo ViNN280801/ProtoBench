@@ -21,7 +21,7 @@ from protobench.application.run_journal import (
 from protobench.application.series_store import SeriesStore
 from protobench.domain.model.experiment import ExperimentDocument
 from protobench.domain.program.journal import BindingSnapshot
-from protobench.domain.program.runner import Action, Done
+from protobench.domain.program.runner import Action, Done, RunOutcome
 from protobench.domain.validation import Issue, issue
 
 
@@ -74,6 +74,7 @@ class RunRecordingJob:
         self._journal: RunJournalWriter | None = None
         self._writer: RecordingWriter | None = None
         self._problem: Issue | None = None
+        self._incomplete: Issue | None = None
         self._ready = threading.Event()
         self._closing = threading.Event()
         self._finished = threading.Event()
@@ -104,7 +105,7 @@ class RunRecordingJob:
             self._writer and self._writer.stats.error
         ):
             return issue("journal.error.writer_failed", errno=0)
-        return None
+        return self._incomplete if self.finished else None
 
     def cancel(self) -> None:
         """Discard a provisional run or leave an attached run interrupted for recovery."""
@@ -140,6 +141,26 @@ class RunRecordingJob:
 
         def on_action(action: Action) -> None:
             if isinstance(action, Done) and not self._closing.is_set():
+                if action.outcome is RunOutcome.COMPLETED:
+                    missing = service.incomplete_window()
+                    if missing is not None:
+                        name, actual, expected = missing
+                        self._incomplete = issue(
+                            "journal.error.incomplete_series",
+                            series=name,
+                            actual=actual,
+                            expected=expected,
+                        )
+                        if self._journal is not None:
+                            self._journal.record_event(
+                                "event",
+                                {
+                                    "code": "journal.error.incomplete_series",
+                                    "series": name,
+                                    "actual": actual,
+                                    "expected": expected,
+                                },
+                            )
                 self._done = action
                 self._closing.set()
             listener(action)

@@ -1028,6 +1028,10 @@ class ConnectionPanel(QWidget):
         return current is None or not saved.equivalent(current)
 
     def _sync_profile(self) -> None:
+        profile = self.saved.profile if self.saved else None
+        self._reference.set_profile(
+            profile.name if profile else "", profile.image_png if profile else None
+        )
         self.profile_name.setVisible(self.saved is not None)
         if self.saved:
             name = self.saved.profile.name

@@ -11,7 +11,12 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from protobench.application.connection_profiles import ChannelDraft, ConnectionProfile, ProfileEntry
+from protobench.application.connection_profiles import (
+    MAX_PHOTO_FILE_BYTES,
+    ChannelDraft,
+    ConnectionProfile,
+    ProfileEntry,
+)
 from protobench.application.devices.aliases import AliasRegistry, AliasError
 from protobench.application.connection_profiles import ImportIssue, ProfileConflict
 from protobench.infrastructure import connection_json as codec
@@ -22,9 +27,9 @@ _MANAGED = re.compile(r"[a-f0-9]{32}\.json")
 MAX_COPIES = 20
 
 
-def _regular(path: Path) -> bytes:
-    data = read_limited(path, MAX_BYTES)
-    if len(data) > MAX_BYTES:
+def _regular(path: Path, limit: int = MAX_BYTES) -> bytes:
+    data = read_limited(path, limit)
+    if len(data) > limit:
         raise ValueError("file size")
     return data
 
@@ -125,6 +130,9 @@ class ConnectionFiles:
 
     def read_protocol(self, path: Path) -> bytes:
         return render(_decode(path, codec.protocol_tree))
+
+    def read_photo(self, path: Path) -> bytes:
+        return _regular(path, MAX_PHOTO_FILE_BYTES)
 
     def new_path(self) -> Path:
         return self.root / f"{uuid4().hex}.json"

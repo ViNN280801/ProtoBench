@@ -270,10 +270,19 @@ class Variable:
 
 
 @dataclass(frozen=True, slots=True)
+class SampleBlock:
+    """A rolling CSV window with a cumulative counter and newest sample first."""
+
+    period_ms: int
+    samples: int
+
+
+@dataclass(frozen=True, slots=True)
 class SeriesSource:
     role: str
     command: str
     field: str
+    counted_csv: SampleBlock | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -721,7 +730,16 @@ class ExperimentDocument:
                     source=(
                         None
                         if src is None
-                        else SeriesSource(src["role"], src["command"], src["field"])
+                        else SeriesSource(
+                            src["role"],
+                            src["command"],
+                            src["field"],
+                            SampleBlock(
+                                src["counted_csv"]["period_ms"], src["counted_csv"]["samples"]
+                            )
+                            if "counted_csv" in src
+                            else None,
+                        )
                     ),
                     expression=s.get("expression", ""),
                     base=s.get("base", ""),
@@ -859,11 +877,15 @@ def _series_to(s: Series) -> dict[str, Any]:
     if s.unit:
         item["unit"] = s.unit
     if s.source is not None:
-        item["source"] = {
+        source: dict[str, Any] = {
             "role": s.source.role,
             "command": s.source.command,
             "field": s.source.field,
         }
+        block = s.source.counted_csv
+        if block is not None:
+            source["counted_csv"] = {"period_ms": block.period_ms, "samples": block.samples}
+        item["source"] = source
     if s.expression:
         item["expression"] = s.expression
     if s.base:

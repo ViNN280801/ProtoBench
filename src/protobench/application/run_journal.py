@@ -49,6 +49,7 @@ from protobench.application.i18n.translator import Translator
 from protobench.application.ports import Clock, SessionHandle, Timer, TimerHandle, TransactionHandle
 from protobench.application.programs import ProgramService
 from protobench.application.series_store import SampleSink, SeriesStore
+from protobench.domain.sample_block import SampleWindow
 from protobench.domain.expr import Value
 from protobench.domain.model.experiment import ExperimentDocument, RoleBinding
 from protobench.domain.model.experiment import Series as ExperimentSeries, SeriesSource
@@ -1206,6 +1207,7 @@ class JournaledProgramService:
         self._sample_times: dict[str, int] = {}
         self._send_hints: dict[str, deque[_SendHint]] = {}
         self._series_by_id: dict[str, ExperimentSeries] = {}
+        self._windows: dict[str, SampleWindow] = {}
         self._field_series: dict[tuple[str, str], list[ExperimentSeries]] = {}
         self._last_runner_seq = -1
         self._stop_on_error_sent = False
@@ -1266,6 +1268,7 @@ class JournaledProgramService:
             prev = (
                 self._series_by_id,
                 self._field_series,
+                self._windows,
                 self._send_hints,
                 self._sample_times,
                 self._last_runner_seq,
@@ -1273,6 +1276,11 @@ class JournaledProgramService:
             )
             self._series_by_id = {s.id: s for s in document.series}
             self._field_series = field_map
+            self._windows = {
+                s.id: SampleWindow(s.source.counted_csv, self._journal.header.t0_mono_ns)
+                for s in document.series
+                if s.source is not None and s.source.counted_csv
+            }
             self._send_hints = {}
             self._sample_times = {}
             self._last_runner_seq = -1
@@ -1285,6 +1293,7 @@ class JournaledProgramService:
                 (
                     self._series_by_id,
                     self._field_series,
+                    self._windows,
                     self._send_hints,
                     self._sample_times,
                     self._last_runner_seq,
@@ -1570,6 +1579,13 @@ class JournaledProgramService:
             step_id=step_id,
         )
 
+    def incomplete_window(self) -> tuple[str, int, int] | None:
+        with self._lock:
+            for name, window in self._windows.items():
+                if window.received != window.spec.samples:
+                    return name, window.received, window.spec.samples
+        return None
+
     def _on_tx_complete(
         self, tx: _JournaledTransactionHandle, hint: _SendHint, t_tx_ns: int, _unused: int
     ) -> None:
@@ -1597,23 +1613,28 @@ class JournaledProgramService:
             targets = list(self._field_series.get((hint.role, tx.command_id), ()))
         for smeta in targets:
             src = cast("SeriesSource", smeta.source)
-            fv = to_series_float(values.get(src.field))
-            if fv is None:
-                continue
-            with self._lock:
-                self._sample_times[smeta.id] = t_rx_ns
-            self._emit_sample(
-                (self._journal.run_id, smeta.id),
-                t_rx_ns,
-                fv,
-                unit=smeta.unit,
-                role=hint.role,
-                session_id=tx.session_id,
-                tx_id=tx.tx_id,
-                t_tx_ns=t_tx_ns,
-                t_rx_ns=t_rx_ns,
-                step_id=hint.step_id,
-            )
+            raw = values.get(src.field)
+            if src.counted_csv is not None:
+                with self._lock:
+                    points = self._windows[smeta.id].read(raw, t_rx_ns)
+            else:
+                value = to_series_float(raw)
+                points = () if value is None else ((t_rx_ns, value),)
+            for sample_ns, fv in points:
+                with self._lock:
+                    self._sample_times[smeta.id] = sample_ns
+                self._emit_sample(
+                    (self._journal.run_id, smeta.id),
+                    sample_ns,
+                    fv,
+                    unit=smeta.unit,
+                    role=hint.role,
+                    session_id=tx.session_id,
+                    tx_id=tx.tx_id,
+                    t_tx_ns=t_tx_ns,
+                    t_rx_ns=t_rx_ns,
+                    step_id=hint.step_id,
+                )
 
     def _on_journal_error(self) -> None:
         """Called on writer thread on I/O failure: marshal stop request to driver timer."""

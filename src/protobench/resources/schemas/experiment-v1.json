@@ -2033,6 +2033,27 @@
         "$ref": "#/$defs/extra"
       }
     },
+    "ExpSampleBlock": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+      },
+      "required": [
+        "period_ms",
+        "samples"
+      ],
+      "properties": {
+        "period_ms": {
+          "$ref": "#/$defs/positive"
+        },
+        "samples": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/extra"
+      }
+    },
     "ExpSeriesSource": {
       "type": "object",
       "propertyNames": {
@@ -2052,6 +2073,9 @@
         },
         "field": {
           "$ref": "#/$defs/id"
+        },
+        "counted_csv": {
+          "$ref": "#/$defs/ExpSampleBlock"
         }
       },
       "additionalProperties": {

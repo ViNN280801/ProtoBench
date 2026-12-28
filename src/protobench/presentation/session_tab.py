@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from protobench.application.device_catalog import CatalogChoice
 from protobench.application.exchange import Exchange
 from protobench.application.transport.session import EventKind
-from protobench.domain.transport import ChannelState
+from protobench.domain.transport import ChannelState, Frame
 from protobench.application.settings.monitor import LIMIT
 from protobench.domain.devices import ChannelKind
 from protobench.application.protocol_editor import Checked
@@ -227,6 +227,13 @@ class SessionTab(QWidget):
         self.programs = ProgramsArea(ctx, self.work, on_not_implemented)
         self.plots = PlotsArea(ctx, self.work, on_not_implemented)
         self.programs.recording_started.connect(self.plots.bind_recording)
+        self.plots.terminal_requested.connect(lambda: self.work.setCurrentIndex(0))
+        self._plot_draft = self.protocol.draft
+        self.protocol.changed.connect(self._plot_protocol_changed)
+        if channel:
+            self.destroyed.connect(
+                channel.subscribe(frozenset({EventKind.FRAME}), self._plot_frame)
+            )
         for page in (scroll, self.protocol, self.programs, self.plots):
             self.work.addTab(page, "")
         self.splitter.setStretchFactor(2, 1)
@@ -247,6 +254,22 @@ class SessionTab(QWidget):
         self.retranslate()
         self._apply_details_open(ctx.settings.get(DETAILS_OPEN))
         self._update_connection_mode()
+
+    def _plot_protocol_changed(self) -> None:
+        if self._plot_draft is not self.protocol.draft:
+            self._plot_draft = self.protocol.draft
+            self.plots.reset_fields()
+
+    def _plot_frame(self, event: object) -> None:
+        # The control queue delivers each decoded frame once, on the UI thread.
+        if not isinstance(event, Frame) or event.received is None:
+            return
+        reply = event.received
+        if reply.problem is not None or not reply.command_id:
+            return
+        fields = {item.id: item.value for item in reply.values if item.field}
+        if fields:
+            self.plots.receive_fields(reply.command_id, fields, event.t_ns)
 
     def _terminal_protocol(self) -> Checked | None:
         editor = self.protocol

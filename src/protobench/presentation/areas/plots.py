@@ -15,11 +15,12 @@ import weakref
 from typing import TYPE_CHECKING, Any, cast
 import zlib
 
-from PySide6.QtCore import Qt, QTimer, QObject, QEvent
+from PySide6.QtCore import Qt, QTimer, QObject, QEvent, Signal
 from PySide6.QtGui import QCloseEvent, QShowEvent, QUndoStack
 import shiboken6
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -41,9 +42,10 @@ from protobench.application.plot_series import (
     PullResult,
     document_alignment_defaults,
     document_series_expressions,
+    plot_settings_from_document,
     role_series_from_document,
 )
-from protobench.domain.plot_settings import CurveSettings, PlotSettings
+from protobench.domain.plot_settings import AxisSettings, CurveSettings, PlotSettings
 from protobench.application.plot_templates import (
     PlotTemplateStore,
     SaveResult,
@@ -53,6 +55,11 @@ from protobench.application.plot_templates import (
 )
 from protobench.domain.validation import Issue
 from protobench.presentation.context import UiContext
+from protobench.presentation.plots.exchange import (
+    EXCHANGE_PREFIX,
+    ExchangeFields,
+    exchange_curve,
+)
 from protobench.presentation.plots.panel import PlotSettingsPanel
 from protobench.presentation.plots.undo import PlotSettingsCommand
 
@@ -72,6 +79,8 @@ class PlotsArea(QWidget):
     edits affect the plot just added; clicking or focusing any plot canvas switches the
     settings panel target to that plot (UX67).
     """
+
+    terminal_requested = Signal()
 
     def __init__(
         self,
@@ -108,7 +117,7 @@ class PlotsArea(QWidget):
         ):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.add_plot.clicked.connect(self.add_default_plot)
+        self.add_plot.clicked.connect(self._on_empty_action)
         self.export.clicked.connect(self.open_export_dialog)
         self.cursor_toggle.toggled.connect(self._on_cursor_toolbar_toggled)
         self.follow_button.clicked.connect(self.resume_auto_scroll)
@@ -119,6 +128,25 @@ class PlotsArea(QWidget):
         bar.addWidget(self.follow_button)
         bar.addStretch(1)
         bar.addWidget(self.settings_toggle)
+
+        self._exchange = ExchangeFields()
+        self._source_row = QWidget(self)
+        source_layout = QHBoxLayout(self._source_row)
+        source_layout.setContentsMargins(0, 0, 0, 0)
+        self._source_label = QLabel(self._source_row)
+        self.field_combo = QComboBox(self._source_row)
+        self.field_combo.setObjectName("plots_source")
+        self.field_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.field_combo.setMinimumContentsLength(8)
+        self._source_label.setBuddy(self.field_combo)
+        self.remove_button = QPushButton(self._source_row)
+        self.remove_button.setObjectName("plots_remove")
+        self.remove_button.clicked.connect(self._remove_active_plot)
+        source_layout.addWidget(self._source_label)
+        source_layout.addWidget(self.field_combo, 1)
+        source_layout.addWidget(self.remove_button)
 
         self.card = QFrame(self)
         self.card.setObjectName("plots_empty")
@@ -163,6 +191,7 @@ class PlotsArea(QWidget):
 
         self._shutdown_done = False
         self._run_source: RunPlotSource | None = None
+        self._pending_run_plot: PlotSettings | None = None
         self._canvases: list[Any] = []
         self._active_canvas: Any | None = None
         self._export_dialogs: list[Any] = []
@@ -192,7 +221,7 @@ class PlotsArea(QWidget):
         self.settings_toggle.toggled.connect(self._on_settings_toggled)
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_INTERVAL_MS)
-        self._timer.timeout.connect(self.flush)
+        self._timer.timeout.connect(self._tick)
         self._dirty = False
         self._unsub: Callable[[], None] | None = ctx.translator.subscribe(
             _weak_retranslate_listener(self)
@@ -204,6 +233,7 @@ class PlotsArea(QWidget):
         body.addWidget(self.settings_panel)
         layout = QVBoxLayout(self)
         layout.addLayout(bar)
+        layout.addWidget(self._source_row)
         layout.addLayout(body, 1)
         self._main_layout = layout
 
@@ -236,6 +266,7 @@ class PlotsArea(QWidget):
             self._metrics.append((title, value))
             row.addWidget(card, 1)
         self._main_layout.addWidget(self._metrics_host)
+        self._update_source_row()
         self._plot_palette()
         self._update_readouts()
 
@@ -378,9 +409,13 @@ class PlotsArea(QWidget):
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)
+        if not self._shutdown_done and self._pending_run_plot is not None:
+            self._open_run_plot()
         if (
             self._auto_restore_started
             or self._pending_last_look is None
+            or not self._pending_last_look.curves
+            or any(exchange_curve(c) for c in self._pending_last_look.curves)
             or self._canvases
             or self._shutdown_done
         ):
@@ -409,13 +444,115 @@ class PlotsArea(QWidget):
                     break
         return super().eventFilter(watched, event)
 
+    def _update_source_row(self) -> None:
+        t = self._ctx.t
+        ready = self.field_combo.count() > 0
+        self._source_row.setVisible(ready or bool(self._canvases and self._metrics))
+        self._source_label.setVisible(ready)
+        self.field_combo.setVisible(ready)
+        self.remove_button.setVisible(bool(self._canvases))
+        if ready:
+            self._title.setText(t("plot_input.pick"))
+            self._hint.setText(t("plot_input.guide"))
+            self.action.setText(t("plot_input.draw"))
+        elif self._metrics:
+            self._title.setText(t("plot_input.no_data"))
+            self._hint.setText(t("plot_input.first_reply"))
+            self.action.setText(t("plot_input.terminal"))
+        else:
+            self._title.setText(t("plots.empty.title"))
+            self._hint.setText(t("plots.empty.hint"))
+            self.action.setText(t("plots.empty.action"))
+
+    def _refresh_sources(self) -> None:
+        current = self.field_combo.currentData()
+        self.field_combo.clear()
+        if self._run_source is not None:
+            for series in self._run_source.series:
+                label = self._ctx.t(
+                    "plot_input.program", title=series.title or series.id, series=series.id
+                )
+                self.field_combo.addItem(label, series.id)
+        for command, field in self._exchange.keys:
+            self._add_field_choice(command, field)
+        if current is not None:
+            for i in range(self.field_combo.count()):
+                if self.field_combo.itemData(i) == current:
+                    self.field_combo.setCurrentIndex(i)
+                    break
+        self._update_source_row()
+
+    def _add_field_choice(self, command: str, field: str) -> None:
+        label = self._ctx.t("plot_input.exchange", command=command, field=field)
+        self.field_combo.addItem(label, (command, field))
+
+    def receive_fields(self, command: str, fields: Mapping[str, object], timestamp_ns: int) -> None:
+        """Buffer decoded numeric replies in this tab without opening a plot or polling."""
+        if self._shutdown_done:
+            return
+        new = self._exchange.receive(command, fields, timestamp_ns)
+        if new:
+            for key in new:
+                self._add_field_choice(*key)
+            self._update_source_row()
+
+    def reset_fields(self) -> None:
+        """Drop reply data on a protocol switch. Keep unrelated program plots intact."""
+        if self._shutdown_done:
+            return
+        self._exchange = ExchangeFields()
+        for canvas in self.canvases:
+            curves = canvas.settings.curves
+            others = tuple(c for c in curves if not exchange_curve(c))
+            if len(others) != len(curves):
+                if others:
+                    self._apply_snapshot(canvas, dc_replace(canvas.settings, curves=others))
+                else:
+                    self.remove_plot(canvas)
+        self._refresh_sources()
+
+    def _remove_active_plot(self) -> None:
+        if self._active_canvas is not None:
+            self.remove_plot(self._active_canvas)
+
     def _on_empty_action(self) -> None:
-        self.add_default_plot()
+        if not self.field_combo.count() and self._metrics:
+            self.terminal_requested.emit()
+            return
+        canvas = self.add_default_plot()
+        self.plots_scroll.ensureWidgetVisible(canvas.widget)
+        canvas.widget.setFocus()
+
+    def _time_axis(self) -> AxisSettings:
+        return AxisSettings(
+            title=self._ctx.t("plots.axis_time"), unit=self._ctx.t("plot_input.seconds")
+        )
+
+    def _selected_plot(self, index: int) -> PlotSettings:
+        selected = self.field_combo.currentData()
+        if isinstance(selected, (tuple, list)):
+            command, field = cast(tuple[str, str], selected)
+            curve = CurveSettings(
+                id=f"{command}.{field}"[:128],
+                field=field,
+                title=field,
+                source=EXCHANGE_PREFIX + command,
+                role_title=command,
+                color_slot=index % 8,
+                marker="o",
+            )
+            return PlotSettings(
+                title_text=self.field_combo.currentText(),
+                x=self._time_axis(),
+                left_y=AxisSettings(title=field),
+                curves=(curve,),
+            )
+        return self._default_plot_settings(index)
 
     def add_default_plot(self) -> Any:
         """Toolbar action: add a plot item with a default live series (no lazy load before)."""
         index = len(self._canvases)
-        return self.add_plot_widget(self._default_plot_settings(index))
+        return self.add_plot_widget(self._selected_plot(index))
 
     def add_plot_widget(self, settings: PlotSettings | None = None) -> Any:
         """Create a pyqtgraph plot canvas now (lazy load happens here, after first paint).
@@ -441,8 +578,10 @@ class PlotsArea(QWidget):
             controller,
             parent=self._canvas_host,
             on_auto_scroll_change=self._sync_follow_button,
+            fit_initial_time=bool(self._metrics),
         )
         self._canvases.append(canvas)
+        self._update_source_row()
         self._active_canvas = canvas
         self.settings_panel.ensure_built()
         self.canvas_layout.addWidget(canvas.widget)
@@ -470,6 +609,8 @@ class PlotsArea(QWidget):
         if canvas not in self._canvases:
             return False
         self._canvases.remove(canvas)
+        self._exchange.detach(canvas.series)
+        self._update_source_row()
         if self._run_source is not None:
             self._run_source.detach(canvas.series, canvas.settings)
         self.series.remove_controller(canvas.series)
@@ -664,10 +805,56 @@ class PlotsArea(QWidget):
             for canvas in self._canvases:
                 self._run_source.detach(canvas.series, canvas.settings)
         self._run_source = RunPlotSource(document, job)
+        self._refresh_sources()
         roles, sources = role_series_from_document(document)
         self.set_role_choices(roles, sources, document_series_expressions(document))
         self.settings_panel.set_document_defaults(document_alignment_defaults(document))
         self._dirty = True
+        self._pending_run_plot = self._declared_run_plot(document)
+        if self._pending_run_plot is not None and self.isVisible():
+            self._open_run_plot()
+
+    def _declared_run_plot(self, document: ExperimentDocument) -> PlotSettings | None:
+        """Select a simple run-time binding, leaving explicit X-Y layouts to the editor."""
+        for binding in document.plots:
+            if (
+                binding.x.time != "run"
+                or binding.x.series
+                or len(binding.y) != 1
+                or binding.y[0].axis != "left"
+                or binding.template
+                or binding.style
+            ):
+                continue
+            model = plot_settings_from_document(document, binding)
+            if not model.curves or model.derived_series:
+                continue
+            curve = model.curves[0]
+            return dc_replace(
+                model,
+                title_text=model.title_text or curve.title,
+                x=self._time_axis(),
+                left_y=AxisSettings(title=curve.title[:128], unit=curve.unit),
+                curves=(dc_replace(curve, marker="o"),),
+            )
+        return None
+
+    def _open_run_plot(self) -> None:
+        model, self._pending_run_plot = self._pending_run_plot, None
+        if model is None:
+            return
+        signal = model.curves[0]
+        for canvas in self._canvases:
+            if canvas.settings.x_mode == "time" and any(
+                curve.source == signal.source and curve.field == signal.field
+                for curve in canvas.settings.curves
+            ):
+                self.set_active_plot(canvas)
+                self.flush()
+                self.plots_scroll.ensureWidgetVisible(canvas.widget)
+                return
+        canvas = self.add_plot_widget(model)
+        self.plots_scroll.ensureWidgetVisible(canvas.widget)
 
     def set_role_series_from_document(self, doc: Any) -> None:
         """Populate role/series chooser and doc alignment defaults from document."""
@@ -759,14 +946,28 @@ class PlotsArea(QWidget):
             self._on_series_data_changed()
         return result
 
+    def _tick(self) -> None:
+        if self.isVisible() or not self._metrics:
+            self.flush()
+            return
+        # Retain samples from both sources while other tools are on screen.
+        for canvas in self._canvases:
+            if self._pull_samples(canvas):
+                self._dirty = True
+
+    def _pull_samples(self, canvas: Any) -> bool:
+        source = self._run_source
+        received = self._exchange.pull(canvas.series, canvas.settings)
+        recorded = source is not None and source.pull(canvas.series, canvas.settings)
+        return received or recorded
+
     def flush(self) -> None:
         """Repaint dirty canvases from retained series buffers (coalesced timer slot)."""
         if self._shutdown_done:
             return
         dirty, self._dirty = self._dirty, False
         for canvas in list(self._canvases):
-            source = self._run_source
-            if (source is not None and source.pull(canvas.series, canvas.settings)) or dirty:
+            if self._pull_samples(canvas) or dirty:
                 canvas.refresh_data()
                 if canvas is self._active_canvas:
                     self._update_readouts()
@@ -891,6 +1092,7 @@ class PlotsArea(QWidget):
             return
         self._shutdown_done = True
         self._run_source = None
+        self._exchange = ExchangeFields()
         self._shutdown_export_dialogs()
         self._join_export_workers_bounded(3.5)
         self._cancel_deferred_restore()
@@ -983,9 +1185,11 @@ class PlotsArea(QWidget):
         self.follow_button.setToolTip(t("plots.follow_tip"))
         self.settings_toggle.setText(t("plots.settings"))
         self.settings_toggle.setToolTip(t("plots.settings_tip"))
-        self._title.setText(t("plots.empty.title"))
-        self._hint.setText(t("plots.empty.hint"))
-        self.action.setText(t("plots.empty.action"))
+        self._source_label.setText(t("plot_input.source"))
+        self.field_combo.setAccessibleName(t("plot_input.source"))
+        self.remove_button.setText(t("plot_input.remove"))
+        self.remove_button.setToolTip(t("plot_input.remove_tip"))
+        self._refresh_sources()
         self.settings_panel.setAccessibleName(t("plots.settings"))
         self.settings_panel.setToolTip(t("plots.settings_hint"))
         self.settings_panel.retranslate()
@@ -1029,9 +1233,17 @@ class PlotsArea(QWidget):
             }
         ]
         if self._run_source is not None and self._run_source.series:
-            series = self._run_source.series[index % len(self._run_source.series)]
+            choices = self._run_source.series
+            selected = self.field_combo.currentData()
+            series = next(
+                (item for item in choices if item.id == selected), choices[index % len(choices)]
+            )
             role = series.source.role if series.source is not None else ""
             tree.update(role=role, x_mode="time", x_series="", x_source="")
+            tree["x"]["unit"] = self._ctx.t("plot_input.seconds")
+            tree["title_text"] = series.title or series.id
+            tree["left_y"]["title"] = series.title or series.id
+            tree["left_y"]["unit"] = series.unit
             tree["curves"][0].update(
                 id=series.id,
                 field=series.id,

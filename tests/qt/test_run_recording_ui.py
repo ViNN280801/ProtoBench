@@ -18,6 +18,7 @@ from protobench.domain.model.experiment import (
     RecordStep,
     Role,
     SendSpec,
+    SampleBlock,
     SendStep,
     Series,
     SeriesSource,
@@ -356,3 +357,53 @@ def test_pending_start_tracks_bound_channel_and_protocol_across_refreshes(
     assert area.problem_label.text() == context.t("programs.recording.stale")
     job.cancel.assert_called_once()
     channel.acquire.assert_not_called()
+
+
+@pytest.mark.parametrize("count", [3, 4])
+def test_counted_samples_reach_both_run_and_journal(
+    qtbot: QtBot, context: UiContext, tmp_path: Path, count: int
+) -> None:
+    from protobench.infrastructure.run_runtime import create_run_coordinator
+
+    context.runs = create_run_coordinator(context.settings_path, data_root=tmp_path / "data")
+    model = ExperimentDocument(
+        id="capture",
+        name="Capture",
+        app_version="0.1.0.0",
+        roles=(Role("meter", ProtocolRef("meter"), response_timeout_ms=500),),
+        series=(
+            Series("signal", source=SeriesSource("meter", "read", "packet", SampleBlock(1, count))),
+        ),
+        program=(
+            SendStep(id="read", send=SendSpec("meter", "read")),
+            RecordStep(id="save", series=("signal",)),
+        ),
+    )
+    handle = FakeHandle(
+        "session", auto_status=TxStatus.ANSWERED, auto_values={"packet": b"3,+2.75,1.25,-4.125"}
+    )
+    area = ProgramsArea(
+        context,
+        editor=ExperimentEditor(model),
+        handles={"session": handle},
+        bindings={"meter": "session"},
+    )
+    qtbot.addWidget(area)
+    assert area.start_run()
+    qtbot.waitUntil(lambda: not area.active)
+    (journal,) = tmp_path.rglob(JOURNAL_FILENAME)
+    result = read_journal(journal)
+    assert result.is_clean_finished and not result.issues
+    assert [row.values["signal"] for row in result.rows()] == [2.75]
+    assert len(result.samples()) == 3
+    if count == 4:
+        assert (
+            context.t("journal.error.incomplete_series", series="signal", actual=3, expected=4)
+            in area.problem_label.text()
+        )
+    else:
+        assert area.problem_banner.isHidden()
+    area.open_catalog_program(model)
+    assert area.controller.state is RunState.IDLE
+    assert not area.controller.done_step_ids and not area.controller.current_step_id
+    assert area.cleanup_panel.isHidden()

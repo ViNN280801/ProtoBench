@@ -1,14 +1,18 @@
-"""Manifest pictures are optional, bounded and independent from protocol identity."""
+"""Embedded pictures stay bounded in both device manifests and connection profiles."""
 
 from __future__ import annotations
 
 import base64
+import json
 import struct
 import zlib
 
 from hypothesis import given, strategies as st
 
+from protobench.application.connection_profiles import ChannelDraft, ConnectionProfile
 from protobench.application.protocol_editor import LibraryEntry
+from protobench.domain.network import TcpSettings
+from protobench.infrastructure.connection_json import decode_profile, encode_profile
 from protobench.infrastructure.protocol_editor import _entry
 
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -49,7 +53,7 @@ def test_optional_preview_metadata(value: object) -> None:
 
 @given(
     width=st.integers(0, 550),
-    height=st.integers(0, 370),
+    height=st.integers(0, 400),
     filter_id=st.integers(0, 8),
     suffix=st.binary(max_size=30),
     damaged=st.booleans(),
@@ -62,4 +66,17 @@ def test_bounded_png_scanlines(
     data = (stream[:-1] if damaged else stream) + suffix
     image = _SIGNATURE + head + _chunk(b"IDAT", data) + _chunk(b"IEND", b"")
     valid = 1 <= width <= 520 and 1 <= height <= 344 and filter_id <= 4 and data == stream
-    assert _read(base64.b64encode(image).decode("ascii")) == (image if valid else b"")
+    encoded = base64.b64encode(image).decode("ascii")
+    assert _read(encoded) == (image if valid else b"")
+
+    # Profiles store the user's photo. Invalid embedded data must be reported on import.
+    profile = ConnectionProfile("Meter", ChannelDraft(TcpSettings()))
+    tree = json.loads(encode_profile(profile, "0.1.0.0"))
+    tree["image_png"] = encoded
+    acceptable = 1 <= width <= 384 and 1 <= height <= 384 and filter_id <= 4 and data == stream
+    try:
+        imported, _ = decode_profile(json.dumps(tree).encode())
+    except ValueError as exc:
+        assert not acceptable and str(exc) == "$.image_png"
+    else:
+        assert acceptable and imported.image_png == image

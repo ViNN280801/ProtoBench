@@ -403,6 +403,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [
@@ -854,6 +861,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [
@@ -1305,6 +1319,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [
@@ -1660,6 +1681,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [
@@ -2014,6 +2042,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [
@@ -2304,6 +2339,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [
@@ -2632,6 +2674,13 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
           }
+        },
+        "image_png": {
+          "type": "string",
+          "maxLength": 819200,
+          "minLength": 1,
+          "contentEncoding": "base64",
+          "contentMediaType": "image/png"
         }
       },
       "required": [

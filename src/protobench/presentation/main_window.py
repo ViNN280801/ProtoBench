@@ -46,6 +46,7 @@ from protobench.domain.model.experiment import ExperimentDocument
 from protobench.domain.model.protocol import Protocol as ProtocolModel
 from protobench.domain.transport import ChannelState
 from protobench.presentation.areas.programs import ProgramsArea
+from protobench.presentation.program_tab.builder import ProgramSource
 from protobench.presentation.program_tab.panels import SessionChoice
 from protobench.presentation.program_tab.properties import CommandIds, CommandNames
 from protobench.application.devices.aliases import AliasEdit as DeviceAliasEdit
@@ -196,6 +197,7 @@ class MainWindow(QMainWindow):
         self._program_unsubs: dict[str, list[Callable[[], None]]] = {}
         self._program_channels: dict[str, Any] = {}
         self._program_drafts: dict[str, Draft] = {}
+        self._program_sources: dict[str, ProgramSource] = {}
         self.capture_status = PathLabel("", self)
         self.statusBar().addPermanentWidget(self.capture_status, 1)
         self.capture_status.hide()
@@ -514,6 +516,14 @@ class MainWindow(QMainWindow):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
         if event.type() == QEvent.Type.EnabledChange and isinstance(watched, QAbstractButton):
             self._sync_session_actions()
+        if event.type() in (QEvent.Type.EnabledChange, QEvent.Type.Show, QEvent.Type.Hide):
+            tab = self.tabs.currentWidget()
+            if (
+                not self._closing_confirmed
+                and isinstance(tab, SessionTab)
+                and watched in (tab.programs.save_button, tab.programs.save_as_button)
+            ):
+                self._sync_file_actions(tab)
         return super().eventFilter(watched, event)
 
     def _trigger_session_action(self, key: str) -> None:
@@ -528,9 +538,25 @@ class MainWindow(QMainWindow):
                 tab.work.setCurrentWidget(tab.programs)
         button.click()
 
+    def _sync_file_actions(self, tab: SessionTab) -> None:
+        for key in ("file_save", "file_save_as", "file_export_protocol"):
+            button = tab.protocol.save
+            if tab.programs.save_button.isVisible() and key != "file_export_protocol":
+                button = (
+                    tab.programs.save_button if key == "file_save" else tab.programs.save_as_button
+                )
+            self.actions_[key].setEnabled(button.isEnabled())
+            self.actions_[key].setToolTip(button.toolTip())
+
     def _protocol_action(self, key: str) -> None:
         tab = self.tabs.currentWidget()
         if isinstance(tab, SessionTab):
+            if tab.programs.isVisible() and key in ("file_save", "file_save_as"):
+                button = (
+                    tab.programs.save_button if key == "file_save" else tab.programs.save_as_button
+                )
+                button.click()
+                return
             if self.desktop is not None:
                 self.desktop.navigate("protocol")
             else:
@@ -542,17 +568,14 @@ class MainWindow(QMainWindow):
             return
         self._update_tab_title(tab.session)
         self._persist_protocol(tab)
-        channel = tab.panel.channel
-        if (
-            channel is not None
-            and channel.state is ChannelState.OPEN
-            and self._program_drafts.get(tab.session.id) is not tab.protocol.draft
-        ):
-            self._sync_program_sessions()
+        if self._program_drafts.get(tab.session.id) is not tab.protocol.draft:
+            channel = tab.panel.channel
+            if channel is not None and channel.state is ChannelState.OPEN:
+                self._sync_program_sessions()
+            else:
+                self._update_program_source(tab)
         if tab is self.tabs.currentWidget():
-            for key in ("file_save", "file_save_as", "file_export_protocol"):
-                self.actions_[key].setEnabled(tab.protocol.save.isEnabled())
-                self.actions_[key].setToolTip(tab.protocol.save.toolTip())
+            self._sync_file_actions(tab)
 
     def _persist_protocol(self, tab: SessionTab) -> None:
         path = tab.protocol.session_path
@@ -684,6 +707,8 @@ class MainWindow(QMainWindow):
             tab = self._tab_of.pop(sid)
             self._library_role_targets.pop(sid, None)
             self._program_channels.pop(sid, None)
+            self._program_drafts.pop(sid, None)
+            self._program_sources.pop(sid, None)
             for unsub in self._program_unsubs.pop(sid, []):
                 try:
                     unsub()
@@ -718,6 +743,8 @@ class MainWindow(QMainWindow):
         tab = SessionTab(
             self.ctx, session, history, self.bridge, self.not_implemented, self.push_window
         )
+        tab.programs.save_button.installEventFilter(self)
+        tab.programs.save_as_button.installEventFilter(self)
         for button in (tab.panel.connect_button, *tab.programs.buttons.values()):
             button.installEventFilter(self)
         tab.protocol.changed.connect(lambda: self._protocol_changed(tab))
@@ -761,24 +788,39 @@ class MainWindow(QMainWindow):
             channel.subscribe(frozenset({EventKind.STATE}), self._on_program_channel_event)
         ]
 
+    def _update_program_source(self, tab: SessionTab) -> ProgramSource:
+        draft = tab.protocol.draft
+        sid = tab.session.id
+        if self._program_drafts.get(sid) is draft:
+            return self._program_sources[sid]
+        protocol, pid = self._program_protocol(draft)
+        names: dict[str, str] = {}
+        if pid:
+            names = {str(c["id"]): str(c.get("name") or "") for c in draft.items("commands")}
+        source = ProgramSource(pid, draft.name if pid else "", protocol, names)
+        self._program_sources[sid] = source
+        self._program_drafts[sid] = draft
+        tab.programs.set_program_source(source)
+        return source
+
     def _sync_program_sessions(self) -> None:
         if self._closing_confirmed:
             return
         handles: dict[str, ChannelSessionHandle] = {}
         choices: dict[str, SessionChoice] = {}
-        self._program_drafts.clear()
         own_handle: dict[str, str] = {}
         for session in self.sessions.sessions:
             tab = self._tab_of.get(session.id)
             channel = getattr(tab.panel, "channel", None) if tab is not None else None
-            if tab is None or channel is None:
+            if tab is None:
+                continue
+            source = self._update_program_source(tab)
+            if channel is None:
                 continue
             self._track_program_channel(session.id, channel)
             if channel.state is not ChannelState.OPEN:
                 continue
-            draft = tab.protocol.draft
-            self._program_drafts[session.id] = draft
-            proto, protocol_id = self._program_protocol(draft)
+            proto, protocol_id = source.protocol, source.protocol_id
             handle = ChannelSessionHandle(channel, f"program:{session.id}", proto)
             handles[handle.session_id] = handle
             own_handle[session.id] = handle.session_id
@@ -944,7 +986,7 @@ class MainWindow(QMainWindow):
     ) -> tuple[CommandNames, CommandIds]:
         def proto_for(role_id: str) -> Any:
             handle = handles.get(area.bindings().get(role_id, ""))
-            return handle.protocol() if handle is not None else None
+            return handle.protocol() if handle is not None else area.offline_protocol(role_id)
 
         def command_names(role_id: str, command_id: str) -> tuple[str, ...]:
             proto = proto_for(role_id)

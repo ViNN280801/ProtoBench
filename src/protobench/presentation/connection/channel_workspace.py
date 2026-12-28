@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.protocol_editor import LibraryEntry
 from protobench.domain.devices import KIND_ORDER, ChannelKind
+from protobench.presentation.connection.profile_photo import photo_pixmap
 from protobench.presentation.context import UiContext
 
 
@@ -77,7 +78,7 @@ class ChannelBar(QFrame):
 
 
 class ReferenceCard(QFrame):
-    """Only verified library entries can supply a device picture."""
+    """Show the saved profile photo in preference to the library illustration."""
 
     def __init__(self, ctx: UiContext, parent: QWidget) -> None:
         super().__init__(parent)
@@ -86,6 +87,8 @@ class ReferenceCard(QFrame):
         self.setObjectName("reference_card")
         self._entry: LibraryEntry | None = None
         self._title = ""
+        self._photo: bytes | None = None
+        self._profile_name = ""
         self._count: int | None = None
         self.heading = QLabel(self)
         self.heading.setProperty("role", "heading")
@@ -134,12 +137,26 @@ class ReferenceCard(QFrame):
         body.addLayout(actions)
         self.retranslate()
 
+    def set_profile(self, name: str, photo: bytes | None) -> None:
+        if self._profile_name == name and self._photo == photo:
+            return
+        self._profile_name = name
+        self._photo = photo
+        self._update_picture()
+        self.retranslate()
+
+    def _update_picture(self) -> None:
+        height = self.fontMetrics().height() * 5
+        pixmap = photo_pixmap(self._photo, 2 * height, height)
+        if not self._profile_name:
+            pixmap = _picture(self._entry, height)
+        self.picture.setPixmap(pixmap)
+        self.picture.setVisible(not pixmap.isNull())
+
     def set_reference(self, entry: LibraryEntry | None, title: str, commands: int | None) -> None:
         if self._entry is not entry:
-            pixmap = _picture(entry, self.fontMetrics().height() * 5)
-            self.picture.setPixmap(pixmap)
-            self.picture.setVisible(not pixmap.isNull())
-        self._entry = entry
+            self._entry = entry
+            self._update_picture()
         self._title = title
         self._count = commands
         self.retranslate()
@@ -151,8 +168,10 @@ class ReferenceCard(QFrame):
         self.programs.setText(t("work.programs"))
         self.devices.setText(t("action.session_devices"))
         self.name.setText(
-            self._title or (self._entry.key if self._entry else t("workspace.no_device"))
+            self._profile_name
+            or self._title
+            or (self._entry.key if self._entry else t("workspace.no_device"))
         )
-        self.summary.setVisible(self._count is not None)
+        self.summary.setVisible(not self._profile_name and self._count is not None)
         if self._count is not None:
             self.summary.setText(t("workspace.commands", count=self._count))

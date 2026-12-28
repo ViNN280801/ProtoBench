@@ -494,6 +494,12 @@ Working with connection profiles. Press `Connection profiles...` to open the man
 - `Export...` and `Import...` - export to a portable `.json` file or import a previously saved file (filter `JSON files and backups (*.json *.bak)` lets you import a `.bak` file directly).
 - `Restore from backup...` - restores a profile from a backup copy in `backups`.
 
+**Instrument photo.** Select a saved profile in Connection profiles or use New to create one. Click Add photo... and choose a still PNG, JPEG or WebP file up to 24 MiB and 32 megapixels, with neither side over 16384 pixels.
+
+Choose a frame shape, zoom in and reposition the image by dragging or using the arrow keys. Enter a rotation from 0 to 360° in 0.1° increments or use the quarter-turn buttons. Preview shows just the framed area. Reset to defaults starts over. Apply saves the result.
+
+The photo appears next to the profile name and on the connection panel when you apply the profile. Exports and backups include the cropped PNG, up to 384 pixels on its longest side. The original file stays unchanged. Use Crop and rotate... to edit the saved crop again. To recover areas outside it, use Replace photo... and select the original. Remove photo asks for confirmation before removing the image from this profile.
+
 In the panel itself, `Use profile` (`connection_profiles.apply`) and `Save changes` (`connection_profiles.save`) work next to the profile selector. Applying a profile does NOT auto-connect the channel: after parameters are copied to the panel, press `Connect` yourself. If current channel parameters differ from the saved profile, the profile name carries the suffix ` (modified)` (`{name} (modified)`). Changing profiles while the channel is open requires disconnecting first (`Disconnect the channel before applying another profile.`). Applying over unsaved parameter edits asks `Discard unsaved connection changes and apply this profile?`.
 
 Profiles are not rigidly tied to one physical USB socket when a device is recognized by serial number, but they track device identity: if the saved device disappears or changes key, a hint shows its name (`Device name in this profile: {name}`) and asks you to verify the device before saving.
@@ -1479,6 +1485,10 @@ In the GUI you interact with this world through standard panels: session connect
 <a id="sec-programs"></a>
 ## 6. Programs and experiments
 
+Open a protocol and choose **Programs → New program**. Enter a name, pick a command or start empty and select **Create**. You can edit commands offline. Select a step to set parameters, timeout and error policy. The arrow next to **Add step** offers more step types. To add a child, select a loop or condition, choose the destination and click **Insert**. Use **Save** to choose a file. Check the role bindings and cleanup steps before running.
+
+The current step marker clears when the run ends. A green summary confirms successful cleanup. Check the device and any unconfirmed commands if the warning is red.
+
 ### 6.1 Experiment model and roles
 
 <a id="sec-exp-model"></a>
@@ -2089,6 +2099,10 @@ For a completed run, pass its folder directly to `export_run`. For example, `exp
 <a id="sec-plots"></a>
 ## 7. Plots
 
+In **Data**, choose a numeric reply field or a program series. If the list is empty, choose **Open terminal**, send a command with a numeric reply field and return to **Plots**. Click **Plot signal** for the first trace and **Add plot** for another. Further replies extend the trace. The session keeps up to 512 recent values for each of 128 fields before plotting. Switching protocols clears reply history.
+
+Opening **Plots** displays a simple declared single-series graph against run time. A series source can specify `counted_csv` with `period_ms` and `samples` for an ASCII block containing the cumulative count followed by comma-separated samples, newest first. The first sample has count one. Overlap is discarded and incomplete capture is reported at the end of a completed run.
+
 ### 7.1 Plot area and settings panel
 
 <a id="sec-plots-area"></a>
@@ -2096,7 +2110,7 @@ The plots area opens on the `Plots` work tab (`Alt+4` or `View` -> `Plots`). The
 
 Top button row of `Plots` area:
 
-- `Plot` (tooltip `Add a plot`) adds a canvas. With no recorded series, it starts with `Signal` and the title `Current plot`. Additional canvases stack vertically and share the X axis.
+- **Add plot** adds the selected source to a separate canvas.
 - `Export` (`plots.export`, tooltip `Export image, data or plot template` - opens modal `Plot export` dialog). On master this button is enabled (`self.export.setEnabled(True)`) and connected to `open_export_dialog`.
 - `Cursor` (`plots.cursor`, checkable `check box`) - enables cursor value readout on the plot. When active, a readout line in format `t = {x}, y = {y}` (`plots.cursor_values`) shows coordinates along X (time or series-X value in X-Y mode) and Y.
 - `Follow` (`plots.follow`, tooltip `Resume auto-scroll to the latest points` - button `plots.follow`) - resumes auto-scrolling to the newest tail after you dragged or wheeled back into earlier data. Distinct from `Auto-scroll` checkbox in the right settings panel (`lbl_auto_scroll`): toolbar `Follow` is a one-click jump-to-tail-and-follow command, whereas the checkbox edits model property `auto_scroll` and auto-scroll window in seconds.

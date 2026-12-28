@@ -8,6 +8,7 @@
 </p>
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#programs-and-measurements">Programs and plots</a> ·
   <a href="#observe-traffic">Observe traffic</a> ·
   <a href="#connect-a-device">Connect a device</a> ·
   <a href="#build">Build</a> ·
@@ -15,7 +16,7 @@
   <a href="docs/manual/ru.md">Руководство на русском</a>
 </p>
 
-![Three photometer measurements in Plots and the decoded reply in Exchange](docs/images/workspace.png)
+![Three absorbance readings from the built-in photometer simulator](docs/images/workspace.png)
 
 ProtoBench is a desktop workbench for testing devices that use byte protocols.
 Describe a frame once, then use it in the terminal, in a repeatable measurement
@@ -23,6 +24,9 @@ program or in the simulator. Work with serial ports, USB, HID, raw Ethernet,
 UDP and TCP clients or servers with optional TLS.
 
 ## Quick start
+
+**Linux ZIP** · Extract the archive and run the enclosed `ProtoBench` executable.
+If your archive tool did not retain permissions, run `chmod +x ProtoBench` inside the extracted folder.
 
 **Windows ZIP** · Extract the archive and open `ProtoBench.exe`. The package
 includes Python and Qt. The built-in example works in either edition.
@@ -36,20 +40,18 @@ uv run --locked -m protobench
 
 ### Measure absorbance without hardware
 
-![Terminal start card showing the photometer simulator button](docs/images/start.png)
+![Getting started with Profiles, Connection and Simulator](docs/images/start.png)
 
-1. On the **Terminal** start card, select **Open example: photometer simulator**.
-   If the card is hidden, open **File > New session** with <kbd>Ctrl</kbd>+<kbd>T</kbd>.
-2. ProtoBench starts a local TCP simulator on `127.0.0.1`, loads the connection
-   profile, protocol and program, and connects. If the status bar asks you to
-   connect, choose **Session > Connect**.
-3. Open **Program** and click **Run** or press <kbd>F5</kbd>. The program
-   warms up the simulated lamp, takes three measurements and switches it off.
-4. Open **Plots** and click **Plot**. Zoom in on the right edge to separate
-   the three points. The simulator uses a fixed reading, so a horizontal line
-   is expected.
-5. In **Exchange**, enable **Decoding** and select a reply to inspect the
-   absorbance `A` and `status` fields.
+1. On **Getting started**, click **Simulator**. The photometer example opens
+   in **Programs**. It connects to a local TCP simulator and loads the
+   connection profile, protocol and program together.
+2. Choose **Run** or press <kbd>F5</kbd>. The program warms up the simulated
+   lamp, takes three measurements and switches it off.
+3. In **Plots**, choose **Program · absorbance (absorbance)** under **Data**
+   and click **Plot signal**. The three dots have the same height because
+   the simulator returns a fixed reading.
+4. Open **Exchange** from the status bar, enable **Decoding** and select a
+   reply to inspect the absorbance `A` and `status` fields.
 
 Try one request by hand after the run. In **Terminal**, select **Command**,
 type `read_a` and press <kbd>Enter</kbd>. Look for a one-byte request `21`
@@ -61,7 +63,7 @@ the next four encode `A` and the last byte is the status.
 
 ## Observe traffic
 
-Open **View > Observe device traffic...**. Choose a ProtoBench session for
+Open **Observation**. Choose a ProtoBench session for
 new requests, replies and channel events, **External device...** for a
 [separate passive source](#observe-an-external-device), or **Open dump...**
 for a file. Watching an existing session requires no additional privileges
@@ -214,14 +216,63 @@ share a 0.5 s wait. Pending writers continue reporting their status.
 
 ## Programs and measurements
 
-1. In **Program**, open **Definitions** to set up roles, variables and series.
-   Assign a session to each role in **Step properties**.
-2. Add steps, schedule polling in **Monitors** and set conditions in **Guards**.
-   Check **Trial run on the simulator** to test the sequence without sending
-   commands to instruments.
-3. Open **Plots** to watch live readings or export images, CSV and XLSX.
-   Use **File > Run logs...** to export a completed run or recover readings
-   after an interruption. Recovery never resumes the program.
+### Write your first program
+
+Open your device protocol or start with the photometer above. You can
+prepare a program offline. Creating a program sends no commands.
+
+1. Choose **Programs → New program**. Enter a name. Pick a first command
+   by name or choose **Start with no steps**, then click **Create**.
+
+   ![Naming a program and choosing Measure absorbance](docs/images/new-program.png)
+
+2. Select a row and edit its command, parameters, timeout and error action
+   in **Step properties**. The arrow next to **Add step** offers other step
+   types. To repeat a request, add a loop, set its count or duration, select
+   the loop and use **Insert** to add a command inside it. **Add step**
+   continues the outer sequence.
+3. Click **Save** to choose a program file. In **Role bindings**, check
+   that each role uses the intended session. Review the cleanup steps
+   before running on hardware. **Trial run on the simulator** lets you
+   test the sequence without sending it to the device.
+
+![Editing a command, timeout and role binding beside the step list](docs/images/edit-program.png)
+
+Select **After a duration** and enter `30000` ms to poll for 30 seconds.
+Place a wait and the measurement command inside the loop. The wait
+prevents back-to-back requests.
+
+![A timed loop with a wait and a measurement request](docs/images/loop.png)
+
+During a run, **Current** follows the active step. After completion, check
+the progress column and the cleanup summary. Green means cleanup succeeded.
+A red warning identifies a failure or an unconfirmed command. Check the
+instrument before starting another run.
+
+### Plot a reply or a recorded series
+
+- **From the terminal** · Send a request in **Command** mode. In **Plots**,
+  open **Data**, choose a numeric field such as **Reply · read_a / A** and
+  click **Plot signal**. Send the request again to extend the same trace.
+  Before plotting, the session keeps up to 512 readings per field for up to
+  128 command/field pairs. Switching protocols clears these reply traces.
+- **From a program** · Choose a **Program** series. When a program specifies
+  a single time-based curve, opening **Plots** displays it automatically.
+  Use **Add plot** for a second signal and **Export** for an image or table.
+- **If the list is empty** · Use **Open terminal** and send a command with
+  a numeric reply. A raw byte dump alone has no named numeric fields.
+  You can also define a series under **Programs → Definitions**.
+
+The example below shows a real RI-201 refractive index detector. The
+instrument returned overlapping blocks of samples. The program used the
+sample counter to reconstruct 300 readings at 100 ms intervals. The blue
+trace shows the signal in nRIU. The time axis includes program setup.
+The standard client ships without instrument profiles.
+
+![Thirty seconds of actual RI-201 detector signal on the Plots page](docs/images/rid-signal.png)
+
+Open **Run logs** to export a completed run or recover readings after an
+interruption. Recovery never resumes the program.
 
 | Run or resume | Pause | Step while paused | Normal stop | Disconnect |
 | --- | --- | --- | --- | --- |
@@ -233,10 +284,17 @@ See [Programs and experiments](docs/manual/en.md#sec-programs) and
 
 ## Connection profiles and settings
 
-Choose **Session > Connection profiles...** and **New** to save a configuration.
-**Use profile** loads it into the current session. Choose **Connect** when ready.
-A changed profile is marked **modified** until you select **Save changes**.
-Each session keeps its own draft across restarts.
+Open **Profiles** and choose **New** to save a configuration. **Use profile**
+loads it into the current session. Choose **Connect** when ready. A changed
+profile is marked **modified** until you select **Save changes**.
+
+Select a saved profile and click **Add photo...**. Choose a still PNG,
+JPEG or WebP, drag to reframe, zoom, rotate through 360° and click **Apply**.
+**Reset** restores the framing before you apply it. A portable PNG of up to
+384 pixels per side travels with the profile. Keep the original if you want
+to include an area outside the saved crop later.
+
+![Profile photo editor with crop grid, zoom and rotation](docs/images/profile-photo.png)
 
 **Reconnect automatically** retries after a temporary failure. By default the
 delay starts at 500 ms and doubles up to 30 seconds. **Disconnect** stops retries.

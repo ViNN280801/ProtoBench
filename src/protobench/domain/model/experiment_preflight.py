@@ -701,6 +701,15 @@ def _series_checks(doc: ExperimentDocument, st: _Static) -> None:
         if (s.source is None) == (not s.expression):
             st.add(issue("experiment.step_shape", here, kind="series"))
         if s.source is not None:
+            block = s.source.counted_csv
+            if block is not None and not (
+                _is_int(block.period_ms)
+                and 1 <= block.period_ms <= 86_400_000
+                and _is_int(block.samples)
+                and 1 <= block.samples <= 10_000_000
+                and block.samples * block.period_ms <= 86_400_000
+            ):
+                st.add(issue("experiment.step_shape", here, kind="counted_csv"))
             if (
                 not _is_str(s.source.role)
                 or s.source.role not in st.role_ids

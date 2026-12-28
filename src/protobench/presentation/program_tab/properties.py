@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any
 
@@ -56,10 +56,12 @@ class StepPropertiesPanel(QWidget):
         self._editor: ExperimentEditor | None = None
         self._step_id: str | None = None
         self._fixed_selected = False
+        self._branch_selected = False
         self._loading = False
         self._on_changed: Callable[[], None] = _noop
         self._command_names: CommandNames = _empty_names
         self._command_ids: CommandIds = _empty_names
+        self.command_labels: Callable[[str, bool], Mapping[str, str] | None] = lambda _, __: None
         self._row_labels: dict[str, QLabel] = {}
         self._unsub_mode: Callable[[], None] | None = None
 
@@ -129,9 +131,10 @@ class StepPropertiesPanel(QWidget):
         self.program_on_error.blockSignals(False)
         self.refresh()
 
-    def show_step(self, step_id: str | None, *, fixed: bool = False) -> None:
+    def show_step(self, step_id: str | None, *, fixed: bool = False, branch: bool = False) -> None:
         self._step_id = step_id
-        self._fixed_selected = fixed
+        self._fixed_selected = fixed and not branch
+        self._branch_selected = branch
         self.refresh()
 
     def refresh(self) -> None:
@@ -175,13 +178,27 @@ class StepPropertiesPanel(QWidget):
 
         self.title_label.setVisible(step is not None or self._fixed_selected)
         self.form_host.setVisible(step is not None)
+        self._show_hint(editor, step)
+
+    def _show_hint(self, editor: ExperimentEditor, step: Step | None) -> None:
+        t = self._t
         mode = editor.mode
         if mode is EditMode.LOCKED:
             self.hint_label.setText(t("programs.props.locked_running"))
         elif mode is EditMode.PARAMS_ONLY:
             self.hint_label.setText(t("programs.props.paused_only_params"))
+        elif self._branch_selected:
+            self.hint_label.setText(t("program_builder.branch_hint"))
+        elif isinstance(step, SendStep):
+            self.hint_label.setText(
+                t("program_builder.send_hint")
+                if self.widgets["command"].count()
+                else t("program_builder.manual_hint")
+            )
         elif step is not None:
             self.hint_label.clear()
+        elif not editor.model.program and not self._fixed_selected:
+            self.hint_label.setText(t("program_builder.empty_hint"))
         self.hint_label.setVisible(bool(self.hint_label.text()))
 
     def _clear_form(self) -> None:
@@ -234,6 +251,20 @@ class StepPropertiesPanel(QWidget):
             self._build_send_fields(step, free, param_ok)
         self._build_w27_fields(step, free)
         if isinstance(step, LoopStep):
+            if step.until is None:
+                mode = QComboBox(self.form_host)
+                mode.setObjectName("prop_loop_mode")
+                mode.addItem(t("program_builder.by_count"))
+                mode.addItem(t("program_builder.by_time"))
+                mode.setCurrentIndex(int(step.duration_ms is not None))
+                mode.currentIndexChanged.connect(self._commit_loop_mode)
+                self.widgets["loop_mode"] = mode
+                self._add_row("loop_mode", "program_builder.mode", mode, free)
+            if step.duration_ms is not None:
+                limit = self._make_spin("prop_loop_duration_ms", step.duration_ms)
+                limit.editingFinished.connect(lambda: self._commit_int("duration_ms", limit))
+                self.widgets["duration_ms"] = limit
+                self._add_row("duration_ms", "programs.props.duration", limit, free)
             if step.count is not None:
                 count = self._make_spin("prop_count", step.count)
                 count.editingFinished.connect(lambda: self._commit_int("count", count))
@@ -302,12 +333,7 @@ class StepPropertiesPanel(QWidget):
             self.widgets["series"] = series_box
             self._add_row("series", "programs.props.series", series_box, free)
         if isinstance(step, WaitFrameStep):
-            wf_cmd = QLineEdit(self.form_host)
-            wf_cmd.setObjectName("prop_wait_frame_command")
-            wf_cmd.setText(step.command)
-            wf_cmd.editingFinished.connect(lambda: self._commit_text("command", wf_cmd.text()))
-            self.widgets["command"] = wf_cmd
-            self._add_row("command", "programs.props.command", wf_cmd, free)
+            self._command_field(step.role, step.command, free, request=False)
         if isinstance(step, WaitStep) and step.duration_ms is not None:
             duration = self._make_spin("prop_duration_ms", step.duration_ms)
             duration.editingFinished.connect(lambda: self._commit_int("duration_ms", duration))
@@ -371,23 +397,41 @@ class StepPropertiesPanel(QWidget):
         if len(selected) <= MAX_RECORD_SERIES and editor.update_step(sid, series=selected):
             self._changed()
 
+    def _command_field(self, role: str, selected: str, free: bool, *, request: bool) -> None:
+        labels = self.command_labels(role, request)
+        if labels is None:
+            labels = {key: key for key in self._command_ids(role)}
+        if not request and not labels:
+            edit = QLineEdit(selected, self.form_host)
+            edit.setObjectName("prop_wait_frame_command")
+            edit.editingFinished.connect(lambda: self._commit_text("command", edit.text()))
+            self.widgets["command"] = edit
+            self._add_row("command", "programs.props.command", edit, free)
+            return
+        command = QComboBox(self.form_host)
+        command.setObjectName("prop_command" if request else "prop_wait_frame_command")
+        command.setEditable(True)
+        command.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        command.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        for key, label in labels.items():
+            command.addItem(label, key)
+        command.setCurrentIndex(command.findData(selected))
+        if command.currentIndex() < 0:
+            command.setEditText(selected)
+        command.activated.connect(self._on_command_activated)
+        line = command.lineEdit()
+        if line is not None:
+            line.editingFinished.connect(partial(self._finish_command, command))
+        self.widgets["command"] = command
+        self._add_row("command", "programs.props.command", command, free)
+
     def _build_send_fields(self, step: SendStep, free: bool, param_ok: bool) -> None:
         editor = self._editor
         assert editor is not None
         t = self._t
-        command = QComboBox(self.form_host)
-        command.setObjectName("prop_command")
-        command.setEditable(True)
-        for cmd in self._command_ids(step.send.role):
-            command.addItem(cmd, cmd)
-        command.setCurrentText(step.send.command)
-        command.activated.connect(self._on_command_activated)
-        line = command.lineEdit()
-        if line is not None:
-            line.editingFinished.connect(lambda: self._commit_command(command.currentText()))
-        self.widgets["command"] = command
-        self._add_row("command", "programs.props.command", command, free)
-
+        self._command_field(step.send.role, step.send.command, free, request=True)
         role_box = QComboBox(self.form_host)
         role_box.setObjectName("prop_role")
         for role in editor.model.roles:
@@ -474,7 +518,16 @@ class StepPropertiesPanel(QWidget):
     def _on_command_activated(self, _index: int) -> None:
         box = self.widgets.get("command")
         if isinstance(box, QComboBox):
-            self._commit_command(box.currentText())
+            self._finish_command(box)
+
+    def _finish_command(self, box: QComboBox) -> None:
+        if self.widgets.get("command") is not box:
+            return
+        text = box.currentText().strip()
+        index = box.currentIndex()
+        if index < 0 or box.itemText(index) != text:
+            index = box.findText(text)
+        self._commit_command(box.itemData(index) if index >= 0 else text)
 
     def _commit_command(self, text: str) -> None:
         editor, sid = self._editor, self._step_id
@@ -500,6 +553,18 @@ class StepPropertiesPanel(QWidget):
             ms = None if value == 0 else value
             if editor.update_step(sid, timeout_ms=ms):
                 self._changed()
+
+    def _commit_loop_mode(self, index: int) -> None:
+        editor, sid = self._editor, self._step_id
+        if editor is None or sid is None or self._loading or index not in (0, 1):
+            return
+        step = editor.find_step(sid)
+        if not isinstance(step, LoopStep) or step.until is not None:
+            return
+        if editor.update_step(
+            sid, count=None if index else 10, duration_ms=30_000 if index else None
+        ):
+            self._changed()
 
     def _commit_int(self, field: str, spin: QSpinBox) -> None:
         editor, sid = self._editor, self._step_id

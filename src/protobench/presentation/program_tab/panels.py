@@ -90,6 +90,8 @@ class BindingPanel(QWidget):
         t = self._t
         self._loading = True
         try:
+            for previous in self._session_combos.values():
+                previous.hide()
             self.table.setRowCount(len(document.roles))
             self._session_combos = {}
             for row, role in enumerate(document.roles):
@@ -291,7 +293,7 @@ class CleanupPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("programs_cleanup_result")
-        self.setProperty("role", "banner")
+        self.setProperty("role", "card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self._t: TFunc = blank_t
         self.verdicts: dict[str, CleanupVerdict] = {}
@@ -349,8 +351,8 @@ class CleanupPanel(QFrame):
         verdicts: Mapping[str, CleanupVerdict] | None = None,
     ) -> None:
         self._progress = (stage, total)
-        if verdicts is not None:
-            self.verdicts = dict(verdicts)
+        self._unconfirmed.clear()
+        self.verdicts = dict(verdicts or {})
         self.progress_label.setText(
             self._t("programs.cleanup.stage_progress", stage=stage, total=total)
         )
@@ -378,14 +380,31 @@ class CleanupPanel(QFrame):
         self.acknowledged = True
         self.setVisible(False)
 
-    def _render(self) -> None:
-        if not self.verdicts or self.acknowledged:
-            return
-        t = self._t
-        all_ok = all(
-            v in (CleanupVerdict.DONE, CleanupVerdict.NOT_NEEDED) for v in self.verdicts.values()
+    def _set_role(self, role: str) -> None:
+        if self.property("role") != role:
+            self.setProperty("role", role)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+
+    @property
+    def failed(self) -> bool:
+        return bool(self._unconfirmed) or any(
+            v in (CleanupVerdict.FAILED, CleanupVerdict.NOT_REACHABLE)
+            for v in self.verdicts.values()
         )
-        summary = t("programs.cleanup.summary_ok" if all_ok else "programs.cleanup.summary_failed")
+
+    def _render(self) -> None:
+        t = self._t
+        summary = ""
+        if self.failed:
+            self._set_role("banner")
+            summary = t("programs.cleanup.summary_failed")
+        elif self._progress is None and CleanupVerdict.DONE in self.verdicts.values():
+            self._set_role("cleanupSuccess")
+            summary = t("programs.cleanup.summary_ok")
+        else:
+            self._set_role("card")
         lines = [
             t("programs.cleanup.line", role=rid, verdict=verdict_text(v, t))
             for rid, v in sorted(self.verdicts.items())
@@ -395,4 +414,4 @@ class CleanupPanel(QFrame):
             for rid, cmds in sorted(self._unconfirmed.items())
             if cmds
         ]
-        self.body_label.setText("\n".join([summary, *lines, *extra]))
+        self.body_label.setText("\n".join(filter(None, [summary, *lines, *extra])))
