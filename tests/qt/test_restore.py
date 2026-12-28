@@ -30,7 +30,14 @@ SCRIPT = textwrap.dedent(
     app = QApplication(sys.argv[:1])
     ctx = build(app, path)
     window = MainWindow(ctx)
-    window.show()
+    if mode == "maximized":
+        ctx.settings.set(app_keys.CONFIRM_EXIT, False)
+        window.exchange.restore_panel()
+        window.showMaximized()
+    else:
+        if mode == "desktop":
+            window.use_desktop()
+        window.show()
     app.processEvents()
     if mode == "first":
         ctx.settings.set(app_keys.CONFIRM_EXIT, False)
@@ -49,6 +56,8 @@ SCRIPT = textwrap.dedent(
         "title": window.windowTitle(),
         "title_key": ctx.t("app.name"),
         "geometry": [window.geometry().getRect()],
+        "maximized": window.isMaximized(),
+        "exchange": window.exchange.isVisible(),
         "frame": [window.frameGeometry().getRect()],
         "sessions": list(window.sessions.names()),
         "auto_numbers": list(window.sessions.auto_numbers()),
@@ -124,3 +133,13 @@ def test_restart_restores_geometry_language_theme_and_sessions(
     assert before[0] != after[0]
     assert after[0] == second["english_default_name"]
     assert second["current"] == 1
+
+
+def test_desktop_restores_maximized_window_and_exchange_dock(
+    settings_file: Path, tmp_path: Path
+) -> None:
+    first = run("maximized", settings_file, tmp_path)
+    assert first["closed"] and first["maximized"] and first["exchange"]
+    for _ in range(2):
+        reopened = run("desktop", settings_file, tmp_path)
+        assert reopened["maximized"] and reopened["exchange"] and reopened["closed"]

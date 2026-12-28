@@ -58,7 +58,9 @@ class Desktop(Chrome):
         self.stack = QStackedWidget(self)
         self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.content.addWidget(self.stack, 1)
-        self.workspace = window.takeCentralWidget()
+        # A maximized window can still have a pending dock layout after restoreState().
+        # Keep its central widget alive through the first resize and move only the tabs.
+        self.workspace = window.tabs
         self.stack.addWidget(self.workspace)
         self.home = QWidget(self.stack)
         self.home_layout = QVBoxLayout(self.home)
@@ -89,7 +91,9 @@ class Desktop(Chrome):
         self._strip_container = QWidget(self)
         self._strip_container.hide()
         window.exchange.strip.setParent(self._strip_container)
-        window.setCentralWidget(self)
+        layout = window.centralWidget().layout()
+        assert layout is not None
+        layout.addWidget(self)
 
     @property
     def tab(self) -> SessionTab:
