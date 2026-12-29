@@ -1176,6 +1176,8 @@ class MainWindow(QMainWindow):
     def _on_theme_changed(self) -> None:
         self.ctx.icons.set_theme(self.ctx.themes.theme)
         self.actions_.refresh_icons()
+        if self.observation is not None:
+            self.observation.refresh_icons()
         self.exchange.retranslate()
         for tab in self._tab_of.values():
             tab.retranslate()

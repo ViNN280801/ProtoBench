@@ -6,6 +6,7 @@ from dataclasses import replace
 from string import hexdigits
 
 from PySide6.QtCore import QDateTime, QLocale, QSignalBlocker, QTimeZone, Qt, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -277,11 +278,8 @@ class FilterBar(QWidget):
         self._workspace = True
         self.expanded.toggled.disconnect(self._options_panel.setVisible)
         self._options_panel.hide()
-        self.query.addAction(
-            self._ctx.icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition
-        )
-        self.expanded.setIcon(self._ctx.icons.icon("filter"))
-        self.clear_button.setIcon(self._ctx.icons.icon("profile-reset"))
+        self._search_action = QAction(self.query)
+        self.query.addAction(self._search_action, QLineEdit.ActionPosition.LeadingPosition)
         scroll = QScrollArea(parent)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -331,6 +329,11 @@ class FilterBar(QWidget):
         content.setAutoFillBackground(False)
         self.rule_row.setVisible(bool(self._rules))
         return scroll
+
+    def refresh_icons(self) -> None:
+        self._search_action.setIcon(self._ctx.icons.icon("search"))
+        self.expanded.setIcon(self._ctx.icons.icon("filter"))
+        self.clear_button.setIcon(self._ctx.icons.icon("profile-reset"))
 
     def _select_rule(self, index: int) -> None:
         if index >= 0:

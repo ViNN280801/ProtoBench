@@ -13,8 +13,10 @@ from pytestqt.qtbot import QtBot
 from protobench.application.exchange import Exchange
 from protobench.application.observation import Source
 from protobench.application.observation_filters import Filters
+from protobench.application.settings import app_keys
 from protobench.domain.transport import Rx, Tx
 from protobench.presentation.context import UiContext
+from protobench.presentation.main_window import MainWindow
 from protobench.presentation.observation import ObservationWindow
 from qt.layout_probe import clipped_widgets
 
@@ -78,6 +80,67 @@ def test_inline_controls_fit_and_filter_state_survives(
             assert page.filters.filters() == Filters()
     finally:
         page.shutdown()
+
+
+def test_theme_switch_refreshes_visible_and_hidden_workspace_icons(
+    qtbot: QtBot, ui_ctx: UiContext
+) -> None:
+    ui_ctx.discovery = None
+    ui_ctx.channel_sessions = None
+    ui_ctx.settings.set(app_keys.CONFIRM_EXIT, False)
+    window = MainWindow(ui_ctx)
+    qtbot.addWidget(window)
+    window.use_desktop()
+    window.show()
+    desktop = window.desktop
+    assert desktop is not None
+    desktop.navigate("observation")
+    page = window.observation
+    assert page is not None
+    query = page.filters.query
+    query.setText("meter")
+    query.setFocus()
+    query.setSelection(1, 3)
+    qtbot.waitUntil(query.hasFocus)
+    filters = page.filters.filters()
+    actions = query.actions()
+    (search,) = actions
+    panel = desktop.tab.panel
+    reference = panel._reference
+    controls = (
+        (page.external, "session-new"),
+        (page.reset_limits, "profile-reset"),
+        (page.record, "save"),
+        (page.pause, "pause"),
+        (page.filters.expanded, "filter"),
+        (page.filters.clear_button, "profile-reset"),
+        (search, "search"),
+        (panel.profile_button, "conn-profile"),
+        (panel.reconnect_button, "reconnect"),
+        (reference.protocol, "frame-preview"),
+        (reference.programs, "run"),
+        (reference.devices, "discover"),
+    )
+    for section, theme in (("observation", "nord"), ("connection", "light")):
+        if section == "connection":
+            desktop.navigate(section)
+        assert page.isVisible() == (section == "observation")
+        action = next(a for a in window._theme_group.actions() if a.data() == theme)
+        action.trigger()
+        QApplication.processEvents()
+
+        assert ui_ctx.themes.choice == theme
+        assert window.observation is page
+        assert query.actions() == actions
+        assert page.filters.filters() == filters
+        if page.isVisible():
+            assert query.hasFocus() and query.selectedText() == "ete"
+        stale = [
+            name
+            for control, name in controls
+            if control.icon().pixmap(16).toImage() != ui_ctx.icons.icon(name).pixmap(16).toImage()
+        ]
+        assert not stale
 
 
 def test_inline_escape_during_recording_and_related_rows(

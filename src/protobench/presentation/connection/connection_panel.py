@@ -364,7 +364,6 @@ class ConnectionPanel(QWidget):
     def _build(self) -> None:
         self.profile_button = QPushButton(self)
         self.profile_button.setObjectName("profile_manager")
-        self.profile_button.setIcon(self._ctx.icons.icon("conn-profile"))
         self.profile_button.clicked.connect(self.profiles_requested.emit)
         self.profile_name = QLabel(self)
         self.profile_name.setTextFormat(Qt.TextFormat.PlainText)
@@ -372,7 +371,6 @@ class ConnectionPanel(QWidget):
         self.retry = RetryEditor(self._ctx, self)
         self.retry.changed.connect(self._on_retry)
         self.reconnect_button = QPushButton(self)
-        self.reconnect_button.setIcon(self._ctx.icons.icon("reconnect"))
         self.reconnect_button.clicked.connect(self.reconnect)
         self._heading = QLabel(self)
         self._heading.setProperty("role", "heading")
@@ -1876,7 +1874,9 @@ class ConnectionPanel(QWidget):
         """Every text in the current language."""
         t = self._ctx.t
         self.retry.retranslate()
+        self.profile_button.setIcon(self._ctx.icons.icon("conn-profile"))
         self.profile_button.setText(t("action.session_profiles"))
+        self.reconnect_button.setIcon(self._ctx.icons.icon("reconnect"))
         self.reconnect_button.setText(t("action.session_reconnect"))
         self._workspace_texts()
         self.type_combo.setToolTip(t("connection.type"))

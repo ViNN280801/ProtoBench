@@ -107,13 +107,10 @@ class ReferenceCard(QFrame):
         self.summary.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self.protocol = QPushButton(self)
         self.protocol.setObjectName("connection_protocol")
-        self.protocol.setIcon(ctx.icons.icon("frame-preview"))
         self.programs = QPushButton(self)
         self.programs.setObjectName("connection_programs")
-        self.programs.setIcon(ctx.icons.icon("run"))
         self.devices = QPushButton(self)
         self.devices.setObjectName("channel_devices")
-        self.devices.setIcon(ctx.icons.icon("discover"))
         header = QHBoxLayout()
         header.addWidget(self.heading, 1)
         header.addWidget(self.devices)
@@ -164,8 +161,11 @@ class ReferenceCard(QFrame):
     def retranslate(self) -> None:
         t = self.ctx.t
         self.heading.setText(t("workspace.selected"))
+        self.protocol.setIcon(self.ctx.icons.icon("frame-preview"))
         self.protocol.setText(t("work.protocol"))
+        self.programs.setIcon(self.ctx.icons.icon("run"))
         self.programs.setText(t("work.programs"))
+        self.devices.setIcon(self.ctx.icons.icon("discover"))
         self.devices.setText(t("action.session_devices"))
         self.name.setText(
             self._profile_name

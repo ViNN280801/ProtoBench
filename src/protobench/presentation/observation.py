@@ -283,6 +283,14 @@ class ObservationWindow(QDialog):
         self.filters.expanded.toggled.connect(self._show_filters)
         self._show_filters(self.filters.expanded.isChecked())
         self._workspace_inspector()
+        self.refresh_icons()
+        self._reflow()
+        self.retranslate()
+
+    def refresh_icons(self) -> None:
+        if not self._workspace:
+            return
+        self.filters.refresh_icons()
         for button, name in (
             (self.external, "session-new"),
             (self.reset_limits, "profile-reset"),
@@ -290,8 +298,6 @@ class ObservationWindow(QDialog):
             (self.pause, "pause"),
         ):
             button.setIcon(self.ctx.icons.icon(name))
-        self._reflow()
-        self.retranslate()
 
     def _show_filters(self, expanded: bool) -> None:
         old, new = (self._split, self._options) if expanded else (self._options, self._split)
