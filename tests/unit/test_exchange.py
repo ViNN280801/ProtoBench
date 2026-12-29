@@ -45,6 +45,33 @@ def test_immediate_eviction_does_not_retain_pending_rx() -> None:
     assert row.command_id == "ok"
 
 
+def test_decode_cursor_survives_a_long_pause_without_replaying_new_rows() -> None:
+    log = Exchange("s")
+    log.post(Rx(1, b"a"))
+    log.post(Rx(2, b"b"))
+    paused = log.since(0)
+    log.post(Frame(3, b"a", received=Received(b"a", b"a", 3, command_id="early")))
+    active = log.since(paused.last, revision=paused.revision)
+    assert [r.seq for r in active.updated] == [1]
+
+    # The second original row decodes after many newer rows have already arrived.
+    for i in range(4, 5004):
+        log.post(Rx(i, b"x", chunk_id=i))
+        received = Received(b"x", b"x", i, command_id="new")
+        log.post(Frame(i, b"x", received=received, chunk_id=i))
+    log.post(Frame(5004, b"b", received=Received(b"b", b"b", 5004, command_id="late")))
+
+    recent = log.since(active.last, revision=active.revision)
+    resumed = log.since(paused.last, revision=paused.revision)
+    assert [r.seq for r in recent.updated] == [2]
+    assert {r.seq: r.command_id for r in resumed.updated} == {1: "early", 2: "late"}
+    assert len(resumed.records) == 5000
+    assert all(r.command_id == "new" for r in resumed.records)
+    assert not log.since(resumed.last, revision=resumed.revision).updated
+    assert not log.since(paused.last).updated
+    assert all(not r.frames for r in paused.records)
+
+
 def test_escapes_and_hex() -> None:
     assert CommandLine("hex", "00ff 1C").data() == b"\0\xff\x1c"
     assert CommandLine("text", r"Hi\r\n\t\\\xFF", "crlf").data() == b"Hi\r\n\t\\\xff\r\n"

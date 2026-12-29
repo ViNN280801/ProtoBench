@@ -63,7 +63,8 @@ class FrameDecode:
     tx_id: int | None = None
 
 
-_SIDE_TABLE_ROW_COST = 256
+# Includes the decoded-row index, its revision and the reference to the ring record.
+_SIDE_TABLE_ROW_COST = 384
 
 
 def _frame_decode_cost(entry: FrameDecode) -> int:
@@ -147,6 +148,13 @@ class Record:
         )
 
 
+@dataclass(slots=True)
+class _DecodedRow:
+    record: Record
+    revision: int
+    entries: list[FrameDecode]
+
+
 @dataclass(frozen=True, slots=True)
 class Totals:
     rx_bytes: int = 0
@@ -163,6 +171,8 @@ class Batch:
     first: int
     last: int
     lost: int
+    revision: int = 0
+    updated: tuple[Record, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +210,7 @@ type CaptureFactory = Callable[[Capture], Sink]
 
 
 class Exchange:
-    """One ring. Append/evict amortized O(1), reader work O(new rows), O(limit) storage."""
+    """Bounded ring with amortized O(1) append and eviction per row."""
 
     def __init__(self, session: str, limit: int = 200_000, budget: int = 64 * MIB) -> None:
         self.session = session
@@ -208,7 +218,7 @@ class Exchange:
         self.tls = False
         self._ring: deque[Record] = deque()
         self._rx_pending: dict[tuple[bytes, int | None, str], deque[int]] = {}
-        self._decoded: dict[int, list[FrameDecode]] = {}
+        self._decoded: dict[int, _DecodedRow] = {}
         self._decoded_cost: dict[int, int] = {}
         self._chunk_seqs: dict[int, int] = {}
         self._revision = 0
@@ -291,9 +301,9 @@ class Exchange:
 
     def _enrich_locked(self, record: Record) -> Record:
         stored = self._decoded.get(record.seq)
-        if not stored:
+        if stored is None:
             return record
-        entries = tuple(stored)
+        entries = tuple(stored.entries)
         primary = next(
             (e for e in entries if e.tx_id is not None and not e.unsolicited), entries[0]
         )
@@ -324,7 +334,8 @@ class Exchange:
     def enrichments(self, record: Record) -> tuple[FrameDecode, ...]:
         """All per-frame decoded entries paired to this physical Rx record."""
         with self._lock:
-            return tuple(self._decoded.get(record.seq, ()))
+            stored = self._decoded.get(record.seq)
+            return tuple(stored.entries) if stored else ()
 
     def _pending_rx(self, event: Frame) -> Record | None:
         """Pair only by exact chunk identity, or exact legacy raw/tx match consumed once."""
@@ -371,13 +382,21 @@ class Exchange:
                 received.problem.code if received.problem is not None else "",
                 event.matched_tx_id,
             )
-            self._decoded.setdefault(target.seq, []).append(entry)
+            # Reinsert even for a second frame in the same chunk. Each live row appears
+            # once, in order of its latest decode, regardless of the number of readers.
+            self._revision += 1
+            row = self._decoded.pop(target.seq, None)
+            if row is None:
+                row = _DecodedRow(target, self._revision, [])
+            else:
+                row.revision = self._revision
+            row.entries.append(entry)
+            self._decoded[target.seq] = row
             entry_cost = _frame_decode_cost(entry)
             prev_cost = self._decoded_cost.get(target.seq)
             delta = entry_cost if prev_cost is not None else entry_cost + _SIDE_TABLE_ROW_COST
             self._decoded_cost[target.seq] = delta if prev_cost is None else prev_cost + delta
             self._bytes += delta
-            self._revision += 1
             if self._observers:
                 updated = self._enrich_locked(target)
                 for receive in self._observers:
@@ -462,7 +481,21 @@ class Exchange:
             self._limit = max(1, limit)
             self._trim()
 
-    def since(self, after: int) -> Batch:
+    def _updates_locked(self, after: int, revision: int) -> tuple[Record, ...]:
+        updates: list[Record] = []
+        for row in reversed(self._decoded.values()):
+            if row.revision <= revision:
+                break
+            if row.record.seq <= after:
+                updates.append(self._enrich_locked(row.record))
+        return tuple(updates)
+
+    def since(self, after: int, *, revision: int | None = None) -> Batch:
+        """Snapshot new rows and, optionally, later decodes of already delivered rows.
+
+        Pass the previous batch's last and revision together. Both cursors advance
+        under the same lock, so a concurrent decode always reaches this or the next batch.
+        """
         with self._lock:
             rows: list[Record] = []
             for r in reversed(self._ring):
@@ -470,8 +503,16 @@ class Exchange:
                     break
                 rows.append(r)
             first = self._seq - len(self._ring) + 1
+            updates: tuple[Record, ...] = ()
+            if revision is not None and revision != self._revision and after >= first:
+                updates = self._updates_locked(after, revision)
             return Batch(
-                tuple(self._enrich_locked(r) for r in reversed(rows)), first, self._seq, self._lost
+                tuple(self._enrich_locked(r) for r in reversed(rows)),
+                first,
+                self._seq,
+                self._lost,
+                self._revision,
+                updates,
             )
 
     def clear(self) -> None:
