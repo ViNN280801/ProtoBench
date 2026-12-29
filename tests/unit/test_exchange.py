@@ -5,6 +5,7 @@ import pytest
 
 from protobench.application.exchange import Exchange, Record, display_bytes
 from protobench.domain.devices import ChannelKind
+from protobench.domain.receive import Received
 from protobench.domain.transport import Rx, Tx, Frame, TransactionDone, TxStatus, ChannelError
 from protobench.domain.terminal import CommandLine
 from protobench.infrastructure.capture import serialize
@@ -29,6 +30,19 @@ def test_record_memory_is_bounded_and_counts_survive_clear() -> None:
     assert log.stats.rx_bytes == 2653 and log.stats.errors == log.stats.timeouts == 1
     log.reset_stats()
     assert log.stats.rx_bytes == 0
+
+
+def test_immediate_eviction_does_not_retain_pending_rx() -> None:
+    log = Exchange("s", budget=1024)
+    for i in range(10):
+        log.post(Rx(i, bytes([i]) * 2048))
+    log.post(Rx(10, b"x" * 2048, chunk_id=1))
+    assert log.since(0).lost == 11
+    assert not log._rx_pending and not log._chunk_seqs
+    log.post(Rx(11, b"x"))
+    log.post(Frame(12, b"x", received=Received(b"x", b"x", 12, command_id="ok")))
+    (row,) = log.since(0).records
+    assert row.command_id == "ok"
 
 
 def test_escapes_and_hex() -> None:

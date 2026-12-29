@@ -253,7 +253,8 @@ class Exchange:
             if record is None:
                 return
             stored = self._append(record)
-            if isinstance(event, Rx):
+            # An oversized Rx can evict itself. Only retained rows can receive a frame.
+            if isinstance(event, Rx) and self._ring:
                 if event.chunk_id:
                     self._chunk_seqs[event.chunk_id] = stored.seq
                     if len(self._chunk_seqs) > 256:
