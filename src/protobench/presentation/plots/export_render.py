@@ -25,8 +25,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QThread, Signal, QRectF
-from PySide6.QtGui import QPageLayout, QPainter, QPageSize
+from PySide6.QtCore import QThread, Signal
 import shiboken6
 
 from protobench import lazy
@@ -36,6 +35,9 @@ from protobench.application.export_common import (
     IMAGE_FORMATS,
     AtomicFile,
 )
+
+from protobench.application.export_image import ImagePlan, PDF_DPI, SCREEN_DPI
+from protobench.presentation.plots.export_snapshot import PlotSnapshot, plot_size
 
 WHITE_HEX = "#ffffff"
 
@@ -67,6 +69,8 @@ def _render_png(
         ex.params["width"] = 640
     if int(ex.params["height"]) < 32:
         ex.params["height"] = 480
+    if not ImagePlan(SCREEN_DPI, (int(ex.params["width"]), int(ex.params["height"]))).fits:
+        raise ValueError("invalid raster dimensions")
     ex.export(fileName=str(tmp))
 
 
@@ -92,25 +96,10 @@ def _render_svg(
     tmp.write_bytes(svg.replace(b"<svg ", f'<svg width="{w}" height="{h}" '.encode(), 1))
 
 
-def _render_pdf(plot_item: Any, tmp: Path, background: str) -> None:
-    from PySide6.QtGui import QPdfWriter
-
-    writer = QPdfWriter(str(tmp))
-    writer.setResolution(150)
-    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setPageOrientation(QPageLayout.Orientation.Landscape)
-    painter = QPainter()
-    if not painter.begin(writer):
-        raise RuntimeError("pdf painter init failed")
-    try:
-        page_rect = QRectF(painter.viewport())
-        painter.fillRect(page_rect, _bg_color(plot_item, background))
-        scene = plot_item.scene()
-        source = plot_item.mapRectToScene(plot_item.boundingRect())
-        if not source.isEmpty():
-            scene.render(painter, page_rect, source)
-    finally:
-        painter.end()
+def capture_plot(item: Any, plan: ImagePlan, background: str) -> PlotSnapshot:
+    lazy.pyqtgraph()
+    exporters = importlib.import_module("pyqtgraph.exporters")
+    return PlotSnapshot.capture(exporters.ImageExporter(item), plan, _bg_color(item, background))
 
 
 def render_plot_image(
@@ -121,6 +110,7 @@ def render_plot_image(
     background: str = "print",
     width: int | None = None,
     height: int | None = None,
+    dpi: int | None = None,
     protected: Iterable[Path | str] = (),
 ) -> ExportSummary:
     """Render one plot item to PNG, SVG or PDF atomically; print-white by default."""
@@ -140,12 +130,19 @@ def render_plot_image(
         expected_suffix=f".{fmt}",
     )
     with atomic as tmp:
-        if fmt == "png":
-            _render_png(exporters, plot_item, tmp, bg, width, height)
-        elif fmt == "svg":
+        if fmt == "svg":
             _render_svg(exporters, plot_item, tmp, bg, width, height)
+        elif fmt == "png" and dpi is None:
+            _render_png(exporters, plot_item, tmp, bg, width, height)
         else:
-            _render_pdf(plot_item, tmp, background)
+            if fmt == "pdf":
+                plan = ImagePlan(PDF_DPI if dpi is None else dpi)
+            else:
+                w, h = plot_size(plot_item)
+                plan = ImagePlan.png(
+                    width or w, height or h, dpi if dpi is not None else SCREEN_DPI
+                )
+            capture_plot(plot_item, plan, background).save(tmp)
         if not tmp.is_file() or tmp.stat().st_size == 0:
             raise RuntimeError("image export produced an empty file")
         atomic.commit()
