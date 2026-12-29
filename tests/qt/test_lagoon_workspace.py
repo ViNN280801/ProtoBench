@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QTabBar, QToolButton
 
 from protobench.application.settings import monitor
+from protobench.domain.transport import Rx, Tx
 from protobench.presentation.connection.device_catalog import DeviceCatalog
 from protobench.presentation.desktop import Desktop
 from qt.layout_probe import clipped_widgets
@@ -64,3 +67,34 @@ def test_desktop_exchange_preview_and_search(desktop: Desktop) -> None:
     dock.pause.click()
     assert not dock.quick_pause.isChecked() and owner.ctx.settings.get(monitor.FOLLOW)
     assert not clipped_widgets(owner)
+
+
+def test_single_exchange_header_keeps_actions_and_rows(desktop: Desktop) -> None:
+    owner = desktop.owner
+    owner.resize(1366, 768)
+    dock = owner.exchange
+    desktop.tab.log.post(Tx(1, b"XYZ", 1))
+    desktop.tab.log.post(Rx(2, b"ABC"))
+    dock.refresh()
+    assert "41 42 43" in dock.last.text()
+    dock.strip_tabs[0].click()
+    QApplication.processEvents()
+    header = dock.titleBarWidget()
+    assert header is not None and header.isVisible()
+    tabs = header.findChild(QTabBar)
+    assert tabs is not None and tabs.count() == 3 and not dock.tabs.tabBar().isVisible()
+    assert not clipped_widgets(owner)
+    tabs.setFocus()
+    QTest.keyClick(tabs, Qt.Key.Key_Right)
+    assert dock.tabs.currentIndex() == 1
+    assert dock.collapse.isVisible() and dock.float.isVisible()
+    dock.float.click()
+    assert dock.isFloating()
+    dock.float.click()
+    assert not dock.isFloating()
+    dock.show_tab(0)
+    assert tabs.currentIndex() == 0 and dock.table.rowCount() == 2
+    dock.view.setCurrentIndex(dock.table.index(1, 4))
+    assert dock.detail_hint.text() == dock.table.detail(dock.table.rows[1])
+    dock.collapse.click()
+    assert dock.strip.isVisible()

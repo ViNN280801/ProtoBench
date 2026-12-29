@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QSplitter,
     QTableView,
+    QTabBar,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -107,6 +108,7 @@ class ExchangeDock(QDockWidget):
         self.tabs.addTab(self.events_list, "")
         self.tabs.addTab(self.problems_list, "")
         self.setWidget(self.tabs)
+        self._build_header()
         self._install()
         self.retranslate()
 
@@ -146,9 +148,32 @@ class ExchangeDock(QDockWidget):
         row.addWidget(self.copy)
         row.addWidget(self.save)
         row.addWidget(self.clear)
+        return row
+
+    def _build_header(self) -> None:
+        # Leave the space between the tabs and actions free for native dock dragging.
+        header = QFrame(self)
+        header.setObjectName("exchange_header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(9, 4, 9, 4)
+        row.setSpacing(4)
+        self.sections = QTabBar(header)
+        self.sections.setObjectName("exchange_sections")
+        self.sections.setDrawBase(False)
+        self.sections.setExpanding(False)
+        for _ in range(self.tabs.count()):
+            self.sections.addTab("")
+        self.tabs.tabBar().hide()
+        self.sections.currentChanged.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self.sections.setCurrentIndex)
+        row.addWidget(self.sections)
+        row.addStretch()
+        self.close_button = self._icon_button("exchange_close")
+        self.close_button.clicked.connect(self.close)
         row.addWidget(self.float)
         row.addWidget(self.collapse)
-        return row
+        row.addWidget(self.close_button)
+        self.setTitleBarWidget(header)
 
     def _icon_button(self, name: str) -> QToolButton:
         """An icon-only tool button with a translated accessible label."""
@@ -217,9 +242,15 @@ class ExchangeDock(QDockWidget):
         t = self._ctx.t
         icons = self._ctx.icons
         self.setWindowTitle(t("exchange.title"))
+        self.sections.setAccessibleName(t("exchange.title"))
         self.tabs.setTabText(0, t("exchange.title"))
         self.tabs.setTabText(1, t("events.title"))
         self.tabs.setTabText(2, t("problems.title"))
+        for i in range(self.tabs.count()):
+            self.sections.setTabText(i, self.tabs.tabText(i))
+        self.close_button.setIcon(icons.icon("session-close"))
+        self.close_button.setAccessibleName(t("common.close"))
+        self.close_button.setToolTip(t("common.close"))
         for index, scope in enumerate(SCOPES):
             self.scope.setItemText(index, t(f"exchange.scope.{scope}"))
         self.scope.setItemText(2, t("monitor.scope"))
