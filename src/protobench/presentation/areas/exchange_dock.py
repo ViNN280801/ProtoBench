@@ -12,7 +12,7 @@ from protobench.application.exchange import Exchange, VIEWS, TIMES
 from protobench.presentation.areas.capture import CaptureControls
 from protobench.presentation.areas.records import Records, EXCHANGE_COLUMNS
 from protobench.presentation.settings_window import PathLabel
-from PySide6.QtGui import QStandardItemModel
+from PySide6.QtGui import QHideEvent, QMouseEvent, QPaintEvent, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QSplitter,
+    QMainWindow,
+    QRubberBand,
     QTableView,
     QTabBar,
     QTabWidget,
@@ -32,11 +33,85 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import PanelSplitter, paint_grip
 
 
 EVENT_COLUMNS = ("time", "source", "message")
 PROBLEM_COLUMNS = ("severity", "where", "what")
 SCOPES = ("current", "all")
+
+
+class _ExpandGrip(QWidget):
+    """Keep the collapsed strip under the mouse until the upward drag ends."""
+
+    def __init__(self, dock: ExchangeDock) -> None:
+        super().__init__(dock.strip)
+        self._dock = dock
+        self._start: int | None = None
+        self._line: QRubberBand | None = None
+        self.setObjectName("exchange_grip")
+        self.setFixedHeight(max(6, self.fontMetrics().height() // 2))
+        self.setCursor(Qt.CursorShape.SplitVCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        paint_grip(self, vertical=False)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._start = event.globalPosition().toPoint().y()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def _target(self, event: QMouseEvent, window: QMainWindow) -> int:
+        center = window.centralWidget()
+        bottom = center.geometry().bottom() + 1
+        height = bottom - window.mapFromGlobal(event.globalPosition().toPoint()).y()
+        available = bottom - center.minimumSizeHint().height() - self.height()
+        return max(self._dock.minimumSizeHint().height(), min(available, height))
+
+    def _dragging(self, event: QMouseEvent) -> bool:
+        if self._start is None:
+            return False
+        distance = self._start - event.globalPosition().toPoint().y()
+        return distance >= QApplication.startDragDistance()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        window = self.window()
+        if self._dragging(event) and isinstance(window, QMainWindow):
+            if self._line is None:
+                self._line = QRubberBand(QRubberBand.Shape.Line, window)
+            top = window.centralWidget().geometry().bottom() - self._target(event, window)
+            self._line.setGeometry(0, top, window.width(), self.height())
+            self._line.show()
+        elif self._line is not None:
+            self._line.hide()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        window = self.window()
+        if event.button() == Qt.MouseButton.LeftButton and isinstance(window, QMainWindow):
+            if self._dragging(event):
+                height = self._target(event, window)
+                self._dock.restore_panel()
+                window.resizeDocks([self._dock], [height], Qt.Orientation.Vertical)
+            self._clear()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dock.restore_panel()
+            self._dock.reset_height()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._clear()
+        super().hideEvent(event)
+
+    def _clear(self) -> None:
+        self._start = None
+        if self._line is not None:
+            self._line.hide()
+            self._line.deleteLater()
+            self._line = None
 
 
 class _EmptyList(QWidget):
@@ -65,14 +140,27 @@ class _EmptyList(QWidget):
     def add_side_pane(self, pane: QWidget) -> None:
         """Put ``pane`` to the right of the table, in a splitter."""
         self.box.removeWidget(self.view)
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter = PanelSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setObjectName("exchange_splitter")
+        self.view.setMinimumWidth(20 * self.view.fontMetrics().height())
         self.splitter.addWidget(self.view)
         self.splitter.addWidget(pane)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setSizes([3000, 1000])
+        self.splitter.reset_requested.connect(partial(self.set_detail_percent, 25))
+        self.splitter.splitterMoved.connect(self._remember_detail)
+        self.set_detail_percent(25)
         self.box.insertWidget(self.box.indexOf(self._empty), self.splitter, 1)
+
+    def set_detail_percent(self, percent: int) -> None:
+        self.detail_percent = percent
+        self.splitter.set_percent(100 - percent)
+
+    def _remember_detail(self) -> None:
+        # Keep the user's ratio even if the pane is hidden or constrained at the next save.
+        table, detail = self.splitter.sizes()
+        if table and detail:
+            self.detail_percent = max(1, min(95, round(100 * detail / (table + detail))))
 
     def set_texts(self, headers: list[str], empty: str, name: str) -> None:
         """Header labels, the empty-state line and the accessible name."""
@@ -401,8 +489,14 @@ class ExchangeDock(QDockWidget):
         self.strip.setObjectName("exchange_strip")
         self.strip.setProperty("role", "card")
         self.strip.hide()
-        strip = QHBoxLayout(self.strip)
-        strip.setContentsMargins(9, 5, 9, 5)
+        body = QVBoxLayout(self.strip)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.grip = _ExpandGrip(self)
+        body.addWidget(self.grip)
+        strip = QHBoxLayout()
+        body.addLayout(strip)
+        strip.setContentsMargins(9, 0, 9, 5)
         strip.setSpacing(4)
         self.strip_tabs: list[QToolButton] = []
         for i in range(self.tabs.count()):
@@ -701,8 +795,20 @@ class ExchangeDock(QDockWidget):
         if self.view.currentIndex().isValid():
             QApplication.clipboard().setText(self.detail_hint.text())
 
+    def reset_height(self) -> None:
+        window = self.parentWidget()
+        if isinstance(window, QMainWindow) and not self.isFloating():
+            height = self.minimumSizeHint().height() + 3 * window.fontMetrics().height()
+            window.resizeDocks([self], [height], Qt.Orientation.Vertical)
+
     def collapse_panel(self) -> None:
         self._ctx.settings.set(monitor.COLLAPSED, True)
+        window = self.parentWidget()
+        self.grip.setVisible(
+            isinstance(window, QMainWindow)
+            and not self.isFloating()
+            and window.dockWidgetArea(self) == Qt.DockWidgetArea.BottomDockWidgetArea
+        )
         self.strip.show()
         self.hide()
 

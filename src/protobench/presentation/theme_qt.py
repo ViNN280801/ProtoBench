@@ -54,9 +54,13 @@ def build_stylesheet(colors: Mapping[str, str], base: BaseTokens, *, theme_id: s
     """One QSS: input borders at 3:1 (``ctl``) and a visible focus ring."""
     c = colors
     extra = _lagoon_stylesheet(c, base) if theme_id == "lagoon" else ""
+    grip = max(7, base.radius_px * 2)
     controls = "" if extra else "QComboBox, QSpinBox, QDoubleSpinBox, "
     focus = "" if extra else "QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, "
     return (
+        f"QMainWindow::separator {{ height: {grip}px; width: {grip}px;"
+        f" background: {c['border']}; }}\n"
+        f"QMainWindow::separator:hover {{ background: {c['highlight']}; }}\n"
         f"QLineEdit, QPlainTextEdit, QTextEdit, {controls}"
         "QKeySequenceEdit, QListWidget, QTreeWidget, QTableWidget {"
         f" border: 1px solid {c['ctl']}; border-radius: {base.radius_px}px; }}\n"

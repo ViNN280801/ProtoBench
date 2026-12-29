@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QInputDialog, QMenu
 from protobench.application.settings import monitor
 from protobench.presentation import messages
+from protobench.presentation.panel_splitter import PanelSplitter
 from protobench.presentation.session_tab import SessionTab
 
 if TYPE_CHECKING:
@@ -103,8 +104,13 @@ class PanelLayouts:
         )
         for action, layout in zip(_BUILTINS, defaults, strict=True):
             window.actions_[action].triggered.connect(partial(self.show, layout))
+        window.actions_["view_reset_layout"].triggered.connect(self._reset_sizes)
         self.menu.aboutToShow.connect(self.retranslate)
         self.retranslate()
+
+    def _reset_sizes(self) -> None:
+        for split in self.window.findChildren(PanelSplitter):
+            split.reset_requested.emit()
 
     def retranslate(self) -> None:
         t = self.ctx.t
@@ -217,7 +223,7 @@ class PanelLayouts:
             self._percent(tab.panel.width(), tab.width(), 25) if tab.panel.isVisible() else 25
         )
         dock = 1 if not d.strip.isHidden() else 2 if d.isHidden() else 0
-        detail = self._percent(d.detail.width(), d.width(), 25)
+        detail = d.exchange_list.detail_percent
         return Layout(
             name,
             tab.work.currentIndex(),
@@ -266,5 +272,5 @@ class PanelLayouts:
             elif item.dock == 2:
                 d.hide()
         d.tabs.setCurrentIndex(item.page)
-        d.exchange_list.splitter.setSizes([(100 - item.detail) * 100, item.detail * 100])
+        d.exchange_list.set_detail_percent(item.detail)
         tab.set_panel_percent(item.panel_size)

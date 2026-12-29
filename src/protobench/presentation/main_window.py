@@ -16,6 +16,7 @@ from PySide6.QtGui import (
     QActionGroup,
     QCloseEvent,
     QKeySequence,
+    QMouseEvent,
     QPaintEvent,
     QUndoGroup,
     QUndoStack,
@@ -186,11 +187,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.exchange)
         # Start compact: at the minimum window size the session area needs the height
         # (a saved window state restores the user's own dock height later).
-        self.resizeDocks(
-            [self.exchange],
-            [self.exchange.minimumSizeHint().height() + self.fontMetrics().height() * 3],
-            Qt.Orientation.Vertical,
-        )
+        self.exchange.reset_height()
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}
@@ -1045,6 +1042,17 @@ class MainWindow(QMainWindow):
             self._sync_dock()
             self._refresh_undo()
             self._persist_sessions()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.isSeparator(event.position().toPoint())
+            and self.dockWidgetArea(self.exchange) == Qt.DockWidgetArea.BottomDockWidgetArea
+        ):
+            self.exchange.reset_height()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def _toggle_dock(self, on: bool) -> None:
         if on:
