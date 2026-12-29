@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPushButton,
     QScrollArea,
-    QSplitter,
     QSizePolicy,
     QTabWidget,
     QToolButton,
@@ -72,6 +71,7 @@ from protobench.domain.model.types import Invalid
 from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import PanelSplitter
 from protobench.presentation.protocol.files import Workspace, choose, Baseline
 from protobench.presentation.protocol.library_browser import (
     choose_reference_entry,
@@ -198,8 +198,9 @@ class ProtocolArea(QWidget):
         self.empty = QLabel(self)
         self.empty.setProperty("role", "muted")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.body_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self.splitter = PanelSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setObjectName("protocol_splitter")
+        self.body_splitter = PanelSplitter(Qt.Orientation.Vertical, self)
         self._layout()
         self._connect()
         self.retranslate()
@@ -268,10 +269,8 @@ class ProtocolArea(QWidget):
         self._inspector = WorkspaceCard()
         self._inspector.body.addWidget(self.props)
         self.splitter.addWidget(self._inspector)
-        self.splitter.setChildrenCollapsible(False)
         self.splitter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
-        percent = self.ctx.settings.get(PROTOCOL_SPLIT)
-        self.splitter.setSizes([percent * 10, (100 - percent) * 10])
+        self.splitter.set_percent(self.ctx.settings.get(PROTOCOL_SPLIT))
         layout = QVBoxLayout(self)
         toolbar = QWidget(self)
         toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -281,12 +280,10 @@ class ProtocolArea(QWidget):
         self.body_splitter.setObjectName("protocol_body_splitter")
         self.body_splitter.addWidget(self.splitter)
         self.body_splitter.addWidget(self.blocks_scroll)
-        self.body_splitter.setCollapsible(0, True)
-        self.body_splitter.setCollapsible(1, True)
-        QTimer.singleShot(0, self, self._initial_block_sizes)
-        b_pct = self.ctx.settings.get(PROTOCOL_BLOCK_SPLIT)
-        self.body_splitter.setStretchFactor(0, b_pct)
-        self.body_splitter.setStretchFactor(1, 100 - b_pct)
+        line = self.fontMetrics().height()
+        self.splitter.setMinimumHeight(7 * line)
+        self.blocks_scroll.setMinimumHeight(4 * line)
+        self._initial_block_sizes()
         reference_row = QHBoxLayout()
         reference_row.addWidget(self.reference_banner, 1)
         reference_row.addWidget(self.create_copy_button)
@@ -345,6 +342,8 @@ class ProtocolArea(QWidget):
         self.details.create_profile.connect(lambda: self.file_action("profile"))
         self.splitter.splitterMoved.connect(self._persist_split)
         self.body_splitter.splitterMoved.connect(self._persist_block_split)
+        self.splitter.reset_requested.connect(self._reset_split)
+        self.body_splitter.reset_requested.connect(self._reset_block_split)
         self.blocks.canvas.moveRequested.connect(self._block_move)
         self.blocks.canvas.hexCommitted.connect(self._block_hex)
         self.blocks.canvas.byteRuleTyped.connect(self._block_byte_rule)
@@ -359,14 +358,16 @@ class ProtocolArea(QWidget):
         self.blocks.props_panel.rangeCommitted.connect(self._block_range)
         self.create_copy_button.clicked.connect(self.create_reference_copy)
 
+    def _reset_split(self) -> None:
+        self.ctx.settings.reset(PROTOCOL_SPLIT)
+        self.splitter.set_percent(PROTOCOL_SPLIT.default)
+
+    def _reset_block_split(self) -> None:
+        self.ctx.settings.reset(PROTOCOL_BLOCK_SPLIT)
+        self._initial_block_sizes()
+
     def _initial_block_sizes(self) -> None:
-        total = self.body_splitter.height()
-        if total > 0 and self.blocks_scroll.isVisible() is not False:
-            pct = max(15, min(90, int(self.ctx.settings.get(PROTOCOL_BLOCK_SPLIT))))
-            low = min(30, total)
-            high = max(low, total - 60)
-            top_share = max(low, min(high, round(total * pct / 100)))
-            self.body_splitter.setSizes([top_share, total - top_share])
+        self.body_splitter.set_percent(self.ctx.settings.get(PROTOCOL_BLOCK_SPLIT))
 
     def _persist_block_split(self) -> None:
         sizes = self.body_splitter.sizes()

@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
     QTableView,
     QTabWidget,
     QTreeView,
-    QSplitter,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -89,6 +88,7 @@ from protobench.domain.program.runner import (
 from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import PanelSplitter
 from protobench.presentation.program_tab.branches import BranchTools
 from protobench.presentation.program_tab.builder import NewProgramDialog, ProgramSource
 from protobench.presentation.program_tab.definitions import DefinitionPanel
@@ -668,8 +668,8 @@ class ProgramsArea(QWidget):
         self.property_tabs.addTab(self.definitions, "")
         self.property_tabs.setUsesScrollButtons(True)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.splitter.setChildrenCollapsible(False)
+        self.splitter = PanelSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setObjectName("programs_splitter")
         self.splitter.addWidget(left)
         self._inspector = WorkspaceCard()
         self._inspector.body.addWidget(self.property_tabs)
@@ -2327,6 +2327,11 @@ class ProgramsArea(QWidget):
         self.follow.setChecked(self._ctx.settings.get(PROGRAM_FOLLOW))
         self.follow.blockSignals(False)
         self.splitter.splitterMoved.connect(self._on_splitter_moved)
+        self.splitter.reset_requested.connect(self._reset_split)
+
+    def _reset_split(self) -> None:
+        self._ctx.settings.reset(PROGRAM_SPLIT)
+        self._apply_split()
 
     def _on_splitter_moved(self, _pos: int, _index: int) -> None:
         sizes = self.splitter.sizes()
@@ -2342,9 +2347,7 @@ class ProgramsArea(QWidget):
 
     def _apply_split(self) -> None:
         # Wait until both pages have their final size hints before restoring the ratio.
-        pct = self._ctx.settings.get(PROGRAM_SPLIT)
-        total = self.splitter.width()
-        self.splitter.setSizes([total * pct // 100, total * (100 - pct) // 100])
+        self.splitter.set_percent(self._ctx.settings.get(PROGRAM_SPLIT))
 
     def _t(self) -> TFunc:
         return self._ctx.t

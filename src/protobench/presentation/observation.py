@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
-    QSplitter,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -32,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from protobench.application.exchange import MIB
 from protobench.application.settings import monitor
+from protobench.application.settings.app_keys import OBSERVATION_SPLIT
 from protobench.application.observation import LiveFeed, ReadOnlyExchange, Recorder, Source, Trace
 from protobench.application.observation_filters import FilterError
 from protobench.application.observation_external import Receiver, Request
@@ -42,6 +42,7 @@ from protobench.domain.serial import SerialSettings
 from protobench.domain.transport import ChannelState
 from protobench.presentation import messages
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import WorkspaceColumns
 from protobench.presentation.observation_filters import FilterBar
 from protobench.presentation.observation_table import Inspector, ObservationTable
 from protobench.presentation.settings_window import PathLabel
@@ -170,7 +171,8 @@ class ObservationWindow(QDialog):
         layout.addWidget(self.info)
         self.filters = FilterBar(self.ctx, self)
         layout.addWidget(self.filters)
-        self._split = split = QSplitter(self)
+        self._split = split = WorkspaceColumns(self, self.ctx, OBSERVATION_SPLIT, (22, 19))
+        split.setObjectName("observation_splitter")
         layout.addWidget(split, 1)
         self.table = QTableView(split)
         self.model = ObservationTable(self.ctx, self.table)
@@ -194,9 +196,6 @@ class ObservationWindow(QDialog):
             self.table.setColumnWidth(i, unit * width)
         self.inspector = Inspector(self.ctx, split)
         self.hex_view = self.inspector.hex_view
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 1)
-        split.setSizes([unit * 94, unit * 40])
         self.summary = QLabel(self)
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -312,11 +311,6 @@ class ObservationWindow(QDialog):
         detail.addWidget(self.inspector, 1)
         detail.addWidget(self.related)
         self._split.addWidget(inspector)
-        self._split.setChildrenCollapsible(False)
-        self._split.setStretchFactor(1, 1)
-        unit = self.fontMetrics().horizontalAdvance("0")
-        self._split.setHandleWidth(self.fontMetrics().height() // 2)
-        self._split.setSizes([unit * 94, unit * 43])
 
     def _reflow(self) -> None:
         width = self._actions.minimumSize().width() + self._recording.minimumSize().width()
