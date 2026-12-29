@@ -246,7 +246,7 @@ class InputDialog(QDialog):
             self._validate()
             return
         self._notice = ""
-        occupied = self._occupied if self._scan_mode == "tap" else set()
+        occupied: set[str] = self._occupied if self._scan_mode == "tap" else set()
         self._reserved = tuple(_title(s).casefold() for s in items if s.session in occupied)
         self._choices = {s.session: s for s in items if s.session not in occupied}
         self._populate()
