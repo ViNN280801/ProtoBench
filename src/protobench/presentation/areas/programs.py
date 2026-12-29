@@ -2004,7 +2004,7 @@ class ProgramsArea(QWidget):
 
     # --- view refresh helpers -----------------------------------------------
 
-    def _select_step(self, step_id: str) -> None:
+    def _select_step(self, step_id: str, *, scroll: bool = True) -> None:
         index = self.steps_model.index_of_step(step_id, 0)
         if index.isValid():
             parent = index.parent()
@@ -2018,7 +2018,7 @@ class ProgramsArea(QWidget):
             self._selected_step_id = step_id
             self._selected_fixed = bool(index.data(STEP_FIXED_ROLE))
             self.properties_panel.show_step(step_id, fixed=self._selected_fixed)
-            if self.follow.isChecked():
+            if scroll and self.follow.isChecked():
                 self.steps.scrollTo(index)
         self._update_buttons()
 
@@ -2027,7 +2027,8 @@ class ProgramsArea(QWidget):
             self._select_step(self._selected_step_id)
             return
         for role in self._editor.model.program:
-            self._select_step(role.id)
+            # Scrolling a hidden tree to its first row forces layout of the whole model.
+            self._select_step(role.id, scroll=self.steps.isVisible())
             return
         self._selected_step_id = None
         self.properties_panel.show_step(None)
