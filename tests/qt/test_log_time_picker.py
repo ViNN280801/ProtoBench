@@ -72,7 +72,7 @@ def test_zone_updates_existing_rows_clipboard_and_latest_line(
 
 
 def test_qt_catalogue_search_empty_selection_and_live_language(
-    dock: ExchangeDock, ui_ctx: UiContext
+    dock: ExchangeDock, ui_ctx: UiContext, qtbot: QtBot
 ) -> None:
     dialog = _open(dock)
     ids: list[str] = []
@@ -86,7 +86,7 @@ def test_qt_catalogue_search_empty_selection_and_live_language(
         *(bytes(key.data()).decode() for key in QTimeZone.availableTimeZoneIds()),
     }
     assert dialog.current_zone() == "UTC"
-    assert dialog.search.hasFocus()
+    qtbot.waitUntil(dialog.search.hasFocus)
     assert dialog.zones.accessibleName() and dialog.search.accessibleName()
     dialog.search.setText("NEW york")
     assert dialog.current_zone() == "America/New_York"
@@ -128,6 +128,25 @@ def test_qt_catalogue_search_empty_selection_and_live_language(
     assert dialog.current_zone() == "UTC"
     dialog.cancel.click()
     assert not ui_ctx.translator.missing
+
+
+def test_language_change_preserves_selection_during_localized_search(
+    dock: ExchangeDock, ui_ctx: UiContext
+) -> None:
+    ui_ctx.translator.set_language("ru")
+    dialog = _open(dock)
+    dialog.search.setText(ui_ctx.t("log_city.moscow"))
+    assert dialog.current_zone() == "Europe/Moscow"
+    ui_ctx.translator.set_language("en")
+    assert dialog.current_zone() == "Europe/Moscow"
+    assert dialog.parentWidget() is dock.window()
+    dialog.search.setText("?" * 2048)
+    assert len(dialog.search.text()) <= 128
+    ui_ctx.translator.set_language("ru")
+    assert dialog.current_zone() is None
+    assert not dialog.choose.isEnabled()
+    dialog.cancel.click()
+    assert dock.table.time_zone == "UTC"
 
 
 def test_choose_from_relative_restart_system_and_reset(

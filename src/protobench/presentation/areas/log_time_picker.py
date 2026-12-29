@@ -87,7 +87,7 @@ class LogClock(QComboBox):
         elif index == self.count() - 1:
             with QSignalBlocker(self):
                 self.setCurrentIndex(self.findData(self._mode))
-            picker = LogTimePicker(self._ctx, self._zone, self)
+            picker = LogTimePicker(self._ctx, self._zone, self.window())
             picker.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             picker.chosen.connect(self._choose)
             picker.open()
@@ -124,6 +124,7 @@ class LogTimePicker(QDialog):
         body.addLayout(heading)
         self.search = QLineEdit(self)
         self.search.setClearButtonEnabled(True)
+        self.search.setMaxLength(128)
         body.addWidget(self.search)
         self.pages = QStackedWidget(self)
         self.zones = QTableWidget(len(self._ids), 3, self.pages)
@@ -191,8 +192,13 @@ class LogTimePicker(QDialog):
         self.reset.setText(t("log_zone.reset"))
         self.choose.setText(t("log_zone.choose"))
         self.cancel.setText(t("common.cancel"))
+        selected = self.current_zone()
         self._populate()
         self._filter()
+        if selected is not None and selected != self.current_zone():
+            # A translated search term can disappear when the language changes.
+            self.search.clear()
+            self.zones.setCurrentCell(self._ids.index(selected), 0)
 
     def _populate(self) -> None:
         # Cache searchable text for this dialog only. Each keystroke scans it once.
