@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from contextlib import closing
 import math
 import ast
 import os
@@ -182,10 +183,12 @@ def test_fuzz_xlsx_roundtrip_formula_and_meta_sanitized_count(
             if isinstance(c, str):
                 expected_san += independent_expected_string(c)[1]
 
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    assert wb.sheetnames == [layout, "meta"]
-    assert layout.isascii() and len(layout) <= 31
-    got_rows = list(wb[layout].iter_rows())
+    # Each example replaces the same file. Release the Windows file handle before the next.
+    with closing(openpyxl.load_workbook(path, read_only=True, data_only=True)) as wb:
+        assert wb.sheetnames == [layout, "meta"]
+        assert layout.isascii() and len(layout) <= 31
+        got_rows = list(wb[layout].iter_rows())
+        meta_rows = list(wb["meta"].iter_rows(values_only=True))
     assert len(got_rows) == len(rows)
     for src_row, got_row in zip(rows, got_rows, strict=True):
         assert len(got_row) == width
@@ -201,7 +204,6 @@ def test_fuzz_xlsx_roundtrip_formula_and_meta_sanitized_count(
                 assert isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool)
                 assert cell.value == exp
 
-    meta_rows = list(wb["meta"].iter_rows(values_only=True))
     assert _meta_lookup(meta_rows)["sanitized_chars"] == expected_san
     with zipfile.ZipFile(path) as zf:
         for name in zf.namelist():
