@@ -526,6 +526,10 @@ class Desktop(Chrome):
         for button, height in self._home_buttons:
             button.setMinimumHeight((2 if compact else height) * line)
             button.setIconSize(QSize(line, line) if compact else self.brand.iconSize())
+        # Button minimums change immediately. Resize their cards in this same layout pass.
+        for card in self._home_boxes:
+            card.activate()
+        self._cards_layout.activate()
 
     def _show_home(self) -> None:
         if self._home_body is not None:
@@ -541,7 +545,7 @@ class Desktop(Chrome):
 
     def _home_cards(self) -> QWidget:
         body = QWidget(self.home)
-        layout = QVBoxLayout(body)
+        self._cards_layout = layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         quick = self._card(body, "desktop.new_session")
         if not self._library:

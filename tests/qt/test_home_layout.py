@@ -43,3 +43,30 @@ def test_client_home_keeps_the_lower_actions_above_the_exchange_dock(
     window.resize(1540, 960)
     QApplication.processEvents()
     assert desktop.home.isVisible() and not clipped_widgets(window)
+
+
+@pytest.mark.parametrize("language", ("en", "ru"))
+def test_home_cards_fit_on_the_first_layout_after_dock_collapse(
+    desktop: Desktop, language: str
+) -> None:
+    window = desktop.owner
+    font = desktop.font()
+    font.setPixelSize(18)
+    desktop.setFont(font)
+    desktop.ctx.translator.set_language(language)
+    line = desktop.fontMetrics().height()
+    window.resize(1130, 24 * line + 260)
+    QApplication.processEvents()
+    dock = window.exchange
+    dock.show_tab(0)
+    window.resizeDocks([dock], [300], Qt.Orientation.Vertical)
+    QApplication.processEvents()
+    page = desktop.home
+    actions = [b for b in page.findChildren(QPushButton) if b.isVisible()]
+    assert len(actions) == 6 and max(b.height() for b in actions) < 4 * line
+    assert not clipped_widgets(page)
+
+    dock.collapse.click()
+    QApplication.processEvents()
+    assert dock.strip.isVisible() and max(b.height() for b in actions) >= 4 * line
+    assert not clipped_widgets(page)
