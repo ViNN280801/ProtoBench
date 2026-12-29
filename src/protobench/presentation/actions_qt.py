@@ -45,6 +45,21 @@ def default_keys(spec: ActionSpec) -> tuple[str, ...]:
     return tuple(clean)
 
 
+def shortcut_defaults(specs: Iterable[ActionSpec]) -> dict[str, tuple[str, ...]]:
+    """Reserve explicit keys first, then accept unclaimed platform alternatives in file order."""
+    actions = tuple(specs)
+    owners = {(spec.context, normalise(text)): spec.id for spec in actions for text in spec.keys}
+    defaults: dict[str, tuple[str, ...]] = {}
+    for spec in actions:
+        keys: list[str] = []
+        for key in default_keys(spec):
+            # NextChild can include the same shortcut the application uses for Preferences.
+            if owners.setdefault((spec.context, key), spec.id) == spec.id:
+                keys.append(key)
+        defaults[spec.id] = tuple(keys)
+    return defaults
+
+
 def native(text: str) -> str:
     """Key sequence as the OS shows it."""
     return QKeySequence(text, QKeySequence.SequenceFormat.PortableText).toString(

@@ -63,7 +63,7 @@ from protobench.application.shortcuts import ShortcutMap
 from protobench.application.themes import THEME_ORDER
 from protobench.domain.validation import Issue, Level, issue
 from protobench.presentation import messages
-from protobench.presentation.actions_qt import ActionManager, default_keys, normalise
+from protobench.presentation.actions_qt import ActionManager, normalise, shortcut_defaults
 from protobench.presentation.context import UiContext
 from protobench.presentation.panel_layouts import PanelLayouts
 from protobench.presentation.protocol.library_browser import MaterializedProgram
@@ -254,7 +254,7 @@ class MainWindow(QMainWindow):
             self.desktop.start()
 
     def _load_shortcuts(self) -> ShortcutMap:
-        defaults = {s.id: default_keys(s) for s in self.ctx.action_specs}
+        defaults = shortcut_defaults(self.ctx.action_specs)
         return load_shortcuts(self.ctx.settings, self.ctx.action_specs, defaults, normalise)
 
     def _start_run_history(self) -> None:

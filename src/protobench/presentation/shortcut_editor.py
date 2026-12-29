@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from protobench.application.shortcut_settings import load_shortcuts, save_shortcuts
 from protobench.application.shortcuts import ShortcutConflict, ShortcutMap
 from protobench.domain.validation import Issue
-from protobench.presentation.actions_qt import default_keys, native, normalise
+from protobench.presentation.actions_qt import native, normalise, shortcut_defaults
 from protobench.presentation.context import UiContext
 
 
@@ -40,7 +40,7 @@ class ShortcutEditor(QWidget):
         super().__init__(parent)
         self._ctx = ctx
         self.setObjectName("shortcut_editor")
-        self._defaults = {s.id: default_keys(s) for s in ctx.action_specs}
+        self._defaults = shortcut_defaults(ctx.action_specs)
         self.shortcuts: ShortcutMap = load_shortcuts(
             ctx.settings, ctx.action_specs, self._defaults, normalise
         )
