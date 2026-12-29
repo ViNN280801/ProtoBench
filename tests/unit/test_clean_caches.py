@@ -193,7 +193,6 @@ def test_noncandidate_directory_junction_is_not_followed(
     created = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(linked_directory), str(outside)],
         capture_output=True,
-        text=True,
         check=False,
     )
     assert created.returncode == 0, created.stdout + created.stderr
