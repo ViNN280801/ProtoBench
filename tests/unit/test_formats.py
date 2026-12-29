@@ -249,7 +249,8 @@ def test_semantic_errors(change: dict[str, Any]) -> None:
         decode(json.dumps(sample() | change).encode())
 
 
-def test_alias_location_and_normalization() -> None:
+@pytest.mark.parametrize("indent", [None, 2])
+def test_alias_location_and_normalization(indent: int | None) -> None:
     tree = sample()
     tree["defaults"]["layout"]["blocks"].append(
         {
@@ -260,8 +261,10 @@ def test_alias_location_and_normalization() -> None:
             "check": "4B 37",
         }
     )
-    doc = decode(json.dumps(tree, indent=2).encode())
+    data = json.dumps(tree, indent=indent).encode()
+    doc = decode(data)
     assert doc.issues[-1].path == "defaults.layout.blocks[crc].algorithm"
+    assert doc.issues[-1].line == data[: data.index(b"MODBUS")].count(b"\n") + 1
     assert b'"CRC-16/MODBUS"' in encode(doc)
     assert all(i.line is not None for i in doc.issues)
 

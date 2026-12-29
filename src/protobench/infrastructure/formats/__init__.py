@@ -216,14 +216,15 @@ class TreeCodec(ABC):
             budget.check_time()
             snapshot = self._project(root, migrated, budget)
         except FormatError as exc:
-            if fmt == "json" and exc.problem.code != "formats.limit":
+            # Every diagnostic in a single-line JSON document already points to line 1.
+            if fmt == "json" and "\n" in text and exc.problem.code != "formats.limit":
                 tree = Json(text, Budget(budget.deadline), marks=True).read()
             raise FormatError(
                 exc.problem, exc.problem.line or location(tree, exc.problem.path)
             ) from exc
         del migrated
         budget.check_time()
-        if fmt == "json" and decoder.warnings:
+        if fmt == "json" and decoder.warnings and "\n" in text:
             tree = Json(text, Budget(budget.deadline), marks=True).read()
 
         def locate(item: Issue) -> Finding:
