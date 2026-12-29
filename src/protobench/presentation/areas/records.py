@@ -1,6 +1,7 @@
 """Virtualized exchange rows. Formatting is deferred until a cell is requested."""
 
 from __future__ import annotations
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
 from heapq import merge
@@ -257,24 +258,18 @@ class Records(QAbstractTableModel):
             return t("exchange.decoded.summary_matched", command=fr.command_id, fields=summary)
         return summary or t("monitor.summary", kind=t(f"monitor.kind.{r.kind}"), n=len(r.raw))
 
-    def _refresh_enriched(self, logs: list[Exchange]) -> None:
+    def _refresh_enriched(self, changed: list[Record]) -> None:
         updates: list[int] = []
-        new_rows = list(self.rows)
-        for log in logs:
-            rev = log.revision
-            if self._revisions.get(log.session) == rev:
-                continue
-            for i, old in enumerate(new_rows):
-                if old.session != log.session:
-                    continue
-                enriched = log.enrich(old)
-                if enriched != old:
-                    new_rows[i] = enriched
-                    updates.append(i)
-            self._revisions[log.session] = rev
+        for record in changed:
+            # Decoding leaves the sort key and filter fields intact. Locate each
+            # visible row in O(log n) even after merging other sessions.
+            key = _order(record)
+            i = bisect_left(self.rows, key, key=_order)
+            if i < len(self.rows) and _order(self.rows[i]) == key:
+                self.rows[i] = record
+                updates.append(i)
         if not updates:
             return
-        self.rows = new_rows
         updates.sort()
         runs: list[list[int]] = []
         for i in updates:
@@ -320,11 +315,16 @@ class Records(QAbstractTableModel):
                 self._block_cache.clear()
             self._log_ids[log.session] = id(log)
         additions: list[Record] = []
+        updates: list[Record] = []
         first: dict[str, int] = {}
         self.lost = 0
         for log in log_list:
-            batch = log.since(self._last.get(log.session, 0))
+            batch = log.since(
+                self._last.get(log.session, 0), revision=self._revisions.get(log.session)
+            )
             self._last[log.session] = batch.last
+            self._revisions[log.session] = batch.revision
+            updates.extend(batch.updated)
             first[log.session] = batch.first
             self.lost += batch.lost
             additions.extend(r for r in batch.records if self.filter.accepts(r))
@@ -333,8 +333,6 @@ class Records(QAbstractTableModel):
         self._first = first
         if reset:
             self._reset_rows(additions)
-            for log in log_list:
-                self._revisions[log.session] = log.revision
             return 0
         self._trim_rows(first, changed)
         if additions:
@@ -347,5 +345,5 @@ class Records(QAbstractTableModel):
                 self._seq_ordered = self._seq_ordered and _in_sequence(additions)
                 self.rows.extend(additions)
                 self.endInsertRows()
-        self._refresh_enriched(log_list)
+        self._refresh_enriched(updates)
         return len(additions)
