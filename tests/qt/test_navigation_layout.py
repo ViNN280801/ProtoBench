@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 from pytestqt.qtbot import QtBot
 
 from protobench.presentation.desktop import Desktop
@@ -192,3 +192,11 @@ def test_side_exchange_fits_the_minimum_window(desktop: Desktop, edge: Qt.DockWi
     assert host.rect().contains(dock.geometry())
     assert host.rect().contains(host.centralWidget().geometry())
     assert not clipped_widgets(window)
+
+    pages = dock.widget()
+    assert isinstance(pages, QScrollArea)
+    scroll = pages.horizontalScrollBar()
+    assert scroll.maximum() > 0
+    scroll.setValue(scroll.maximum())
+    QApplication.processEvents()
+    assert window.childAt(dock.clear.mapTo(window, dock.clear.rect().center())) is dock.clear
