@@ -6,6 +6,7 @@ from concurrent.futures import Future
 from threading import Thread
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -303,6 +304,15 @@ class InputDialog(QDialog):
                 message = "observation.mouse"
         self.availability.setText(summary)
         self.status.setText(t(message) if message else "")
+        self._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        # The form needs its full height even when a hint or a scan result wraps.
+        self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
 
     def request(self) -> Request:
         mode = self.mode.currentData()

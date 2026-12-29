@@ -6,6 +6,7 @@ from threading import Event
 from pathlib import Path
 
 import pytest
+from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from protobench.application.observation_external import External, Request
@@ -17,6 +18,7 @@ from protobench.presentation.connection.connection_panel import ConnectionPanel
 from protobench.presentation.context import UiContext
 from protobench.presentation.observation import ObservationWindow
 from protobench.presentation.observation_inputs import InputDialog
+from qt.layout_probe import clipped_widgets
 from unit.test_observation_windows import info
 
 pytestmark = pytest.mark.qt
@@ -68,6 +70,46 @@ def test_interface_picker_follows_channel_without_selecting_a_device(
     expected = {ChannelKind.SERIAL: "tap", ChannelKind.HID: "usb"}.get(kind, kind.value)
     assert modes == [expected]
     assert dialog.first.currentIndex() == -1 and not dialog.start.isEnabled()
+    dialog.close()
+
+
+@pytest.mark.parametrize("theme", ("light", "dark"))
+def test_input_dialog_fits_after_switching_modes_and_languages(
+    qtbot: QtBot, ui_ctx: UiContext, theme: str
+) -> None:
+    ui_ctx.themes.apply(theme)
+    ui_ctx.translator.set_language("ru")
+    dialog = InputDialog(ui_ctx, External(lambda mode: (METER, OTHER), _run), {"COM3"})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(dialog.refresh.isEnabled)
+    for mode in ("tap", "tcp_client", "tcp_server", "udp", "ethernet", "usb"):
+        dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
+        qtbot.waitUntil(dialog.refresh.isEnabled)
+        dialog.search.setText("COM3" if mode == "tap" else "no match")
+        for language in ("ru", "en", "ru"):
+            ui_ctx.translator.set_language(language)
+            QApplication.processEvents()
+            assert dialog.mode.currentData() == mode
+            dialog.resize(dialog.minimumSizeHint())
+            QApplication.processEvents()
+            assert not clipped_widgets(dialog)
+            for field in (
+                dialog.mode,
+                dialog.search,
+                dialog.first,
+                dialog.second,
+                dialog.peer,
+                dialog.vendor,
+                dialog.framing,
+                dialog.number,
+            ):
+                if field.isVisible():
+                    assert field.height() >= field.minimumSizeHint().height(), (
+                        mode,
+                        language,
+                        field,
+                    )
     dialog.close()
 
 
