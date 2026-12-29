@@ -19,14 +19,15 @@ from protobench.application.run_journal_recovery import RecoveryScanner, export_
 from protobench.domain.model.experiment import (
     LogStep,
     RecordStep,
+    SampleBlock,
     SendSpec,
     SendStep,
     Series,
     SeriesSource,
     WaitStep,
 )
-from protobench.domain.program.journal import folder_layout
-from protobench.domain.program.runner import RunState
+from protobench.domain.program.journal import RunStatusClass, folder_layout
+from protobench.domain.program.runner import HoldChoice, RunOutcome, RunState, SessionStateEvent
 from protobench.domain.transport import TxStatus
 from protobench.infrastructure.run_recording import RunRecording
 from protobench.infrastructure.run_runtime import create_run_coordinator
@@ -235,6 +236,7 @@ def test_csv_failure_requests_driver_stop_and_retains_recoverable_journal(
     _until(lambda: job.ready)
     assert ctrl.start(doc, bindings_for(), handles, recording=job)
     handle.txs[0].finish(TxStatus.ANSWERED, {"x": 1.5, "y": 2.5})
+    ctrl.service.pump()
     _until(lambda: job.problem is not None)
     assert not ctrl.done
 
@@ -320,3 +322,73 @@ def test_delayed_callback_records_channel_times(
         _, row = csv.reader(stream)
     assert float(row[0]) == float(row[8]) == expected_rx / 1e9
     assert float(row[7]) == expected_tx / 1e9
+
+
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("fault", ["timeout", "disconnect"])
+def test_retry_records_only_the_new_answer_after_a_late_reply(
+    tmp_path: Path, fault: str, queued: bool
+) -> None:
+    clock = FakeClock()
+    timer = FakeTimer(clock)
+    ctrl = ProgramRunController(clock, timer)
+    runs = create_run_coordinator(tmp_path / "settings", data_root=tmp_path)
+    doc = replace(
+        make_doc(
+            (
+                SendStep(id="send", send=SendSpec("r1", "read", timeout_ms=20)),
+                RecordStep(id="save", series=("level", "signal")),
+            )
+        ),
+        series=(
+            Series("level", source=SeriesSource("r1", "read", "x")),
+            Series("signal", source=SeriesSource("r1", "read", "packet", SampleBlock(1, 2))),
+        ),
+    )
+    handle = FakeHandle("s-r1")
+    handles = {handle.session_id: handle}
+    job = runs.prepare(doc, bindings_for(), handles, clock=clock)
+    try:
+        _until(lambda: job.ready)
+        assert ctrl.start(doc, bindings_for(), handles, recording=job)
+        old = handle.txs[0]
+        stale: dict[str, int | bytes] = {"x": 7, "packet": b"2,9,8"}
+        if queued:
+            old.finish(TxStatus.ANSWERED, stale)
+        if fault == "timeout":
+            timer.advance_to(20_000_000)
+        else:
+            ctrl.service.on_event(SessionStateEvent(handle.session_id, "failed", clock.now_ns))
+            ctrl.service.on_event(SessionStateEvent(handle.session_id, "open", clock.now_ns))
+        held = ctrl.state
+        assert held is RunState.HOLD and ctrl.hold_decision(HoldChoice.RETRY)
+        _, retry = handle.txs
+        if not queued:
+            old.finish(TxStatus.ANSWERED, stale)
+        timer.advance_to(clock.now_ns)
+        assert ctrl.state is RunState.RUNNING
+        retry.finish(TxStatus.ANSWERED, {"x": 1, "packet": b"2,3,2"})
+        timer.advance_to(clock.now_ns)
+        assert ctrl.outcome is RunOutcome.COMPLETED and runs.wait(3)
+    finally:
+        runs.shutdown()
+        assert runs.wait(3)
+
+    assert job.problem is None and handle.release_calls == 1
+    (run,) = RecoveryScanner(tmp_path).scan().runs
+    assert run.status is RunStatusClass.CLEAN and run.outcome == "completed"
+    journal = read_journal(run.journal_path)
+    assert journal.rows()[0].values == {"level": 1, "signal": 3}
+    transactions = [r.data for r in journal.records if r.type == "tx"]
+    assert [t["tx_id"] for t in transactions] == [old.tx_id, retry.tx_id]
+    assert transactions[1]["values"] == {"x": 1, "packet": b"2,3,2".hex()}
+    samples = [(r.data["series"], r.data["value"]) for r in journal.samples()]
+    assert samples == [("level", 1), ("signal", 2), ("signal", 3)]
+    if not queued:
+        assert old.cancel_calls == 1
+    assert job.store.count((job.run_id, "level")) == 1
+    assert [v for _, v in job.store.slice((job.run_id, "signal")).points] == [2, 3]
+    bundle = export_run(run)
+    with bundle.long_csv.open(encoding="utf-8-sig", newline="") as stream:
+        assert [(r[1], float(r[2])) for r in list(csv.reader(stream))[1:]] == samples
+    assert bundle.sample_count == 3 and bundle.samples_from_journal == 0

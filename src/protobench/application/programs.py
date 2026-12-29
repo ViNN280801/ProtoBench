@@ -376,10 +376,12 @@ class ProgramService:
         timer: Timer,
         *,
         listener: Callable[[Action], None] | None = None,
+        on_answer: Callable[[TransactionHandle, Mapping[str, Value]], None] | None = None,
     ) -> None:
         self._clock = clock
         self._timer = timer
         self._listener = listener
+        self._on_answer = on_answer
         self._runner: ProgramRunner | None = None
         self._handles: dict[str, SessionHandle] = {}
         self._pin_objs: dict[str, object] = {}
@@ -923,17 +925,18 @@ class ProgramService:
             if active is None or active[1] is not tx or runner.state is RunState.FINISHED:
                 continue
             del self._active_txs[request_id]
-            runner.on_event(
-                TxDoneEvent(
-                    request_id,
-                    _to_outcome(tx.status),
-                    at_ns=self._clock.monotonic_ns(),
-                    values=dict(tx.values),
-                    error=self._tx_error(tx),
-                    sent_at_ns=self._stamp_of(tx, "sent_at_ns"),
-                    received_at_ns=self._stamp_of(tx, "received_at_ns"),
-                )
+            event = TxDoneEvent(
+                request_id,
+                _to_outcome(tx.status),
+                at_ns=self._clock.monotonic_ns(),
+                values=dict(tx.values),
+                error=self._tx_error(tx),
+                sent_at_ns=self._stamp_of(tx, "sent_at_ns"),
+                received_at_ns=self._stamp_of(tx, "received_at_ns"),
             )
+            runner.on_event(event)
+            if self._on_answer is not None and runner.accepted_request_id == request_id:
+                self._on_answer(tx, event.values)
         self._drain_states_into_runner(runner)
         self._drain_frames_into_runner(runner)
 

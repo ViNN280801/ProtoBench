@@ -1336,6 +1336,7 @@ class ProgramRunner:
         self._monitor_guard_fields: dict[int, tuple[tuple[str, frozenset[str]], ...]] = {}
         self._guard_nonfinite_seen: set[str] = set()
         self._req_counter = 0
+        self._accepted_request_id: int | None = None
         self._prompt_counter = 0
         self._t0_ns = 0
         self._now_ns = 0
@@ -1454,6 +1455,11 @@ class ProgramRunner:
     @property
     def state(self) -> RunState:
         return self._state
+
+    @property
+    def accepted_request_id(self) -> int | None:
+        """The reply accepted by the most recent event, before its actions are drained."""
+        return self._accepted_request_id
 
     @property
     def outcome(self) -> RunOutcome | None:
@@ -1621,6 +1627,7 @@ class ProgramRunner:
     # -- Event entry point -----------------------------------------------------
 
     def on_event(self, event: RunEvent) -> None:
+        self._accepted_request_id = None
         if self._state in (RunState.FINISHED, RunState.IDLE):
             return
         self._now_ns = max(self._now_ns, event.at_ns)
@@ -2446,6 +2453,7 @@ class ProgramRunner:
             )
             return
         if event.status is TxOutcome.ANSWERED:
+            self._accepted_request_id = event.request_id
             for key, val in event.values.items():
                 self._ext[f"{step.send.role}.{step.send.command}.{key}"] = val
             self._record_response_series(step.send.role, step.send.command, event.values, now)
@@ -2779,6 +2787,8 @@ class ProgramRunner:
             self._last_error = failure
             self._begin_stop(now, RunOutcome.FAILED, True, failure)
         else:
+            # Retire outstanding exchanges before a retry can reuse this session.
+            self._queue.append(Cancel(sid))
             self._enter_hold(failure, retry_step, now, role_id=role_id)
 
     def _ev_rebind_role(self, event: RebindRoleEvent) -> None:
@@ -3033,7 +3043,9 @@ class ProgramRunner:
         for cr in self._current_stage():
             if not cr.done and cr.req_id == event.request_id:
                 cr.req_id = None
-                if event.status is not TxOutcome.ANSWERED:
+                if event.status is TxOutcome.ANSWERED:
+                    self._accepted_request_id = event.request_id
+                else:
                     cr.failed = True
                 self._advance_cleanup(now)
                 return
@@ -3822,6 +3834,7 @@ class ProgramRunner:
                 )
             return True
         if event.status is TxOutcome.ANSWERED:
+            self._accepted_request_id = event.request_id
             scope.active = None
             for key, val in event.values.items():
                 self._ext[f"{step.send.role}.{step.send.command}.{key}"] = val
@@ -4156,6 +4169,7 @@ class ProgramRunner:
                     and not self._cleanup_started
                     and self._state not in (RunState.STOPPING, RunState.FINISHED)
                 ):
+                    self._accepted_request_id = event.request_id
                     self._record_response_values_with_t(
                         role_id=step.sample.role,
                         command=step.sample.command,
@@ -4549,6 +4563,7 @@ class ProgramRunner:
         if self._cleanup_started or self._state in (RunState.STOPPING, RunState.FINISHED):
             return
         if event.status is TxOutcome.ANSWERED:
+            self._accepted_request_id = event.request_id
             self._ev_monitor_answer(
                 ms, event.values, event.received_at_ns or event.at_ns or now, now
             )

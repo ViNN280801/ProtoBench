@@ -161,6 +161,13 @@ def new_run_id(wall_ns: int | None = None) -> str:
     return candidate if is_valid_run_id(candidate) else f"run-{token_hex(12)}"
 
 
+def _tx_value(value: object) -> object:
+    if isinstance(value, (int, float, bool)):
+        return to_series_float(value)
+    # Match the journal codec before strict JSON validation of the event.
+    return value.hex() if isinstance(value, bytes) else value
+
+
 def _enum_text(value: object) -> str:
     if isinstance(value, Enum):
         return str(value.value)
@@ -546,10 +553,7 @@ class RunJournalWriter:
         command_id: str = "",
         planned_at_ns: int | None = None,
     ) -> int:
-        clean_values = {
-            k: to_series_float(v) if isinstance(v, (int, float, bool)) else v
-            for k, v in (values or {}).items()
-        }
+        clean_values = {k: _tx_value(v) for k, v in (values or {}).items()}
         data: dict[str, object] = {
             "session_id": session_id,
             "tx_id": tx_id,
@@ -1005,7 +1009,8 @@ class _JournaledTransactionHandle:
         self._inner = inner
         self.session_id = session_id
         self.command_id = command_id
-        self._hint = hint
+        self.hint = hint
+        self.response_times: tuple[int, int] | None = None
         self._t_tx_ns = t_tx_ns
         self._on_complete = on_complete
         self._reg_lock = threading.Lock()
@@ -1046,7 +1051,7 @@ class _JournaledTransactionHandle:
                 return
             self._completed = True
             cbs = list(self._cbs)
-        self._on_complete(self, self._hint, self._t_tx_ns, 0)
+        self._on_complete(self, self.hint, self._t_tx_ns, 0)
         for cb in cbs:
             cb(self)
 
@@ -1176,8 +1181,8 @@ class JournaledProgramService:
 
     Public surface mirrors ``ProgramService.start`` / ``on_event`` / ``close`` and
     ``state`` / ``done`` / ``runner`` / ``preflight_issues``. Runner callbacks run on the
-    driving thread; worker transaction completions only enqueue thread-safe records
-    into ``RunJournalWriter`` and append samples into thread-safe ``SeriesStore``.
+    driving thread. Worker callbacks log exchanges. Only replies accepted by the
+    runner contribute samples, before the driver processes Record and Done actions.
     ``finish_timeout_s`` (default 0.5 s, QG 7 bounded UI turn) caps how long ``Done``
     handling can wait for journal final fsync + manifest commit on the driving thread.
     """
@@ -1213,7 +1218,9 @@ class JournaledProgramService:
         self._stop_on_error_sent = False
         self._timer = timer
         self._timer_hook = _TimerHook(timer, self._after_driver_turn)
-        self._service = ProgramService(clock, self._timer_hook, listener=self._on_action)
+        self._service = ProgramService(
+            clock, self._timer_hook, listener=self._on_action, on_answer=self._on_answer
+        )
         self._service.session_handle_wrapper = self.wrap_session_handle
         journal.set_error_handler(self._on_journal_error)
         if recorder is not None:
@@ -1593,6 +1600,7 @@ class JournaledProgramService:
         callback_ns = self._clock.monotonic_ns()
         t_tx_ns = _channel_time(tx, "sent_at_ns", t_tx_ns, callback_ns, t_tx_ns)
         t_rx_ns = _channel_time(tx, "received_at_ns", t_tx_ns, callback_ns, callback_ns)
+        tx.response_times = (t_tx_ns, t_rx_ns)
         status = _enum_text(tx.status)
         values = dict(tx.values)
         self._journal.record_tx(
@@ -1607,8 +1615,13 @@ class JournaledProgramService:
             command_id=tx.command_id,
             planned_at_ns=hint.at_ns,
         )
-        if tx.status is not TxStatus.ANSWERED and status != TxStatus.ANSWERED.value:
+
+    def _on_answer(self, tx: TransactionHandle, values: Mapping[str, Value]) -> None:
+        """Commit only accepted values, retaining the original channel timestamps."""
+        if not isinstance(tx, _JournaledTransactionHandle) or tx.response_times is None:
             return
+        hint = tx.hint
+        t_tx_ns, t_rx_ns = tx.response_times
         with self._lock:
             targets = list(self._field_series.get((hint.role, tx.command_id), ()))
         for smeta in targets:
