@@ -189,7 +189,7 @@ class ObservationWindow(QDialog):
         header.customContextMenuRequested.connect(self._columns)
         unit = self.fontMetrics().horizontalAdvance("0")
         for i, width in enumerate(
-            (5, 23, 9, 11, 8, 24, 18, 12, 20, 16, 14, 15, 15, 16, 16, 16, 8, 8, 14, 8)
+            (5, 23, 9, 20, 8, 24, 18, 12, 20, 16, 14, 15, 15, 16, 16, 16, 8, 8, 14, 8)
         ):
             self.table.setColumnWidth(i, unit * width)
         self.inspector = Inspector(self.ctx, split)
@@ -487,7 +487,7 @@ class ObservationWindow(QDialog):
             if index.isValid() and index.row() < len(self.model.rows)
             else None
         )
-        self.inspector.display(row)
+        self.inspector.display(row, self.model.source)
         self.related.setEnabled(bool(row and row.tx_ref is not None))
 
     def _related(self) -> None:

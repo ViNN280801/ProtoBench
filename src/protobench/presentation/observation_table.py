@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, UTC, timedelta
+from html import escape
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt
@@ -20,9 +21,10 @@ from PySide6.QtWidgets import (
 
 from protobench.application.exchange import Record
 from protobench.application.observation import Source
-from protobench.application.observation_filters import field_value
+from protobench.application.observation_filters import field_value, transfer_size
 from protobench.application.observation_index import Page
 from protobench.presentation.context import UiContext
+from protobench.presentation.settings_window import PathLabel
 
 _COLUMNS = (
     "seq",
@@ -49,6 +51,7 @@ _COLUMNS = (
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PAGE_SIZE = 4096
 _ROOT = QModelIndex()
+_NO_SOURCE = Source("", "")
 
 
 def stamp(wall_ns: int) -> str:
@@ -62,12 +65,30 @@ def channel_name(ctx: UiContext, source: Source, row: Record) -> str:
     return ctx.t(f"connection.kind.{row.channel.value}")
 
 
+def _hidden(source: Source, row: Record) -> bool:
+    return source.coverage == "metadata" and not row.raw and transfer_size(source, row) != 0
+
+
+def _route(ctx: UiContext, source: Source, row: Record) -> str:
+    if row.direction == "event":
+        return ""
+    if source.origin == "USBPcap":
+        if row.direction == "tx":
+            return ctx.t("observation.usb_request", endpoint=row.peer)
+        status = dict(row.args).get("status") or ctx.t("observation.unknown")
+        return ctx.t("observation.usb_completion", endpoint=row.peer, status=status)
+    if row.local and row.peer:
+        start, end = (row.local, row.peer) if row.direction == "tx" else (row.peer, row.local)
+        return ctx.t("observation.route", start=start, end=end)
+    return ""
+
+
 class ObservationTable(QAbstractTableModel):
     def __init__(self, ctx: UiContext, parent: QWidget) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.rows: tuple[Record, ...] = ()
-        self.source = Source("", "")
+        self.source = _NO_SOURCE
         self._revision = -1
         self.direction_icons = False
 
@@ -88,7 +109,7 @@ class ObservationTable(QAbstractTableModel):
             return
         self.beginResetModel()
         self.rows = page.rows if page else ()
-        self.source = page.source if page else Source("", "")
+        self.source = page.source if page else _NO_SOURCE
         self._revision = page.revision if page else -1
         self.endResetModel()
 
@@ -117,9 +138,20 @@ class ObservationTable(QAbstractTableModel):
             return None
         row = self.rows[index.row()]
         field = _COLUMNS[index.column()]
-        if field in ("seq", "time") or (field == "data" and len(row.raw) > _PAGE_SIZE):
+        if field in ("seq", "time"):
+            return None
+        if field == "data" and (len(row.raw) > _PAGE_SIZE or _hidden(self.source, row)):
             return None
         return field, field_value(field, self.source, row)
+
+    def _bytes(self, row: Record) -> str:
+        if row.raw:
+            return row.raw[:64].hex(" ").upper() + (" ..." if len(row.raw) > 64 else "")
+        if self.source.origin == "USBPcap" and row.direction != "event":
+            if _hidden(self.source, row):
+                return self.ctx.t("observation.metadata")
+            return self.ctx.t("observation.no_payload")
+        return ""
 
     def _decoration(self, row: Record, field: str, role: int) -> Any:
         if self.direction_icons and field == "direction" and role == Qt.ItemDataRole.DecorationRole:
@@ -143,7 +175,7 @@ class ObservationTable(QAbstractTableModel):
         if field == "direction":
             return self.ctx.t(f"observation.direction.{row.direction}")
         if field == "data":
-            return row.raw[:64].hex(" ").upper() + (" ..." if len(row.raw) > 64 else "")
+            return self._bytes(row)
         if field == "event":
             if row.event in ("observation.ready", "observation.lost", "observation.interrupted"):
                 count = dict(row.args).get("count", "")
@@ -163,10 +195,13 @@ class Inspector(QWidget):
         super().__init__(parent)
         self.ctx = ctx
         self._row: Record | None = None
+        self._source = _NO_SOURCE
         self._offset = 0
         self._workspace = False
         self._layout = layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.route = PathLabel("", self)
+        layout.addWidget(self.route)
         controls = QHBoxLayout()
         layout.addLayout(controls)
         self.previous = QPushButton(self)
@@ -198,17 +233,24 @@ class Inspector(QWidget):
             view.setMinimumHeight(2 * view.fontMetrics().lineSpacing())
         self._layout.removeWidget(self.text)
         self._layout.insertWidget(self._layout.indexOf(self.hex_view), self.text, 1)
-        self.display(self._row)
+        self.display(self._row, self._source)
 
     def retranslate(self) -> None:
         self.previous.setText(self.ctx.t("observation.previous"))
         self.next_page.setText(self.ctx.t("observation.next"))
-        self.hex_view.setPlaceholderText(self.ctx.t("observation.hex"))
         self.text.setPlaceholderText(self.ctx.t("observation.text"))
-        self.display(self._row)
+        self.display(self._row, self._source)
 
-    def display(self, row: Record | None) -> None:
-        self._row = row
+    def display(self, row: Record | None, source: Source = _NO_SOURCE) -> None:
+        self._row, self._source = row, source
+        route = _route(self.ctx, source, row) if row else ""
+        self.route.setText(route)
+        self.route.setToolTip(escape(route))
+        self.route.setVisible(bool(route))
+        hint = "observation.hex"
+        if row and row.direction != "event" and not row.raw:
+            hint = "observation.mouse" if _hidden(source, row) else "observation.no_payload"
+        self.hex_view.setPlaceholderText(self.ctx.t(hint))
         self.fields.clear()
         self.fields.addItem(self.ctx.t("observation.fields"))
         if row is not None:
