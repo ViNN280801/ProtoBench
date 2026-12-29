@@ -77,6 +77,13 @@ class Translator:
 
         return unsubscribe
 
+    def has_message(self, key: str) -> bool:
+        """Check an optional translation without logging a missing message."""
+        return any(
+            key in self._catalogues[language].messages
+            for language in (self._language, FALLBACK_LANGUAGE)
+        )
+
     def t(self, key: str, /, **args: object) -> str:
         """Return the message ``key`` with ``args`` substituted."""
         found = self._lookup(key)

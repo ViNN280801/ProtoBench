@@ -234,6 +234,20 @@ def test_translator_lookup_fallback_and_missing(caplog: pytest.LogCaptureFixture
     assert caplog.text.count("no.such") == 1
 
 
+def test_optional_lookup_checks_language_and_fallback_without_reporting_missing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    en = cat('only_en = "E"\n')
+    ru = cat('only_ru = "R"\n', 'format = 1\nlanguage = "ru"\nplural = "ru"\n')
+    tr = Translator({"en": en, "ru": ru}, "ru")
+    assert tr.has_message("only_ru")
+    assert tr.has_message("only_en")
+    assert not tr.has_message("absent")
+    tr.set_language("en")
+    assert not tr.has_message("only_ru")
+    assert not tr.missing and not caplog.records
+
+
 def test_translator_key_placeholder_does_not_clash() -> None:
     en = cat('k = "{key} belongs to {owner}"\n')
     tr = Translator({"en": en}, "en")
