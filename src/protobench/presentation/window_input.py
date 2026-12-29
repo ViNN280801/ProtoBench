@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QKeyEvent, QShowEvent, QWheelEvent
@@ -113,7 +113,11 @@ def _wheel(target: QWidget, event: QWheelEvent) -> bool:
 class WindowInputFilter(UndoShortcutFilter):
     """Share a single Qt application filter between keyboard and wheel navigation."""
 
+    theme_progress: Callable[[QEvent], None] | None = None
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if self.theme_progress is not None:
+            self.theme_progress(event)
         if isinstance(event, QWheelEvent) and isinstance(watched, QWidget):
             return _wheel(watched, event)
         if (

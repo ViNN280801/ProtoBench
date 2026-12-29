@@ -68,6 +68,7 @@ from protobench.presentation.panel_layouts import PanelLayouts
 from protobench.presentation.protocol.library_browser import MaterializedProgram
 from protobench.presentation.session_tab import SessionTab
 from protobench.presentation.settings_window import PathLabel
+from protobench.presentation.theme_progress import apply_theme
 from protobench.presentation.undo_qt import QtHistory, UndoCommandAdapter
 from protobench.presentation.window_input import WindowInputFilter
 
@@ -1174,7 +1175,7 @@ class MainWindow(QMainWindow):
                 if lang in self.ctx.translator.languages():
                     self.ctx.translator.set_language(lang)
         elif name == keys.THEME.name:
-            self.ctx.themes.apply(self.ctx.settings.get(keys.THEME))
+            apply_theme(self, self.ctx, self._undo_filter, self.ctx.settings.get(keys.THEME))
         elif name.startswith(keys.KEYS_GROUP + "/"):
             self.shortcuts = self._load_shortcuts()
             self.actions_.apply_shortcuts(self.shortcuts)

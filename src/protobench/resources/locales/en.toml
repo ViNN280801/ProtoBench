@@ -142,6 +142,7 @@ example_unavailable = "The photometer simulator is unavailable in this build."
 example_failed = "Could not open the photometer simulator example: {reason}"
 
 [settings]
+applying_theme = "Applying theme"
 confirm_limit_reset = "Reduce the limit to {limit} records and restore behaviour defaults? Older entries beyond this limit will be discarded from the exchange logs of open sessions."
 reset_page_tip = "Restore the defaults for this settings page only."
 title = "Settings"
