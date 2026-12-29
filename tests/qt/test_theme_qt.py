@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
+from protobench.application.exchange import Record
 from protobench.application.themes import THEME_ORDER
+from protobench.domain.devices import ChannelKind
 from protobench.presentation import theme_qt
+from protobench.presentation.areas.records import Records
 from protobench.presentation.context import UiContext
 from protobench.presentation.theme_qt import build_palette, build_stylesheet
 
@@ -37,7 +40,7 @@ def test_stylesheet_has_borders_focus_and_roles(ui_ctx: UiContext) -> None:
     assert 'QFrame[role="card"]' in sheet
 
 
-@pytest.mark.parametrize("choice", ["light", "dark", "ocean", "nord"])
+@pytest.mark.parametrize("choice", THEME_ORDER)
 def test_apply_sets_application_palette_and_style(ui_ctx: UiContext, choice: str) -> None:
     ui_ctx.themes.apply(choice)
     app = QApplication.instance()
@@ -45,7 +48,9 @@ def test_apply_sets_application_palette_and_style(ui_ctx: UiContext, choice: str
     assert ui_ctx.themes.choice == choice
     window = ui_ctx.themes.theme.colors["window"]
     assert app.palette().color(QPalette.ColorRole.Window) == QColor(window)
-    assert app.styleSheet() == build_stylesheet(ui_ctx.themes.theme.colors, ui_ctx.themes.base)
+    assert app.styleSheet() == build_stylesheet(
+        ui_ctx.themes.theme.colors, ui_ctx.themes.base, theme_id=ui_ctx.themes.theme.id
+    )
 
 
 def test_apply_emits_changed(ui_ctx: UiContext, qtbot: QtBot) -> None:
@@ -97,3 +102,14 @@ def test_every_theme_has_a_file_except_system(ui_ctx: UiContext) -> None:
         if theme_id != "system":
             ui_ctx.themes.apply(theme_id)
             assert ui_ctx.themes.theme.id == theme_id
+
+
+def test_exchange_times_and_bytes_keep_their_fixed_font(ui_ctx: UiContext) -> None:
+    model = Records(ui_ctx, ui_ctx.themes)
+    model.rows.append(Record("sample", 0, 1, 1, ChannelKind.SERIAL, "tx", b"123"))
+    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    for choice in THEME_ORDER:
+        ui_ctx.themes.apply(choice)
+        assert model.index(0, 0).data(Qt.ItemDataRole.FontRole) == fixed
+        assert model.index(0, 4).data(Qt.ItemDataRole.FontRole) == fixed
+        assert model.index(0, 1).data(Qt.ItemDataRole.FontRole) is None

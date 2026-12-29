@@ -230,7 +230,7 @@ class Records(QAbstractTableModel):
             return self.cell(r, index.column())
         if role == Qt.ItemDataRole.ToolTipRole and self.decode:
             return escape(self.detail(r))
-        if role == Qt.ItemDataRole.FontRole and self.ctx.themes.theme.id == "lagoon":
+        if role == Qt.ItemDataRole.FontRole:
             if index.column() == 0 or (index.column() == 4 and not r.event):
                 return self._fixed
         if role == Qt.ItemDataRole.ForegroundRole and index.column() in (2, 4):

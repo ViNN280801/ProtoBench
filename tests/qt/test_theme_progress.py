@@ -60,7 +60,7 @@ def test_theme_menu_paints_multiple_frames_before_returning(window: MainWindow) 
     assert _overlay(window) is None
 
 
-def test_lagoon_roundtrip_reuses_fusion_and_restores_native_controls(
+def test_theme_roundtrip_reuses_fusion_and_preserves_control_sizes(
     qtbot: QtBot, ui_ctx: UiContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from PySide6.QtWidgets import QSpinBox
@@ -73,7 +73,7 @@ def test_lagoon_roundtrip_reuses_fusion_and_restores_native_controls(
     original = spin.sizeHint()
     ui_ctx.themes.apply("lagoon")
     lagoon = spin.sizeHint()
-    assert lagoon.width() > original.width()
+    assert lagoon == original
 
     def unexpected_replacement(*_args: object) -> None:
         pytest.fail("Replacing Fusion triggers an extra global style pass")

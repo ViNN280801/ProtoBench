@@ -3,23 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractItemView,
     QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QProxyStyle,
+    QRadioButton,
     QSpinBox,
     QStyle,
     QStyleOption,
+    QStyleOptionButton,
     QStyleOptionComplex,
+    QTabBar,
     QWidget,
 )
 
-from protobench.application.themes import BaseTokens, Theme, resolve
+from protobench.application.themes import BaseTokens, Theme, contrast, resolve
 
 _ROLES: tuple[tuple[QPalette.ColorRole, str], ...] = (
     (QPalette.ColorRole.Window, "window"),
@@ -51,50 +58,40 @@ def build_palette(colors: Mapping[str, str]) -> QPalette:
 
 
 def build_stylesheet(colors: Mapping[str, str], base: BaseTokens, *, theme_id: str = "") -> str:
-    """One QSS: input borders at 3:1 (``ctl``) and a visible focus ring."""
+    """Share the control geometry across palettes, including live theme changes."""
     c = colors
-    extra = _lagoon_stylesheet(c, base) if theme_id == "lagoon" else ""
     grip = max(7, base.radius_px * 2)
-    controls = "" if extra else "QComboBox, QSpinBox, QDoubleSpinBox, "
-    focus = "" if extra else "QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, "
-    return (
-        f"QMainWindow::separator {{ height: {grip}px; width: {grip}px;"
-        f" background: {c['border']}; }}\n"
-        f"QMainWindow::separator:hover {{ background: {c['highlight']}; }}\n"
-        f"QLineEdit, QPlainTextEdit, QTextEdit, {controls}"
-        "QKeySequenceEdit, QListWidget, QTreeWidget, QTableWidget {"
-        f" border: 1px solid {c['ctl']}; border-radius: {base.radius_px}px; }}\n"
-        f"QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, {focus}"
-        "QListWidget:focus, QTreeWidget:focus, "
-        "QTableWidget:focus {"
-        f" border: {base.focus_px}px solid {c['highlight']}; }}\n"
-        f"QPushButton:focus, QToolButton:focus, QCheckBox:focus, QRadioButton:focus {{"
-        f" outline: {base.focus_px}px solid {c['highlight']}; }}\n"
-        f'QLineEdit[invalid="true"] {{ border: 2px solid {c["danger"]}; }}\n'
-        f'QPushButton[role="send"]:enabled {{ background: {c["highlight"]};'
-        f"color: {c['highlighted_text']}; padding:3px 12px; border-radius:{base.radius_px}px; }}\n"
-        f'QLabel[role="muted"] {{ color: {c["muted_text"]}; }}\n'
-        f'QLabel[role="danger"] {{ color: {c["danger"]}; }}\n'
-        f'QFrame[role="banner"] {{ background: {c["danger_bg"]}; border: 1px solid {c["danger"]};'
-        f" border-radius: {base.radius_px}px; }}\n"
-        f'QFrame[role="cleanupSuccess"] {{ background: {c["ok_bg"]}; border: 1px solid {c["ok"]};'
-        f" border-radius: {base.radius_px}px; }}\n"
-        f'QFrame[role="card"] {{ background: {c["base"]}; border: 1px solid {c["border"]};'
-        f" border-radius: {base.radius_px}px; }}\n"
-        f'QFrame[role="rail"] {{ background: {c["base"]};'
-        f" border-right: 1px solid {c['border']}; }}\n"
-        f"QToolButton:checked {{ background: {c['highlight_soft']}; }}\n" + extra
-    )
-
-
-def _lagoon_stylesheet(c: Mapping[str, str], base: BaseTokens) -> str:
-    """Soft panels, compact controls and a distinct primary action."""
     radius = base.radius_px * 2
     pill = radius + 6
+    # Colours used for text on the base can lose contrast over a tinted selection.
+    selected = c["accent"] if contrast(c["accent"], c["highlight_soft"]) >= 4.5 else c["text"]
+    muted = c["muted_text"] if contrast(c["muted_text"], c["alt_base"]) >= 4.5 else c["text"]
+    disabled = c["alt_base"] if contrast(c["disabled_text"], c["alt_base"]) >= 3 else c["base"]
+    primary_end = c["tx"] if contrast(c["highlighted_text"], c["tx"]) >= 4.5 else c["highlight"]
+    start, end = (c["ok_bg"], "#ebebff") if theme_id == "lagoon" else (c["alt_base"], c["base"])
     return f"""
 QMainWindow, QDialog {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 {c["ok_bg"]}, stop:0.5 {c["window"]}, stop:1 #ebebff);
+        stop:0 {start}, stop:0.5 {c["window"]}, stop:1 {end});
+}}
+QMainWindow#desktop_workspace {{ background: transparent; }}
+QMainWindow::separator {{
+    height: {grip}px;
+    width: {grip}px;
+    background: {c["border"]};
+}}
+QMainWindow::separator:hover {{ background: {c["highlight"]}; }}
+QLabel[role="muted"] {{ color: {c["muted_text"]}; }}
+QLabel[role="danger"] {{ color: {c["danger"]}; }}
+QFrame[role="banner"] {{
+    background: {c["danger_bg"]};
+    border: 1px solid {c["danger"]};
+    border-radius: {base.radius_px}px;
+}}
+QFrame[role="cleanupSuccess"] {{
+    background: {c["ok_bg"]};
+    border: 1px solid {c["ok"]};
+    border-radius: {base.radius_px}px;
 }}
 QFrame[role="card"], QFrame[role="rail"] {{
     background: {c["base"]};
@@ -110,6 +107,7 @@ QLabel[role="chip"], QLabel[role="eyebrow"] {{
     color: {c["accent"]};
 }}
 QLabel[role="chip"] {{
+    color: {selected};
     background: {c["highlight_soft"]};
     padding: 2px 8px;
     border-radius: {radius + 2}px;
@@ -118,6 +116,21 @@ QFrame[role="segmented"], QTabBar#searchModes {{
     border-radius: {pill}px;
     border: 1px solid {c["border"]};
     background: {c["alt_base"]};
+}}
+QCheckBox, QRadioButton {{
+    border: {base.focus_px}px solid transparent;
+    border-radius: {radius}px;
+    padding: 0 2px;
+}}
+QCheckBox:focus, QRadioButton:focus {{
+    border-color: {c["highlight"]};
+}}
+QToolButton {{
+    background: {c["button"]};
+    color: {c["button_text"]};
+    border: 1px solid {c["border"]};
+    border-radius: {radius + 3}px;
+    padding: 3px;
 }}
 QToolButton[role="icon"] {{
     background: {c["button"]};
@@ -132,8 +145,16 @@ QToolButton[role="pill"] {{
     border-radius: {radius + 5}px;
     padding: 4px 9px;
 }}
+QToolButton:focus, QToolButton[objectName^="programs_"]:focus,
+QToolButton[objectName^="protocol_"]:focus {{
+    border: {base.focus_px}px solid {c["highlight"]};
+    padding: 2px;
+}}
+QToolButton[role="icon"]:focus {{
+    border: {base.focus_px}px solid {c["highlight"]};
+    padding: 4px;
+}}
 QToolButton[role="pill"]:focus {{
-    outline: none;
     border: {base.focus_px}px solid {c["accent"]};
     padding: 3px 8px;
 }}
@@ -142,14 +163,14 @@ QToolButton[role="pill"]:enabled:hover {{
     border-color: {c["ctl"]};
     background: {c["alt_base"]};
 }}
-QToolButton[role="pill"]:pressed, QToolButton[role="pill"]:checked {{
-    color: {c["accent"]};
+QToolButton[role="pill"]:enabled:pressed, QToolButton[role="pill"]:enabled:checked {{
+    color: {selected};
     border-color: {c["accent"]};
     background: {c["highlight_soft"]};
 }}
-QToolButton[role="pill"]:disabled {{
+QToolButton:disabled, QToolButton[role="pill"]:disabled {{
     color: {c["disabled_text"]};
-    background: {c["alt_base"]};
+    background: {disabled};
 }}
 QToolButton[objectName^="programs_"], QToolButton[objectName^="protocol_"] {{
     background: {c["button"]};
@@ -177,7 +198,7 @@ QMenu::item {{
 }}
 QMenu::item:selected {{
     background: {c["highlight_soft"]};
-    color: {c["accent"]};
+    color: {selected};
 }}
 QToolTip {{
     color: {c["text"]};
@@ -211,7 +232,7 @@ QTabWidget#exchange_tabs QToolButton {{
 }}
 QFrame#exchange_strip QToolButton#exchange_tab_0 {{
     background: {c["highlight_soft"]};
-    color: {c["accent"]};
+    color: {selected};
     font-weight: bold;
     padding: 3px 9px;
 }}
@@ -220,14 +241,13 @@ QFrame#exchange_header QToolButton:hover, QToolButton#exchange_detail_copy:hover
 QFrame#exchange_strip QToolButton:hover, QTabWidget#exchange_tabs QToolButton:hover,
 QToolButton#catalog_parameters:checked, QFrame#exchange_strip QToolButton:checked,
 QTabWidget#exchange_tabs QToolButton:checked {{
-    color: {c["accent"]};
+    color: {selected};
     background: {c["highlight_soft"]};
     border-color: {c["accent"]};
 }}
 QToolButton#catalog_parameters:focus, QPushButton#catalog_channel_defaults:focus,
 QFrame#exchange_header QToolButton:focus, QToolButton#exchange_detail_copy:focus,
 QFrame#exchange_strip QToolButton:focus, QTabWidget#exchange_tabs QToolButton:focus {{
-    outline: none;
     border: {base.focus_px}px solid {c["highlight"]};
     padding: 2px 4px;
 }}
@@ -258,7 +278,7 @@ QTabBar#exchange_sections::tab {{
     color: {c["text"]};
 }}
 QTabBar#exchange_sections::tab:selected, QTabBar#exchange_sections::tab:hover {{
-    color: {c["accent"]};
+    color: {selected};
     background: {c["highlight_soft"]};
 }}
 QTabBar#exchange_sections::tab:focus {{
@@ -289,6 +309,10 @@ QPushButton#desktop_exchange:hover, QPushButton#desktop_exchange:focus {{
     color: {c["accent"]};
     border-color: {c["accent"]};
 }}
+QPushButton#desktop_exchange:focus {{
+    border-width: {base.focus_px}px;
+    padding: 2px 9px;
+}}
 QDialog#inline_catalog, QDialog#inline_settings,
 QScrollArea#catalog_scroll, QScrollArea#catalog_scroll > QWidget > QWidget#catalog_contents,
 QListWidget#catalog_devices, QListWidget#settings_theme_list, QListWidget#settings_nav {{
@@ -301,9 +325,13 @@ QToolButton[role="classFilter"] {{
     background: transparent;
     border-radius: {radius + 2}px;
 }}
-QToolButton[role="classFilter"]:checked, QToolButton[role="classFilter"]:focus {{
+QToolButton[role="classFilter"]:enabled:checked {{
     border: 1px solid {c["highlight"]};
     background: {c["highlight_soft"]};
+}}
+QToolButton[role="classFilter"]:enabled:focus {{
+    border: {base.focus_px}px solid {c["highlight"]};
+    padding: 0;
 }}
 QPushButton {{
     background: {c["button"]};
@@ -313,7 +341,6 @@ QPushButton {{
     padding: 5px 11px;
 }}
 QPushButton:focus {{
-    outline: none;
     border: {base.focus_px}px solid {c["highlight"]};
     padding: 4px 10px;
 }}
@@ -327,30 +354,30 @@ QPushButton:enabled:hover, QToolButton:enabled:hover {{
     border-color: {c["highlight"]};
     background: {c["alt_base"]};
 }}
-QPushButton:enabled:pressed, QPushButton:enabled:checked, QToolButton:checked {{
-    color: {c["accent"]};
+QPushButton:enabled:pressed, QPushButton:enabled:checked,
+QToolButton:enabled:pressed, QToolButton:enabled:checked {{
+    color: {selected};
     background: {c["highlight_soft"]};
     border-color: {c["accent"]};
 }}
 QPushButton[role="send"] {{ font-weight: bold; }}
 QPushButton[role="send"]:enabled, QPushButton:default:enabled {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0.5,
-        stop:0 {c["accent"]}, stop:1 {c["tx"]});
+        stop:0 {c["highlight"]}, stop:1 {primary_end});
     color: {c["highlighted_text"]};
     border: 1px solid transparent;
     padding: 5px 11px;
     border-radius: {radius + 4}px;
 }}
 QPushButton[role="send"]:enabled:focus, QPushButton:default:enabled:focus {{
-    outline: none;
     border: {base.focus_px}px solid {c["window_text"]};
     padding: 4px 10px;
 }}
 QPushButton[role="send"]:enabled:hover, QPushButton:default:enabled:hover {{
-    background: {c["accent"]};
+    background: {c["highlight"]};
 }}
 QPushButton:disabled {{
-    background: {c["alt_base"]};
+    background: {disabled};
     color: {c["disabled_text"]};
 }}
 QPushButton[role="segment"] {{
@@ -362,25 +389,29 @@ QPushButton[role="segment"] {{
 }}
 QPushButton[role="segment"]:enabled:checked {{
     color: {c["highlighted_text"]};
-    background: {c["accent"]};
+    background: {c["highlight"]};
 }}
 QPushButton[role="segment"]:focus {{
     border: {base.focus_px}px solid {c["window_text"]};
     padding: 2px 8px;
 }}
-QLineEdit {{
+QLineEdit, QKeySequenceEdit {{
     background: {c["base"]};
-    border-color: {c["border"]};
+    border: 1px solid {c["ctl"]};
     border-radius: {radius + 3}px;
     padding: 4px 7px;
 }}
-QLineEdit:focus, QLineEdit[invalid="true"] {{ padding: 3px 6px; }}
+QLineEdit:focus, QLineEdit[invalid="true"] {{
+    border: {base.focus_px}px solid {c["highlight"]};
+    padding: 3px 6px;
+}}
 QLineEdit:disabled {{
-    background: {c["alt_base"]};
+    background: {disabled};
     color: {c["disabled_text"]};
 }}
 QLineEdit:hover:enabled {{ border-color: {c["highlight"]}; }}
 QLineEdit[invalid="true"]:enabled {{ border-color: {c["danger"]}; }}
+QComboBox {{ combobox-popup: 0; }}
 QComboBox QAbstractItemView {{
     border: 1px solid {c["ctl"]};
     selection-background-color: {c["highlight"]};
@@ -388,24 +419,28 @@ QComboBox QAbstractItemView {{
     background: {c["base"]};
 }}
 QComboBox QLineEdit, QAbstractSpinBox QLineEdit,
-QComboBox QLineEdit:focus, QAbstractSpinBox QLineEdit:focus {{
+QComboBox QLineEdit:focus, QAbstractSpinBox QLineEdit:focus,
+QComboBox QLineEdit:disabled, QAbstractSpinBox QLineEdit:disabled {{
     background: transparent;
     border: none;
     padding: 0;
 }}
-QTableView, QListWidget, QTreeView, QPlainTextEdit, QTextEdit {{
+QTableView, QListView, QTreeView, QPlainTextEdit, QTextEdit {{
     background: {c["base"]};
     alternate-background-color: {c["alt_base"]};
     gridline-color: {c["grid"]};
     border: 1px solid {c["border"]};
     border-radius: {radius}px;
 }}
-QTableView:focus, QListWidget:focus, QTreeView:focus, QPlainTextEdit:focus, QTextEdit:focus {{
+QTableView:focus, QListView:focus, QTreeView:focus, QPlainTextEdit:focus, QTextEdit:focus {{
     border: {base.focus_px}px solid {c["highlight"]};
 }}
-QTableView, QTreeView, QListWidget {{
+QTableView, QTreeView, QListView {{
     selection-background-color: {c["highlight_soft"]};
     selection-color: {c["text"]};
+}}
+QListWidget#catalog_devices:focus, QListWidget#settings_nav:focus {{
+    border: {base.focus_px}px solid {c["highlight"]};
 }}
 QListWidget#settings_nav::item {{
     background: transparent;
@@ -414,12 +449,12 @@ QListWidget#settings_nav::item {{
     padding: 6px 11px;
 }}
 QListWidget#settings_nav::item:selected, QListWidget#settings_nav::item:hover {{
-    color: {c["accent"]};
+    color: {selected};
     background: {c["highlight_soft"]};
 }}
 QHeaderView::section {{
     background: {c["alt_base"]};
-    color: {c["muted_text"]};
+    color: {muted};
     padding: 4px 2px;
     border: none;
     border-bottom: 1px solid {c["border"]};
@@ -458,7 +493,7 @@ QTabBar::tab {{
 }}
 QTabBar::tab:selected, QTabBar::tab:hover {{
     background: {c["highlight_soft"]};
-    color: {c["accent"]};
+    color: {selected};
 }}
 QTabBar#searchModes::tab {{
     margin: 3px;
@@ -470,12 +505,16 @@ QTabBar#searchModes::tab:focus {{
     border: {base.focus_px}px solid {c["window_text"]};
 }}
 QTabBar#searchModes::tab:selected {{
-    background: {c["accent"]};
+    background: {c["highlight"]};
     color: {c["highlighted_text"]};
 }}
 QTabBar::tab:focus {{
     border: {base.focus_px}px solid {c["highlight"]};
     padding: {5 - base.focus_px}px {10 - base.focus_px}px;
+}}
+QTabBar::tab:disabled, QTabBar#exchange_sections::tab:disabled, QTabBar#searchModes::tab:disabled {{
+    color: {c["disabled_text"]};
+    background: {disabled};
 }}
 QScrollBar:vertical, QScrollBar:horizontal {{
     background: transparent;
@@ -501,11 +540,8 @@ _CT = QStyle.ContentsType
 _STEP_WIDTH = 24
 
 
-def _steppers(widget: QWidget | None) -> bool:
-    return (
-        isinstance(widget, (QSpinBox, QDoubleSpinBox))
-        and widget.buttonSymbols() != QAbstractSpinBox.ButtonSymbols.NoButtons
-    )
+def _steppers(widget: QSpinBox | QDoubleSpinBox) -> bool:
+    return widget.buttonSymbols() != QAbstractSpinBox.ButtonSymbols.NoButtons
 
 
 class _ControlStyle(QProxyStyle):
@@ -516,7 +552,6 @@ class _ControlStyle(QProxyStyle):
         self.set_theme(theme)
 
     def set_theme(self, theme: Theme) -> None:
-        self._lagoon = theme.id == "lagoon"
         self._colors = theme.colors
 
     def sizeFromContents(
@@ -528,12 +563,10 @@ class _ControlStyle(QProxyStyle):
         widget: QWidget | None = None,
     ) -> QSize:
         result = self.baseStyle().sizeFromContents(kind, option, size, widget)
-        if not self._lagoon:
-            return result
         if kind == _CT.CT_ComboBox and isinstance(widget, QComboBox):
             result += QSize(10, 5)
-        elif kind == _CT.CT_SpinBox and _steppers(widget):
-            result += QSize(2 * _STEP_WIDTH - 12, 7)
+        elif kind == _CT.CT_SpinBox and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            result += QSize(2 * _STEP_WIDTH - 12 if _steppers(widget) else 10, 7)
         return result
 
     def subControlRect(
@@ -544,10 +577,12 @@ class _ControlStyle(QProxyStyle):
         /,
         widget: QWidget | None = None,
     ) -> QRect:
-        if not self._lagoon:
-            return self.baseStyle().subControlRect(control, option, part, widget)
-        if control == _CC.CC_SpinBox and _steppers(widget) and widget is not None:
+        if control == _CC.CC_SpinBox and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
             bounds = widget.rect()
+            if not _steppers(widget):
+                if part == _SC.SC_SpinBoxEditField:
+                    return bounds.adjusted(7, 2, -7, -2)
+                return self.baseStyle().subControlRect(control, option, part, widget)
             if part == _SC.SC_SpinBoxEditField:
                 return bounds.adjusted(_STEP_WIDTH, 2, -_STEP_WIDTH, -2)
             if part in (_SC.SC_SpinBoxUp, _SC.SC_SpinBoxDown):
@@ -564,6 +599,50 @@ class _ControlStyle(QProxyStyle):
                 return self.visualRect(widget.layoutDirection(), bounds, arrow)
         return self.baseStyle().subControlRect(control, option, part, widget)
 
+    def drawPrimitive(
+        self,
+        element: QStyle.PrimitiveElement,
+        option: QStyleOption,
+        painter: QPainter,
+        /,
+        widget: QWidget | None = None,
+    ) -> None:
+        pe = QStyle.PrimitiveElement
+        if element == pe.PE_FrameTabBarBase and isinstance(widget, QTabBar):
+            return
+        if element == pe.PE_FrameFocusRect:
+            # Fusion otherwise draws a second frame across the label inside the QSS border.
+            if isinstance(widget, (QAbstractButton, QComboBox, QAbstractSpinBox, QTabBar)):
+                return
+            if isinstance(widget, QAbstractItemView):
+                self._mark_current(widget, painter)
+                return
+        if (
+            element in (pe.PE_IndicatorCheckBox, pe.PE_IndicatorRadioButton)
+            and isinstance(widget, (QCheckBox, QRadioButton))
+            and isinstance(option, QStyleOptionButton)
+        ):
+            # Keep the concrete option: Fusion needs it to paint the check mark.
+            indicator: Any = QStyleOptionButton(option)
+            indicator.state &= ~QStyle.StateFlag.State_HasFocus
+            option = indicator
+        super().drawPrimitive(element, option, painter, widget)
+
+    def _mark_current(self, view: QAbstractItemView, painter: QPainter) -> None:
+        # A row or a group can stay selected as the keyboard cursor moves independently.
+        current = view.currentIndex()
+        if not current.isValid():
+            return
+        if (
+            view.selectionMode() == QAbstractItemView.SelectionMode.SingleSelection
+            and view.selectionBehavior() == QAbstractItemView.SelectionBehavior.SelectItems
+            and view.selectionModel().isSelected(current)
+        ):
+            return
+        rect = view.visualRect(current)
+        rect.setTop(rect.bottom() - 1)
+        painter.fillRect(rect, QColor(self._colors["accent"]))
+
     def drawComplexControl(
         self,
         control: QStyle.ComplexControl,
@@ -572,24 +651,22 @@ class _ControlStyle(QProxyStyle):
         /,
         widget: QWidget | None = None,
     ) -> None:
-        if not self._lagoon:
-            super().drawComplexControl(control, option, painter, widget)
-            return
         parts: tuple[QStyle.SubControl, ...]
         if control == _CC.CC_ComboBox and isinstance(widget, QComboBox):
             parts = (_SC.SC_ComboBoxArrow,)
-        elif control == _CC.CC_SpinBox and _steppers(widget) and widget is not None:
-            parts = (_SC.SC_SpinBoxDown, _SC.SC_SpinBoxUp)
+        elif control == _CC.CC_SpinBox and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            parts = (_SC.SC_SpinBoxDown, _SC.SC_SpinBoxUp) if _steppers(widget) else ()
         else:
             super().drawComplexControl(control, option, painter, widget)
             return
         c = self._colors
         focus = widget.hasFocus()
-        edge = c["highlight"] if focus or widget.underMouse() else c["border"]
+        hover = widget.isEnabled() and widget.underMouse()
+        edge = c["highlight"] if focus or hover else c["ctl"]
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(edge), 2 if focus else 1))
-        painter.setBrush(QColor(c["base"] if focus else c["alt_base"]))
+        painter.setBrush(QColor(c["base"]))
         inset = 1.0 if focus else 0.5
         painter.drawRoundedRect(
             QRectF(widget.rect()).adjusted(inset, inset, -inset, -inset), 11, 11
@@ -624,15 +701,12 @@ class _ControlStyle(QProxyStyle):
 
 
 def _install_style(app: QApplication, theme: Theme) -> None:
-    # Replacing the proxy with its own base style repolishes the entire tree.
-    # Outside Lagoon leave the proxy in place and delegate to native Fusion.
+    # Reuse the proxy after detaching the sheet to avoid an extra global style pass.
     style = app.style()
     if isinstance(style, _ControlStyle):
         style.set_theme(theme)
-    elif theme.id == "lagoon":
+    else:
         app.setStyle(_ControlStyle(theme))
-    elif style.name().casefold() != "fusion":
-        app.setStyle("Fusion")
 
 
 def os_prefers_dark() -> bool:

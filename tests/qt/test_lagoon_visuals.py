@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 from pytestqt.qtbot import QtBot
 
 from protobench.application.settings import app_keys as keys
+from protobench.application.themes import THEME_ORDER, contrast
 from protobench.presentation.context import UiContext
 from protobench.presentation.settings_window import SettingsWindow
 from qt.layout_probe import clipped_widgets
@@ -25,15 +26,16 @@ def test_section_labels_follow_the_active_theme(qtbot: QtBot, ui_ctx: UiContext)
     badge = QLabel(widget)
     badge.setProperty("role", "chip")
     widget.show()
-    for choice in ("lagoon", "dark", "lagoon"):
+    for choice in THEME_ORDER:
         ui_ctx.themes.apply(choice)
         QApplication.processEvents()
+        assert title.font().bold()
+        c = ui_ctx.themes.theme.colors
+        ink = badge.palette().windowText().color()
+        assert badge.palette().window().color() == QColor(c["highlight_soft"])
+        assert contrast(ink.name(), c["highlight_soft"]) >= 4.5
         if choice == "lagoon":
-            assert title.font().bold()
-            ink = ui_ctx.themes.theme.colors["accent"]
-            assert badge.palette().windowText().color() == QColor(ink)
-        else:
-            assert badge.palette().windowText().color() == widget.palette().windowText().color()
+            assert ink == QColor(c["accent"])
 
 
 @pytest.mark.parametrize("lang", ["ru", "en"])

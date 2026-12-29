@@ -77,7 +77,7 @@ def test_stepper_buttons_and_editor_survive_theme_switch(
     spin.setSuffix(" ms")
     spin.setValue(123)
     spin.show()
-    for choice in ("lagoon", "dark", "lagoon"):
+    for choice in THEME_ORDER:
         ui_ctx.themes.apply(choice)
         spin.adjustSize()
         QApplication.processEvents()
@@ -90,9 +90,8 @@ def test_stepper_buttons_and_editor_survive_theme_switch(
         right = button(control, option, sub.SC_SpinBoxUp, spin)
         edit = button(control, option, sub.SC_SpinBoxEditField, spin)
         assert not left.intersects(edit) and not right.intersects(edit)
-        if choice == "lagoon":
-            assert left.right() < edit.left() < edit.right() < right.left()
-            assert edit.width() >= spin.fontMetrics().horizontalAdvance(spin.text())
+        assert left.right() < edit.left() < edit.right() < right.left()
+        assert edit.width() >= spin.fontMetrics().horizontalAdvance(spin.text())
         QTest.mouseClick(spin, Qt.MouseButton.LeftButton, pos=left.center())
         assert spin.value() == 122
         QTest.mouseClick(spin, Qt.MouseButton.LeftButton, pos=right.center())
