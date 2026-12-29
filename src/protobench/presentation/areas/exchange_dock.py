@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from functools import partial
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtWidgets import QMenu, QHeaderView, QApplication
 from protobench.application.settings import monitor
-from protobench.application.exchange import Exchange, VIEWS, TIMES
+from protobench.application.exchange import Exchange, VIEWS
 from protobench.presentation.areas.capture import CaptureControls
+from protobench.presentation.areas.log_time_picker import LogClock
 from protobench.presentation.areas.records import Records, EXCHANGE_COLUMNS
 from protobench.presentation.settings_window import PathLabel
 from PySide6.QtGui import QHideEvent, QMouseEvent, QPaintEvent, QStandardItemModel
@@ -392,11 +393,9 @@ class ExchangeDock(QDockWidget):
         self.scope.setItemText(2, t("monitor.scope"))
         self.scope.setAccessibleName(t("exchange.scope.label"))
         self.byte_mode.setAccessibleName(t("monitor.view_mode"))
-        self.clock.setAccessibleName(t("monitor.time"))
+        self.clock.refresh(self.table.clock, self.table.time_zone)
         for i, v in enumerate(VIEWS):
             self.byte_mode.setItemText(i, t(f"monitor.view.{v}"))
-        for i, v in enumerate(TIMES):
-            self.clock.setItemText(i, t(f"monitor.clock.{v}"))
         for i, b in enumerate(self.strip_tabs):
             b.setText(self.tabs.tabText(i))
         self.capture.retranslate()
@@ -506,13 +505,11 @@ class ExchangeDock(QDockWidget):
         self.byte_mode = QComboBox()
         for value in VIEWS:
             self.byte_mode.addItem("", value)
-        self.clock = QComboBox()
-        for value in TIMES:
-            self.clock.addItem("", value)
+        self.clock = LogClock(self._ctx)
         self.byte_mode.setCurrentIndex(self.byte_mode.findData(self.table.view))
-        self.clock.setCurrentIndex(self.clock.findData(self.table.clock))
-        self.byte_mode.currentIndexChanged.connect(self._options)
-        self.clock.currentIndexChanged.connect(self._options)
+        self.byte_mode.currentIndexChanged.connect(
+            lambda: self._ctx.settings.set(monitor.VIEW, str(self.byte_mode.currentData()))
+        )
         row = QHBoxLayout()
         for widget in (self.byte_mode, self.clock, self.tail, self.lost):
             row.addWidget(widget)
@@ -582,7 +579,14 @@ class ExchangeDock(QDockWidget):
 
     def _reset_view(self) -> None:
         settings = self._ctx.settings
-        for key in (monitor.DECODE, monitor.FOLLOW, monitor.VIEW, monitor.CLOCK, monitor.PRECISION):
+        for key in (
+            monitor.DECODE,
+            monitor.FOLLOW,
+            monitor.VIEW,
+            monitor.CLOCK,
+            monitor.TIME_ZONE,
+            monitor.PRECISION,
+        ):
             settings.reset(key)
         self._loading = True
         self._default_columns()
@@ -635,15 +639,18 @@ class ExchangeDock(QDockWidget):
             self.decode.setChecked(settings.get(monitor.DECODE))
         if key == monitor.FOLLOW.name:
             self.pause.setChecked(not settings.get(monitor.FOLLOW))
-        if key in (monitor.VIEW.name, monitor.CLOCK.name, monitor.PRECISION.name):
+        if key in (
+            monitor.VIEW.name,
+            monitor.CLOCK.name,
+            monitor.TIME_ZONE.name,
+            monitor.PRECISION.name,
+        ):
             self.table.options()
-            self.byte_mode.setCurrentIndex(self.byte_mode.findData(self.table.view))
-            self.clock.setCurrentIndex(self.clock.findData(self.table.clock))
+            with QSignalBlocker(self.byte_mode):
+                self.byte_mode.setCurrentIndex(self.byte_mode.findData(self.table.view))
+            self.clock.refresh(self.table.clock, self.table.time_zone)
             self.view.viewport().update()
-
-    def _options(self) -> None:
-        self._ctx.settings.set(monitor.VIEW, str(self.byte_mode.currentData()))
-        self._ctx.settings.set(monitor.CLOCK, str(self.clock.currentData()))
+            self._refresh_latest()
 
     def _filter_menu(self) -> None:
         t = self._ctx.t
@@ -787,7 +794,10 @@ class ExchangeDock(QDockWidget):
         empty = self.exchange_list.empty
         empty.setVisible(not self.table.rows)
         empty.setText(t("monitor.no_matches" if self.search.text() else "exchange.empty"))
-        latest = empty.text()
+        self._refresh_latest()
+
+    def _refresh_latest(self) -> None:
+        latest = self.exchange_list.empty.text()
         if self.table.rows:
             item = self.table.rows[-1]
             latest = "    ".join(self.table.cell(item, c) for c in (0, 2, 4))
