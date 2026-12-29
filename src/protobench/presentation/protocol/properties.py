@@ -33,6 +33,7 @@ from protobench.domain.formats.descriptors import Tree
 from protobench.domain.formats.document import FormatError
 from protobench.presentation.connection.profile_tools import file_task
 from protobench.presentation.context import UiContext
+from protobench.presentation.protocol.crc_picker import CrcButton
 from protobench.presentation.protocol.table import TIMES, parse, path
 
 type Change = Callable[[Row, str, Any], None]
@@ -86,9 +87,9 @@ class EditDialog(QDialog):
         self.ok.setProperty("role", "send")
         self.ok.clicked.connect(self.accept)
         buttons.addWidget(self.ok)
-        cancel = QPushButton(ctx.t("common.cancel"), self)
-        cancel.clicked.connect(self.reject)
-        buttons.addWidget(cancel)
+        self.cancel = QPushButton(ctx.t("common.cancel"), self)
+        self.cancel.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel)
         self.body.addLayout(buttons)
 
 
@@ -180,18 +181,29 @@ class Framing(EditDialog):
             line.setMaxLength(1048576)
         self.length = QComboBox(self)
         self.length.addItems([ctx.t("editor.none"), "1", "2", "4"])
+        checksum = QHBoxLayout()
         self.algorithm = QComboBox(self)
         self.algorithm.addItems([ctx.t("editor.none"), *checksums.names()])
+        self.crc_button = CrcButton(ctx, self.algorithm, self)
+        checksum.addWidget(self.algorithm, 1)
+        checksum.addWidget(self.crc_button)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.labels: dict[str, QLabel] = {}
         for key, widget in (
             ("prefix", self.prefix),
             ("length", self.length),
             ("checksum", self.algorithm),
             ("suffix", self.suffix),
         ):
-            form.addRow(ctx.t("editor." + key), widget)
-        hint = QLabel(ctx.t("editor.coverage"), self)
-        hint.setWordWrap(True)
-        form.addRow(hint)
+            label = self.labels[key] = QLabel(self)
+            label.setBuddy(widget)
+            if widget is self.algorithm:
+                form.addRow(label, checksum)
+            else:
+                form.addRow(label, widget)
+        self.hint = QLabel(self)
+        self.hint.setWordWrap(True)
+        form.addRow(self.hint)
         for block in blocks:
             key = block["id"]
             if (
@@ -205,8 +217,24 @@ class Framing(EditDialog):
             elif key == "checksum" and block["kind"] == "checksum":
                 self.algorithm.setCurrentText(str(block.get("algorithm", "")))
         if self.blocks() != blocks:
-            self.error.setText(ctx.t("editor.custom"))
             self.ok.setDisabled(True)
+            self.crc_button.setDisabled(True)
+        self.retranslate()
+        self.destroyed.connect(ctx.translator.subscribe(lambda _: self.retranslate()))
+
+    def retranslate(self) -> None:
+        t = self.ctx.t
+        self.setWindowTitle(t("editor.framing"))
+        for key, label in self.labels.items():
+            label.setText(t("editor." + key))
+        for combo in (self.algorithm, self.length):
+            combo.setItemText(0, t("editor.none"))
+        self.crc_button.retranslate()
+        self.hint.setText(t("editor.coverage"))
+        self.ok.setText(t("common.ok"))
+        self.cancel.setText(t("common.cancel"))
+        if not self.ok.isEnabled():
+            self.error.setText(t("editor.custom"))
 
     def blocks(self) -> list[Tree]:
         result: list[Tree] = []
@@ -275,11 +303,11 @@ class Properties(QScrollArea):
         )
         self.group.activated.connect(self._group)
         for key in (
+            "framing",
             "name",
             "request",
             "group",
             "description",
-            "framing",
             "template",
             "params",
             "payload",
@@ -400,6 +428,8 @@ class Properties(QScrollArea):
             label = self.ctx.t("editor." + key)
             if isinstance(widget, QPushButton):
                 widget.setText(label)
+                if key == "framing":
+                    widget.setIcon(self.ctx.icons.icon("bt-checksum"))
             else:
                 self.labels[key].setText(label)
                 self.inputs.get(key, widget).setAccessibleName(label)

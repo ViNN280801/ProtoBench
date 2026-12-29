@@ -123,6 +123,7 @@ PROTOCOL_COLUMNS = SettingKey(
     "protocol/columns", (), StrListCodec(max_items=16, max_item_length=64)
 )
 PROTOCOL_SPLIT = SettingKey("protocol/split", 55, IntCodec(15, 85))
+CRC_PICKER_SPLIT = SettingKey("protocol/crc_picker_split", 40, IntCodec(20, 80))
 PROTOCOL_STAGE = SettingKey("protocol/stage", 3, IntCodec(0, 3))
 PROTOCOL_BLOCK_SPLIT = SettingKey("protocol/block_split", 62, IntCodec(15, 90))
 PROTOCOL_BLOCK_SCOPE = SettingKey(
@@ -204,6 +205,7 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             *PROTOCOL_CLEANUP,
             PROTOCOL_COLUMNS,
             PROTOCOL_SPLIT,
+            CRC_PICKER_SPLIT,
             PROTOCOL_STAGE,
             PROTOCOL_BLOCK_SPLIT,
             PROTOCOL_BLOCK_SCOPE,

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.presentation.context import UiContext
+from protobench.presentation.protocol.crc_picker import CrcButton
 from protobench.presentation.viewmodels.frame_blocks import BlockCell
 
 ADD_KINDS = ("const", "field", "raw", "length", "checksum", "code", "payload")
@@ -187,16 +188,17 @@ class BlockProperties(QWidget):
         for algo_name in checksum_names():
             self.algorithm_combo.addItem(algo_name, algo_name)
         self._base_algo_count = self.algorithm_combo.count()
-        self.algorithm_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.algorithm_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.crc_button = CrcButton(ctx, self.algorithm_combo, self.checksum_extra_row)
         self.form_label = QLabel(self.checksum_extra_row)
         self.form_combo = QComboBox(self.checksum_extra_row)
         self.form_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.form_combo.setMinimumContentsLength(10)
         crc_lay.addWidget(self.algorithm_label)
-        crc_lay.addWidget(self.algorithm_combo)
+        crc_lay.addWidget(self.algorithm_combo, 1)
+        crc_lay.addWidget(self.crc_button)
         crc_lay.addWidget(self.form_label)
         crc_lay.addWidget(self.form_combo)
-        crc_lay.addStretch(1)
 
         self.reason = QLabel(self)
         self.reason.setProperty("role", "muted")
@@ -232,6 +234,7 @@ class BlockProperties(QWidget):
         self.order_combo.activated.connect(self._order_chosen)
         self.size_combo.activated.connect(self._size_chosen)
         self.algorithm_combo.activated.connect(self._algo_chosen)
+        self.crc_button.chosen.connect(self._algo_chosen)
         self.form_combo.activated.connect(self._form_chosen)
 
         self._syncing = False
@@ -259,6 +262,7 @@ class BlockProperties(QWidget):
         self.order_label.setText(t("editor.byte_order"))
         self.size_label.setText(t("editor.length"))
         self.algorithm_label.setText(t("blocks.field.algorithm"))
+        self.crc_button.retranslate()
         self.form_label.setText(t("blocks.field.form"))
 
         current_scope = self.scope_combo.currentData()
@@ -512,6 +516,7 @@ class BlockProperties(QWidget):
             self.size_combo.setEnabled(editable)
             self._select_algorithm(block.get("algorithm", ""))
             self.algorithm_combo.setEnabled(editable)
+            self.crc_button.setEnabled(editable)
             f_index = self.form_combo.findData(block.get("form", "binary"))
             self.form_combo.setCurrentIndex(max(0, f_index))
             self.form_combo.setEnabled(editable)
