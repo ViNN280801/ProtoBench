@@ -110,7 +110,7 @@ class LogTimePicker(QDialog):
         super().__init__(parent)
         self._ctx = ctx
         self._ids = ("UTC", "system", *available_time_zones())
-        self._terms: list[str] = []
+        self._terms: list[tuple[str, str]] = []
         self._exact: dict[str, int] = {}
         body = QVBoxLayout(self)
         heading = QHBoxLayout()
@@ -206,8 +206,6 @@ class LogTimePicker(QDialog):
         locale = QLocale(self._ctx.translator.language)
         self._terms.clear()
         self._exact.clear()
-        captions = [_caption(self._ctx, name) for name in self._ids]
-        cities = set(captions)
         for row, name in enumerate(self._ids):
             system = name == "system"
             zone = QTimeZone.systemTimeZone() if system else QTimeZone(name.encode("ascii"))
@@ -230,16 +228,13 @@ class LogTimePicker(QDialog):
             place.setToolTip(country)
             self.zones.setItem(row, 1, place)
             self.zones.setItem(row, 2, QTableWidgetItem(offset))
-            caption = captions[row]
-            # A city wins over regions using its name, e.g. Minsk shares Moscow time.
+            caption = _caption(self._ctx, name)
             self._exact[_search_key(name)] = row
             self._exact.setdefault(_search_key(caption), row)
             terms = [name, caption]
             if not system:
                 terms.extend((country, english, code, offset))
-                if group not in cities:
-                    terms.append(group)
-            self._terms.append(_search_key(" ".join(terms)))
+            self._terms.append((_search_key(" ".join(terms)), "" if system else _search_key(group)))
 
     def current_zone(self) -> str | None:
         row = self.zones.currentRow()
@@ -248,18 +243,25 @@ class LogTimePicker(QDialog):
     def _filter(self) -> None:
         query = _search_key(self.search.text().strip())
         words = query.split()
-        matches: list[int] = []
-        for row, text in enumerate(self._terms):
-            match = all(word in text for word in words)
-            self.zones.setRowHidden(row, not match)
-            if match:
-                matches.append(row)
+        matches = [
+            row for row, (text, _) in enumerate(self._terms) if all(word in text for word in words)
+        ]
+        if not matches:
+            # A Qt region can mention another city, e.g. Minsk uses Moscow time.
+            matches = [
+                row
+                for row, (text, region) in enumerate(self._terms)
+                if all(word in text or word in region for word in words)
+            ]
+        visible = set(matches)
+        for row in range(len(self._terms)):
+            self.zones.setRowHidden(row, row not in visible)
         self.count.setText(self._ctx.t("log_zone.count", found=len(matches), total=len(self._ids)))
         self.pages.setCurrentIndex(0 if matches else 1)
         self.choose.setEnabled(bool(matches))
         if matches:
             row = self.zones.currentRow()
-            if row not in matches:
+            if row not in visible:
                 row = matches[0]
             self.zones.setCurrentCell(self._exact.get(query, row), 0)
 

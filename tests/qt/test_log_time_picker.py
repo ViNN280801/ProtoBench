@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QTimeZone, Qt
+from PySide6.QtCore import QDateTime, QTimeZone, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
@@ -128,6 +128,35 @@ def test_qt_catalogue_search_empty_selection_and_live_language(
     assert dialog.current_zone() == "UTC"
     dialog.cancel.click()
     assert not ui_ctx.translator.missing
+
+
+def test_city_search_outranks_partial_group_names_and_preserves_aliases(
+    dock: ExchangeDock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from protobench.presentation.areas import log_time_picker
+
+    names = ("Europe/Minsk", "Europe/Moscow", "Europe/London", "Asia/Kathmandu", "Asia/Katmandu")
+
+    def display_name(zone: QTimeZone, instant: object, *_: object) -> str:
+        if isinstance(instant, QDateTime):
+            return ""
+        if bytes(zone.id().data()) == b"Europe/Minsk":
+            return "Moscow region"
+        return "London region"
+
+    monkeypatch.setattr(log_time_picker, "available_time_zones", lambda: names)
+    monkeypatch.setattr(QTimeZone, "displayName", display_name)
+    dialog = _open(dock)
+    for name in names:
+        dialog.search.setText(name.split("/")[-1])
+        assert dialog.current_zone() == name
+        visible = [
+            row for row in range(dialog.zones.rowCount()) if not dialog.zones.isRowHidden(row)
+        ]
+        assert visible == [2 + names.index(name)]
+    dialog.search.setText("Moscow region")
+    assert dialog.current_zone() == "Europe/Minsk"
+    dialog.cancel.click()
 
 
 def test_language_change_preserves_selection_during_localized_search(
