@@ -556,8 +556,7 @@ def test_jps_close_on_done_false_and_sample_sink_and_non_numeric_field(tmp_path:
     # Non-numeric tx value for field series -> skipped (no field sample).
     inner = FakeInnerTx()
     inner.status = TxStatus.ANSWERED
-    inner.values = {"A": "not-numeric"}
-    from protobench.application.run_journal import _JournaledTransactionHandle
+    inner.values = {"A": "not-numeric", "B": 7.5}
 
     h = _JournaledTransactionHandle(
         inner,
@@ -567,10 +566,16 @@ def test_jps_close_on_done_false_and_sample_sink_and_non_numeric_field(tmp_path:
         t_tx_ns=clock.ns,
         on_complete=jps._on_tx_complete,
     )
-    # Register field series map for run-dnf and tx id attribute
-    jps._field_series = {("r1", "read"): [Series(id="a", source=SeriesSource("r1", "read", "A"))]}
-    jps._on_tx_complete(h, _SendHint("r1", "st", "read", None), clock.ns, 0)
-    assert len(samples) == 1  # only expression sample, text field gave no sample
+    jps._field_series = {
+        ("r1", "read"): [
+            Series(id="a", source=SeriesSource("r1", "read", "A")),
+            Series(id="b", source=SeriesSource("r1", "read", "B")),
+        ]
+    }
+    jps._on_tx_complete(h, h.hint, clock.ns, 0)
+    assert len(samples) == 1  # Only the expression sample until the runner accepts the reply.
+    jps._on_answer(h, h.values)
+    assert samples[1:] == [(("run-dnf", "b"), clock.ns, 7.5)]
     assert j.close(timeout_s=3.0)
 
 
