@@ -68,6 +68,53 @@ def test_png_dpi_metadata_and_ink(plot: Any, tmp_path: Path) -> None:
     assert plot.listDataItems()[0].curve.opts["pen"].widthF() == 3.0
 
 
+def test_scaled_axis_ink_and_original_cache(plot: Any, tmp_path: Path) -> None:
+    axis = plot.getAxis("bottom")
+    axis.setPen(lazy.pyqtgraph().mkPen("b", width=3))
+    axis.setTicks([[(0, "0"), (2, "2")]])
+    QApplication.processEvents()
+    cached = axis.picture
+    target = tmp_path / "axis.png"
+    render_plot_image(plot, target, dpi=300)
+    image = QImage(str(target))
+    column = [image.pixelColor(image.width() // 2, y) for y in range(image.height())]
+    blue = sum(c.blue() > 230 and c.red() < 128 for c in column)
+    assert blue == pytest.approx(3 * 300 / 96, abs=1.1)
+    assert axis.picture is cached
+    assert axis.pen().widthF() == 3.0
+
+
+def test_failed_capture_preserves_axis_and_curve(
+    plot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    axis = plot.getAxis("bottom")
+    axis.setPen(lazy.pyqtgraph().mkPen("b", width=3))
+    axis.setTickPen(lazy.pyqtgraph().mkPen("g", width=2))
+    axis.setLabel("Time", color="#ff00ff")
+    QApplication.processEvents()
+    pen, ticks, cached = axis.pen(), axis.tickPen(), axis.picture
+    label = axis.label.toHtml()
+    curve = plot.listDataItems()[0].curve
+    original = curve.opts["pen"]
+    target = tmp_path / "failed.png"
+
+    def fail(*args: Any) -> None:
+        assert axis.pen() == pen and axis.tickPen() == ticks
+        assert axis.label.toHtml() == label
+        assert axis.picture is not cached
+        assert curve.opts["pen"].widthF() > original.widthF()
+        raise RuntimeError("capture interrupted")
+
+    monkeypatch.setattr(plot.scene(), "render", fail)
+    with pytest.raises(RuntimeError, match="capture interrupted"):
+        render_plot_image(plot, target, dpi=600)
+    assert axis.pen() == pen and axis.tickPen() == ticks
+    assert axis.label.toHtml() == label
+    assert axis.picture is cached
+    assert curve.opts["pen"] is original
+    assert not target.exists()
+
+
 def test_pdf_writer_resolution_and_landscape_paper(plot: Any, tmp_path: Path) -> None:
     import re
     import zlib

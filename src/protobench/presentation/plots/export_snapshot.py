@@ -60,6 +60,22 @@ def _scaled_pen(pen: QPen, scale: float) -> QPen:
     return copy
 
 
+def _axis_picture(axis: Any, scale: float) -> QPicture:
+    """Render scaled copies of the axis and tick strokes without restyling the axis."""
+    picture = QPicture()
+    painter = QPainter(picture)
+    try:
+        specs = axis.generateDrawSpecs(painter)
+        if specs is not None:
+            (pen, start, end), ticks, labels = specs
+            line = (_scaled_pen(pen, scale), start, end)
+            marks = [(_scaled_pen(p, scale), a, b) for p, a, b in ticks]
+            axis.drawPicture(painter, line, marks, labels)
+    finally:
+        painter.end()
+    return picture
+
+
 def _scale_strokes(stack: ExitStack, item: Any, scale: float) -> None:
     """Qt ignores painter transforms for cosmetic strokes. Scale once at capture.
 
@@ -74,13 +90,9 @@ def _scale_strokes(stack: ExitStack, item: Any, scale: float) -> None:
                 stack.callback(obj.opts.__setitem__, "pen", pen)
                 obj.opts["pen"] = _scaled_pen(pen, scale)
         elif isinstance(obj, pg.AxisItem):
-            for attr in ("_pen", "_tickPen", "picture"):
-                stack.callback(setattr, obj, attr, getattr(obj, attr))
-            obj._pen, obj._tickPen = (
-                _scaled_pen(obj.pen(), scale),
-                _scaled_pen(obj.tickPen(), scale),
-            )
-            obj.picture = None
+            # AxisItem.paint replays this cache. Restore it even if drawing fails.
+            stack.callback(setattr, obj, "picture", obj.picture)
+            obj.picture = _axis_picture(obj, scale)
 
 
 @dataclass(frozen=True, slots=True)
