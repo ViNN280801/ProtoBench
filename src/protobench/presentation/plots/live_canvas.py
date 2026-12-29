@@ -12,6 +12,7 @@ from protobench.application.plot_series import PlotSeriesController
 from protobench.domain.plot_settings import PlotSettings
 from protobench.presentation.context import UiContext
 from protobench.presentation.plots.canvas import PlotCanvas
+from protobench.presentation.plots.live_buffer import LiveSeries
 
 
 def _line_indices(x: Any, y: Any, columns: int, left: float, right: float) -> Any:
@@ -51,11 +52,16 @@ class LiveCanvas(PlotCanvas):
         curve = self.settings.curves[0]
         item = self.curves[curve.id]
         revision = (self.series.series_revision(curve.id),)
-        if self._curve_render_state.get(curve.id) != revision:
+        painted = self._curve_render_state.get(curve.id)
+        if painted != revision:
             # One snapshot feeds the plot, both ranges and the readout.
-            xs, ys = self.series.xs_ys(curve.id)
-            np: Any = lazy.numpy()
-            item.setData(np.asarray(xs), np.asarray(ys), skipFiniteCheck=True)
+            if isinstance(self.series, LiveSeries):
+                x, y = self.series.snapshot(curve.id, painted, item.getOriginalDataset())
+            else:
+                xs, ys = self.series.xs_ys(curve.id)
+                np: Any = lazy.numpy()
+                x, y = np.asarray(xs), np.asarray(ys)
+            item.setData(x, y, skipFiniteCheck=True)
             self._curve_render_state[curve.id] = revision
         if not self.auto_scroll_paused:
             self._follow_latest()

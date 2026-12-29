@@ -11,6 +11,7 @@ from protobench.application.plot_series import PlotSeriesController
 from protobench.domain.model.layout import Bits, Field
 from protobench.domain.plot_settings import CurveSettings
 from protobench.presentation.plots.exchange import EXCHANGE_PREFIX, MAX_FIELDS, ExchangeFields
+from protobench.presentation.plots.live_buffer import LiveSeries
 
 if TYPE_CHECKING:
     from protobench.application.protocol_editor import Checked
@@ -108,7 +109,7 @@ def live_inputs(
 
 @dataclass(slots=True)
 class _Trace:
-    series: PlotSeriesController
+    series: LiveSeries
     cursor: int | None = None
     skipped: int = 0
 
@@ -124,7 +125,7 @@ class LiveHistories:
         if item not in self._traces:
             if len(self._traces) == CACHED_TRACES:
                 self._traces.popitem(last=False)
-            series = PlotSeriesController(HISTORY_LIMIT)
+            series = LiveSeries(HISTORY_LIMIT)
             series.add_series(item.curve)
             self._traces[item] = _Trace(series)
         self._traces.move_to_end(item)
@@ -160,7 +161,7 @@ class LiveHistories:
         trace.cursor = end
         if end == cursor:
             return False
-        trace.series.ingest_values(curve.id, points)
+        trace.series.ingest_live(curve.id, points)
         return True
 
     def skipped(self, item: LiveInput) -> int:

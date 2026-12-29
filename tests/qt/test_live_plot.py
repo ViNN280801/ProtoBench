@@ -26,6 +26,7 @@ from protobench.presentation.areas.plots import PlotsArea
 from protobench.presentation.context import UiContext
 from protobench.presentation.main_window import MainWindow
 from protobench.presentation.plots.exchange import PREVIEW_SAMPLES
+from protobench.presentation.plots.live_buffer import LiveSeries
 from protobench.presentation.plots.live_sources import HISTORY_LIMIT
 from protobench.presentation.session_tab import SessionTab
 
@@ -406,3 +407,78 @@ def test_live_unrepresentable_range_retains_measurements(
     assert tuple(item.getOriginalDataset()[1]) == (*values, 5.0)
     bottom, top = dialog.canvas.vb.viewRange()[1]
     assert bottom < 5.0 < top
+
+
+def test_live_tail_snapshots_are_isolated_and_rebuild_after_skips(
+    plots: PlotsArea, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def feed(start: int, stop: int) -> None:
+        for i in range(start, stop):
+            plots.receive_fields("read", {"v": i}, (i // 3) * 1_000_000)
+
+    feed(0, 1)
+    plots.open_live_plot()
+    dialog = plots.live_dialog
+    assert dialog is not None
+    dialog.primary.click()
+    dialog.timer.stop()
+    item = dialog.canvas.curves["v"]
+    feed(1, HISTORY_LIMIT)
+    dialog.refresh()
+    first_x, first_y = item.getOriginalDataset()
+    series = dialog.canvas.series
+    assert isinstance(series, LiveSeries)
+    snapshot = Mock(wraps=series.snapshot)
+    monkeypatch.setattr(series, "snapshot", snapshot)
+    full = Mock(wraps=series.xs_ys)
+    monkeypatch.setattr(series, "xs_ys", full)
+
+    feed(HISTORY_LIMIT, HISTORY_LIMIT + 50)
+    dialog.refresh()
+    dialog.refresh()
+    snapshot.assert_called_once()
+    full.assert_not_called()
+    x, y = item.getOriginalDataset()
+    assert list(zip(x, y, strict=True)) == list(series.points("v"))
+    assert list(y) == list(range(50, HISTORY_LIMIT + 50))
+    assert list(first_y) == list(range(HISTORY_LIMIT))
+    assert list(first_x) == [(i // 3) / 1000 for i in range(HISTORY_LIMIT)]
+
+    # Two unread batches invalidate the last painted revision.
+    for start in (HISTORY_LIMIT + 50, HISTORY_LIMIT + 100):
+        feed(start, start + 50)
+        assert dialog._input is not None
+        assert dialog._histories.pull(dialog._input)
+    dialog.canvas.refresh_data()
+    full.assert_called_once_with("v")
+    assert list(item.getOriginalDataset()[1]) == list(range(150, HISTORY_LIMIT + 150))
+    assert list(y) == list(range(50, HISTORY_LIMIT + 50))
+
+    # Losing more than the complete window must discard the previous trace.
+    feed(HISTORY_LIMIT + 150, HISTORY_LIMIT * 2 + 153)
+    dialog.refresh()
+    assert list(item.getOriginalDataset()[1]) == list(
+        range(HISTORY_LIMIT + 153, HISTORY_LIMIT * 2 + 153)
+    )
+    assert full.call_count == 2
+
+
+def test_live_snapshot_obeys_rejected_rows_and_intervening_writes() -> None:
+    from protobench.domain.plot_settings import CurveSettings
+
+    series = LiveSeries(16)
+    assert not series.add_series(CurveSettings(id="x", field="x"))
+    series.ingest_live("x", [(float(i), -float(i)) for i in range(10)])
+    before = (series.series_revision("x"),)
+    prior = series.snapshot("x", None, (None, None))
+    series.ingest_live("x", [(10.0, 1.0), (8.0, 2.0), (10.0, math.inf)])
+    x, y = series.snapshot("x", before, prior)
+    assert tuple(zip(x, y, strict=True)) == series.points("x")
+    assert len(y) == 11 and y[-1] == 1.0
+    assert series.per_series_stats("x").dropped_samples == 2
+    before = (series.series_revision("x"),)
+    series.ingest_live("x", [(11.0, -1.0)])
+    assert series.ingest_values("x", [(11.0, -2.0)]) == 1
+    next_x, next_y = series.snapshot("x", before, (x, y))
+    assert tuple(zip(next_x, next_y, strict=True)) == series.points("x")
+    assert list(next_y[-2:]) == [-1.0, -2.0]
