@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTabBar, QToolButton
+from pytestqt.qtbot import QtBot
 
 from protobench.application.settings import monitor
 from protobench.domain.transport import Rx, Tx
@@ -39,8 +40,10 @@ def test_inline_summary_leaves_room_for_examples(embedded: DeviceCatalog) -> Non
     assert not clipped_widgets(page)
 
 
-def test_desktop_exchange_preview_and_search(desktop: Desktop) -> None:
+def test_desktop_exchange_preview_and_search(desktop: Desktop, qtbot: QtBot) -> None:
     owner = desktop.owner
+    owner.activateWindow()
+    qtbot.waitUntil(owner.isActiveWindow)
     dock = owner.exchange
     assert dock.strip.isVisible() and dock.isHidden()
     assert dock.strip.height() <= 4 * dock.fontMetrics().height()
