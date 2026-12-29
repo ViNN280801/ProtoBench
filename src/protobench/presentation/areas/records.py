@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from heapq import merge
 from html import escape
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QPersistentModelIndex, QObject
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFontDatabase
 
 from protobench.application.exchange import Record, Exchange, FrameDecode, display_bytes
 from protobench.domain.expr import Value
@@ -68,6 +68,7 @@ class Records(QAbstractTableModel):
     def __init__(self, ctx: UiContext, parent: QObject) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self._fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.rows: list[Record] = []
         self.names: dict[str, str] = {}
         self._last: dict[str, int] = {}
@@ -222,11 +223,16 @@ class Records(QAbstractTableModel):
             return self.cell(r, index.column())
         if role == Qt.ItemDataRole.ToolTipRole and self.decode:
             return escape(self.detail(r))
+        if role == Qt.ItemDataRole.FontRole and self.ctx.themes.theme.id == "lagoon":
+            if index.column() == 0 or (index.column() == 4 and not r.event):
+                return self._fixed
         if role == Qt.ItemDataRole.ForegroundRole and index.column() in (2, 4):
             colors = self.ctx.themes.theme.colors
             if r.error:
                 return QColor(colors["danger"])
-            if r.direction == "tx" and (self.decode or index.column() == 2):
+            if index.column() == 2 and r.direction in ("tx", "rx"):
+                return QColor(colors[r.direction])
+            if r.direction == "tx" and self.decode:
                 return QColor(colors["accent"])
         return None
 

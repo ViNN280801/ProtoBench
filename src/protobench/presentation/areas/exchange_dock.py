@@ -50,13 +50,15 @@ class _EmptyList(QWidget):
         self.view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.view.verticalHeader().hide()
+        self.view.setShowGrid(False)
+        self.view.setAlternatingRowColors(True)
         self.view.horizontalHeader().setStretchLastSection(True)
         self._empty = QLabel(self)
         self.empty = self._empty
         self._empty.setProperty("role", "muted")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.box = QVBoxLayout(self)
-        self.box.setContentsMargins(0, 0, 0, 0)
+        self.box.setContentsMargins(9, 4, 9, 6)
         self.box.addWidget(self.view, 1)
         self.box.addWidget(self._empty)
 
@@ -191,6 +193,7 @@ class ExchangeDock(QDockWidget):
         self.detail.setMinimumWidth(self.detail.fontMetrics().averageCharWidth() * 46)
         self.detail_title = QLabel(self.detail)
         self.detail_title.setObjectName("exchange_detail_title")
+        self.detail_title.setProperty("role", "heading")
         self.detail_title.setWordWrap(True)
         self.detail_copy = self._icon_button("exchange_detail_copy")
         self.detail_copy.setParent(self.detail)
@@ -204,7 +207,7 @@ class ExchangeDock(QDockWidget):
         head.addWidget(self.detail_title, 1)
         head.addWidget(self.detail_copy)
         box = QVBoxLayout(self.detail)
-        box.setContentsMargins(4, 2, 4, 2)
+        box.setContentsMargins(9, 4, 9, 5)
         box.addLayout(head)
         from PySide6.QtWidgets import QScrollArea
 
@@ -212,6 +215,8 @@ class ExchangeDock(QDockWidget):
         scroller.setWidgetResizable(True)
         scroller.setFrameShape(QFrame.Shape.NoFrame)
         scroller.setWidget(self.detail_hint)
+        scroller.viewport().setAutoFillBackground(False)
+        self.detail_hint.setAutoFillBackground(False)
         box.addWidget(scroller, 1)
         return self.detail
 
@@ -332,7 +337,6 @@ class ExchangeDock(QDockWidget):
         self._loading = True
         self.table = Records(self._ctx, self)
         self.view.setModel(self.table)
-        self.view.setAlternatingRowColors(True)
         self.view.setWordWrap(False)
         header = self.view.horizontalHeader()
         header.setSectionsMovable(True)
@@ -383,7 +387,7 @@ class ExchangeDock(QDockWidget):
             row.addWidget(widget)
         row.addWidget(self.capture, 1)
         self.exchange_list.box.insertLayout(1, row)
-        self.exchange_list.box.setSpacing(2)
+        self.exchange_list.box.setSpacing(4)
         self.tail.hide()
         self.lost.hide()
         self._timer = QTimer(self)
@@ -434,7 +438,7 @@ class ExchangeDock(QDockWidget):
 
     def _default_columns(self) -> None:
         header = self.view.horizontalHeader()
-        for i, size in enumerate((24, 15, 19, 30, 38, 36, 18)):
+        for i, size in enumerate((24, 15, 19, 27, 42, 36, 32)):
             header.moveSection(header.visualIndex(i), i)
             self.view.setColumnHidden(i, False)
             self.view.setColumnWidth(i, size * self.fontMetrics().averageCharWidth())

@@ -183,6 +183,108 @@ QToolTip {{
 }}
 QStatusBar {{ color: {c["muted_text"]}; }}
 QStatusBar::item {{ border: none; }}
+QFrame#catalog_filters {{
+    border: 1px solid {c["border"]};
+    border-radius: {radius + 3}px;
+}}
+QFrame#exchange_strip {{
+    background: {c["base"]};
+    border: 1px solid {c["border"]};
+    border-radius: {pill}px;
+}}
+QToolButton#catalog_parameters, QPushButton#catalog_channel_defaults,
+QFrame#exchange_strip QToolButton, QTabWidget#exchange_tabs QToolButton,
+QFrame#exchange_header QToolButton, QToolButton#exchange_detail_copy {{
+    color: {c["text"]};
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: {radius + 2}px;
+    padding: 3px 5px;
+}}
+QTabWidget#exchange_tabs QToolButton {{
+    background: {c["alt_base"]};
+    border-color: {c["border"]};
+}}
+QFrame#exchange_strip QToolButton#exchange_tab_0 {{
+    background: {c["highlight_soft"]};
+    color: {c["accent"]};
+    font-weight: bold;
+    padding: 3px 9px;
+}}
+QToolButton#catalog_parameters:hover, QPushButton#catalog_channel_defaults:hover,
+QFrame#exchange_header QToolButton:hover, QToolButton#exchange_detail_copy:hover,
+QFrame#exchange_strip QToolButton:hover, QTabWidget#exchange_tabs QToolButton:hover,
+QToolButton#catalog_parameters:checked, QFrame#exchange_strip QToolButton:checked,
+QTabWidget#exchange_tabs QToolButton:checked {{
+    color: {c["accent"]};
+    background: {c["highlight_soft"]};
+    border-color: {c["accent"]};
+}}
+QToolButton#catalog_parameters:focus, QPushButton#catalog_channel_defaults:focus,
+QFrame#exchange_header QToolButton:focus, QToolButton#exchange_detail_copy:focus,
+QFrame#exchange_strip QToolButton:focus, QTabWidget#exchange_tabs QToolButton:focus {{
+    outline: none;
+    border: {base.focus_px}px solid {c["highlight"]};
+    padding: 2px 4px;
+}}
+QFrame#exchange_strip QToolButton#exchange_tab_0:focus {{
+    padding: 2px 8px;
+}}
+QTabWidget#exchange_tabs QToolButton:disabled {{
+    color: {c["disabled_text"]};
+}}
+QLabel#exchange_latest {{
+    color: {c["muted_text"]};
+}}
+QFrame#exchange_header {{
+    background: {c["base"]};
+    border-bottom: 1px solid {c["border"]};
+    border-top-left-radius: {pill}px;
+    border-top-right-radius: {pill}px;
+}}
+QTabWidget#exchange_tabs::pane {{
+    border: none;
+    background: {c["base"]};
+    border-bottom-left-radius: {pill}px;
+    border-bottom-right-radius: {pill}px;
+}}
+QTabBar#exchange_sections::tab {{
+    padding: 5px 10px;
+    border-radius: {radius + 2}px;
+    color: {c["text"]};
+}}
+QTabBar#exchange_sections::tab:selected, QTabBar#exchange_sections::tab:hover {{
+    color: {c["accent"]};
+    background: {c["highlight_soft"]};
+}}
+QTabBar#exchange_sections::tab:focus {{
+    border: {base.focus_px}px solid {c["highlight"]};
+    padding: {5 - base.focus_px}px {10 - base.focus_px}px;
+}}
+QFrame#exchange_detail {{
+    background: {c["alt_base"]};
+    border: 1px solid {c["border"]};
+    border-radius: {radius}px;
+}}
+QFrame#exchange_detail QScrollArea {{
+    background: transparent;
+    border: none;
+}}
+QTabWidget#exchange_tabs QTableView::item {{
+    padding: 1px 4px;
+    border-bottom: 1px solid {c["border"]};
+}}
+QPushButton#desktop_exchange {{
+    background: {c["base"]};
+    color: {c["muted_text"]};
+    border: 1px solid {c["border"]};
+    border-radius: {radius}px;
+    padding: 3px 10px;
+}}
+QPushButton#desktop_exchange:hover, QPushButton#desktop_exchange:focus {{
+    color: {c["accent"]};
+    border-color: {c["accent"]};
+}}
 QDialog#inline_catalog, QDialog#inline_settings,
 QScrollArea#catalog_scroll, QScrollArea#catalog_scroll > QWidget > QWidget#catalog_contents,
 QListWidget#catalog_devices, QListWidget#settings_theme_list, QListWidget#settings_nav {{
