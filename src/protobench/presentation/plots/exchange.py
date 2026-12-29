@@ -40,7 +40,8 @@ class ExchangeFields:
 
     def __init__(self) -> None:
         self._start: int | None = None
-        self._revision = 0
+        self._live_key: FieldKey | None = None
+        self._live_window: deque[tuple[int, float, float]] = deque(maxlen=0)
         self._history: dict[FieldKey, deque[tuple[int, float, float]]] = {}
         self._positions: dict[PlotSeriesController, dict[str, Position]] = {}
 
@@ -70,9 +71,34 @@ class ExchangeFields:
             history = self._history[key]
             if history and elapsed < history[-1][1]:
                 continue
-            self._revision += 1
-            history.append((self._revision, elapsed, value))
+            # A field-local sequence counts missed values even at identical timestamps.
+            sample = (history[-1][0] + 1 if history else 1, elapsed, value)
+            history.append(sample)
+            if key == self._live_key:
+                self._live_window.append(sample)
         return new
+
+    def start_live(self, key: FieldKey, limit: int) -> None:
+        """Only the selected field has a larger window. Ordinary plots retain their preview."""
+        self._live_key = key
+        self._live_window = deque(self._history.get(key, ()), maxlen=limit)
+
+    def stop_live(self) -> None:
+        self._live_key = None
+        self._live_window.clear()
+
+    def live_values(self, key: FieldKey, cursor: int) -> tuple[int, list[tuple[float, float]]]:
+        """Read the new tail only, O(1) when idle and O(window) at worst."""
+        history = self._live_window if self._live_key == key else self._history.get(key)
+        if not history or history[-1][0] <= cursor:
+            return cursor, []
+        pending: list[tuple[float, float]] = []
+        for revision, elapsed, value in reversed(history):
+            if revision <= cursor:
+                break
+            pending.append((elapsed, value))
+        pending.reverse()
+        return history[-1][0], pending
 
     def detach(self, controller: PlotSeriesController) -> None:
         self._positions.pop(controller, None)

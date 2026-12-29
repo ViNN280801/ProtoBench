@@ -27,6 +27,19 @@ class RunPlotSource:
             controller.remove_series(cid)
         controller.configure_from_settings(settings)
 
+    def live_values(
+        self, field: str, cursor: int, limit: int
+    ) -> tuple[int, list[tuple[float, float]]]:
+        """Catch up one live trace in a single bounded read, independently of normal plots."""
+        key = (self._run_id, field)
+        end = self._store.cursor(key)
+        if cursor >= end:
+            return cursor, []
+        batch = self._store.slice(key, max(cursor, end - limit), limit=limit)
+        return batch.next_cursor, [
+            ((timestamp - self._origin) / 1_000_000_000, value) for timestamp, value in batch.points
+        ]
+
     def pull(self, controller: PlotSeriesController, settings: PlotSettings) -> bool:
         positions = self._positions.setdefault(controller, {})
         selected = {
