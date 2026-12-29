@@ -300,7 +300,8 @@ def test_live_active_field_switch_drains_pending_and_stops_capture(plots: PlotsA
     dialog.reset.click()
     assert dialog.canvas.curves["b"].opts["symbol"] is None
     plots.close_live_plot()
-    assert plots.live_dialog is None
+    closed = plots.live_dialog
+    assert closed is None
     assert not plots._exchange._positions
     assert plots._exchange._live_key is None
     assert not plots._exchange._live_window
