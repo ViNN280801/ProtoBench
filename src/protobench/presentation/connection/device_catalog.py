@@ -58,6 +58,7 @@ from PySide6.QtWidgets import (
 from protobench.application.connection_profiles import ChannelDraft
 from protobench.application.device_catalog import CatalogChoice, CatalogDevice
 from protobench.application.protocol_editor import LibraryEntry, hint_devices
+from protobench.application.settings.app_keys import CATALOG_SPLIT
 from protobench.domain.devices import ChannelKind, DeviceInfo, DeviceKey, ScanResult
 from protobench.domain.network import TcpSettings
 from protobench.domain.serial import FLOW_CONTROLS, PARITIES, STOP_BITS, SerialSettings
@@ -71,6 +72,7 @@ from protobench.presentation.connection.catalog_page import (
     device_order,
 )
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import WorkspaceColumns
 
 
 def _tip(*parts: str) -> str:
@@ -401,18 +403,24 @@ class DeviceCatalog(QDialog):
         self.detail_scroll = QScrollArea(self)
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        row = QHBoxLayout()
-        row.addLayout(search_box, 2 if embedded else (11 if illustrated else 2))
-        row.addWidget(self.detail_scroll, 1 if embedded else (10 if illustrated else 3))
         layout = QVBoxLayout(self)
-        layout.addLayout(row, 1)
         if embedded:
             layout.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(self.fontMetrics().height() // 2)
-            self.detail_scroll.setMinimumWidth(21 * self.fontMetrics().height())
+            grid = QWidget(self)
+            search_box.setContentsMargins(0, 0, 0, 0)
+            grid.setLayout(search_box)
+            self.catalog_splitter = WorkspaceColumns(self, ctx, CATALOG_SPLIT, (22, 21))
+            self.catalog_splitter.setObjectName("catalog_splitter")
+            self.catalog_splitter.addWidget(grid)
+            self.catalog_splitter.addWidget(self.detail_scroll)
+            layout.addWidget(self.catalog_splitter, 1)
             self.detail_scroll.setObjectName("catalog_scroll")
             self._inline_card()
         else:
+            row = QHBoxLayout()
+            row.addLayout(search_box, 11 if illustrated else 2)
+            row.addWidget(self.detail_scroll, 10 if illustrated else 3)
+            layout.addLayout(row, 1)
             self._dialog_card(layout)
         self.detail_scroll.setWidget(self.card)
         if embedded:

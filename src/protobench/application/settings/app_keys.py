@@ -31,6 +31,12 @@ SETTINGS_PAGES = ("view", "language", "keys", "profile", "behaviour")
 THEME = SettingKey("ui/theme", "lagoon", ChoiceCodec(THEME_ORDER))
 MAIN_GEOMETRY = SettingKey("window/main/geometry", b"", BytesCodec(), in_profile=False)
 MAIN_STATE = SettingKey("window/main/state", b"", BytesCodec(), in_profile=False)
+NAV_WIDTH = SettingKey("window/main/navigation", 0, IntCodec(0, 200), in_profile=False)
+CATALOG_SPLIT = SettingKey("window/main/catalog", 67, IntCodec(20, 80), in_profile=False)
+OBSERVATION_SPLIT = SettingKey("window/main/observation", 69, IntCodec(20, 80), in_profile=False)
+CONNECTION_SPLIT = SettingKey("window/main/connection", 62, IntCodec(20, 80), in_profile=False)
+PLOT_SPLIT = SettingKey("window/main/plots", 68, IntCodec(20, 80), in_profile=False)
+HISTORY_SPLIT = SettingKey("window/main/history", 67, IntCodec(20, 80), in_profile=False)
 SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec(), in_profile=False)
 SETTINGS_PAGE = SettingKey(
     "window/settings/page", "view", ChoiceCodec(SETTINGS_PAGES), in_profile=False
@@ -180,6 +186,12 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             *MONITOR_KEYS,
             MAIN_GEOMETRY,
             MAIN_STATE,
+            NAV_WIDTH,
+            CATALOG_SPLIT,
+            OBSERVATION_SPLIT,
+            CONNECTION_SPLIT,
+            PLOT_SPLIT,
+            HISTORY_SPLIT,
             SETTINGS_GEOMETRY,
             SETTINGS_PAGE,
             LICENCES_GEOMETRY,

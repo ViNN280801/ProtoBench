@@ -6,7 +6,7 @@ from collections.abc import Callable
 from functools import partial
 
 from PySide6.QtCore import QByteArray, QSize, Qt
-from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPixmap
+from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPixmap, QResizeEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -15,13 +15,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from protobench.application.settings.app_keys import NAV_WIDTH
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import PanelSplitter
 
 
 # Stroke geometry uses a common 24-unit view box. The backplates are theme tokens.
@@ -88,6 +91,88 @@ class SectionButton(QPushButton):
         event.accept()
 
 
+class _Rail(QFrame):
+    """When names no longer fit, keep the icon, tooltip and accessible name together."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.buttons: dict[str, QPushButton] = {}
+        self.full_width = 0
+
+    def set_labels(self, ctx: UiContext) -> None:
+        for key, button in self.buttons.items():
+            label = ctx.t("desktop." + key)
+            button.setText(label)
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+        layout = self.layout()
+        assert layout is not None
+        margin = layout.contentsMargins()
+        width = max(button.sizeHint().width() for button in self.buttons.values())
+        self.full_width = width + margin.left() + margin.right() + 2 * self.frameWidth()
+        self._fit_labels()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_labels()
+
+    def _fit_labels(self) -> None:
+        for button in self.buttons.values():
+            label = button.accessibleName() if self.width() >= self.full_width else ""
+            if label != button.text():
+                button.setText(label)
+
+
+class _Navigation(PanelSplitter):
+    """Store the rail width in tenths of a text line so that it scales with the UI."""
+
+    def __init__(self, parent: QWidget, ctx: UiContext, rail: _Rail, workspace: QWidget) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setObjectName("navigation_splitter")
+        self._settings = ctx.settings
+        self._width = self._settings.get(NAV_WIDTH)
+        self._rail = rail
+        self._scroll = QScrollArea()
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setWidget(rail)
+        self._scroll.viewport().setAutoFillBackground(False)
+        rail.setAutoFillBackground(False)
+        self.addWidget(self._scroll)
+        self.addWidget(workspace)
+        self.setStretchFactor(1, 1)
+        self.splitterMoved.connect(self._remember)
+        self.reset_requested.connect(self._reset)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.fit_rail()
+
+    def fit_rail(self) -> None:
+        line = self.fontMetrics().height()
+        gutter = self._scroll.verticalScrollBar().sizeHint().width()
+        minimum = 4 * line + gutter
+        maximum = max(minimum, min(self.width() // 4, 20 * line))
+        self._scroll.setMinimumWidth(minimum)
+        self._scroll.setMaximumWidth(maximum)
+        width = (
+            round(line * self._width / 10)
+            if self._width
+            else max(11 * line, self._rail.full_width + gutter)
+        )
+        self.setSizes([min(maximum, max(minimum, width)), max(1, self.width() - width)])
+
+    def _remember(self) -> None:
+        self._width = min(200, round(self.sizes()[0] * 10 / self.fontMetrics().height()))
+        self._settings.set(NAV_WIDTH, self._width)
+
+    def _reset(self) -> None:
+        self._settings.reset(NAV_WIDTH)
+        self._width = NAV_WIDTH.default
+        self.fit_rail()
+
+
 class Chrome(QWidget):
     """A single navigation surface shared by every session."""
 
@@ -119,15 +204,16 @@ class Chrome(QWidget):
         _popup(self.menu_button, self.menu)
         self.bar.addWidget(self.menu_button)
 
-        self.rail = QFrame(self)
+        self.rail = _Rail(self)
         self.rail.setObjectName("desktop_rail")
-        self.rail.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Expanding)
+        self.rail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         rail = QVBoxLayout(self.rail)
-        self.nav: dict[str, QPushButton] = {}
+        self.nav = self.rail.buttons
         self.group = QButtonGroup(self.rail)
         for key in SECTIONS:
             item = QPushButton(self.rail)
             item.setObjectName("nav_" + key)
+            item.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             item.setCheckable(True)
             item.clicked.connect(partial(go, key))
             self.group.addButton(item)
@@ -156,19 +242,19 @@ class Chrome(QWidget):
         heading.addWidget(self.secondary)
         heading.addWidget(self.primary)
 
-        self.content = QVBoxLayout()
+        workspace = QWidget(self)
+        self.content = QVBoxLayout(workspace)
+        self.content.setContentsMargins(0, 0, 0, 0)
         self.content.addLayout(heading)
         self.content.setSpacing(self.fontMetrics().height() * 2 // 3)
-        body = QHBoxLayout()
-        body.addWidget(self.rail)
-        body.addLayout(self.content, 1)
+        self.nav_splitter = _Navigation(self, ctx, self.rail, workspace)
         layout = QVBoxLayout(self)
         layout.addLayout(self.bar)
-        layout.addLayout(body, 1)
+        layout.addWidget(self.nav_splitter, 1)
         unit = self.fontMetrics().height()
         layout.setContentsMargins(unit, unit // 2, unit, unit // 3)
         layout.setSpacing(unit)
-        body.setSpacing(unit)
+        self.nav_splitter.setHandleWidth(unit)
         rail.setContentsMargins(*([unit // 2] * 4))
         rail.setSpacing(unit // 3)
         self.bar.setSpacing(unit // 2)
@@ -179,9 +265,8 @@ class Chrome(QWidget):
         self.brand.setToolTip(t("desktop.home"))
         _caption(self.menu_button, t("desktop.menu"))
         _caption(self.session, t("desktop.sessions"))
-        for key, button in self.nav.items():
-            button.setText(t("desktop." + key))
-            button.setAccessibleName(button.text())
+        self.rail.set_labels(self.ctx)
+        self.nav_splitter.fit_rail()
         for key, tool in self.tools.items():
             label = {"new": "desktop.new_session", "about": "action.help_about"}.get(
                 key, "desktop." + key

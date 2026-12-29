@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -57,7 +58,18 @@ class Desktop(Chrome):
         self._connection_action = ""
         self.stack = QStackedWidget(self)
         self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.content.addWidget(self.stack, 1)
+        # A tall dock can leave less height than a full set of controls needs. Keep the
+        # heading and its actions in place and let the page scroll in the remaining space.
+        line = self.fontMetrics().height()
+        self.stack.setMinimumHeight(21 * line)
+        pages = QScrollArea(self)
+        pages.setFrameShape(QFrame.Shape.NoFrame)
+        pages.setWidgetResizable(True)
+        pages.setMinimumHeight(10 * line)
+        pages.setWidget(self.stack)
+        pages.viewport().setAutoFillBackground(False)
+        self.stack.setAutoFillBackground(False)
+        self.content.addWidget(pages, 1)
         # A maximized window can still have a pending dock layout after restoreState().
         # Keep its central widget alive through the first resize and move only the tabs.
         self.workspace = window.tabs
