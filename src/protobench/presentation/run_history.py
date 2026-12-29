@@ -32,8 +32,10 @@ from protobench.application.run_journal_recovery import (
     RunSummary,
     export_run,
 )
+from protobench.application.settings.app_keys import HISTORY_SPLIT
 from protobench.domain.program.journal import RunStatusClass, resolve_run_dir
 from protobench.domain.validation import Issue, issue
+from protobench.presentation.panel_splitter import WorkspaceColumns
 
 if TYPE_CHECKING:
     from protobench.application.run_recording import RunCoordinator
@@ -147,7 +149,8 @@ class RunHistory(QDialog):
         self.selector.hide()
         self._close.hide()
         self.export_button.hide()
-        content = QHBoxLayout()
+        content = WorkspaceColumns(self, self._ctx, HISTORY_SPLIT, (27, 17))
+        content.setObjectName("history_splitter")
         listing = QFrame(self)
         listing.setProperty("role", "card")
         box = QVBoxLayout(listing)
@@ -171,7 +174,7 @@ class RunHistory(QDialog):
         self._prompt.setBuddy(table)
         box.addWidget(table, 1)
         box.addWidget(self.status)
-        content.addWidget(listing, 2)
+        content.addWidget(listing)
         details = QFrame(self)
         details.setProperty("role", "card")
         info = QVBoxLayout(details)
@@ -182,8 +185,8 @@ class RunHistory(QDialog):
         info.addWidget(self._summary)
         info.addWidget(self._details)
         info.addStretch()
-        content.addWidget(details, 1)
-        layout.insertLayout(0, content, 1)
+        content.addWidget(details)
+        layout.insertWidget(0, content, 1)
         self.retranslate()
 
     def _selected(self, row: int, _col: int, _old_row: int, _old_col: int) -> None:

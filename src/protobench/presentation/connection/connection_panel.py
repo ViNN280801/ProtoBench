@@ -27,7 +27,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QResizeEvent, QKeyEvent, QPainter, QPalette, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
-    QBoxLayout,
     QCheckBox,
     QComboBox,
     QFormLayout,
@@ -107,6 +106,7 @@ from protobench.domain.transport import (
     TlsNegotiatedChanged,
 )
 from protobench.application.protocol_editor import LibraryEntry
+from protobench.application.settings.app_keys import CONNECTION_SPLIT
 from protobench.presentation.connection.channel_workspace import ChannelBar, ReferenceCard
 from protobench.presentation.connection.device_text import (
     entry_lines,
@@ -118,6 +118,7 @@ from protobench.presentation.connection.network_settings_panel import NetworkAdv
 from protobench.presentation.connection.serial_settings_panel import SerialAdvancedSettings
 from protobench.presentation.connection.session_pump import QtSessionPump
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import PanelSplitter
 
 BAUD_RATES = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
 _PARITY = ("none", "even", "odd", "mark", "space")
@@ -456,7 +457,7 @@ class ConnectionPanel(QWidget):
         self.connect_reason.setWordWrap(True)
         self.connect_reason.setProperty("role", "muted")
         inner = QWidget(self)
-        self._columns = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self._columns = QVBoxLayout()
         self._channel_bar = ChannelBar(self._ctx, inner)
         self._channel_bar.hide()
         self._channel_bar.selected.connect(self._shortcut)
@@ -489,6 +490,7 @@ class ConnectionPanel(QWidget):
         layout.addWidget(self.more_hint)
         layout.addWidget(self.advanced)
         layout.addWidget(self.network_advanced)
+        layout.addStretch(1)
         self._retry_group = QFrame(inner)
         self._retry_heading = QLabel(self._retry_group)
         self._retry_heading.setProperty("role", "heading")
@@ -502,16 +504,24 @@ class ConnectionPanel(QWidget):
         self._reference.protocol.clicked.connect(self.protocol_requested.emit)
         self._reference.programs.clicked.connect(self.programs_requested.emit)
         self._reference.devices.clicked.connect(self.devices_requested.emit)
-        self._right = QVBoxLayout()
+        self._right_host = QWidget(inner)
+        self._right = QVBoxLayout(self._right_host)
+        self._right.setContentsMargins(0, 0, 0, 0)
         self._right.setSpacing(spacing)
         self._right.addWidget(self._reference)
         self._right.addWidget(self._about)
         self._right.addWidget(self.alias_error)
         self._right.addWidget(self._retry_group)
-        self._right.addStretch()
+        self._right.addStretch(1)
         self._columns.setSpacing(spacing)
         self._columns.addWidget(self._fields, 0, Qt.AlignmentFlag.AlignTop)
-        self._columns.addLayout(self._right)
+        self._columns.addWidget(self._right_host, 1)
+        self.columns_splitter = PanelSplitter(Qt.Orientation.Horizontal, inner)
+        self.columns_splitter.setObjectName("connection_splitter")
+        self.columns_splitter.splitterMoved.connect(self._save_columns)
+        self.columns_splitter.reset_requested.connect(self._reset_columns)
+        self.columns_splitter.hide()
+        self._columns.addWidget(self.columns_splitter, 1)
         body = QVBoxLayout(inner)
         body.setSpacing(spacing)
         body.addWidget(self._channel_bar)
@@ -577,14 +587,40 @@ class ConnectionPanel(QWidget):
             button.style().unpolish(button)
             button.style().polish(button)
 
+    def _arrange_columns(self, wide: bool) -> None:
+        # Only the two-column layout has a divider. Keep the compact view in one scroll area.
+        split = self.columns_splitter
+        focus = QApplication.focusWidget()
+        if wide:
+            split.addWidget(self._fields)
+            split.addWidget(self._right_host)
+            split.set_percent(self._ctx.settings.get(CONNECTION_SPLIT))
+            split.show()
+        else:
+            split.hide()
+            self._columns.insertWidget(0, self._fields, 0, Qt.AlignmentFlag.AlignTop)
+            self._columns.insertWidget(1, self._right_host, 1)
+        self._fields.show()
+        self._right_host.show()
+        if focus is not None and self.isAncestorOf(focus):
+            focus.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _save_columns(self) -> None:
+        widths = self.columns_splitter.sizes()
+        if sum(widths):
+            share = round(widths[0] * 100 / sum(widths))
+            self._ctx.settings.set(CONNECTION_SPLIT, max(20, min(80, share)))
+
+    def _reset_columns(self) -> None:
+        self._ctx.settings.reset(CONNECTION_SPLIT)
+        if not self.columns_splitter.isHidden():
+            self.columns_splitter.set_percent(CONNECTION_SPLIT.default)
+
     def _arrange_workspace(self) -> None:
         width = self.width()
         wide = self._workspace and width >= self.fontMetrics().averageCharWidth() * 103
-        self._columns.setDirection(
-            QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom
-        )
-        self._columns.setStretch(0, 8 if wide else 0)
-        self._columns.setStretch(1, 5 if wide else 1)
+        if wide == self.columns_splitter.isHidden():
+            self._arrange_columns(wide)
         show_bar = (
             self._workspace
             and width > self._channel_bar.sizeHint().width() + self.fontMetrics().height() * 3

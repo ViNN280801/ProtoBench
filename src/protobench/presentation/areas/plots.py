@@ -53,8 +53,10 @@ from protobench.application.plot_templates import (
     save_template_file,
     template_file_path,
 )
+from protobench.application.settings.app_keys import PLOT_SPLIT
 from protobench.domain.validation import Issue
 from protobench.presentation.context import UiContext
+from protobench.presentation.panel_splitter import WorkspaceColumns
 from protobench.presentation.plots.exchange import (
     EXCHANGE_PREFIX,
     ExchangeFields,
@@ -237,7 +239,7 @@ class PlotsArea(QWidget):
         )
         self.destroyed.connect(self._on_qt_destroyed)
 
-        body = QHBoxLayout()
+        self._body = body = QHBoxLayout()
         body.addWidget(self._center_stack, 1)
         body.addWidget(self.settings_panel)
         layout = QVBoxLayout(self)
@@ -254,6 +256,12 @@ class PlotsArea(QWidget):
         if self._metrics:
             return
         self._canvas_host.expand()
+        split = WorkspaceColumns(self, self._ctx, PLOT_SPLIT, (24, 20))
+        split.setObjectName("plots_splitter")
+        split.addWidget(self._center_stack)
+        split.addWidget(self.settings_panel)
+        self.settings_panel.setVisible(self.settings_toggle.isChecked())
+        self._body.addWidget(split)
         self.add_plot.hide()
         self.export.hide()
         for button in (
