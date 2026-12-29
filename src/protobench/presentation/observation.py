@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from threading import Event, Thread
@@ -33,7 +34,7 @@ from protobench.application.exchange import MIB
 from protobench.application.settings import monitor
 from protobench.application.settings.app_keys import OBSERVATION_SPLIT
 from protobench.application.observation import LiveFeed, ReadOnlyExchange, Recorder, Source, Trace
-from protobench.application.observation_filters import FilterError
+from protobench.application.observation_filters import FilterError, Filters
 from protobench.application.observation_external import Receiver, Request
 from protobench.application.observation_index import ObservationIndex, Page
 from protobench.domain.devices import ChannelKind
@@ -118,6 +119,7 @@ class ObservationWindow(QDialog):
         self._cancel = Event()
         self._invalid: int | None = None
         self._revision = 0
+        self._last_filters = Filters()
         self._message = ""
         self._origin = ""
         self._path = ""
@@ -453,19 +455,28 @@ class ObservationWindow(QDialog):
         self.inspector.display(None)
         self.filters.set_anchor(None)
         self._index = ObservationIndex(trace, feed)
-        self._revision = -2
-        self._search()
+        self._search(new_source=True)
         self._show_source()
         self._controls()
 
-    def _search(self) -> None:
+    def _search(self, *, new_source: bool = False) -> None:
         if self._index is None:
             return
+        filters = self.filters.filters()
         try:
-            self._revision = self._index.search(self.filters.filters())
+            self._revision = self._index.search(filters)
+            self._last_filters = filters
             self._invalid = None
         except FilterError as exc:
             self._invalid = exc.position
+            if new_source:
+                # Keep current bounds when only the search expression is unfinished.
+                last = self._last_filters
+                try:
+                    fallback = replace(filters, query=last.query, mode=last.mode)
+                    self._revision = self._index.search(fallback)
+                except FilterError:
+                    self._revision = self._index.search(last)
         self.filters.show_error(self._invalid)
         self._controls()
 
