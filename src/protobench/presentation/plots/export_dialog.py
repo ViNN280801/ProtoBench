@@ -21,7 +21,7 @@ from typing import Any
 import shiboken6
 
 from PySide6.QtCore import QLocale, QUrl, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QDesktopServices
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QStackedWidget,
@@ -46,6 +47,19 @@ from protobench.application.export_common import (
     ExportOptions,
     ExportSummary,
     LAYOUTS,
+)
+from protobench.application.export_image import (
+    DPI_PRESETS,
+    MAX_SIDE,
+    MAX_PIXELS,
+    MAX_WIDTH_MM,
+    MIB,
+    MM_PER_INCH,
+    PDF_DPI,
+    SCREEN_DPI,
+    Estimate,
+    ImagePlan,
+    Resources,
 )
 from protobench.application.export_layouts import (
     PlotSeriesSource,
@@ -63,7 +77,12 @@ from protobench.application.run_journal_recovery import read_journal
 from protobench.application.settings import app_keys
 from protobench.domain.program.journal import JOURNAL_FILENAME
 from protobench.presentation.context import UiContext
+from protobench.presentation.plots.export_snapshot import plot_size, plotted_points
 from protobench.presentation.plots.export_render import (
+    ImageJob,
+    available_memory,
+    capture_plot,
+    save_snapshot,
     ExportThread,
     render_plot_image,
     stop_threads,
@@ -92,6 +111,22 @@ _IMAGE_FILTER_KEYS: dict[str, str] = {
     "svg": "plots.export_filter_svg",
     "pdf": "plots.export_filter_pdf",
 }
+
+
+class _ImageHint(QLabel):
+    """Reserve all wrapped lines in the stacked form, including warnings."""
+
+    def describe(self, text: str) -> None:
+        self.setText(text)
+        if self.isVisible():
+            self._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
 
 
 class ExportDialog(QDialog):
@@ -131,6 +166,8 @@ class ExportDialog(QDialog):
         self.worker: ExportThread | None = None
         self._workers: list[ExportThread] = []
         self._worker_areas: dict[ExportThread, Any] = {}
+        self._image_job: ImageJob | None = None
+        self.warning_box: QMessageBox | None = None
         self._cleaned = False
         self._gap_user_edited = False
         self._syncing_gap = False
@@ -154,6 +191,10 @@ class ExportDialog(QDialog):
 
         seg = initial_segment or ("data" if source_preset == "run" else "image")
         self.set_segment(seg)
+        self.resize(
+            max(self.sizeHint().width(), self.fontMetrics().averageCharWidth() * 78),
+            self.sizeHint().height(),
+        )
         self.finished.connect(self.cleanup)
         self.finished.connect(self.deleteLater)
 
@@ -272,7 +313,121 @@ class ExportDialog(QDialog):
             self.bg_combo.addItem(self._ctx.t(label_key), token)
         self._add_form_row(form, "img_fmt", "plots.export_format_label", self.image_format_combo)
         self._add_form_row(form, "img_bg", "plots.lbl_export_bg", self.bg_combo)
+        self.image_form = form
+        self._dpi = {"png": SCREEN_DPI, "pdf": PDF_DPI}
+        self.dpi_combo = QComboBox(page)
+        self.dpi_combo.setObjectName("export_image_dpi")
+        for dpi in DPI_PRESETS:
+            self.dpi_combo.addItem(self._ctx.t("plots.export_dpi_value", count=dpi), dpi)
+        self._add_form_row(form, "img_dpi", "plots.export_dpi_label", self.dpi_combo)
+        self.width_mm_spin = QDoubleSpinBox(page)
+        self.width_mm_spin.setObjectName("export_png_width")
+        self.width_mm_spin.setLocale(QLocale.c())
+        self.width_mm_spin.setDecimals(2)
+        self.width_mm_spin.setRange(0.01, MAX_WIDTH_MM)
+        self._add_form_row(form, "img_mm", "plots.export_width_mm", self.width_mm_spin)
+        self.image_hint = _ImageHint(page)
+        self.image_hint.setWordWrap(True)
+        self.image_hint.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow(self.image_hint)
+        self.image_reset_btn = QPushButton(page)
+        self.image_reset_btn.setObjectName("export_image_reset")
+        form.addRow(self.image_reset_btn)
+        self.image_reset_btn.clicked.connect(self._reset_image)
+        self.image_format_combo.currentIndexChanged.connect(self._sync_image_controls)
+        self.dpi_combo.currentIndexChanged.connect(self._change_dpi)
+        self.width_mm_spin.valueChanged.connect(self._preview_image)
         return page
+
+    @property
+    def image_format(self) -> str:
+        return str(self.image_format_combo.currentData() or "png")
+
+    def _original_mm(self) -> float:
+        return round(plot_size(self.plot_item)[0] * MM_PER_INCH / SCREEN_DPI, 2)
+
+    def _reset_image(self) -> None:
+        self._dpi = {"png": SCREEN_DPI, "pdf": PDF_DPI}
+        self.image_format_combo.setCurrentIndex(0)
+        self.bg_combo.setCurrentIndex(0)
+        self.width_mm_spin.setValue(self._original_mm())
+        self._sync_image_controls()
+
+    def _change_dpi(self) -> None:
+        if self.image_format in self._dpi:
+            self._dpi[self.image_format] = int(self.dpi_combo.currentData())
+            self._preview_image()
+
+    def _sync_image_controls(self) -> None:
+        if self.was_cancelled:
+            self.status_label.clear()
+        fmt = self.image_format
+        self.image_form.setRowVisible(self.dpi_combo, fmt != "svg")
+        self.image_form.setRowVisible(self.width_mm_spin, fmt == "png")
+        if fmt in self._dpi:
+            self.dpi_combo.setCurrentIndex(self.dpi_combo.findData(self._dpi[fmt]))
+        self._preview_image()
+
+    def _image_plan(self) -> ImagePlan:
+        if self.image_format == "pdf":
+            return ImagePlan(self._dpi["pdf"])
+        return ImagePlan.png(
+            *plot_size(self.plot_item), self._dpi["png"], self.width_mm_spin.value()
+        )
+
+    def _size_label(self, plan: ImagePlan) -> str:
+        t = self._ctx.t
+        if plan.pixels is None:
+            return t("plots.export_pdf_info")
+        width, height = plan.pixels
+        return t(
+            "plots.export_png_size",
+            width=width,
+            height=height,
+            w=f"{plan.width_mm:.2f}",
+            h=f"{height * MM_PER_INCH / plan.dpi:.2f}",
+        )
+
+    def _amount(self, value: int | None, upper: int | None = None) -> str:
+        if value is None:
+            return self._ctx.t("plots.export_unknown")
+        unit, key = 1024, "plots.export_kib"
+        if value >= 1024 * MIB:
+            unit, key = 1024 * MIB, "plots.export_gib"
+        elif value >= MIB or (upper is not None and upper >= 2 * MIB):
+            unit, key = MIB, "plots.export_mib"
+        digits = 2 if value < unit else 1
+        text = f"{value / unit:.{digits}f}"
+        if upper is not None:
+            text += f" - {upper / unit:.{digits}f}"
+        return self._ctx.t(key, value=text)
+
+    def _estimate_text(self, cost: Estimate) -> str:
+        return self._ctx.t(
+            "plots.export_estimate",
+            file=self._amount(*cost.file),
+            memory=self._amount(*cost.memory),
+            seconds=f"≈ {cost.seconds[0]:.2f} - {cost.seconds[1]:.1f}"
+            if cost.seconds[0] >= 0.01
+            else f"< {cost.seconds[1]:.1f}",
+        )
+
+    def _preview_image(self) -> None:
+        if self.image_format == "svg":
+            width, height = plot_size(self.plot_item)
+            text = self._ctx.t("plots.export_svg_size", width=width, height=height)
+        else:
+            plan = self._image_plan()
+            if not plan.fits:
+                text = self._ctx.t(
+                    "plots.export_too_large", side=MAX_SIDE, mp=MAX_PIXELS // 1_000_000
+                )
+            else:
+                points = plotted_points(self.plot_item)
+                text = self._size_label(plan) + "\n" + self._estimate_text(plan.estimate(points))
+                if plan.needs_confirmation(points):
+                    text += "\n" + self._ctx.t("plots.export_heavy_hint")
+        self.image_hint.describe(text)
 
     def _build_data_page(self) -> QWidget:
         page = QWidget(self)
@@ -411,10 +566,13 @@ class ExportDialog(QDialog):
             idx = combo.findData(value)
             if idx >= 0:
                 combo.setCurrentIndex(idx)
+        self._dpi = {"png": s.get(app_keys.EXPORT_PNG_DPI), "pdf": s.get(app_keys.EXPORT_PDF_DPI)}
+        self.width_mm_spin.setValue(s.get(app_keys.EXPORT_PNG_MM) or self._original_mm())
         img_fmt = s.get(app_keys.EXPORT_IMAGE_FORMAT)
         img_idx = self.image_format_combo.findData(img_fmt)
         if img_idx >= 0:
             self.image_format_combo.setCurrentIndex(img_idx)
+        self._sync_image_controls()
         bg = s.get(app_keys.EXPORT_IMAGE_BG)
         bg_idx = self.bg_combo.findData(bg)
         if bg_idx >= 0:
@@ -440,6 +598,11 @@ class ExportDialog(QDialog):
         s.set(app_keys.EXPORT_VALUE_TIMES, bool(self.value_times_check.isChecked()))
         img_data = self.image_format_combo.currentData()
         s.set(app_keys.EXPORT_IMAGE_FORMAT, str(img_data or "png"))
+        if self.current_segment == "image":
+            s.set(app_keys.EXPORT_PNG_DPI, self._dpi["png"])
+            s.set(app_keys.EXPORT_PDF_DPI, self._dpi["pdf"])
+            mm = self.width_mm_spin.value()
+            s.set(app_keys.EXPORT_PNG_MM, 0.0 if mm == self._original_mm() else mm)
         s.set(app_keys.EXPORT_IMAGE_BG, str(self.bg_combo.currentData() or "print"))
         s.set(app_keys.EXPORT_ALIGN_METHOD, str(self.method_combo.currentData() or "auto"))
         base_data = self.base_series_combo.currentData()
@@ -518,6 +681,15 @@ class ExportDialog(QDialog):
         self.segment_buttons["data"].setText(t("plots.export_data_tab"))
         self.segment_buttons["template"].setText(t("plots.export_template_tab"))
         self.image_format_combo.setAccessibleName(t("plots.export_format_label"))
+        for i, dpi in enumerate(DPI_PRESETS):
+            self.dpi_combo.setItemText(i, t("plots.export_dpi_value", count=dpi))
+        self.dpi_combo.setAccessibleName(t("plots.export_dpi_label"))
+        self.width_mm_spin.setAccessibleName(t("plots.export_width_mm"))
+        self.image_reset_btn.setText(t("common.reset_defaults"))
+        self.image_reset_btn.setAccessibleName(t("plots.export_reset_tip"))
+        self.image_reset_btn.setToolTip(t("plots.export_reset_tip"))
+        self._preview_image()
+        self._translate_warning()
         self.bg_combo.setItemText(0, t("plots.bg_print"))
         self.bg_combo.setItemText(1, t("plots.bg_screen"))
         self.bg_combo.setAccessibleName(t("plots.lbl_export_bg"))
@@ -631,19 +803,17 @@ class ExportDialog(QDialog):
             return
         self.last_error = ""
         self.was_cancelled = False
+        self._cancel_requested = False
         self.status_label.setText("")
         if self.current_segment == "template":
             self._export_template_file()
             return
         if self.current_segment == "image":
-            self._export_image_sync()
+            self._export_image()
             return
         self._start_data_export()
 
-    def _export_image_sync(self) -> None:
-        target = self._choose_file_target()
-        if target is None:
-            return
+    def _export_image(self) -> None:
         if self.plot_item is None and self.plot_area is not None:
             canvases = self.plot_area.canvases
             if canvases:
@@ -651,14 +821,141 @@ class ExportDialog(QDialog):
         if self.plot_item is None:
             self._fail_with(self._ctx.t("plots.no_plots_reason"))
             return
-        fmt = str(self.image_format_combo.currentData() or "png")
+        fmt = self.image_format
+        plan = None if fmt == "svg" else self._image_plan()
+        if plan is not None and not plan.fits:
+            self._preview_image()
+            self._fail_with(self.image_hint.text())
+            return
+        target = self._choose_file_target()
+        if target is None:
+            return
         bg = str(self.bg_combo.currentData() or "print")
         try:
-            summary = render_plot_image(self.plot_item, target, image_format=fmt, background=bg)
-        except Exception as exc:
-            self._fail_with(str(exc) or type(exc).__name__)
+            if plan is None:
+                summary = render_plot_image(self.plot_item, target, image_format=fmt, background=bg)
+            else:
+                points = plotted_points(self.plot_item)
+                if (
+                    plan.needs_confirmation(points)
+                    or plan.pixel_count > 1_000_000
+                    or points > 10_000
+                ):
+                    job = ImageJob(target, plan, points)
+                    job.checked.connect(self._on_image_checked, Qt.ConnectionType.QueuedConnection)
+                    self._image_job = job
+                    self.seg_container.setEnabled(False)
+                    self.stack.setEnabled(False)
+                    self.progress_bar.setRange(0, 0)
+                    self._launch_job(job)
+                    self.progress_label.setText(self._ctx.t("plots.export_checking"))
+                    return
+                if plan.estimate(points, Resources(memory=available_memory())).blocked:
+                    self._fail_with(self._ctx.t("plots.export_need_memory"))
+                    return
+                summary = save_snapshot(capture_plot(self.plot_item, plan, bg), target)
+        except Exception:
+            self._fail_with(self._ctx.t("plots.export_image_failed"))
             return
         self._on_success(summary)
+
+    def _resource_text(self, job: ImageJob) -> str:
+        t = self._ctx.t
+        free = job.resources
+        cost = job.plan.estimate(job.points, free)
+        cpu = t("plots.export_unknown") if free.cpu is None else f"{free.cpu:.1f}%"
+        return "\n".join(
+            (
+                t("plots.export_dpi_value", count=job.plan.dpi),
+                self._size_label(job.plan),
+                self._estimate_text(cost),
+                t(
+                    "plots.export_available",
+                    memory=self._amount(free.memory),
+                    disk=self._amount(free.disk),
+                    cpu=t("plots.export_cpu", value=cpu),
+                ),
+                t("plots.export_approximate"),
+            )
+        )
+
+    def _on_image_checked(self, job: ImageJob) -> None:
+        if self._cleaned or self._cancel_requested or self._image_job is not job:
+            job.resolve()
+            return
+        problem = job.plan.estimate(job.points, job.resources).blocked
+        if problem:
+            job.resolve(
+                error_key={
+                    "disk": "plots.export_need_disk",
+                    "memory": "plots.export_need_memory",
+                    "unknown_memory": "plots.export_no_memory",
+                }[problem]
+            )
+            return
+        if not job.plan.needs_confirmation(job.points):
+            self._capture_image(job)
+            return
+        box = QMessageBox(self)
+        box.setObjectName("export_warning")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.addButton(QMessageBox.StandardButton.Save)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        self.warning_box = box
+        self._translate_warning()
+        box.finished.connect(self._answered_warning)
+        box.open()
+
+    def _translate_warning(self) -> None:
+        box = self.warning_box
+        job = self._image_job
+        if box is None or job is None:
+            return
+        t = self._ctx.t
+        box.setWindowTitle(t("plots.export_heavy_title"))
+        box.setText(t("plots.export_heavy_png" if job.plan.pixels else "plots.export_heavy_pdf"))
+        box.setInformativeText(self._resource_text(job))
+        box.button(QMessageBox.StandardButton.Save).setText(t("plots.export_submit"))
+        box.button(QMessageBox.StandardButton.Cancel).setText(t("plots.export_cancel"))
+
+    def _answered_warning(self, _result: int) -> None:
+        box, job = self.warning_box, self._image_job
+        self.warning_box = None
+        if box is None:
+            return
+        accepted = box.clickedButton() is box.button(QMessageBox.StandardButton.Save)
+        box.deleteLater()
+        if job is not None and not self._cleaned and not self._cancel_requested:
+            if accepted:
+                self._capture_image(job)
+            else:
+                job.resolve()
+
+    def _capture_image(self, job: ImageJob) -> None:
+        try:
+            # Live plots may grow during the CPU sample or while the user reads
+            # the warning. Reject outdated consent and recheck small changes.
+            points = plotted_points(self.plot_item)
+            if (
+                job.plan != self._image_plan()
+                or points > job.points + max(1000, job.points // 10)
+                or (
+                    job.plan.needs_confirmation(points)
+                    and not job.plan.needs_confirmation(job.points)
+                )
+                or job.plan.estimate(points, job.resources).blocked
+            ):
+                job.resolve(error_key="plots.export_resources_changed")
+                return
+            job.points = points
+            self.progress_label.setText(self._ctx.t("plots.export_saving"))
+            bg = str(self.bg_combo.currentData() or "print")
+            job.resolve(capture_plot(self.plot_item, job.plan, bg))
+        except Exception:
+            job.resolve(error_key="plots.export_image_failed")
 
     def _export_template_file(self) -> None:
         if self.plot_area is None:
@@ -872,12 +1169,15 @@ class ExportDialog(QDialog):
         self._workers[:] = [w for w in self._workers if w is not worker]
         if self.worker is worker:
             self.worker = None
+            self._image_job = None
             self._job_active = False
 
     def _on_progress(self, done: int, total: int) -> None:
         if self._cleaned or self._cancel_requested or not shiboken6.isValid(self):
             return
         self.progress_events.append((int(done), int(total)))
+        if self._image_job is not None:
+            return
         pct = (
             min(99, int(done * 100 / total))
             if total > 0 and done < total
@@ -888,6 +1188,9 @@ class ExportDialog(QDialog):
         self.progress_label.setText(self._ctx.t("plots.export_progress", pct=pct))
 
     def _set_controls_idle(self) -> None:
+        self.seg_container.setEnabled(True)
+        self.stack.setEnabled(True)
+        self.progress_bar.setRange(0, 100)
         self.export_button.setEnabled(True)
         self.progress_widget.setVisible(False)
         self.cancel_button.setText(self._ctx.t("plots.export_cancel"))
@@ -925,6 +1228,14 @@ class ExportDialog(QDialog):
         self._job_active = False
         if self._cleaned or self._cancel_requested or not shiboken6.isValid(self):
             return
+        if self._image_job is not None:
+            job = self._image_job
+            if job.error_key:
+                cost = job.plan.estimate(job.points, job.resources)
+                error = self._ctx.t(job.error_key, disk=self._amount(cost.disk_required))
+                self.image_hint.describe(self._resource_text(job))
+            else:
+                error = self._ctx.t("plots.export_image_failed")
         self._fail_with(error)
 
     def _fail_with(self, error: str) -> None:

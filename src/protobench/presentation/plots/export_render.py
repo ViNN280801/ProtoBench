@@ -6,9 +6,9 @@ action (never at import time or before ``MainWindow.first_painted``):
 PDF uses ``QPdfWriter`` from ``PySide6.QtGui`` directly (mockup PDF path, no modal
 print dialog, no ``QtPrintSupport`` dependency so no CUPS plugin enters bundle).
 
-Image files are rendered on the GUI thread (Qt scene painting stays on GUI thread)
-into a temp file in the destination directory and atomically moved with
-``os.replace``. CSV/XLSX/bundle file exports run on ``ExportThread`` workers with
+Qt scene painting stays on the GUI thread. Large images use a QPicture for
+off-thread encoding, then atomically replace the destination like small exports.
+Image, CSV, XLSX and bundle exports run on ExportThread workers with
 cooperative Cancel and progress signals. Worker threads are owned without a Qt
 parent widget (``parent=None``) so closing or deleting a dialog can never destroy a
 running ``QThread``. ``stop_threads`` cancels non-blockingly by default and joins only
@@ -20,12 +20,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import atexit
 import importlib
+import shutil
 import time
 import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 import shiboken6
 
 from protobench import lazy
@@ -36,7 +37,7 @@ from protobench.application.export_common import (
     AtomicFile,
 )
 
-from protobench.application.export_image import ImagePlan, PDF_DPI, SCREEN_DPI
+from protobench.application.export_image import ImagePlan, PDF_DPI, SCREEN_DPI, Resources
 from protobench.presentation.plots.export_snapshot import PlotSnapshot, plot_size
 
 WHITE_HEX = "#ffffff"
@@ -148,6 +149,88 @@ def render_plot_image(
         atomic.commit()
     dest = atomic.target
     return ExportSummary(paths=(dest,), folder=dest.parent, format=fmt)
+
+
+def available_memory() -> int | None:
+    try:
+        return int(lazy.psutil().virtual_memory().available)
+    except Exception:
+        return None
+
+
+def sample_resources(folder: Path) -> Resources:
+    """Worker only. Disk queries may block on mounted network volumes."""
+    try:
+        disk = shutil.disk_usage(folder).free
+    except OSError:
+        disk = None
+    try:
+        # A nonzero interval measures this sample even on a new worker thread.
+        cpu = float(lazy.psutil().cpu_percent(interval=0.15))
+    except Exception:
+        cpu = None
+    return Resources(available_memory(), disk, cpu)
+
+
+def save_snapshot(
+    snapshot: PlotSnapshot, target: Path, cancel: Callable[[], bool] | None = None
+) -> ExportSummary:
+    fmt = "png" if snapshot.plan.pixels is not None else "pdf"
+    atomic = AtomicFile(target, suffix=f".{fmt}", expected_suffix=f".{fmt}", cancel_check=cancel)
+    with atomic as tmp:
+        snapshot.save(tmp)
+        if not tmp.stat().st_size:
+            raise RuntimeError("image export produced an empty file")
+        atomic.commit()
+    return ExportSummary(paths=(atomic.target,), folder=atomic.target.parent, format=fmt)
+
+
+class ImageJob(QObject):
+    """Sample resources, wait for GUI consent and a drawing, then encode it."""
+
+    checked = Signal(object)
+
+    def __init__(self, target: Path, plan: ImagePlan, points: int) -> None:
+        super().__init__()
+        self.target = target
+        self.plan = plan
+        self.points = points
+        self.resources = Resources()
+        self._ready = threading.Event()
+        self._snapshot: PlotSnapshot | None = None
+        self.error_key = ""
+
+    def resolve(self, snapshot: PlotSnapshot | None = None, *, error_key: str = "") -> None:
+        self._snapshot = snapshot
+        self.error_key = error_key
+        self._ready.set()
+
+    def __call__(
+        self, progress: Callable[[int, int], None], cancel: Callable[[], bool]
+    ) -> ExportSummary:
+        self.resources = sample_resources(self.target.parent)
+        if cancel():
+            raise ExportCancelledError()
+        self.checked.emit(self)
+        while not self._ready.wait(0.05):
+            if cancel():
+                raise ExportCancelledError()
+        if self.error_key:
+            raise RuntimeError(self.error_key)
+        if cancel() or self._snapshot is None:
+            raise ExportCancelledError()
+        progress(1, 3)
+        if self.plan.needs_confirmation(self.points):
+            # A user can leave the warning open indefinitely.
+            self.resources = sample_resources(self.target.parent)
+            if self.plan.estimate(self.points, self.resources).blocked:
+                self.error_key = "plots.export_resources_changed"
+                raise RuntimeError(self.error_key)
+        if cancel():
+            raise ExportCancelledError()
+        summary = save_snapshot(self._snapshot, self.target, cancel)
+        progress(3, 3)
+        return summary
 
 
 JobFn = Callable[[Callable[[int, int], None], Callable[[], bool]], ExportSummary]
