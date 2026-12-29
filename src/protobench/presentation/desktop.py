@@ -377,10 +377,14 @@ class Desktop(Chrome):
         nav = self.nav["catalog" if section == "home" else section]
         nav.setChecked(True)
         nav.setFocus(Qt.FocusReason.OtherFocusReason)
+        if self.rail.scroll.isAncestorOf(nav):
+            self.rail.scroll.ensureWidgetVisible(nav)
         panel = self.owner.actions_["view_connection_panel"]
         with QSignalBlocker(panel):
             panel.setChecked(section == "connection")
-        self.stack.setMinimumHeight(0 if page is self.home else 21 * self.fontMetrics().height())
+        # A side dock can leave less than a usable page width even at the default scale.
+        line = self.fontMetrics().height()
+        self.stack.setMinimumSize(38 * line, 0 if page is self.home else 21 * line)
         self.stack.setCurrentWidget(page)
         self._caption()
         self._actions()

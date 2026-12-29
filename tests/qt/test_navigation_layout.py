@@ -150,3 +150,45 @@ def test_floating_exchange_restores_with_the_session(desktop: Desktop, qtbot: Qt
     assert other.desktop is not None and not restored.isFloating()
     _check_panel(other.desktop, restored)
     other.shutdown()
+
+
+def test_short_navigation_scrolls_sections_but_keeps_the_footer(desktop: Desktop) -> None:
+    window = desktop.owner
+    # Use tall targets to force scrolling even on systems with small default fonts.
+    for item in desktop.nav.values():
+        item.setMinimumHeight(4 * desktop.fontMetrics().height())
+    QApplication.processEvents()
+    scroll = desktop.rail.scroll.verticalScrollBar()
+    assert scroll.maximum() > 0
+    settings = desktop.nav["settings"]
+    logs = desktop.nav["history"]
+    before = [_bounds(button, window) for button in (logs, settings)]
+    for key in ("observation", "catalog"):
+        desktop.navigate(key)
+        QApplication.processEvents()
+        target = desktop.nav[key]
+        assert window.childAt(target.mapTo(window, target.rect().center())) is target
+        assert [_bounds(button, window) for button in (logs, settings)] == before
+        for button in (logs, settings):
+            assert window.childAt(button.mapTo(window, button.rect().center())) is button
+
+
+@pytest.mark.parametrize(
+    "edge", [Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea]
+)
+def test_side_exchange_fits_the_minimum_window(desktop: Desktop, edge: Qt.DockWidgetArea) -> None:
+    window = desktop.owner
+    desktop.ctx.translator.set_language("ru")
+    window.resize(1540, 960)
+    dock = window.exchange
+    dock.show_tab(0)
+    host = window.dock_host
+    host.addDockWidget(edge, dock)
+    QApplication.processEvents()
+    window.resize(960, 600)
+    QApplication.processEvents()
+    assert host.dockWidgetArea(dock) == edge
+    assert window.width() == 960
+    assert host.rect().contains(dock.geometry())
+    assert host.rect().contains(host.centralWidget().geometry())
+    assert not clipped_widgets(window)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from functools import partial
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import QMenu, QHeaderView, QApplication
 from protobench.application.settings import monitor
 from protobench.application.exchange import Exchange, VIEWS, TIMES
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QRubberBand,
+    QScrollArea,
     QTableView,
     QTabBar,
     QTabWidget,
@@ -197,6 +198,22 @@ class _EmptyList(QWidget):
         self.view.setAccessibleName(name)
 
 
+class _ExchangePages(QScrollArea):
+    """Allow a narrow side dock to scroll its tools without shrinking the table rows."""
+
+    def __init__(self, tabs: QTabWidget) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setWidget(tabs)
+        self.viewport().setAutoFillBackground(False)
+        tabs.setAutoFillBackground(False)
+
+    def minimumSizeHint(self) -> QSize:
+        height = self.widget().minimumSizeHint().height()
+        return QSize(super().minimumSizeHint().width(), height)
+
+
 class ExchangeDock(QDockWidget):
     """Window-level dock with the byte log, channel and program events, and problems."""
 
@@ -225,7 +242,7 @@ class ExchangeDock(QDockWidget):
         self.tabs.addTab(self.exchange_list, "")
         self.tabs.addTab(self.events_list, "")
         self.tabs.addTab(self.problems_list, "")
-        self.setWidget(self.tabs)
+        self.setWidget(_ExchangePages(self.tabs))
         self._build_header()
         self._install()
         self.retranslate()
@@ -325,8 +342,6 @@ class ExchangeDock(QDockWidget):
         box = QVBoxLayout(self.detail)
         box.setContentsMargins(9, 4, 9, 5)
         box.addLayout(head)
-        from PySide6.QtWidgets import QScrollArea
-
         scroller = QScrollArea(self.detail)
         scroller.setWidgetResizable(True)
         scroller.setFrameShape(QFrame.Shape.NoFrame)
