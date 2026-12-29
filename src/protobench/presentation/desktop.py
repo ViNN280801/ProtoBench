@@ -377,8 +377,8 @@ class Desktop(Chrome):
         nav = self.nav["catalog" if section == "home" else section]
         nav.setChecked(True)
         nav.setFocus(Qt.FocusReason.OtherFocusReason)
-        if self.rail.scroll.isAncestorOf(nav):
-            self.rail.scroll.ensureWidgetVisible(nav)
+        if self.rail.section_scroll.isAncestorOf(nav):
+            self.rail.section_scroll.ensureWidgetVisible(nav)
         panel = self.owner.actions_["view_connection_panel"]
         with QSignalBlocker(panel):
             panel.setChecked(section == "connection")

@@ -101,19 +101,19 @@ class _Rail(QFrame):
         super().__init__(parent)
         self.buttons: dict[str, QPushButton] = {}
         self.full_width = 0
-        self.scroll = QScrollArea(self)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.section_scroll = QScrollArea(self)
+        self.section_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.section_scroll.setWidgetResizable(True)
+        self.section_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sections = QWidget()
         self.top = QVBoxLayout(sections)
         self.top.setContentsMargins(0, 0, 0, 0)
-        self.scroll.setWidget(sections)
-        self.scroll.viewport().setAutoFillBackground(False)
+        self.section_scroll.setWidget(sections)
+        self.section_scroll.viewport().setAutoFillBackground(False)
         sections.setAutoFillBackground(False)
-        self.scroll.viewport().installEventFilter(self)
+        self.section_scroll.viewport().installEventFilter(self)
         self.column = QVBoxLayout(self)
-        self.column.addWidget(self.scroll, 1)
+        self.column.addWidget(self.section_scroll, 1)
 
     def set_labels(self, ctx: UiContext) -> None:
         for key, button in self.buttons.items():
@@ -132,7 +132,7 @@ class _Rail(QFrame):
         return super().eventFilter(watched, event)
 
     def _fit_labels(self) -> None:
-        fits = self.scroll.viewport().width() >= self.label_width
+        fits = self.section_scroll.viewport().width() >= self.label_width
         for button in self.buttons.values():
             label = button.accessibleName() if fits else ""
             if label != button.text():
@@ -160,7 +160,7 @@ class _Navigation(PanelSplitter):
 
     def fit_rail(self) -> None:
         line = self.fontMetrics().height()
-        gutter = self._rail.scroll.verticalScrollBar().sizeHint().width()
+        gutter = self._rail.section_scroll.verticalScrollBar().sizeHint().width()
         minimum = 4 * line + gutter
         maximum = max(minimum, min(self.width() // 4, 20 * line))
         self._rail.setMinimumWidth(minimum)

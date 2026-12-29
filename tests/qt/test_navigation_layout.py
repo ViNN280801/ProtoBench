@@ -158,7 +158,7 @@ def test_short_navigation_scrolls_sections_but_keeps_the_footer(desktop: Desktop
     for item in desktop.nav.values():
         item.setMinimumHeight(4 * desktop.fontMetrics().height())
     QApplication.processEvents()
-    scroll = desktop.rail.scroll.verticalScrollBar()
+    scroll = desktop.rail.section_scroll.verticalScrollBar()
     assert scroll.maximum() > 0
     settings = desktop.nav["settings"]
     logs = desktop.nav["history"]
