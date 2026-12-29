@@ -53,25 +53,24 @@ def _tx_done(tx: Transaction) -> bool:
 
 
 def pump_until(
-    server: Server,
+    server: Server | None,
     session: ChannelSession,
     predicate: Callable[[], bool],
     timeout_s: float = 4.0,
 ) -> bool:
     deadline = time.monotonic() + timeout_s
-    server_ok = True
     while time.monotonic() < deadline:
-        if server_ok:
+        if server is not None:
             try:
                 server.poll(0.005)
             except ConnectionError:
-                server_ok = False
+                server = None
         session.drain_control()
         session.drain_bulk(time.monotonic_ns(), force=True)
         if predicate():
             return True
         time.sleep(0.001)
-    if server_ok:
+    if server is not None:
         try:
             server.poll(0.01)
         except ConnectionError:
@@ -290,8 +289,10 @@ def test_es_a8_simulator_interleaved_out_of_order_timeout_and_concurrent_session
             )
             sim2.device.add_response(sfd_param_bytes(2, 4321))
 
+            # Keep the matching fourth reply queued until the client has drained all three.
+            assert pump_until(server1, s1, lambda: sim1.device.frames_sent == 3)
             assert pump_until(
-                server1,
+                None,
                 s1,
                 lambda: (
                     len(
