@@ -1,7 +1,7 @@
 """A59 end to end: the real ``protobench.app.main`` with a payload where Qt would read it.
 
 Each case runs ``main([...])`` in its own process (PySide looks ``pickle.loads`` up once and
-keeps it), offscreen, with ``HOME`` and ``XDG_CONFIG_HOME`` inside the test's folder. The
+keeps it), offscreen, with ``HOME``, ``APPDATA`` and ``XDG_CONFIG_HOME`` in the test folder. The
 victim script patches ``QApplication.exec`` to do one thing once the window is up (open the
 file dialog, or change the settings file) and to quit. The controls switch the guard and the
 private folder off in the victim, or use direct ``QSettings``, to show where the payload fires.
@@ -156,7 +156,9 @@ def run(
     script: str, *args: str, home: Path, extra_env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"), **(extra_env or {}))
+    # Isolate the default profile even when a desktop instance is already running.
+    env.update(HOME=str(home), APPDATA=str(home / "config"), XDG_CONFIG_HOME=str(home / "config"))
+    env.update(extra_env or {})
     return subprocess.run(
         [sys.executable, "-c", script, *args],
         capture_output=True,
