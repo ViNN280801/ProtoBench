@@ -365,7 +365,11 @@ def test_ux64_on_error_column_policy_default_and_fixed_cleanup(
     assert not area.properties_panel.widgets.get("command")
 
 
-def test_hold_panel_retry_skip_stop_and_cleanup_result_ack(qtbot: QtBot, ctx: UiContext) -> None:
+@pytest.mark.parametrize("language", ["ru", "en"])
+def test_hold_panel_retry_skip_stop_and_cleanup_result_ack(
+    qtbot: QtBot, ctx: UiContext, language: str
+) -> None:
+    ctx.translator.set_language(language)
     tree = {
         "format": "protobench.experiment",
         "format_version": 1,
@@ -406,7 +410,7 @@ def test_hold_panel_retry_skip_stop_and_cleanup_result_ack(qtbot: QtBot, ctx: Ui
     assert _state_of(area.controller) is RunState.HOLD
     assert area.hold_panel.isVisible() or not area.hold_panel.isHidden()
     assert area.hold_panel.retry_button.text() == ctx.t("programs.hold.retry")
-    assert "s" in area.hold_panel.timeout_label.text()  # formatted seconds with dot unit suffix
+    assert area.hold_panel.timeout_label.text() == ctx.t("programs.hold.timeout", seconds="60.0")
 
     # Skip from hold completes program then runs cleanup.
     area.hold_panel.skip_button.click()
