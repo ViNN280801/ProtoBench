@@ -386,9 +386,13 @@ def _steppers(widget: QWidget | None) -> bool:
 class _ControlStyle(QProxyStyle):
     """Paint native controls using the same rectangles Qt uses for input and editing."""
 
-    def __init__(self, colors: Mapping[str, str]) -> None:
+    def __init__(self, theme: Theme) -> None:
         super().__init__("Fusion")
-        self._colors = colors
+        self.set_theme(theme)
+
+    def set_theme(self, theme: Theme) -> None:
+        self._lagoon = theme.id == "lagoon"
+        self._colors = theme.colors
 
     def sizeFromContents(
         self,
@@ -399,6 +403,8 @@ class _ControlStyle(QProxyStyle):
         widget: QWidget | None = None,
     ) -> QSize:
         result = self.baseStyle().sizeFromContents(kind, option, size, widget)
+        if not self._lagoon:
+            return result
         if kind == _CT.CT_ComboBox and isinstance(widget, QComboBox):
             result += QSize(10, 5)
         elif kind == _CT.CT_SpinBox and _steppers(widget):
@@ -413,6 +419,8 @@ class _ControlStyle(QProxyStyle):
         /,
         widget: QWidget | None = None,
     ) -> QRect:
+        if not self._lagoon:
+            return self.baseStyle().subControlRect(control, option, part, widget)
         if control == _CC.CC_SpinBox and _steppers(widget) and widget is not None:
             bounds = widget.rect()
             if part == _SC.SC_SpinBoxEditField:
@@ -439,6 +447,9 @@ class _ControlStyle(QProxyStyle):
         /,
         widget: QWidget | None = None,
     ) -> None:
+        if not self._lagoon:
+            super().drawComplexControl(control, option, painter, widget)
+            return
         parts: tuple[QStyle.SubControl, ...]
         if control == _CC.CC_ComboBox and isinstance(widget, QComboBox):
             parts = (_SC.SC_ComboBoxArrow,)
@@ -488,10 +499,14 @@ class _ControlStyle(QProxyStyle):
 
 
 def _install_style(app: QApplication, theme: Theme) -> None:
-    if theme.id == "lagoon":
-        if not isinstance(app.style(), _ControlStyle):
-            app.setStyle(_ControlStyle(theme.colors))
-    elif isinstance(app.style(), _ControlStyle) or app.style().name().casefold() != "fusion":
+    # Replacing the proxy with its own base style repolishes the entire tree.
+    # Outside Lagoon leave the proxy in place and delegate to native Fusion.
+    style = app.style()
+    if isinstance(style, _ControlStyle):
+        style.set_theme(theme)
+    elif theme.id == "lagoon":
+        app.setStyle(_ControlStyle(theme))
+    elif style.name().casefold() != "fusion":
         app.setStyle("Fusion")
 
 
