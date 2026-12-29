@@ -1,6 +1,8 @@
 """Second review-fix round regressions (N1-N6): budgets, pairing, side-table and scope."""
 
 from dataclasses import replace
+import subprocess
+import sys
 import time
 from time import thread_time
 from typing import Any, cast
@@ -47,10 +49,14 @@ def test_n1_static_false_variants_skip_field_decode_under_global_budget() -> Non
     assert wall_ms < 100 and cpu_ms < 100
 
 
-def test_n1_one_shared_global_node_ceiling_stops_instead_of_iterating_256() -> None:
+def _node_limit_plan() -> ResponsePlan:
     inner = tuple(Field(f"f{k}", "u8") for k in range(4))
     layout = (Repeat("r", "4000", inner), Const("tail", b"\xff" * 8))
-    plan = _plan(tuple([layout] * 256), ("True",) * 256)
+    return _plan((layout,) * 256, ("True",) * 256)
+
+
+def test_n1_one_shared_global_node_ceiling_stops_instead_of_iterating_256() -> None:
+    plan = _node_limit_plan()
     calls: list[int] = []
     orig = ResponsePlan._decode_one
 
@@ -58,28 +64,51 @@ def test_n1_one_shared_global_node_ceiling_stops_instead_of_iterating_256() -> N
         calls.append(1)
         return orig(self, *args, **kwargs)
 
-    t0 = time.monotonic()
     with unittest.mock.patch.object(ResponsePlan, "_decode_one", wrapped):
         with pytest.raises(Invalid) as exc:
-            plan.decode(b"\x01" * (65536 - 64))
-    elapsed_ms = (time.monotonic() - t0) * 1000
+            plan.decode(_NODE_LIMIT_DATA)
     assert exc.value.problem.code == "receive.error.limit"
-    assert len(calls) < 10
-    assert elapsed_ms < 1000
+    assert len(calls) == 2
 
 
-def test_n1_early_value_and_dynamic_when_abort_before_expensive_repeat() -> None:
+def _early_value_plan() -> ResponsePlan:
     inner = tuple(Field(f"f{k}", "u8") for k in range(2))
     bad_val = (Field("tag", "u8", value=2), Repeat("r", "3000", inner))
     good = (Field("tag", "u8", value=1), Repeat("r", "3000", inner), Field("ok", "u8"))
-    plan = _plan((bad_val, bad_val, good), ("True", "True", "True"))
-    data = b"\x01" + b"\x05" * 6000 + b"\x2a"
-    t0 = time.monotonic()
-    res = plan.decode(data)
-    elapsed_ms = (time.monotonic() - t0) * 1000
-    assert [v.value for v in res.values if v.id == "ok"] == [42]
-    assert elapsed_ms < 500
+    return _plan((bad_val, bad_val, good), ("True", "True", "True"))
 
+
+_EARLY_DATA = b"\x01" + b"\x05" * 6000 + b"\x2a"
+_NODE_LIMIT_DATA = b"\x01" * (65536 - 64)
+
+
+def test_n1_decode_time_budgets() -> None:
+    """Keep coverage and objects from earlier tests out of the wall-clock probe."""
+    subprocess.run([sys.executable, __file__], check=True, timeout=30)
+
+
+def _measure_decode_budgets() -> None:
+    plan = _node_limit_plan()
+    start = time.perf_counter()
+    with pytest.raises(Invalid) as error:
+        plan.decode(_NODE_LIMIT_DATA)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert error.value.problem.code == "receive.error.limit"
+    assert elapsed_ms < 1000, elapsed_ms
+
+    plan = _early_value_plan()
+    start = time.perf_counter()
+    res = plan.decode(_EARLY_DATA)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert [v.value for v in res.values if v.id == "ok"] == [42]
+    assert elapsed_ms < 500, elapsed_ms
+
+
+def test_n1_early_value_and_dynamic_when_abort_before_expensive_repeat() -> None:
+    res = _early_value_plan().decode(_EARLY_DATA)
+    assert [v.value for v in res.values if v.id == "ok"] == [42]
+
+    inner = tuple(Field(f"f{k}", "u8") for k in range(2))
     # Dynamic `when` on leading field must abort before the 3000-item Repeat.
     dyn_bad = (Field("mode", "u8"), Repeat("r", "3000", inner), Const("t", b"\xff"))
     dyn_good = (Field("mode", "u8"), Repeat("r", "10", inner), Field("ok", "u8"))
@@ -528,3 +557,7 @@ def test_new3_omitted_optional_when_dep_skips_candidate_not_all_variants() -> No
 
     short_first = _plan(((Field("w", "u16"),), (Field("z", "u8"),)), ("True", "True"))
     assert [v.id for v in short_first.decode(b"\x05").values if v.field] == ["z"]
+
+
+if __name__ == "__main__":
+    _measure_decode_budgets()
