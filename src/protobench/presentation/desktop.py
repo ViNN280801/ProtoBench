@@ -88,9 +88,11 @@ class Desktop(Chrome):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh)
         self.timer.start(250)
-        self._strip_container = QWidget(self)
-        self._strip_container.hide()
-        window.exchange.strip.setParent(self._strip_container)
+        # Reparenting hides a widget. Keep the dock's restored visibility choice.
+        strip = window.exchange.strip
+        collapsed = not strip.isHidden()
+        self.content.addWidget(strip)
+        strip.setVisible(collapsed)
         layout = window.centralWidget().layout()
         assert layout is not None
         layout.addWidget(self)

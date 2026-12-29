@@ -246,6 +246,13 @@ class ExchangeDock(QDockWidget):
         self.filter.setIcon(icons.icon("filter"))
         self.filter.setToolTip(t("exchange.filter_tip"))
         self.filter.setAccessibleName(t("exchange.filter"))
+        self.quick_find.setIcon(icons.icon("search"))
+        self.quick_find.setAccessibleName(t("exchange.search"))
+        self.quick_find.setToolTip(t("exchange.search"))
+        for shortcut, source in ((self.quick_filter, self.filter), (self.quick_pause, self.pause)):
+            shortcut.setIcon(source.icon())
+            shortcut.setAccessibleName(source.accessibleName() or source.text())
+            shortcut.setToolTip(source.toolTip())
         self.copy.setIcon(icons.icon("copy"))
         self.copy.setToolTip(t("exchange.copy_tip"))
         self.copy.setAccessibleName(t("exchange.copy"))
@@ -324,20 +331,7 @@ class ExchangeDock(QDockWidget):
         self.filter.clicked.connect(self._filter_menu)
         self.view.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.horizontalHeader().customContextMenuRequested.connect(self._filter_menu)
-        self.strip = QWidget(self.parentWidget() or self)
-        self.strip.hide()
-        strip = QHBoxLayout(self.strip)
-        strip.setContentsMargins(0, 0, 0, 0)
-        self.strip_tabs: list[QToolButton] = []
-        for i in range(3):
-            button = QToolButton()
-            button.clicked.connect(partial(self.show_tab, i))
-            self.strip_tabs.append(button)
-            strip.addWidget(button)
-        self.last = PathLabel("", self.strip)
-        self.counts = QLabel()
-        strip.addWidget(self.last, 1)
-        strip.addWidget(self.counts)
+        self._build_strip()
         self.capture = CaptureControls(self._ctx)
         self.tail = QToolButton()
         self.tail.clicked.connect(lambda: self.pause.setChecked(False))
@@ -366,6 +360,46 @@ class ExchangeDock(QDockWidget):
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.destroyed.connect(self._ctx.settings.subscribe(self._setting))
+
+    def _build_strip(self) -> None:
+        self.strip = QFrame(self.parentWidget() or self)
+        self.strip.setObjectName("exchange_strip")
+        self.strip.setProperty("role", "card")
+        self.strip.hide()
+        strip = QHBoxLayout(self.strip)
+        strip.setContentsMargins(9, 5, 9, 5)
+        strip.setSpacing(4)
+        self.strip_tabs: list[QToolButton] = []
+        for i in range(self.tabs.count()):
+            button = QToolButton(self.strip)
+            button.setObjectName(f"exchange_tab_{i}")
+            button.clicked.connect(partial(self.show_tab, i))
+            self.strip_tabs.append(button)
+            strip.addWidget(button)
+        self.last = PathLabel("", self.strip)
+        self.last.setObjectName("exchange_latest")
+        self.counts = QLabel(self.strip)
+        self.counts.setProperty("role", "muted")
+        strip.addSpacing(6)
+        strip.addWidget(self.last, 1)
+        strip.addWidget(self.counts)
+        strip.addSpacing(6)
+        self.quick_find = self._icon_button("exchange_find")
+        self.quick_find.clicked.connect(self._find)
+        self.quick_filter = self._icon_button("exchange_quick_filter")
+        self.quick_filter.clicked.connect(self._filter_menu)
+        self.quick_pause = self._icon_button("exchange_quick_pause")
+        self.quick_pause.setCheckable(True)
+        self.quick_pause.setChecked(self.pause.isChecked())
+        self.quick_pause.toggled.connect(self.pause.setChecked)
+        self.pause.toggled.connect(self.quick_pause.setChecked)
+        for shortcut in (self.quick_find, self.quick_filter, self.quick_pause):
+            strip.addWidget(shortcut)
+
+    def _find(self) -> None:
+        self.show_tab(0)
+        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search.selectAll()
 
     def _default_columns(self) -> None:
         header = self.view.horizontalHeader()
@@ -480,7 +514,8 @@ class ExchangeDock(QDockWidget):
         menu.addSeparator()
         menu.addAction(t("monitor.defaults_view"), self._reset_view)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        menu.popup(self.filter.mapToGlobal(self.filter.rect().bottomLeft()))
+        anchor = self.quick_filter if self.strip.isVisible() else self.filter
+        menu.popup(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def _column(self, index: int, on: bool) -> None:
         if index == 4:
@@ -580,13 +615,14 @@ class ExchangeDock(QDockWidget):
         empty = self.exchange_list.empty
         empty.setVisible(not self.table.rows)
         empty.setText(t("monitor.no_matches" if self.search.text() else "exchange.empty"))
-        self.last.setText("")
+        latest = empty.text()
         if self.table.rows:
             item = self.table.rows[-1]
-            self.last.setText("  ".join(self.table.cell(item, c) for c in (0, 2, 4)))
+            latest = "    ".join(self.table.cell(item, c) for c in (0, 2, 4))
         if self.table.lost:
-            self.last.setText(f"{self.lost.text()}  {self.last.text()}")
-        self.last.setToolTip(self.last.text())
+            latest = f"{self.lost.text()}  {latest}"
+        self.last.setText(latest)
+        self.last.setToolTip(latest)
 
     def _scroll(self, value: int) -> None:
         if not self._moving:
