@@ -98,7 +98,9 @@ class CatalogFilters(QWidget):
             button.clicked.connect(partial(self._toggle, slug))
             buttons.addWidget(button)
             self.icons[slug] = button
-        self.search.addAction(ctx.icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition)
+        self._search_action = self.search.addAction(
+            ctx.icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
         self.category.setMinimumContentsLength(6)
         self.category.setIconSize(QSize(line, line))
         self.search.setMinimumHeight(5 * line // 2)
@@ -124,11 +126,15 @@ class CatalogFilters(QWidget):
         self.strip.hide()
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
+    def refresh_icons(self) -> None:
+        self._search_action.setIcon(self.ctx.icons.icon("search"))
+        self.category.setItemIcon(0, self.ctx.icons.icon("filter"))
+
     def retranslate(self) -> None:
         t = self.ctx.t
         self.search.setPlaceholderText(t("catalog_page.search"))
         self.category.setItemText(0, t("catalog_page.classes"))
-        self.category.setItemIcon(0, self.ctx.icons.icon("filter"))
+        self.refresh_icons()
         for slug, button in self.icons.items():
             title = t(f"catalog.class.{slug}")
             button.setAccessibleName(title)

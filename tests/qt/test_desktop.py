@@ -99,6 +99,51 @@ def test_inline_catalog_stages_only_the_active_session(
     assert desktop.stack.currentWidget() is not picker
 
 
+def test_theme_switch_updates_catalog_icons_without_replacing_the_selection(
+    catalog: EditorFiles, qtbot: QtBot, ui_ctx: UiContext
+) -> None:
+    ui_ctx.discovery = None
+    ui_ctx.channel_sessions = None
+    ui_ctx.settings.set(app_keys.CONFIRM_EXIT, False)
+    window = MainWindow(ui_ctx)
+    qtbot.addWidget(window)
+    window.use_desktop()
+    window.show()
+    desktop = window.desktop
+    assert desktop is not None
+    picker = desktop.stack.currentWidget()
+    assert isinstance(picker, DeviceCatalog)
+    picker.search.setText("Meter B")
+    picker.serial_port.setText("COM5")
+    (search,) = picker.search.actions()
+    selected = picker.devices.currentItem()
+    assert selected is not None
+    example = desktop.tab.example_button
+    example_icon = "play" if ui_ctx.icons.has_file("play") else "run"
+
+    for theme in ("nord", "light"):
+        ui_ctx.themes.apply(theme)
+        assert picker.search.actions() == [search]
+        assert picker.devices.currentItem() is selected
+        assert picker.serial_port.text() == "COM5"
+        icons = {
+            "search": search.icon(),
+            "settings": picker.parameters.icon(),
+            "profile-reset": picker.reset_button.icon(),
+            "filter": picker.category.itemIcon(0),
+            "conn-profile": selected.icon(),
+            example_icon: example.icon(),
+        }
+        stale = [
+            name
+            for name, icon in icons.items()
+            if icon.pixmap(16).toImage() != ui_ctx.icons.icon(name).pixmap(16).toImage()
+        ]
+        assert not stale
+        badge = picker.class_icon.pixmap()
+        assert badge.toImage() == ui_ctx.icons.icon("conn-profile").pixmap(badge.size()).toImage()
+
+
 def test_inline_settings_finish_once(desktop: Desktop) -> None:
     desktop.nav["plots"].click()
     desktop.tools["settings"].click()

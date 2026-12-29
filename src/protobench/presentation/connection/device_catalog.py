@@ -307,7 +307,6 @@ class DeviceCatalog(QDialog):
         self.selection: CatalogChoice | None = None
         self._visible: list[CatalogDevice] = []
         self._labels: dict[str, QLabel] = {}
-        self._icons: dict[str, QIcon] = {}
         self._editing: ChannelDraft | None = None
         self._variants: tuple[tuple[str, ChannelDraft], ...] = ()
         self._device: CatalogDevice | None = None
@@ -438,6 +437,7 @@ class DeviceCatalog(QDialog):
         )
         self.destroyed.connect(self._unsubscribe)
         if embedded:
+            ctx.themes.changed.connect(self._refresh_icons)
             return
         line = self.fontMetrics().lineSpacing()
         available = self.screen().availableGeometry()
@@ -552,10 +552,9 @@ class DeviceCatalog(QDialog):
         self.parameters.setObjectName("catalog_parameters")
         self.parameters.setCheckable(True)
         self.parameters.setAutoRaise(True)
-        self.parameters.setIcon(self.ctx.icons.icon("settings"))
         self.parameters.toggled.connect(self._toggle_parameters)
         self.parameters.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.reset_button.setIcon(self.ctx.icons.icon("profile-reset"))
+        self._parameter_icons()
         top.addWidget(self.parameters)
         top.addWidget(self.reset_button)
         fields.addLayout(top)
@@ -663,13 +662,29 @@ class DeviceCatalog(QDialog):
         )
 
     def _icon(self, slug: str) -> QIcon:
-        if slug not in self._icons:
-            self._icons[slug] = (
-                self.ctx.icons.device_icon(slug)
-                if slug in _CLASSES
-                else self.ctx.icons.icon("conn-profile")
-            )
-        return self._icons[slug]
+        if slug in _CLASSES:
+            return self.ctx.icons.device_icon(slug)
+        return self.ctx.icons.icon("conn-profile")
+
+    def _parameter_icons(self) -> None:
+        self.parameters.setIcon(self.ctx.icons.icon("settings"))
+        self.reset_button.setIcon(self.ctx.icons.icon("profile-reset"))
+
+    def _class_badge(self, slug: str) -> None:
+        side = self.fontMetrics().height() * 5 // 4
+        self.class_icon.setPixmap(self._icon(slug).pixmap(side, side))
+
+    def _refresh_icons(self) -> None:
+        assert self.filters is not None
+        self.filters.refresh_icons()
+        self._parameter_icons()
+        # Only the generic fallback uses the theme. Keep the selected item and its draft.
+        for index, device in enumerate(self._visible):
+            slug = device.entry.device_class
+            if slug not in _CLASSES:
+                self.devices.item(index).setIcon(self._icon(slug))
+        if self._device and self._device.entry.device_class not in _CLASSES:
+            self._class_badge(self._device.entry.device_class)
 
     def retranslate(self) -> None:
         t = self.ctx.t
@@ -785,8 +800,7 @@ class DeviceCatalog(QDialog):
             self.name.setAccessibleDescription(self.details.text())
             self.device_type.show()
             self.command_count.setText(self.ctx.t("catalog_page.commands", count=d.command_count))
-            side = self.fontMetrics().height() * 5 // 4
-            self.class_icon.setPixmap(self._icon(slug).pixmap(side, side))
+            self._class_badge(slug)
 
     def _show_examples(self, device: CatalogDevice) -> None:
         for row in self._example_rows:
@@ -1059,6 +1073,8 @@ class DeviceCatalog(QDialog):
 
     def dispose(self) -> None:
         if self._unsubscribe is not None:
+            if self._embedded:
+                self.ctx.themes.changed.disconnect(self._refresh_icons)
             self._unsubscribe()
             self._unsubscribe = None
 

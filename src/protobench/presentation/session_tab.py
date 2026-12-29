@@ -113,8 +113,7 @@ class SessionTab(QWidget):
         self.example_button = QPushButton(card)
         self.example_button.setObjectName("start_example_photometer")
         self.example_button.setProperty("role", "send")
-        icon_name = "play" if self._ctx.icons.has_file("play") else "run"
-        self.example_button.setIcon(self._ctx.icons.icon(icon_name))
+        self._example_icon = "play" if self._ctx.icons.has_file("play") else "run"
         self._form.addRow(self.example_button)
         self.open_profile = QPushButton(card)
         self._form.addRow(self.open_profile)
@@ -477,6 +476,7 @@ class SessionTab(QWidget):
         self._title.setText(t("start.title"))
         self._hint.setText(t("start.hint"))
         self.open_profile.setText(t("action.session_profiles"))
+        self.example_button.setIcon(self._ctx.icons.icon(self._example_icon))
         self.example_button.setText(t("start.example_button"))
         self.example_button.setAccessibleName(t("start.example_button"))
         self.example_button.setToolTip(t("start.example_tooltip"))
