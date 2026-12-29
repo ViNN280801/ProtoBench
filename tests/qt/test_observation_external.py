@@ -48,6 +48,25 @@ def test_external_select_filter_and_tap_confirmation(qtbot: QtBot, ui_ctx: UiCon
     dialog.close()
 
 
+@pytest.mark.parametrize("kind", list(ChannelKind))
+def test_interface_picker_follows_channel_without_selecting_a_device(
+    qtbot: QtBot, ui_ctx: UiContext, kind: ChannelKind
+) -> None:
+    modes: list[str] = []
+
+    def choices(mode: str) -> tuple[Source, ...]:
+        modes.append(mode)
+        return (METER,)
+
+    dialog = InputDialog(ui_ctx, External(choices, _run), set(), kind=kind)
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: dialog.first.count() == 1)
+    expected = {ChannelKind.SERIAL: "tap", ChannelKind.HID: "usb"}.get(kind, kind.value)
+    assert modes == [expected]
+    assert dialog.first.currentIndex() == -1 and not dialog.start.isEnabled()
+    dialog.close()
+
+
 def test_no_driver_offers_file_review(qtbot: QtBot, ui_ctx: UiContext) -> None:
     def missing(mode: str) -> tuple[Source, ...]:
         raise FileNotFoundError

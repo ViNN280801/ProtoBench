@@ -272,6 +272,17 @@ class MainWindow(QMainWindow):
         self.run_logs.setEnabled(True)
         self._run_history.scan_on_startup()
 
+    def _occupied_inputs(self) -> set[str]:
+        from protobench.presentation.observation import source_for
+
+        # A saved draft does not reserve its port. Opening and retrying sessions do.
+        return {
+            source_for(tab, self.ctx).address
+            for tab in self._tab_of.values()
+            if (channel := tab.panel.channel) is not None
+            and channel.state not in (ChannelState.CLOSED, ChannelState.FAILED)
+        }
+
     def _show_observation(self) -> None:
         from protobench.presentation.observation import ObservationWindow, source_for
 
@@ -281,6 +292,7 @@ class MainWindow(QMainWindow):
                 lambda: [(source_for(tab, self.ctx), tab.log) for tab in self._tab_of.values()],
                 self.sessions.sessions[self.sessions.current_index].id,
                 self,
+                occupied=self._occupied_inputs,
             )
         self.observation.refresh(self.sessions.sessions[self.sessions.current_index].id)
         if self.desktop is not None:

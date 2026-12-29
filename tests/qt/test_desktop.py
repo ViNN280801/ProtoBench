@@ -111,6 +111,52 @@ def test_inline_settings_finish_once(desktop: Desktop) -> None:
     assert desktop.tab.protocol.isVisible()
 
 
+def test_listen_from_disconnected_profile_does_not_open_channel(
+    desktop: Desktop, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event
+
+    from protobench.application.connection_profiles import ChannelDraft
+    from protobench.application.observation import Source
+    from protobench.application.observation_external import Emit, External, Request
+    from protobench.domain.serial import SerialSettings
+    from protobench.presentation.observation_inputs import InputDialog
+
+    started: list[Request] = []
+
+    def listen(request: Request, emit: Emit, stopped: Event) -> None:
+        started.append(request)
+        stopped.wait(5)
+
+    def pick(dialog: InputDialog) -> int:
+        assert dialog.mode.currentData() == "tap"
+        qtbot.waitUntil(lambda: dialog.first.findData("COM8") >= 0)
+        assert not started and dialog.first.currentIndex() == -1
+        dialog.first.setCurrentIndex(0)
+        assert not dialog.start.isEnabled()
+        dialog.confirm.setChecked(True)
+        assert dialog.start.isEnabled()
+        return QDialog.DialogCode.Accepted.value
+
+    monkeypatch.setattr(InputDialog, "exec", pick)
+    desktop.ctx.external = External(lambda mode: (Source("COM8", "COM8"),), listen)
+    panel = desktop.tab.panel
+    panel.apply_draft(ChannelDraft(SerialSettings(port="COM8")), None)
+    desktop.nav["connection"].click()
+    assert desktop.secondary.text() == desktop.ctx.t("observation.external")
+    assert desktop.secondary.isEnabled()
+    desktop.secondary.click()
+    qtbot.waitUntil(lambda: bool(started))
+    assert desktop.section == "observation"
+    observer = desktop.owner.observation
+    assert observer is not None and observer.live
+    assert started[0].first.session == "COM8"
+    assert panel.channel is not None and panel.channel.state == ChannelState.CLOSED
+    observer.start.click()
+    qtbot.waitUntil(lambda: not observer.live)
+    assert panel.channel.state == ChannelState.CLOSED
+
+
 def test_hidden_observer_stops_when_its_session_disappears(desktop: Desktop) -> None:
     desktop.owner.new_session()
     desktop.nav["observation"].click()

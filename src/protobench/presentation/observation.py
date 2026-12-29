@@ -98,11 +98,18 @@ def _execute(job: Callable[[], Trace | None], result: Future[Trace | None]) -> N
 
 class ObservationWindow(QDialog):
     def __init__(
-        self, ctx: UiContext, sources: Inputs, initial: str, parent: QWidget | None = None
+        self,
+        ctx: UiContext,
+        sources: Inputs,
+        initial: str,
+        parent: QWidget | None = None,
+        *,
+        occupied: Callable[[], set[str]] | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.ctx = ctx
         self._sources = sources
+        self._occupied = occupied
         self._index: ObservationIndex | None = None
         self._page: Page | None = None
         self._writer: Recorder | None = None
@@ -151,7 +158,7 @@ class ObservationWindow(QDialog):
         self.start = QPushButton(self)
         self.start.setProperty("role", "send")
         self.external = QPushButton(self)
-        self.external.clicked.connect(self._choose_external)
+        self.external.clicked.connect(lambda: self.choose_interface())
         self.open_file = QPushButton(self)
         self.pause = QPushButton(self)
         self.pause.setCheckable(True)
@@ -393,17 +400,19 @@ class ObservationWindow(QDialog):
         self.info.setText(text)
         self.info.setToolTip(escape(text))
 
-    def _choose_external(self) -> None:
+    def choose_interface(self, kind: ChannelKind | None = None) -> None:
+        """Choose a passive input independently of the active session and its transport."""
         from protobench.presentation.observation_inputs import InputDialog
 
-        if self.ctx.external is None:
+        if not self.ctx.external or self.live or self.busy or self.writing:
             return
-        dialog = InputDialog(
-            self.ctx, self.ctx.external, {s.address for s, _ in self._sources()}, self
-        )
-        if dialog.exec():
-            self.attach(dialog.request())
-        dialog.deleteLater()
+        occupied = self._occupied() if self._occupied else {s.address for s, _ in self._sources()}
+        dialog = InputDialog(self.ctx, self.ctx.external, occupied, self, kind=kind)
+        try:
+            if dialog.exec():
+                self.attach(dialog.request())
+        finally:
+            dialog.deleteLater()
 
     def attach(self, request: Request) -> None:
         if self.live or self.busy or self.writing or not self.ctx.external:

@@ -2212,7 +2212,7 @@ preset_remove = "Remove preset"
 
 [observation]
 reset_limits_tip = "Restore the default file size and file count."
-external = "External device..."
+external = "Listen on interface..."
 usb = "USB, USB-Serial and HID (Windows)"
 tap = "Serial adapter (passive TAP)"
 scan = "Refresh"
@@ -2247,7 +2247,7 @@ bad_source = "Check the device address, port and input format. No other input wa
 interrupted = "Source interrupted. Check the device and its driver before restarting."
 title = "Observation"
 action = "Observe device traffic..."
-scope = "Read only · Both directions of the selected ProtoBench session from start. No port is opened and no commands are sent."
+scope = "Start follows the selected session. Choose an interface for passive monitoring without connecting to the device."
 device = "Select a session or device"
 start = "Start observing"
 stop = "Stop observing"
@@ -2417,7 +2417,7 @@ repeat = "Repeat and statistics"
 disconnected = "Select a channel and connect your device in Connection."
 
 [observation_page]
-source = "Source"
+source = "Interface..."
 start = "Start"
 stop = "Stop"
 pause = "Pause scrolling"

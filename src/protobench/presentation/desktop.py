@@ -198,6 +198,11 @@ class Desktop(Chrome):
                 self.primary.setText(target.text())
                 self.primary.setAccessibleName(target.text())
             self.primary.setEnabled(target.isEnabled())
+            observer = self.owner.observation
+            self.secondary.setEnabled(
+                self.ctx.external is not None
+                and not (observer and (observer.live or observer.busy or observer.writing))
+            )
         elif self.section == "catalog" and tab in self._catalogs:
             enabled = self._catalogs[tab].apply_button.isEnabled()
             self.primary.setEnabled(enabled and tab.catalog_available())
@@ -378,6 +383,12 @@ class Desktop(Chrome):
         self._commands[slot] = fn
         button.show()
 
+    def _listen(self) -> None:
+        kind = self.tab.panel.kind
+        self.owner.observe_action.trigger()
+        if self.owner.observation is not None:
+            self.owner.observation.choose_interface(kind)
+
     def _actions(self) -> None:
         self.primary.hide()
         self.secondary.hide()
@@ -390,6 +401,7 @@ class Desktop(Chrome):
         elif self.section == "home":
             self._action(0, "desktop.new_session", "session-new", self.owner.new_session)
         elif self.section == "connection":
+            self._action(1, "observation.external", "discover", self._listen)
             self._action(
                 0, "action.session_connect", "connect", partial(self._connect_current, self.tab)
             )

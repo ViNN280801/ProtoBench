@@ -36,7 +36,13 @@ def _scan(ports: External, mode: str, result: Future[tuple[Source, ...]]) -> Non
 
 class InputDialog(QDialog):
     def __init__(
-        self, ctx: UiContext, ports: External, occupied: set[str], parent: QWidget | None = None
+        self,
+        ctx: UiContext,
+        ports: External,
+        occupied: set[str],
+        parent: QWidget | None = None,
+        *,
+        kind: ChannelKind | None = None,
     ) -> None:
         super().__init__(parent)
         self._ctx = ctx
@@ -55,8 +61,12 @@ class InputDialog(QDialog):
         self.mode = QComboBox()
         for source in ("usb", "tap"):
             self.mode.addItem(t(f"observation.{source}"), source)
-        for kind in _NETWORK:
-            self.mode.addItem(t(f"connection.kind.{kind.value}"), kind.value)
+        for network in _NETWORK:
+            self.mode.addItem(t(f"connection.kind.{network.value}"), network.value)
+        if kind == ChannelKind.SERIAL:
+            self.mode.setCurrentIndex(self.mode.findData("tap"))
+        elif kind in _NETWORK:
+            self.mode.setCurrentIndex(self.mode.findData(kind))
         self.refresh = QPushButton(t("observation.scan"))
         head.addWidget(self.mode, 1)
         head.addWidget(self.refresh)
