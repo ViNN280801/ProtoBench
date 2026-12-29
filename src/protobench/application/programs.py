@@ -917,9 +917,12 @@ class ProgramService:
                 request_id, tx = self._inbox.get_nowait()
             except Empty:
                 break
-            self._active_txs.pop(request_id, None)
-            if runner.state is RunState.FINISHED:
+            # Request numbers restart at each run. A cancelled transaction can
+            # still deliver its callback after the next run has reused the number.
+            active = self._active_txs.get(request_id)
+            if active is None or active[1] is not tx or runner.state is RunState.FINISHED:
                 continue
+            del self._active_txs[request_id]
             runner.on_event(
                 TxDoneEvent(
                     request_id,

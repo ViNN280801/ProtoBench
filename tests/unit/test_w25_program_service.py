@@ -324,3 +324,29 @@ def test_ports_protocol_runtime_conformance_fakes() -> None:
     th.cancel()
     tx: TransactionHandle = h.send("c", {})
     assert tx.tx_id == 1
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_late_answer_cannot_complete_the_next_run(queued: bool) -> None:
+    from protobench.domain.program.runner import StopCommand
+
+    clock = FakeClock()
+    timer = FakeTimer(clock)
+    service = ProgramService(clock, timer)
+    doc = make_doc((SendStep(send=SendSpec(role="r1", command="read")),))
+    first = FakeHandle("s1")
+    second = FakeHandle("s1")
+    service.start(doc, {"r1": "s1"}, {"s1": first})
+    service.on_event(StopCommand(clock.now_ns, emergency=True))
+    assert service.done is not None and service.done.outcome is RunOutcome.STOPPED
+    assert first.txs[0].cancel_calls == 1 and first.release_calls == 1
+    if queued:
+        first.txs[0].finish(TxStatus.ANSWERED)
+    service.start(doc, {"r1": "s1"}, {"s1": second})
+    if not queued:
+        first.txs[0].finish(TxStatus.ANSWERED)
+    timer.advance_to(clock.now_ns)
+    assert service_state(service) is RunState.RUNNING and second.release_calls == 0
+    second.txs[0].finish(TxStatus.ANSWERED)
+    timer.advance_to(clock.now_ns)
+    assert service_state(service) is RunState.FINISHED and second.release_calls == 1
