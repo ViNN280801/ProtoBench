@@ -111,6 +111,16 @@ def test_command_hidden_imports_from_package_source_of_truth() -> None:
     assert "--nofollow-import-to=pyqtgraph.opengl" in cmd
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_nuitka_keeps_numpy_without_bundling_the_type_checker(platform: str) -> None:
+    cmd = nuitka_build.nuitka_cmd(Path("entry.py"), work=Path("build"), platform=platform)
+    assert "--include-package=numpy" in cmd
+    assert "--nofollow-import-to=numpy.typing.mypy_plugin" in cmd
+    assert "--nofollow-import-to=mypy" in cmd
+    assert "--nofollow-import-to=numpy.typing" not in cmd
+    assert {"mypy", "librt", "ast-serialize"}.isdisjoint(licences_check.runtime_closure())
+
+
 def test_command_data_files_and_isolated_extra_data() -> None:
     cmd = nuitka_build.nuitka_cmd(Path("/tmp/w/entry.py"), work=Path("/tmp/w"), platform="linux")
     assert f"--include-data-dir={package.RESOURCES}=protobench/resources" in cmd

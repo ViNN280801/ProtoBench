@@ -50,6 +50,9 @@ NOFOLLOW_IMPORTS = (
     "pytestqt",
     "hypothesis",
     "mutmut",
+    # --include-package=numpy also finds NumPy's optional plugin for the type checker.
+    "numpy.typing.mypy_plugin",
+    "mypy",
     "pyqtgraph.examples",
     "pyqtgraph.opengl",
 )
