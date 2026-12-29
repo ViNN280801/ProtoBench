@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from protobench.application.export_image import DPI_PRESETS, MAX_WIDTH_MM, PDF_DPI, SCREEN_DPI
 from protobench.application.protocol_editor import valid_recovery_token
 from protobench.application.settings.keys import (
     BoolCodec,
     BytesCodec,
     ChoiceCodec,
+    FloatCodec,
     IntCodec,
     SettingKey,
     SettingsRegistry,
@@ -78,6 +80,23 @@ EXPORT_IMAGE_FORMAT = SettingKey(
 )
 EXPORT_IMAGE_BG = SettingKey(
     "plots/export_image_bg", "print", ChoiceCodec(("print", "screen")), in_profile=False
+)
+EXPORT_PNG_DPI = SettingKey(
+    "plots/export_png_dpi",
+    SCREEN_DPI,
+    IntCodec(min(DPI_PRESETS), max(DPI_PRESETS)),
+    validator=DPI_PRESETS.__contains__,
+    in_profile=False,
+)
+EXPORT_PDF_DPI = SettingKey(
+    "plots/export_pdf_dpi",
+    PDF_DPI,
+    IntCodec(min(DPI_PRESETS), max(DPI_PRESETS)),
+    validator=DPI_PRESETS.__contains__,
+    in_profile=False,
+)
+EXPORT_PNG_MM = SettingKey(
+    "plots/export_png_mm", 0.0, FloatCodec(0.0, MAX_WIDTH_MM), in_profile=False
 )
 EXPORT_ALIGN_METHOD = SettingKey(
     "plots/export_align_method",
@@ -195,6 +214,9 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             EXPORT_VALUE_TIMES,
             EXPORT_IMAGE_FORMAT,
             EXPORT_IMAGE_BG,
+            EXPORT_PNG_DPI,
+            EXPORT_PDF_DPI,
+            EXPORT_PNG_MM,
             EXPORT_ALIGN_METHOD,
             EXPORT_BASE_SERIES,
         ]

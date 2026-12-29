@@ -38,6 +38,26 @@ def test_heavy_warning_and_cost_account_for_format_load_and_memory() -> None:
     assert ImagePlan(150).estimate(10000, idle).file[1] > ImagePlan(150).estimate(500, idle).file[1]
 
 
+def test_image_settings_registered_and_invalid_values_fall_back() -> None:
+    from support import MemoryStore
+    from protobench.application.settings import app_keys
+    from protobench.application.settings.facade import Settings
+
+    png, pdf, size = app_keys.EXPORT_PNG_DPI, app_keys.EXPORT_PDF_DPI, app_keys.EXPORT_PNG_MM
+    store = MemoryStore({png.name: "111", pdf.name: "broken", size.name: "inf"})
+    registry = app_keys.build_registry("en", ())
+    settings = Settings(store, registry)
+    for key in (png, pdf, size):
+        assert registry.get(key.name) is key
+        assert not key.in_profile
+    assert (settings.get(png), settings.get(pdf), settings.get(size)) == (96, 150, 0.0)
+    settings.set(png, 450)
+    settings.set(pdf, 1200)
+    settings.set(size, 210.0)
+    restored = Settings(store, registry)
+    assert (restored.get(png), restored.get(pdf), restored.get(size)) == (450, 1200, 210.0)
+
+
 def test_raster_limits_and_unknown_ram() -> None:
     import pytest
     from protobench.application.export_image import ImagePlan
