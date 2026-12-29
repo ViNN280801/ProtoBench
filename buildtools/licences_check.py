@@ -160,18 +160,25 @@ def _onefile_problems(release_root: Path | None, components: tuple[Component, ..
     if not root.is_dir() or root.is_symlink() or root.is_junction():
         return ["invalid Windows Nuitka release directory"]
     folders: set[Path] = set()
+    archives: dict[Path, Path] = {}
     for path in root.iterdir():
         if not fnmatchcase(path.name.lower(), "protobench-*-nuitka-*-windows-*"):
             continue
         if path.name.endswith(windows_inventory.REPORT_SUFFIX):
             folders.add(path.with_name(path.name.removesuffix(windows_inventory.REPORT_SUFFIX)))
+        elif path.suffix.lower() == ".zip":
+            folder = path.with_suffix("")
+            if folder in archives:
+                return ["multiple Windows ZIP archives for one build"]
+            folders.add(folder)
+            archives[folder] = path
         elif path.is_dir() or path.is_symlink() or path.is_junction():
             folders.add(path)
     if release_root is not None and not folders:
         return ["no Windows Nuitka builds found in the specified release directory"]
     problems: list[str] = []
     for folder in sorted(folders):
-        issues = windows_inventory.check(folder, components)
+        issues = windows_inventory.check(folder, components, archive=archives.get(folder))
         print(f"build {folder.name}: Windows inventory, {len(issues)} problems")
         problems.extend(f"{folder.name}: {issue}" for issue in issues)
     return problems

@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 from support import needs_symlinks
@@ -198,8 +200,6 @@ def test_unexpected_contents_protected_before_rebuild(tmp_path: Path) -> None:
 def test_windows_build_with_open_gaps_keeps_report_out_of_zip(
     isolated: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from zipfile import ZipFile
-
     from buildtools import frozen_serial_smoke
 
     root = _payload(tmp_path / "unpacked")
@@ -258,3 +258,47 @@ def test_only_observed_development_packages_are_indexed(monkeypatch: pytest.Monk
     monkeypatch.setattr(inventory, "_wheel_sources", sources)
     inventory.source_index(set(), ["ast_serialize/native.pyd", "mypy/plugin.pyd"])
     assert seen == {"ast-serialize", "mypy", "numpy"}
+
+
+def test_windows_zip_accepts_standard_archive_or_just_executable(
+    isolated: Path, tmp_path: Path
+) -> None:
+    folder = isolated / (FOLDER + "-extended")
+    _build(folder, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    package.zip_folder(folder)
+    assert licences_check.main() == 0
+    with ZipFile(folder.with_name(folder.name + ".zip"), "w") as archive:
+        archive.writestr(folder.name + "/ProtoBench.exe", b"compiled")
+    assert licences_check.main() == 0
+
+
+@pytest.mark.parametrize("case", ["stale", "size", "extra", "path", "link", "corrupt"])
+def test_windows_zip_must_match_the_current_onefile(
+    isolated: Path, tmp_path: Path, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = isolated / FOLDER
+    _build(folder, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    path = folder.with_name(folder.name + ".zip")
+    name = ("other" if case == "path" else folder.name) + "/ProtoBench.exe"
+    with ZipFile(path, "w") as archive:
+        member = ZipInfo(name)
+        if case == "link":
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(member, {"stale": b"obsolete", "size": b"x"}.get(case, b"compiled"))
+        if case == "extra":
+            archive.writestr(folder.name + "/extra.dll", b"extra")
+    if case == "corrupt":
+        path.write_bytes(b"broken")
+    if case == "size":
+        monkeypatch.setattr(ZipFile, "open", lambda *_a, **_kw: pytest.fail("opened stale entry"))
+    before = path.read_bytes()
+    assert licences_check.main() == 1
+    assert path.read_bytes() == before
+
+
+def test_windows_zip_alone_requires_report(isolated: Path) -> None:
+    isolated.mkdir()
+    with ZipFile(isolated / (FOLDER + ".zip"), "w") as archive:
+        archive.writestr(FOLDER + "/ProtoBench.exe", b"compiled")
+    assert licences_check.main() == 1

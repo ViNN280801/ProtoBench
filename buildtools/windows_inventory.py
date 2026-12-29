@@ -18,11 +18,13 @@ import shutil
 import stat
 import sys
 import tempfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from importlib import metadata
 from pathlib import Path, PureWindowsPath
 from typing import cast
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from buildtools import package
 from buildtools.licences_check import FileRecords, runtime_closure
@@ -357,16 +359,66 @@ def check_destination(folder: Path) -> None:
         raise RuntimeError("invalid onefile executable")
 
 
-def check(folder: Path, components: Iterable[Component]) -> list[str]:
+def _zip_entry(entry: ZipInfo, name: str, kind: int) -> bool:
+    """Accept the standard member type or unspecified Unix mode on Windows."""
+    attributes = entry.external_attr
+    return (
+        entry.orig_filename == name
+        and stat.S_IFMT(attributes >> 16) in (0, kind)
+        and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        and not (kind == stat.S_IFREG and attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+    )
+
+
+def _zip_problems(path: Path, exe: Path, digest: str) -> list[str]:
+    """Check an existing sibling ZIP, including one left behind by --no-package."""
+    prefix = exe.parent.name + "/"
+    try:
+        if not stat.S_ISREG(_mode(path)) or path.lstat().st_nlink != 1:
+            return ["expected a regular Windows ZIP"]
+        with ZipFile(path) as archive:
+            files: list[ZipInfo] = []
+            directories = 0
+            for entry in archive.infolist():
+                if _zip_entry(entry, prefix + exe.name, stat.S_IFREG):
+                    files.append(entry)
+                elif _zip_entry(entry, prefix, stat.S_IFDIR) and entry.file_size == 0:
+                    directories += 1
+                else:
+                    return ["unexpected member or link in Windows ZIP"]
+            if len(files) != 1 or directories > 1:
+                return ["expected one packaged executable in Windows ZIP"]
+            if files[0].file_size != exe.stat().st_size:
+                return ["Windows ZIP executable size differs from the release"]
+            with archive.open(files[0]) as member:
+                actual = hashlib.sha256()
+                while chunk := member.read(1024 * 1024):
+                    actual.update(chunk)
+                if actual.hexdigest() != digest:
+                    return ["Windows ZIP executable differs from the checked release"]
+    except (BadZipFile, OSError, ValueError, RuntimeError, EOFError, zlib.error):
+        return ["invalid Windows ZIP"]
+    return []
+
+
+def check(
+    folder: Path, components: Iterable[Component], *, archive: Path | None = None
+) -> list[str]:
     """Check the folder and its evidence together, without executing the program."""
     exe = folder / "ProtoBench.exe"
     try:
         check_destination(folder)
         body = _read_report(report_path(folder))
-        if body["executable_sha256"] != sha256(exe):
+        digest = sha256(exe)
+        if body["executable_sha256"] != digest:
             return ["stale inventory for a different executable"]
         if body["catalogue_sha256"] != sha256(package.RESOURCES / "licences.toml"):
             return ["changed licence catalogue since inspection"]
-        return _problems(body, components)
+        problems = _problems(body, components)
+        if archive is None:
+            archive = folder.with_name(folder.name + ".zip")
+        if os.path.lexists(archive):
+            problems.extend(_zip_problems(archive, exe, digest))
+        return problems
     except (ValueError, OSError, KeyError, AttributeError, TypeError, RuntimeError):
         return ["missing or invalid Windows inventory report, rebuild with deploy.py"]
