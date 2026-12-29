@@ -1059,8 +1059,11 @@ def test_flow_b_json_filter_and_suffix_normalization(
     expected_path = user_dir / expected_name
     assert expected_path.is_file()
     assert prog._editor.path == expected_path
-    if expected_name != raw_name:
-        assert not (user_dir / raw_name).exists()
+    # Path.exists() also finds case aliases on case-insensitive filesystems.
+    saved_names = {path.name for path in user_dir.iterdir()}
+    assert expected_name in saved_names
+    if raw_name != expected_name:
+        assert raw_name not in saved_names
     loaded_doc = ui_ctx.experiment_files.read(expected_path)
     assert [i for i in loaded_doc.issues if i.level == Level.ERROR] == []
     assert loaded_doc.experiment.roles[0].protocol.file.endswith(".json")
