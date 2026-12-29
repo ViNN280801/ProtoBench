@@ -1,9 +1,10 @@
 """Navigation exercises the same window composition as the interactive launcher."""
 
 from collections.abc import Iterator
+import gc
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QDialog, QListWidget
 from pytestqt.qtbot import QtBot
@@ -26,6 +27,9 @@ pytestmark = pytest.mark.qt
 
 @pytest.fixture
 def desktop(qtbot: QtBot, ui_ctx: UiContext) -> Iterator[Desktop]:
+    # A global style change visits even hidden widgets from previous Qt tests.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
     ui_ctx.settings.set(app_keys.CONFIRM_EXIT, False)
     ui_ctx.settings.set(app_keys.THEME, "lagoon")
     ui_ctx.themes.apply("lagoon")
