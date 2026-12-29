@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from support import needs_symlinks
 
 from protobench.domain.formats.document import FormatError
 from protobench.infrastructure.connection_tree import MAX_BYTES
@@ -145,7 +146,7 @@ def test_mis_kinded_and_hundred_thousand_step_cap() -> None:
     assert isinstance(outcome2, FormatError) and elapsed2 < 5.0
 
 
-def test_atomic_files_storage_refuses_symlink_and_wrong_kind(tmp_path: Path) -> None:
+def test_atomic_files_storage_roundtrip_and_wrong_kind(tmp_path: Path) -> None:
     files = Files(_codec(), "0.1.0.0")
     doc = _codec().validate(_valid())
     target = tmp_path / "exp.json"
@@ -153,6 +154,16 @@ def test_atomic_files_storage_refuses_symlink_and_wrong_kind(tmp_path: Path) -> 
     loaded = files.read(target)
     assert loaded.root.tree() == saved.root.tree()
 
+    wrong = tmp_path / "wrong.json"
+    wrong.write_bytes(b'{"format":"protobench.protocol"}')
+    with pytest.raises(FormatError):
+        files.read(wrong)
+
+
+@needs_symlinks
+def test_atomic_files_storage_refuses_symlink(tmp_path: Path) -> None:
+    files = Files(_codec(), "0.1.0.0")
+    saved = files.save(_codec().validate(_valid()), tmp_path / "exp.json")
     outside = tmp_path / "outside.json"
     outside.write_bytes(b"unchanged")
     link = tmp_path / "link.json"
@@ -160,8 +171,3 @@ def test_atomic_files_storage_refuses_symlink_and_wrong_kind(tmp_path: Path) -> 
     with pytest.raises(FormatError):
         files.save(saved, link)
     assert outside.read_bytes() == b"unchanged"
-
-    wrong = tmp_path / "wrong.json"
-    wrong.write_bytes(b'{"format":"protobench.protocol"}')
-    with pytest.raises(FormatError):
-        files.read(wrong)
