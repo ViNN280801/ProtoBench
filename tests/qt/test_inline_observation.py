@@ -92,6 +92,8 @@ def test_theme_switch_refreshes_visible_and_hidden_workspace_icons(
     qtbot.addWidget(window)
     window.use_desktop()
     window.show()
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
     desktop = window.desktop
     assert desktop is not None
     desktop.navigate("observation")

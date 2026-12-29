@@ -87,6 +87,38 @@ def test_input_dialog_fits_after_switching_modes_and_languages(
     dialog.show()
     qtbot.waitUntil(dialog.refresh.isEnabled)
     assert dialog.height() <= max(dialog.sizeHint().height(), dialog.heightForWidth(dialog.width()))
+
+    def assert_form_fits() -> None:
+        minimum = dialog.minimumSizeHint()
+        needed = dialog.heightForWidth(dialog.width())
+        state = (
+            dialog.mode.currentData(),
+            ui_ctx.translator.language,
+            dialog.size(),
+            minimum,
+            needed,
+        )
+        assert dialog.width() == max(minimum.width(), dialog.minimumWidth()), state
+        assert dialog.height() >= max(needed, dialog.minimumHeight()), state
+        assert not clipped_widgets(dialog)
+        for name, field in (
+            ("mode", dialog.mode),
+            ("search", dialog.search),
+            ("first", dialog.first),
+            ("second", dialog.second),
+            ("peer", dialog.peer),
+            ("vendor", dialog.vendor),
+            ("framing", dialog.framing),
+            ("number", dialog.number),
+        ):
+            if field.isVisible():
+                assert field.height() >= field.minimumSizeHint().height(), (
+                    *state,
+                    name,
+                    field.height(),
+                    field.minimumSizeHint(),
+                )
+
     for mode in ("tap", "tcp_client", "tcp_server", "udp", "ethernet", "usb"):
         dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
         qtbot.waitUntil(dialog.refresh.isEnabled)
@@ -97,23 +129,8 @@ def test_input_dialog_fits_after_switching_modes_and_languages(
             assert dialog.mode.currentData() == mode
             dialog.resize(dialog.minimumSizeHint())
             QApplication.processEvents()
-            assert not clipped_widgets(dialog)
-            for field in (
-                dialog.mode,
-                dialog.search,
-                dialog.first,
-                dialog.second,
-                dialog.peer,
-                dialog.vendor,
-                dialog.framing,
-                dialog.number,
-            ):
-                if field.isVisible():
-                    assert field.height() >= field.minimumSizeHint().height(), (
-                        mode,
-                        language,
-                        field,
-                    )
+            # X11 can deliver the new width and the height for wrapped text separately.
+            qtbot.waitUntil(assert_form_fits)
     dialog.close()
 
 
