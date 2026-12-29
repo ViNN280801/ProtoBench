@@ -304,7 +304,9 @@ class InputDialog(QDialog):
                 message = "observation.mouse"
         self.availability.setText(summary)
         self.status.setText(t(message) if message else "")
-        self._fit()
+        # Before the initial resize the dialog still has a provisional width.
+        if self.isVisible():
+            self._fit()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

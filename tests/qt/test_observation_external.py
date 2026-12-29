@@ -6,7 +6,7 @@ from threading import Event
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 from pytestqt.qtbot import QtBot
 
 from protobench.application.observation_external import External, Request
@@ -79,10 +79,14 @@ def test_input_dialog_fits_after_switching_modes_and_languages(
 ) -> None:
     ui_ctx.themes.apply(theme)
     ui_ctx.translator.set_language("ru")
-    dialog = InputDialog(ui_ctx, External(lambda mode: (METER, OTHER), _run), {"COM3"})
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    parent.show()
+    dialog = InputDialog(ui_ctx, External(lambda mode: (METER, OTHER), _run), {"COM3"}, parent)
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitUntil(dialog.refresh.isEnabled)
+    assert dialog.height() <= max(dialog.sizeHint().height(), dialog.heightForWidth(dialog.width()))
     for mode in ("tap", "tcp_client", "tcp_server", "udp", "ethernet", "usb"):
         dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
         qtbot.waitUntil(dialog.refresh.isEnabled)
