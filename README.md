@@ -398,6 +398,15 @@ uv run --locked --extra standalone deploy.py --help --release-root
 The extended output has an `-extended` suffix. Use `--release-root DIR`
 to choose another output directory or `--help` to see all build options.
 
+On Windows, Nuitka builds also produce a `*.windows-files.json` report beside
+the release folder. It records files seen during extraction, SHA-256 and PE file
+versions for native modules, matching installation files and unresolved entries.
+Keep it for review. The ZIP contains only the application. A local build can
+finish with unresolved entries. Before release, run
+`python -m buildtools.licences_check` in the build environment. Add
+`--release-root DIR` for a custom Nuitka output directory. Missing or outdated
+reports and unresolved entries fail the check.
+
 Optional fields on protocol entries in the library manifest control the
 catalog display. Use `device_class` for the class filter and `preview_png`
 for a Base64-encoded PNG up to 520 by 344 pixels and 64 KiB decoded.
@@ -485,7 +494,8 @@ have separate suites.
   Linux AppImage. On Windows it also checks that the executable's file and
   product versions match the four-part package version.
 - Licence checks cover runtime dependencies and licence texts, plus every file
-  in Linux and Windows PyInstaller release folders.
+  in Linux and Windows PyInstaller release folders and the Windows Nuitka
+  inventory for each onefile build.
 
 </details>
 

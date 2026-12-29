@@ -5,11 +5,12 @@ installed ``protobench`` package and, when a build exists, every distribution an
 top-level Python package found in its ``_internal`` folder (in a macOS ``.app``: its
 ``Contents/Frameworks`` folder). Linux and Windows release folders must have a record
 for every file in them (the records' ``files`` patterns). macOS builds are checked by
-distribution only.
+distribution only. Windows Nuitka builds carry a separate report of the live payload.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
@@ -86,22 +87,34 @@ def built_distributions(internal: Path) -> set[str]:
     return names
 
 
+class FileRecords:
+    """Resolve catalogue patterns while keeping Windows native and data files separate."""
+
+    def __init__(self, components: Iterable[Component], *, windows: bool) -> None:
+        self._windows = windows
+        self._patterns = [
+            (pattern.lower() if windows else pattern, component)
+            for component in components
+            for pattern in component.files
+        ]
+        self._native = [(p, c) for p, c in self._patterns if p.endswith((".dll", ".pyd", ".exe"))]
+
+    def match(self, relative: str) -> set[Component]:
+        name = relative.lower() if self._windows else relative
+        binary = self._windows and name.endswith((".dll", ".pyd", ".exe"))
+        patterns = self._native if binary else self._patterns
+        return {component for pattern, component in patterns if fnmatchcase(name, pattern)}
+
+
 def uncovered_files(folder: Path, components: Iterable[Component]) -> list[str]:
     """Files (and links) of a release folder that no record's ``files`` pattern matches."""
-    patterns = [p for c in components for p in c.files]
-    windows = "-windows-" in folder.name.lower()
-    if windows:
-        patterns = [p.lower() for p in patterns]
-    # A package's data glob must never grant coverage to an arbitrary Windows binary.
-    native = [p for p in patterns if p.endswith((".dll", ".pyd", ".exe"))]
+    records = FileRecords(components, windows="-windows-" in folder.name.lower())
     out: list[str] = []
     for path in sorted(folder.rglob("*")):
         if path.is_dir() and not path.is_symlink():
             continue
         rel = path.relative_to(folder).as_posix()
-        name = rel.lower() if windows else rel
-        binary = windows and name.endswith((".dll", ".pyd", ".exe"))
-        if not any(fnmatchcase(name, p) for p in (native if binary else patterns)):
+        if not records.match(rel):
             out.append(rel)
     return out
 
@@ -138,7 +151,33 @@ def check(components: Iterable[Component], needed: set[str]) -> list[str]:
     return problems
 
 
-def main() -> int:
+def _onefile_problems(release_root: Path | None, components: tuple[Component, ...]) -> list[str]:
+    from buildtools import windows_inventory
+
+    root = release_root if release_root is not None else RELEASE_DIR.with_name("release-nuitka")
+    if not root.exists() and release_root is None:
+        return []
+    if not root.is_dir() or root.is_symlink() or root.is_junction():
+        return ["invalid Windows Nuitka release directory"]
+    folders: set[Path] = set()
+    for path in root.iterdir():
+        if not fnmatchcase(path.name.lower(), "protobench-*-nuitka-*-windows-*"):
+            continue
+        if path.name.endswith(windows_inventory.REPORT_SUFFIX):
+            folders.add(path.with_name(path.name.removesuffix(windows_inventory.REPORT_SUFFIX)))
+        elif path.is_dir() or path.is_symlink() or path.is_junction():
+            folders.add(path)
+    if release_root is not None and not folders:
+        return ["no Windows Nuitka builds found in the specified release directory"]
+    problems: list[str] = []
+    for folder in sorted(folders):
+        issues = windows_inventory.check(folder, components)
+        print(f"build {folder.name}: Windows inventory, {len(issues)} problems")
+        problems.extend(f"{folder.name}: {issue}" for issue in issues)
+    return problems
+
+
+def main(release_root: Path | None = None) -> int:
     """``python -m buildtools.licences_check``."""
     components = load_licences((RESOURCES / "licences.toml").read_bytes())
     needed = runtime_closure()
@@ -156,6 +195,7 @@ def main() -> int:
                 print(f"build {folder.name}: every file has a record")
         else:
             print(f"build {folder.name}: per-file records skipped (checked by distribution)")
+    problems.extend(_onefile_problems(release_root, components))
     for line in problems:
         print(line)
     if problems:
@@ -165,4 +205,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description="Check distribution and file licence records.")
+    parser.add_argument(
+        "--release-root", type=Path, help="Windows Nuitka output directory from deploy.py"
+    )
+    sys.exit(main(parser.parse_args().release_root))

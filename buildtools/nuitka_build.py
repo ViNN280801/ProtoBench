@@ -30,7 +30,7 @@ from importlib import metadata
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from buildtools import frozen_serial_smoke, package
+from buildtools import frozen_serial_smoke, package, windows_inventory
 
 ROOT = package.ROOT
 WORK = package.BUILD / "nuitka"
@@ -427,9 +427,13 @@ def check_unpacked_library(
 
 def _find_unpacked(candidates_dirs: Sequence[Path], pid: int) -> Path | None:
     for base in candidates_dirs:
-        for candidate in sorted(base.glob(f"onefile_{pid}_*")):
-            if candidate.is_dir():
-                return candidate
+        found = [p for p in base.glob(f"onefile_{pid}_*") if p.is_dir()]
+        if len(found) > 1:
+            raise RuntimeError("multiple unpack directories for the same onefile process")
+        if found:
+            if found[0].is_symlink() or found[0].is_junction():
+                raise RuntimeError("unexpected link in onefile unpack directory")
+            return found[0]
     return None
 
 
@@ -483,12 +487,48 @@ def _finish_windows_check(proc: subprocess.Popen[bytes], timeout_s: float) -> No
         raise RuntimeError(f"onefile inspection failed on Windows (exit {code})")
 
 
+def _wait_for_payload(
+    proc: subprocess.Popen[bytes],
+    scratch: Path,
+    deadline: float,
+    *,
+    windows: bool,
+    wait_for_child: bool,
+) -> Path:
+    tmp = scratch / "tmp"
+    roots = (tmp,) if windows else (tmp, Path(tempfile.gettempdir()))
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            logs = [
+                (scratch / name).read_text("utf-8", errors="replace")[-1500:]
+                for name in ("stdout.log", "stderr.log")
+            ]
+            raise RuntimeError(
+                f"onefile exited before inspection (exit {proc.returncode}): {' '.join(logs)}"
+            )
+        candidate = _find_unpacked(roots, proc.pid)
+        if candidate is not None and _unpacked_ready(candidate):
+            if not wait_for_child:
+                return candidate
+            # Resource files can precede DLLs in the stream. The Windows bootstrap
+            # starts its child only once the entire payload has been written.
+            psutil = importlib.import_module("psutil")
+            try:
+                if psutil.Process(proc.pid).children():
+                    return candidate
+            except psutil.Error as exc:
+                raise RuntimeError("cannot verify onefile child startup") from exc
+        time.sleep(0.02 if wait_for_child else 0.2)
+    raise RuntimeError("onefile unpack directory did not become ready before timeout")
+
+
 def inspect_running_onefile(
     exe: Path,
     plan: package.LibraryBundlePlan | None,
     *,
     edition: str,
     timeout_s: float = 120.0,
+    capture: Callable[[Path], None] | None = None,
 ) -> list[str]:
     """Run the onefile with isolated TMPDIR/HOME, verify its live unpacked payload and stop it.
 
@@ -537,32 +577,26 @@ def inspect_running_onefile(
             except OSError as exc:
                 raise RuntimeError(f"cannot start onefile {program}: {exc}") from exc
             deadline = time.monotonic() + timeout_s
+            inspected = False
             try:
-                unpacked: Path | None = None
-                while time.monotonic() < deadline:
-                    if proc.poll() is not None:
-                        err_text = err_path.read_text("utf-8", errors="replace")[-1500:]
-                        out_text = out_path.read_text("utf-8", errors="replace")[-1500:]
-                        raise RuntimeError(
-                            f"onefile exited before inspection (exit {proc.returncode}): "
-                            f"{out_text} {err_text}"
-                        )
-                    roots = (tmp_dir,) if windows else (tmp_dir, Path(tempfile.gettempdir()))
-                    candidate = _find_unpacked(roots, proc.pid)
-                    if candidate is not None and _unpacked_ready(candidate):
-                        unpacked = candidate
-                        break
-                    time.sleep(0.2)
-                if unpacked is None:
-                    raise RuntimeError(
-                        f"onefile unpack directory did not become ready within {timeout_s} s"
-                    )
+                unpacked = _wait_for_payload(
+                    proc,
+                    scratch,
+                    deadline,
+                    windows=windows,
+                    wait_for_child=windows and capture is not None,
+                )
+                if capture is not None:
+                    capture(unpacked)
                 check_unpacked_library(unpacked, plan, edition=edition)
                 notes = check_unpacked_resources(unpacked)
+                if windows and proc.poll() is not None:
+                    raise RuntimeError("Windows onefile exited during payload inspection")
+                inspected = True
                 kind = "client clean" if edition == "client" else "extended library verified"
                 return [f"onefile unpacked library: {kind}", *notes]
             finally:
-                if windows and proc.poll() is None:
+                if windows and (inspected or proc.poll() is None):
                     _finish_windows_check(proc, max(1.0, deadline - time.monotonic()))
                 elif not windows and killpg is not None and sigkill is not None:
                     _stop_child_group(proc, killpg, sigkill)
@@ -607,7 +641,13 @@ def _verify_and_place(
         package.check_windows_version(exe)
     for note in check_elf(exe):
         print(note, flush=True)
-    for note in inspect_running_onefile(exe, plan, edition=edition):
+    snapshot = None
+    if target.os_name == "windows":
+        snapshot = windows_inventory.Snapshot(scratch / "windows-payload")
+        notes = inspect_running_onefile(exe, plan, edition=edition, capture=snapshot.capture)
+    else:
+        notes = inspect_running_onefile(exe, plan, edition=edition)
+    for note in notes:
         print(note, flush=True)
     print(package.check_start([str(exe)]), flush=True)
     for note in _verify_locale_theme_start(exe, scratch):
@@ -622,10 +662,17 @@ def _verify_and_place(
     py_work = Path(package.WORK).resolve()
     if folder == py_work or py_work in folder.parents:
         raise RuntimeError(f"refusing to place Nuitka output inside PyInstaller work: {folder}")
-    if folder.exists():
+    dest_exe = folder / package.exe_name()
+    if snapshot is not None:
+        windows_inventory.check_destination(folder)
+        out_root.mkdir(parents=True, exist_ok=True)
+        report = windows_inventory.report_path(folder)
+        count = snapshot.write(exe, report, nv)
+        print(f"{report.name}: {count} problems, run the licences stage before release", flush=True)
+        dest_exe.unlink(missing_ok=True)
+    elif folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    dest_exe = folder / package.exe_name()
     shutil.copy2(exe, dest_exe)
     dest_exe.chmod(dest_exe.stat().st_mode | 0o111)
     packages = [] if no_package else [package.zip_folder(folder)]

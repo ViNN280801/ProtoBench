@@ -1,0 +1,247 @@
+"""File evidence from a live Windows onefile extraction and its separate licence gate."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from support import needs_symlinks
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from buildtools import licences_check, nuitka_build, package  # noqa: E402
+from buildtools import windows_inventory as inventory  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+FOLDER = "ProtoBench-0.1.0.0-nuitka-4.3.5-python3.12-windows-x86_64"
+PLUGIN = "PySide6/qt-plugins/platforms/qwindows.dll"
+USB = "libusb-1.0.dll"
+
+
+def _payload(root: Path) -> Path:
+    files = {
+        PLUGIN: b"plugin",
+        USB: b"usb",
+        "protobench/resources/licences.toml": (package.RESOURCES / "licences.toml").read_bytes(),
+        "protobench/resources/library/private.json": b"confidential",
+    }
+    for name, content in files.items():
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+    shutil.copytree(package.RESOURCES / "licences", root / "protobench" / "resources" / "licences")
+    return root
+
+
+def _sources() -> dict[str, list[inventory.Source]]:
+    return {
+        hashlib.sha256(b"plugin").hexdigest(): [
+            inventory.Source(
+                "pyside6-essentials", "6.9.3", "PySide6/plugins/platforms/qwindows.dll"
+            )
+        ],
+        hashlib.sha256(b"usb").hexdigest(): [
+            inventory.Source("libusb-package", "1.0.30.1", "libusb_package/libusb-1.0.dll")
+        ],
+    }
+
+
+@pytest.fixture
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(inventory, "file_version", lambda path: "1.2.3.4" if path else None)
+    monkeypatch.setattr(inventory, "source_index", lambda *_a: _sources())
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path / "release")
+    return tmp_path / "release-nuitka"
+
+
+def _build(folder: Path, payload: Path, work: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / "ProtoBench.exe"
+    exe.write_bytes(b"compiled")
+    snapshot = inventory.Snapshot(work)
+    snapshot.capture(payload)
+    report = inventory.report_path(folder)
+    snapshot.write(exe, report, "4.3.5")
+    return report
+
+
+@pytest.mark.parametrize("suffix", ["", "-extended"])
+def test_unpacked_files_verified_by_digest_after_relocation(
+    isolated: Path, tmp_path: Path, suffix: str
+) -> None:
+    root = _payload(tmp_path / "unpacked")
+    folder = isolated / (FOLDER + suffix)
+    report = _build(folder, root, tmp_path / "check")
+    assert list(folder.iterdir()) == [folder / "ProtoBench.exe"]
+    assert report.parent == isolated
+    raw = report.read_bytes()
+    assert b"private.json" not in raw and b"confidential" not in raw
+    assert str(tmp_path).encode() not in raw
+    doc = json.loads(raw)
+    assert doc["executable_sha256"] == hashlib.sha256(b"compiled").hexdigest()
+    rows = {row["path"]: row for row in doc["native"]}
+    assert set(rows) == {PLUGIN, USB}
+    assert rows[PLUGIN]["file_version"] == "1.2.3.4"
+    assert rows[PLUGIN]["sha256"] == hashlib.sha256(b"plugin").hexdigest()
+    assert rows[PLUGIN]["sources"][0]["path"] == "PySide6/plugins/platforms/qwindows.dll"
+    assert rows[PLUGIN]["records"] == ["qt6"]
+    assert rows[USB]["records"] == ["libusb"]
+    assert licences_check.main() == 0
+    copied = _payload(tmp_path / "fresh")
+    assert _build(folder, copied, tmp_path / "again").read_bytes() == raw
+
+
+def test_diagnostic_keeps_unknown_files_and_gate_reports_them(
+    isolated: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _payload(tmp_path / "unpacked")
+    for rel in ("numpy.libs/MSVCP140.DLL", "numpy/foreign.pyd", "extra.exe", "extra.txt"):
+        path = root / rel
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"unknown")
+    (root / USB).write_bytes(b"other bytes with a familiar name")
+    report = _build(isolated / FOLDER, root, tmp_path / "capture")
+    doc = json.loads(report.read_bytes())
+    rows = {row["path"]: row for row in doc["native"]}
+    assert not rows["numpy.libs/MSVCP140.DLL"]["records"]
+    assert not rows["numpy/foreign.pyd"]["records"]
+    assert not rows[USB]["sources"]
+    assert licences_check.main() == 1
+    out = capsys.readouterr().out
+    for rel in ("numpy.libs/MSVCP140.DLL", "numpy/foreign.pyd", "extra.exe", "extra.txt", USB):
+        assert rel in out
+
+
+@pytest.mark.parametrize("damage", ["missing", "truncated", "dropped", "exe", "extra"])
+def test_gate_refuses_stale_or_partial_evidence(
+    isolated: Path, tmp_path: Path, damage: str
+) -> None:
+    folder = isolated / FOLDER
+    report = _build(folder, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    if damage == "missing":
+        report.unlink()
+    elif damage == "truncated":
+        report.write_bytes(b"{")
+    elif damage == "dropped":
+        doc = json.loads(report.read_bytes())
+        doc["native"].pop()
+        report.write_text(json.dumps(doc), encoding="utf-8")
+    elif damage == "exe":
+        (folder / "ProtoBench.exe").write_bytes(b"changed")
+    else:
+        (folder / "extra.dll").touch()
+    assert licences_check.main() == 1
+
+
+@needs_symlinks
+def test_capture_refuses_a_link_to_another_tree(tmp_path: Path) -> None:
+    root = _payload(tmp_path / "unpacked")
+    outside = tmp_path / "foreign"
+    outside.mkdir()
+    (outside / "unexpected.dll").touch()
+    (root / "external").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="link"):
+        inventory.Snapshot(tmp_path / "capture").capture(root)
+
+
+def test_report_does_not_overwrite_unrelated_files(isolated: Path, tmp_path: Path) -> None:
+    isolated.mkdir()
+    report = inventory.report_path(isolated / FOLDER)
+    report.write_bytes(b"do not overwrite")
+    with pytest.raises(RuntimeError, match="report"):
+        _build(isolated / FOLDER, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    assert report.read_bytes() == b"do not overwrite"
+
+
+def test_ambiguous_unpack_directory_is_not_inspected(tmp_path: Path) -> None:
+    (tmp_path / "onefile_42_a").mkdir()
+    (tmp_path / "onefile_42_b").mkdir()
+    with pytest.raises(RuntimeError, match="multiple"):
+        nuitka_build._find_unpacked((tmp_path,), 42)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PE version from the installed Windows runtime")
+def test_reads_installed_python_file_version() -> None:
+    dll = Path(sys.base_prefix) / f"python3{sys.version_info.minor}.dll"
+    version = inventory.file_version(dll)
+    assert version is not None and version.startswith(f"3.{sys.version_info.minor}.")
+
+
+def test_checks_custom_root_and_refuses_missing_directory(isolated: Path, tmp_path: Path) -> None:
+    custom = tmp_path / "custom"
+    assert not isolated.exists()
+    assert licences_check.main(custom) == 1
+    _build(custom / FOLDER, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    assert licences_check.main(custom) == 0
+    inventory.report_path(custom / FOLDER).unlink()
+    assert licences_check.main(custom) == 1
+
+
+def test_unexpected_contents_protected_before_rebuild(tmp_path: Path) -> None:
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    (folder / "ProtoBench.exe").touch()
+    (folder / "foreign.txt").write_bytes(b"retain")
+    with pytest.raises(RuntimeError, match="unexpected files"):
+        inventory.check_destination(folder)
+    assert (folder / "foreign.txt").read_bytes() == b"retain"
+
+
+def test_windows_build_with_open_gaps_keeps_report_out_of_zip(
+    isolated: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from zipfile import ZipFile
+
+    from buildtools import frozen_serial_smoke
+
+    root = _payload(tmp_path / "unpacked")
+    (root / "unknown.dll").write_bytes(b"unverified")
+
+    def inspect(
+        _exe: Path, _plan: object, *, edition: str, capture: Callable[[Path], None]
+    ) -> list[str]:
+        assert edition == "client"
+        capture(root)
+        return ["captured"]
+
+    monkeypatch.setattr(nuitka_build, "inspect_running_onefile", inspect)
+    monkeypatch.setattr(nuitka_build, "check_elf", lambda *_: [])
+    monkeypatch.setattr(nuitka_build, "_verify_locale_theme_start", lambda *_: [])
+    monkeypatch.setattr(frozen_serial_smoke, "run", lambda *_a, **_kw: ())
+    monkeypatch.setattr(package, "check_windows_version", lambda *_: None)
+    monkeypatch.setattr(package, "exe_name", lambda: "ProtoBench.exe")
+    monkeypatch.setattr(package, "check_start", lambda *_: "OK")
+    exe = tmp_path / "ProtoBench.exe"
+    exe.write_bytes(b"executable")
+    target = package.Target("0.1.0.0", "6.22.3", "3.12", "windows", "x86_64")
+    folder = nuitka_build._verify_and_place(
+        exe, target, "4.3.5", None, "client", isolated, False, tmp_path
+    )
+    assert inventory.report_path(folder).is_file()
+    with ZipFile(folder.with_name(folder.name + ".zip")) as archive:
+        files = [name for name in archive.namelist() if not name.endswith("/")]
+        assert files == [folder.name + "/ProtoBench.exe"]
+    assert licences_check.main() == 1
+
+
+def test_old_notices_and_unexpected_hardlinks_are_detected(isolated: Path, tmp_path: Path) -> None:
+    root = _payload(tmp_path / "unpacked")
+    text = root / "protobench/resources/licences/MIT.txt"
+    text.write_bytes(b"stale")
+    _build(isolated / FOLDER, root, tmp_path / "capture")
+    assert licences_check.main() == 1
+    root = _payload(tmp_path / "other-unpacked")
+    external = tmp_path / "other"
+    external.write_bytes(b"private")
+    (root / "extra.dll").hardlink_to(external)
+    with pytest.raises(RuntimeError, match="hard link"):
+        inventory.Snapshot(tmp_path / "second").capture(root)
+    assert external.read_bytes() == b"private"
