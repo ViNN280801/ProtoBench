@@ -6,10 +6,26 @@ from hypothesis import example, given, strategies as st
 
 from protobench.application.exchange import Record
 from protobench.application.observation import Source
-from protobench.application.observation_filters import FilterError, Filters
+from protobench.application.observation_filters import FilterError, Filters, field_value
 from protobench.domain.devices import ChannelKind
 
 SOURCE = Source("s", "probe")
+
+
+@given(st.one_of(st.text(max_size=32), st.integers(-100, 2**33).map(str)))
+@example("4294967295")
+@example("4294967296")
+def test_usb_report_length_cannot_supply_searchable_bytes(value: str) -> None:
+    source = Source("s", "Mouse", origin="USBPcap", coverage="metadata")
+    row = Record("s", 1, 2, 3, ChannelKind.HID, "rx", args=(("length", value),))
+    size = field_value("length", source, row)
+    assert not Filters(query="??", mode="hex").compile()(source, row)
+    if size:
+        n = int(size)
+        assert 0 <= n <= 0xFFFFFFFF
+        assert Filters(min_bytes=n, max_bytes=n).compile()(source, row)
+    else:
+        assert not Filters(min_bytes=0).compile()(source, row)
 
 
 def check(spec: Filters, raw: bytes) -> bool:

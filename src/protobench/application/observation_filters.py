@@ -25,6 +25,19 @@ class FilterError(ValueError):
         super().__init__(position)
 
 
+def transfer_size(source: Source, row: Record) -> int | None:
+    """USBPcap can report a transfer length without retaining its contents."""
+    if source.origin != "USBPcap" or source.coverage != "metadata" or row.direction == "event":
+        return len(row.raw)
+    # A trace may supply arbitrary strings. Only accept USBPcap's unsigned 32-bit length.
+    value = dict(row.args).get("length", "")
+    if len(value) <= 10 and value.isascii() and value.isdecimal():
+        size = int(value)
+        if size <= 0xFFFFFFFF:
+            return size
+    return None
+
+
 type Predicate = Callable[[Source, Record], bool]
 type _Search = Callable[[bytes], bool]
 _FIELDS: dict[str, Callable[[Source, Record], str]] = {
@@ -38,7 +51,7 @@ _FIELDS: dict[str, Callable[[Source, Record], str]] = {
     "protocol": lambda s, r: s.protocol,
     "command": lambda s, r: r.command_id or "",
     "delta": lambda s, r: f"{r.delta / 1_000_000:.3f}",
-    "length": lambda s, r: str(len(r.raw)),
+    "length": lambda s, r: str(n) if (n := transfer_size(s, r)) is not None else "",
     "direction": lambda s, r: r.direction,
     "channel": lambda s, r: (
         "TCP" if s.origin == "pcapng" and s.protocol == "TCP" else r.channel.value
@@ -205,13 +218,17 @@ class Filters:
         if minimum < 0 or (self.max_bytes is not None and self.max_bytes < minimum):
             raise FilterError()
 
-    def _matches_record(self, record: Record) -> bool:
+    def _matches_record(self, source: Source, record: Record) -> bool:
+        if self.min_bytes is not None or self.max_bytes is not None:
+            size = transfer_size(source, record)
+            if size is None or size < (self.min_bytes or 0):
+                return False
+            if self.max_bytes is not None and size > self.max_bytes:
+                return False
         return (
             (not self.direction or self.direction == record.direction)
             and (self.after_ns is None or record.wall_ns >= self.after_ns)
             and (self.before_ns is None or record.wall_ns <= self.before_ns)
-            and (self.min_bytes is None or len(record.raw) >= self.min_bytes)
-            and (self.max_bytes is None or len(record.raw) <= self.max_bytes)
             and (
                 not self.errors_only
                 or record.error
@@ -237,7 +254,7 @@ class Filters:
             elif manufacturer and manufacturer not in source.manufacturer.casefold():
                 return False
             return (
-                self._matches_record(record)
+                self._matches_record(source, record)
                 and (not self.channel or self.channel == field_value("channel", source, record))
                 and (not self.rules or groups(source, record))
                 and (not field_query or _contains_field(field_query, source, record))

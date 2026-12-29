@@ -25,6 +25,25 @@ RECORD = Record(
 )
 
 
+@pytest.mark.parametrize("value", ["", "x", "-2", "1.0", "4294967296", "1" * 5000, "\u0660"])
+def test_unknown_usb_report_size_is_not_an_empty_transfer(value: str) -> None:
+    source = Source("s", "Mouse", origin="USBPcap", coverage="metadata")
+    row = replace(RECORD, channel=ChannelKind.HID, raw=b"", args=(("length", value),))
+    assert field_value("length", source, row) == ""
+    assert Filters().compile()(source, row)
+    assert not Filters(min_bytes=0).compile()(source, row)
+    assert not Filters(max_bytes=0).compile()(source, row)
+    assert not Filters(rules=(Rule("length", "0"),)).compile()(source, row)
+
+
+def test_usb_report_size_does_not_override_ordinary_payload_lengths() -> None:
+    source = Source("s", "Meter", origin="USBPcap")
+    row = replace(RECORD, args=(("length", "7"),))
+    assert field_value("length", source, row) == "3"
+    assert Filters(max_bytes=3).compile()(source, row)
+    assert not Filters(min_bytes=7).compile()(source, row)
+
+
 def test_unknown_tcp_role_is_not_a_client() -> None:
     source = replace(SOURCE, origin="pcapng", protocol="TCP")
     record = replace(RECORD, channel=ChannelKind.TCP_CLIENT)
