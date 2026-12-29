@@ -17,6 +17,7 @@ DECODE = SettingKey("exchange/decode", True, BoolCodec())
 FOLLOW = SettingKey("exchange/follow", True, BoolCodec())
 VIEW = SettingKey("exchange/view", "hex", ChoiceCodec(VIEWS))
 CLOCK = SettingKey("exchange/clock", "absolute", ChoiceCodec(TIMES))
+TIME_ZONE = SettingKey("exchange/time_zone", "UTC", StrCodec(128))
 PRECISION = SettingKey("exchange/precision", 6, IntCodec(0, 6))
 COLUMNS = SettingKey("exchange/columns", (), StrListCodec(12, 16))
 COLLAPSED = SettingKey("exchange/collapsed", False, BoolCodec(), in_profile=False)
@@ -37,6 +38,7 @@ KEYS: tuple[AnyKey, ...] = (
     FOLLOW,
     VIEW,
     CLOCK,
+    TIME_ZONE,
     PRECISION,
     COLUMNS,
     COLLAPSED,

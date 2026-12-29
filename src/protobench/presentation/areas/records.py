@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QFontDatabase
 from protobench.application.exchange import Record, Exchange, FrameDecode, display_bytes
 from protobench.domain.expr import Value
 from protobench.domain.receive import BlockValue
+from protobench.presentation.areas.log_time import LogTime
 from protobench.presentation.context import UiContext
 from protobench.application.settings import monitor
 
@@ -88,11 +89,13 @@ class Records(QAbstractTableModel):
         ] = {}
         self._revisions: dict[str, int] = {}
         self._log_ids: dict[str, int] = {}
+        self._time = LogTime()
         self.options()
 
     def options(self) -> None:
         self.view = self.ctx.settings.get(monitor.VIEW)
         self.clock = self.ctx.settings.get(monitor.CLOCK)
+        self.time_zone = self._time.select(self.ctx.settings.get(monitor.TIME_ZONE))
         self.precision = self.ctx.settings.get(monitor.PRECISION)
 
     def rowCount(self, parent: Index = _ROOT) -> int:
@@ -169,7 +172,7 @@ class Records(QAbstractTableModel):
 
     def cell(self, r: Record, col: int, full: bool = False) -> str:
         if col == 0:
-            return r.stamp(self.clock, self.precision)
+            return self._time.stamp(r, self.clock, self.precision)
         if col == 1:
             return self.names.get(r.session, r.session)
         if col == 2:

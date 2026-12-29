@@ -99,6 +99,7 @@ class ExchangeFeed(QFrame):
             log.revision,
             fmt.view,
             fmt.clock,
+            fmt.time_zone,
             fmt.precision,
             self._ctx.themes.theme.id,
         )
