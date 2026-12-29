@@ -58,6 +58,12 @@ class TraceFiles:
     writer: Callable[[Path, Source, int, int], Recorder]
 
 
+@dataclass(slots=True)
+class _Pending:
+    row: Record
+    cost: int
+
+
 class LiveFeed:
     """Archive every event before applying independent limits to the display queue."""
 
@@ -65,7 +71,8 @@ class LiveFeed:
         self, log: ReadOnlyExchange, *, queue_rows: int = 8192, queue_bytes: int = 16 * MIB
     ) -> None:
         self._lock = Lock()
-        self._queue: deque[tuple[Record, int]] = deque()
+        self._queue: deque[_Pending] = deque()
+        self._queued_rx: dict[int, _Pending] = {}
         self._max_rows = queue_rows
         self._budget = queue_bytes
         self._cost = 0
@@ -103,6 +110,16 @@ class LiveFeed:
             except OSError:
                 self.failed = True
                 self._finish()
+        # Replace an unconsumed reply in place. Only previously drained rows need patches.
+        pending = self._queued_rx.get(row.seq)
+        if pending is not None:
+            size = row.memory_cost
+            if self._cost - pending.cost + size <= self._budget:
+                self._cost += size - pending.cost
+                pending.row, pending.cost = row, size
+            else:
+                self.incomplete = True
+            return
         previous = self._updates.get(row.seq)
         cost = row.memory_cost - (previous.memory_cost if previous else 0)
         if self._cost + cost <= self._budget and (previous or len(self._updates) < self._max_rows):
@@ -130,10 +147,16 @@ class LiveFeed:
                     self.failed = True
                     self._finish()
             cost = row.memory_cost
-            self._queue.append((row, cost))
+            pending = _Pending(row, cost)
+            self._queue.append(pending)
+            if row.direction == "rx":
+                self._queued_rx[row.seq] = pending
             self._cost += cost
             while self._queue and (len(self._queue) > self._max_rows or self._cost > self._budget):
-                self._cost -= self._queue.popleft()[1]
+                first = self._queue.popleft()
+                self._cost -= first.cost
+                if self._queued_rx.get(first.row.seq) is first:
+                    del self._queued_rx[first.row.seq]
                 self.lost += 1
             if row.event.startswith("channel.state.") and row.event not in (
                 "channel.state.open",
@@ -148,9 +171,10 @@ class LiveFeed:
     def take(self) -> tuple[tuple[Record, ...], dict[int, Record]]:
         with self._lock:
             pending, self._queue = self._queue, deque()
+            self._queued_rx.clear()
             updates, self._updates = self._updates, {}
             self._cost = 0
-        return tuple(updates.pop(row.seq, row) for row, _ in pending), updates
+        return tuple(item.row for item in pending), updates
 
     def close(self) -> None:
         self._detach()
