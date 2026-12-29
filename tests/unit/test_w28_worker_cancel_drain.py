@@ -26,30 +26,33 @@ def _done_for(events: list[object], tx_id: int) -> list[TransactionDone]:
 
 
 def test_cancelled_active_late_reply_frees_slot_for_next_tx() -> None:
-    backend = FakeBackend()
+    reading = threading.Event()
+
+    class BlockingReadBackend(FakeBackend):
+        def read(self, max_bytes: int, timeout_s: float) -> Chunk | None:
+            if self.writes == [b"q1"] and not reading.is_set():
+                reading.set()
+                return self.incoming.get(timeout=1.0)
+            return super().read(max_bytes, timeout_s)
+
+    backend = BlockingReadBackend()
     worker, delivery, events = make_worker(backend)
     worker.start()
     try:
         wait_for(delivery, events, backend.opened.is_set)
         worker.submit(SendRequest(1, b"q1", expect_response=True, timeout_ms=1500, receive=PLAN))
         worker.submit(SendRequest(2, b"q2", expect_response=True, timeout_ms=1000, receive=PLAN))
-        wait_for(delivery, events, lambda: len(backend.writes) >= 1)
+        assert reading.wait(timeout=1.0)
         assert backend.writes == [b"q1"]
 
-        def push_late() -> None:
-            time.sleep(0.008)
-            backend.incoming.put(Chunk(b"a!"))
-
         t0 = time.perf_counter()
-        thread = threading.Thread(target=push_late)
-        thread.start()
         worker.cancel(1)
+        backend.incoming.put(Chunk(b"a!"))
         wait_for(
             delivery,
             events,
             lambda: any(isinstance(e, LateResponse) and e.tx_id == 1 for e in events),
         )
-        thread.join(timeout=1.0)
         deadline = time.perf_counter() + 0.5
         while time.perf_counter() < deadline and len(backend.writes) < 2:
             drain(delivery, events)

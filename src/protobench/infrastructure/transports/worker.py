@@ -497,6 +497,8 @@ class ChannelWorker:
                     break
                 timeout_s = self._read_timeout_s()
                 chunk = backend.read(READ_MAX_BYTES, timeout_s)
+                if self._active is not None:
+                    self._apply_cancellation(self._active.request.tx_id)
                 self._poll_lines(backend)
                 self._poll_peers(backend)
                 self._poll_tls(backend)
@@ -568,15 +570,18 @@ class ChannelWorker:
             backend, _Active(request, sent_at_ns, deadline_ns, attempts_left, attempt), reply
         )
 
+    def _apply_cancellation(self, tx_id: int) -> None:
+        # A cancel published during blocking I/O must precede the returned reply.
+        # The queued command still owns removal of the flag.
+        with self._lock:
+            cancelled = tx_id in self._cancellations
+        if cancelled:
+            self._cancel_request(tx_id)
+
     def _start_match(self, backend: Backend, active: _Active, reply: Chunk | None) -> None:
         request = active.request
         self._active = active
-        # A synchronous control transfer can complete before the loop handles
-        # a cancellation issued during native I/O. Preserve its late reply.
-        with self._lock:
-            cancelled = request.tx_id in self._cancellations
-        if cancelled:
-            self._cancel_request(request.tx_id)
+        self._apply_cancellation(request.tx_id)
         if request.receive is not None:
             active.datagram = isinstance(backend, DatagramBackend) and backend.datagram
             if isinstance(backend, PeerBackend):
