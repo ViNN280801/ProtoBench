@@ -15,6 +15,8 @@ from protobench.infrastructure.simulator_net import tcp_server
 from protobench.presentation.main_window import MainWindow
 from protobench.presentation.context import UiContext
 from protobench.domain.transport import Rx, Tx
+from protobench.presentation.desktop import Desktop
+from qt.test_desktop import desktop as desktop
 
 
 def test_s1_echo(qtbot: QtBot, tmp_path: Path) -> None:
@@ -515,6 +517,50 @@ def test_txt_error(
     assert "disk offline" in text
     files = list(tmp_path.glob("*.txt"))
     assert len(files) == 2 and all(text in file.read_text(encoding="utf-8") for file in files)
+
+
+@pytest.mark.parametrize("state", ["active", "io_error"])
+def test_capture_status_follows_side_dock_scroll(desktop: Desktop, state: str) -> None:
+    from unittest.mock import Mock, patch
+    from PySide6.QtWidgets import QScrollArea
+    from protobench.application.exchange import Progress, Sink
+
+    window = desktop.owner
+    desktop.ctx.translator.set_language("ru")
+    dock = window.exchange
+    dock.show_tab(0)
+    window.dock_host.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    pages = dock.widget()
+    assert isinstance(pages, QScrollArea)
+    scroll = pages.horizontalScrollBar()
+    sink = Mock(spec=Sink, progress=Progress(state, 3, 1))
+    sink.wait.return_value = state == "io_error"
+    key = window.sessions.sessions[0].id, "bin", False
+    with patch.dict(dock.capture.writers, {key: sink}):
+        dock.refresh()
+        QApplication.processEvents()
+
+        scroll.setValue(scroll.minimum())
+        QApplication.processEvents()
+        window._rates()
+        status = dock.capture.status
+        assert status.isVisible()
+        assert not status.visibleRegion().contains(status.contentsRect().center())
+        assert window.capture_status.isVisible()
+        assert window.capture_status.text() == status.text()
+        assert desktop.ctx.t("monitor.state." + state) in window.capture_status.accessibleName()
+
+        scroll.setValue(scroll.maximum())
+        QApplication.processEvents()
+        window._rates()
+        assert status.visibleRegion().boundingRect().contains(status.contentsRect())
+        assert not window.capture_status.isVisible()
+
+        scroll.setValue(scroll.maximum() - status.width() // 2)
+        QApplication.processEvents()
+        window._rates()
+        assert 0 < status.visibleRegion().boundingRect().width() < status.contentsRect().width()
+        assert window.capture_status.isVisible()
 
 
 @pytest.mark.parametrize("collapsed", [False, True])

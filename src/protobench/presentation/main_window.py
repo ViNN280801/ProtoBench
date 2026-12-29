@@ -1047,12 +1047,17 @@ class MainWindow(QMainWindow):
 
     def _rates(self) -> None:
         controls = self.exchange.capture
-        self.capture_status.setVisible(controls.has_status and not controls.status.isVisible())
         if controls.has_status:
-            label = controls.status.text()
+            status = controls.status
+            # A visible label can still be clipped by the side dock's scroll area.
+            in_view = status.visibleRegion().boundingRect().contains(status.contentsRect())
+            self.capture_status.setVisible(not in_view)
+            label = status.text()
             self.capture_status.setText(label)
             self.capture_status.setToolTip(label)
             self.capture_status.setAccessibleName(label)
+        else:
+            self.capture_status.hide()
         tab = self.tabs.currentWidget()
         if isinstance(tab, SessionTab):
             terminal = tab.terminal
