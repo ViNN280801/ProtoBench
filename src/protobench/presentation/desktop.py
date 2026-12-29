@@ -6,9 +6,10 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QSignalBlocker, QTimer
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QSignalBlocker, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -61,7 +62,6 @@ class Desktop(Chrome):
         # A tall dock can leave less height than a full set of controls needs. Keep the
         # heading and its actions in place and let the page scroll in the remaining space.
         line = self.fontMetrics().height()
-        self.stack.setMinimumHeight(21 * line)
         pages = QScrollArea(self)
         pages.setFrameShape(QFrame.Shape.NoFrame)
         pages.setWidgetResizable(True)
@@ -79,6 +79,9 @@ class Desktop(Chrome):
         self.home_layout.setContentsMargins(0, 0, 0, 0)
         self.stack.addWidget(self.home)
         self._home_body: QWidget | None = None
+        self._home_compact: bool | None = None
+        self._viewport = pages.viewport()
+        self._viewport.installEventFilter(self)
         self._error = False
         # Keep shortcuts, window actions and native menus reachable from a single menu.
         for menu in menus:
@@ -382,6 +385,7 @@ class Desktop(Chrome):
         panel = self.owner.actions_["view_connection_panel"]
         with QSignalBlocker(panel):
             panel.setChecked(section == "connection")
+        self.stack.setMinimumHeight(0 if page is self.home else 21 * self.fontMetrics().height())
         self.stack.setCurrentWidget(page)
         self._caption()
         self._actions()
@@ -491,12 +495,47 @@ class Desktop(Chrome):
             self._page("history", self._history)
             self._history.show_logs()
 
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Resize and watched is self._viewport:
+            if self.section == "home" and self._home_body is not None:
+                self._fit_home()
+        return super().eventFilter(watched, event)
+
+    def _fit_home(self) -> None:
+        # Measure the visible area, not the page that can extend below the dock.
+        line = self.fontMetrics().height()
+        compact = self._viewport.height() < 24 * line
+        if compact == self._home_compact:
+            return
+        self._home_compact = compact
+        direction = QBoxLayout.Direction
+        self._open_links.setDirection(direction.LeftToRight if compact else direction.TopToBottom)
+        self._home_bottom.setStretch(1, 2 if compact else 1)
+        self._home_sessions.setMinimumHeight(2 * line if compact else 0)
+        self._home_sessions.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Ignored if compact else QSizePolicy.Policy.Expanding,
+        )
+        for card in self._home_boxes:
+            if compact:
+                side, top = 2 * line // 3, line // 3
+                card.setContentsMargins(side, top, side, top)
+            else:
+                card.unsetContentsMargins()
+            card.setSpacing(line // 4 if compact else -1)
+        for button, height in self._home_buttons:
+            button.setMinimumHeight((2 if compact else height) * line)
+            button.setIconSize(QSize(line, line) if compact else self.brand.iconSize())
+
     def _show_home(self) -> None:
         if self._home_body is not None:
             self.home_layout.removeWidget(self._home_body)
             self._home_body.hide()
             self._home_body.deleteLater()
+        self._home_buttons: list[tuple[QPushButton, int]] = []
+        self._home_compact = None
         self._home_body = self._home_cards()
+        self._fit_home()
         self.home_layout.addWidget(self._home_body)
         self._page("home", self.home)
 
@@ -536,8 +575,13 @@ class Desktop(Chrome):
         sessions.addWidget(listing, 1)
         bottom.addWidget(sessions.parentWidget(), 1)
         links = self._card(body, "desktop.open")
+        self._home_boxes = (quick, sessions, links)
+        self._home_bottom = bottom
+        self._home_sessions = listing
+        self._open_links = QVBoxLayout()
+        links.addLayout(self._open_links)
         for name in ("protocol", "programs", "observation"):
-            links.addWidget(self._shortcut(body, name, 2))
+            self._open_links.addWidget(self._shortcut(body, name, 2))
         links.addStretch()
         bottom.addWidget(links.parentWidget(), 1)
         layout.addLayout(bottom, 1)
@@ -566,8 +610,7 @@ class Desktop(Chrome):
         glyph = {"profiles": "connection", "simulator": "plots"}.get(name, name)
         c = self.ctx.themes.theme.colors
         button.setIcon(QIcon(symbol(glyph, c["accent"], c["highlight_soft"])))
-        button.setIconSize(self.brand.iconSize())
-        button.setMinimumHeight(height * button.fontMetrics().height())
+        self._home_buttons.append((button, height))
         button.clicked.connect(partial(self._home_action, name))
         return button
 
