@@ -405,7 +405,8 @@ print("MEM_JSON=" + json.dumps({
             [sys.executable, "-c", child_code, mode, str(out_dir)],
             capture_output=True,
             text=True,
-            timeout=60,
+            # Allow for the independent openpyxl readback after the timed export.
+            timeout=150,
             cwd=str(Path(__file__).resolve().parents[2]),
             env={k: v for k, v in os.environ.items() if k != "TMPDIR"},
         )
