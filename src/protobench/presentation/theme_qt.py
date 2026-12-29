@@ -94,7 +94,7 @@ QMainWindow, QDialog {{
 }}
 QFrame[role="card"], QFrame[role="rail"] {{
     background: {c["base"]};
-    border: 1px solid transparent;
+    border: 1px solid {c["border"]};
     border-radius: {2 * radius + 2}px;
 }}
 QLabel[role="heading"] {{
@@ -203,7 +203,7 @@ QPushButton {{
     background: {c["button"]};
     color: {c["button_text"]};
     border: 1px solid {c["border"]};
-    border-radius: {pill}px;
+    border-radius: {radius + 4}px;
     padding: 5px 11px;
 }}
 QPushButton:focus {{
@@ -233,7 +233,7 @@ QPushButton[role="send"]:enabled, QPushButton:default:enabled {{
     color: {c["highlighted_text"]};
     border: 1px solid transparent;
     padding: 5px 11px;
-    border-radius: {pill}px;
+    border-radius: {radius + 4}px;
 }}
 QPushButton[role="send"]:enabled:focus, QPushButton:default:enabled:focus {{
     outline: none;
@@ -252,7 +252,7 @@ QPushButton[role="segment"] {{
     border: 1px solid transparent;
     color: {c["muted_text"]};
     background: transparent;
-    border-radius: {radius + 4}px;
+    border-radius: {radius + 1}px;
 }}
 QPushButton[role="segment"]:enabled:checked {{
     color: {c["highlighted_text"]};
@@ -264,6 +264,7 @@ QPushButton[role="segment"]:focus {{
 }}
 QLineEdit {{
     background: {c["base"]};
+    border-color: {c["border"]};
     border-radius: {radius + 3}px;
     padding: 4px 7px;
 }}
@@ -319,6 +320,24 @@ QHeaderView::section {{
 }}
 QTabWidget::pane, QTabBar::base {{
     border: none;
+}}
+QTabWidget#protocol_props QScrollArea > QWidget > QWidget,
+QScrollArea#programs_right_scroll > QWidget > QWidget,
+QScrollArea#protocol_blocks_scroll > QWidget > QWidget {{
+    background: {c["base"]};
+}}
+QScrollArea#protocol_blocks_scroll QGroupBox {{
+    margin-top: 1ex;
+    border: 1px solid {c["border"]};
+    border-radius: {radius}px;
+}}
+QScrollArea#protocol_blocks_scroll QGroupBox::title {{
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 8px;
+    padding: 0 6px;
+    background: {c["base"]};
+    color: {c["muted_text"]};
 }}
 QTabWidget#protocol_props QScrollArea, QScrollArea#programs_right_scroll {{
     border: none;
@@ -460,11 +479,11 @@ class _ControlStyle(QProxyStyle):
             return
         c = self._colors
         focus = widget.hasFocus()
-        edge = c["highlight"] if focus or widget.underMouse() else c["ctl"]
+        edge = c["highlight"] if focus or widget.underMouse() else c["border"]
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(edge), 2 if focus else 1))
-        painter.setBrush(QColor(c["base"] if widget.isEnabled() else c["alt_base"]))
+        painter.setBrush(QColor(c["base"] if focus else c["alt_base"]))
         inset = 1.0 if focus else 0.5
         painter.drawRoundedRect(
             QRectF(widget.rect()).adjusted(inset, inset, -inset, -inset), 11, 11
