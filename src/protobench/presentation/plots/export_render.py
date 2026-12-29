@@ -83,7 +83,13 @@ def _render_svg(
         ex.params["width"] = 640.0
     if float(ex.params["height"]) < 32:
         ex.params["height"] = 480.0
-    ex.export(fileName=str(tmp))
+    # pyqtgraph emits only a viewBox. Add the same intrinsic dimensions so
+    # browsers and print applications agree on the size at 100% zoom.
+    svg: bytes = ex.export(toBytes=True)
+    w, h = int(ex.params["width"]), int(ex.params["height"])
+    if b"<svg " not in svg:
+        raise RuntimeError("invalid SVG")
+    tmp.write_bytes(svg.replace(b"<svg ", f'<svg width="{w}" height="{h}" '.encode(), 1))
 
 
 def _render_pdf(plot_item: Any, tmp: Path, background: str) -> None:
