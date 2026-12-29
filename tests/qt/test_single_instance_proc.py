@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import subprocess
@@ -45,8 +46,25 @@ def _wait_until(condition: Callable[[], bool], timeout_s: float) -> bool:
     return condition()
 
 
-def _stop_child(proc: subprocess.Popen[str]) -> None:
+def _stop_child(proc: subprocess.Popen[str], *, crash: bool = False) -> None:
     if proc.poll() is not None:
+        return
+    # The Windows venv launcher can exit before the interpreter releases the profile.
+    if sys.platform == "win32":
+        psutil = importlib.import_module("psutil")
+        try:
+            children = psutil.Process(proc.pid).children()
+        except psutil.NoSuchProcess:
+            children = []
+        for child in children:
+            try:
+                child.kill()
+                child.wait(timeout=10)
+            except psutil.NoSuchProcess:
+                pass
+    if crash:
+        proc.kill()
+        proc.wait(timeout=10)
         return
     try:
         proc.terminate()
@@ -177,8 +195,7 @@ def test_two_real_processes_forward_open_session_and_check_start_isolated(
 
         # Crash of first instance leaves a stale socket: a fresh launch recovers it,
         # becomes the server and serves a following second launch on the same profile.
-        p1.kill()
-        p1.wait(timeout=10)
+        _stop_child(p1, crash=True)
         assert sock_path is None or sock_path.exists()
 
         p3 = subprocess.Popen(
