@@ -34,24 +34,44 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from buildtools import BUILDERS, DEFAULT_BUILDER, ci_presets  # noqa: E402
+from buildtools.cli_help import show_option_help  # noqa: E402
 
 VENV = ROOT / "venv312"
 PRESETS_FILE = ROOT / "ci-presets.json"
-STAGES = (
-    "env",
-    "format",
-    "lint",
-    "types",
-    "i18n",
-    "test",
-    "coverage",
-    "fuzz",
-    "mutation",
-    "security",
-    "bench",
-    "exe",
-    "licences",
-)
+STAGE_HELP = {
+    "env": "dependency installation and environment checks",
+    "format": "Ruff formatting checks",
+    "lint": "Ruff lint and import layer checks",
+    "types": "strict mypy and Pyright checks",
+    "i18n": "translation dictionaries and UI string checks",
+    "test": "unit, Qt and integration tests with branch coverage",
+    "coverage": "per-layer coverage thresholds",
+    "fuzz": "Hypothesis fuzz tests",
+    "mutation": "mutation testing with mutmut",
+    "security": "security regression tests",
+    "bench": "paired startup benchmarks against the base revision",
+    "exe": "client build, startup verification and packaging",
+    "licences": "runtime dependency and licence checks",
+}
+STAGES = tuple(STAGE_HELP)
+OPTION_EXAMPLES = {
+    "--stages": "--stages list",
+    "--preset": "--preset quick",
+    "--builder": "--builder pyinstaller --stages exe",
+    "--test-workers": "--test-workers 4 --stages test",
+    "--fuzz-profile": "--fuzz-profile full --stages fuzz",
+    "--fuzz-examples": "--fuzz-examples 500 --stages fuzz",
+    "--fuzz-seconds": "--fuzz-seconds 1200 --stages fuzz",
+    "--mutation-min-score": "--mutation-min-score 70 --stages mutation",
+    "--skip-install": "--skip-install --stages lint",
+    "--force-install": "--force-install --stages env",
+    "--recreate-venv": "--recreate-venv --stages env",
+    "--no-venv": "--no-venv --skip-install --stages format",
+    "--allow-os-skip": "--allow-os-skip --stages test,mutation",
+    **{f"--skip-{s}": f"--skip-{s}" for s in STAGES},
+    "--skip-test": "--skip-test --skip-coverage",
+    "--skip-mutation": "--skip-mutation --stages test,mutation",
+}
 LINT_PATHS = ("src", "tests", "buildtools", "ci.py", "deploy.py")
 STAMP_NAME = "ci-install.sha256"
 INSIDE_ENV = "PROTOBENCH_CI_INSIDE_VENV"
@@ -76,56 +96,129 @@ def say(text: str) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Command line (CI spec section 3)."""
+    """Command line for local checks and CI runners."""
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="python ci.py",
+        description=(
+            "Run ProtoBench checks in stage order and stop at the first failure.\n"
+            "The default gate includes the client build and excludes mutation testing.\n"
+            "Use --help OPTION for a single option and its example."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples
+  python ci.py --stages list
+  python ci.py --preset list
+  python ci.py --preset quick
+  python ci.py --stages test,coverage --test-workers 4
+  python ci.py --stages exe --builder pyinstaller
+  python ci.py --help --fuzz-profile
+
+Exit codes
+  0  Checks passed or information printed
+  1  Installation or stage failed
+  2  Invalid arguments or empty selection
+  3  A requested stage is unavailable on this OS""",
     )
-    parser.add_argument("--stages", help="comma-separated stages to run, in the canonical order")
-    parser.add_argument(
+    selection = parser.add_argument_group("Select checks")
+    selection.add_argument(
+        "--stages",
+        metavar="LIST",
+        help="Run comma-separated stages in canonical order. Use 'list' to show them and exit.",
+    )
+    selection.add_argument(
+        "--preset",
+        metavar="NAME",
+        help=(
+            "Use a preset from ci-presets.json (default gate). Use 'list' to show presets. "
+            "Combine a preset only with environment flags, --builder or --allow-os-skip."
+        ),
+    )
+    selection.add_argument(
         "--builder",
         choices=BUILDERS,
         default=DEFAULT_BUILDER,
-        help="exe builder (default: %(default)s)",
+        help="Build the client in the exe stage with this tool (default %(default)s). "
+        "Use deploy.py for an extended build.",
     )
-    parser.add_argument(
-        "--preset", help="preset of ci-presets.json; 'list' prints them (default: gate)"
-    )
-    for stage in STAGES:
-        parser.add_argument(f"--skip-{stage}", action="store_true", help=f"skip the {stage} stage")
-    parser.add_argument(
-        "--test-workers", type=positive_int, help="pytest-xdist workers (default: CPUs, at most 8)"
-    )
-    parser.add_argument(
-        "--fuzz-profile", choices=("quick", "full"), default="quick", help="fuzz profile"
-    )
-    parser.add_argument(
-        "--fuzz-examples", type=positive_int, help="hypothesis examples per fuzz test"
-    )
-    parser.add_argument(
-        "--fuzz-seconds", type=positive_int, default=DEFAULT_FUZZ_SECONDS, help="fuzz stage cap"
-    )
-    parser.add_argument(
-        "--mutation-min-score", type=float, default=60.0, help="fail the mutation stage below it"
-    )
-    parser.add_argument(
-        "--skip-install", action="store_true", help="do not install even if the stamp differs"
-    )
-    parser.add_argument(
-        "--force-install", action="store_true", help="install even if the stamp matches"
-    )
-    parser.add_argument(
-        "--recreate-venv", action="store_true", help="delete and create venv312 again"
-    )
-    parser.add_argument(
-        "--no-venv", action="store_true", help="use the running Python (CI runners)"
-    )
-    parser.add_argument(
+    selection.add_argument(
         "--allow-os-skip",
         action="store_true",
-        help="exit 0 when a selected stage cannot run on this OS (it is still printed as not"
-        " checked); without it such a run ends with CI INCOMPLETE",
+        help="Report unavailable stages and allow success instead of exit code 3.",
     )
+    tests = parser.add_argument_group("Test and fuzz limits")
+    tests.add_argument(
+        "--test-workers",
+        type=positive_int,
+        metavar="N",
+        help=f"Set the pytest worker count (default CPU count capped at {MAX_WORKERS}).",
+    )
+    tests.add_argument(
+        "--fuzz-profile",
+        choices=("quick", "full"),
+        default="quick",
+        help="Use repeatable inputs (quick, default) or randomized inputs (full).",
+    )
+    tests.add_argument(
+        "--fuzz-examples",
+        type=positive_int,
+        metavar="N",
+        help="Override examples per Hypothesis test "
+        f"(quick {DEFAULT_FUZZ_EXAMPLES['quick']}, full {DEFAULT_FUZZ_EXAMPLES['full']}).",
+    )
+    tests.add_argument(
+        "--fuzz-seconds",
+        type=positive_int,
+        default=DEFAULT_FUZZ_SECONDS,
+        metavar="SECONDS",
+        help="Stop the entire fuzz stage after this many seconds (default %(default)s).",
+    )
+    tests.add_argument(
+        "--mutation-min-score",
+        type=float,
+        default=60.0,
+        metavar="PERCENT",
+        help="Require at least this percentage of mutants killed (default %(default)s).",
+    )
+    env = parser.add_argument_group("Python environment")
+    env.add_argument(
+        "--skip-install",
+        action="store_true",
+        help="Use installed dependencies even if the installation stamp is missing or stale.",
+    )
+    env.add_argument(
+        "--force-install",
+        action="store_true",
+        help="Install dependencies even if the installation stamp matches.",
+    )
+    env.add_argument(
+        "--recreate-venv",
+        action="store_true",
+        help="Delete and recreate venv312 with uv when launched from outside it.",
+    )
+    env.add_argument(
+        "--no-venv",
+        action="store_true",
+        help="Use the current Python and install into it instead of creating venv312.",
+    )
+    skip = parser.add_argument_group("Exclude stages from the selection")
+    for stage, description in STAGE_HELP.items():
+        help_text = f"Skip {description}."
+        if stage == "test":
+            help_text += " Also use --skip-coverage to avoid running tests for coverage."
+        skip.add_argument(f"--skip-{stage}", action="store_true", help=help_text)
     return parser
+
+
+def list_stages() -> None:
+    """List every stage in execution order, including unavailable ones."""
+    say("Stages in execution order")
+    for stage, description in STAGE_HELP.items():
+        reason = unavailable_reason(stage)
+        suffix = f" (unavailable on {sys.platform})" if reason else ""
+        if stage == "coverage":
+            suffix += " (runs test if needed)"
+        say(f"  {stage:<10} {description}{suffix}")
+    say("\nExample\npython ci.py --stages test,coverage")
 
 
 def positive_int(text: str) -> int:
@@ -459,8 +552,11 @@ def expand_preset(arguments: list[str]) -> list[str] | None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
     raw = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    if show_option_help(parser, raw, OPTION_EXAMPLES):
+        return 0
     if "-h" in raw or "--help" in raw:
-        build_parser().parse_args(raw)
+        parser.parse_args(raw)
     try:
         arguments = expand_preset(raw)
     except ci_presets.PresetError as exc:
@@ -468,7 +564,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if arguments is None:
         return 0
-    args = build_parser().parse_args(arguments)
+    args = parser.parse_args(arguments)
+    if args.stages == "list":
+        list_stages()
+        return 0
     code = enter_venv(arguments, args)
     if code is not None:
         return code

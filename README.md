@@ -441,8 +441,18 @@ on success.
 <details>
 <summary>Test suites and quality thresholds</summary>
 
-Run `uv run --no-project --python 3.12 ci.py --preset list` to list presets.
-Use `--stages a,b` or `--skip-<stage>` to narrow the selection. An empty selection
+List stages in execution order, inspect one flag or run a subset from the project root.
+
+```sh
+python ci.py --stages list
+python ci.py --preset list
+python ci.py --help --test-workers
+python ci.py --stages test,coverage --test-workers 4
+python ci.py --stages fuzz --fuzz-profile quick --fuzz-examples 500
+```
+
+Help and lists leave the Python environment untouched. Use `--skip-<stage>`
+to exclude a stage. The coverage stage runs tests if needed. An empty selection
 is an error. A stage unavailable on your OS, such as mutation testing on Windows,
 produces `CI INCOMPLETE` and a nonzero exit code unless you pass
 `--allow-os-skip`. The output still lists skipped stages.

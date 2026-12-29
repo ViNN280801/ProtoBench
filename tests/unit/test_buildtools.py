@@ -662,6 +662,35 @@ def test_allow_os_skip_goes_with_a_preset(argv: list[str]) -> None:
     assert ci.build_parser().parse_args(flags).allow_os_skip
 
 
+@pytest.mark.parametrize("argv", [["--stages", "list"], ["--stages=list", "--recreate-venv"]])
+def test_list_stages_is_ordered_and_never_installs(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(ci, "enter_venv", lambda *_: pytest.fail("unexpected venv change"))
+    assert ci.main(argv) == 0
+    out = capsys.readouterr().out
+    rows = [line.split() for line in out.splitlines() if line.startswith("  ")]
+    assert [row[0] for row in rows] == list(ci.STAGES)
+    assert all(len(row) > 2 for row in rows)
+    assert ("unavailable" in out) == (ci.unavailable_reason("mutation") is not None)
+
+
+def test_ci_flag_help_and_examples(capsys: pytest.CaptureFixture[str]) -> None:
+    for action in ci.build_parser()._actions:
+        flag = action.option_strings[-1]
+        if flag == "--help":
+            continue
+        assert ci.main([flag, "--help"]) == 0
+        out = capsys.readouterr().out
+        assert flag in out and f"python ci.py {flag}" in out
+    with pytest.raises(SystemExit) as result:
+        ci.main(["--help"])
+    assert result.value.code == 0
+    out = capsys.readouterr().out
+    assert "python ci.py --stages list" in out
+    assert "python ci.py --preset quick" in out
+
+
 def test_only_mutation_depends_on_the_os() -> None:
     assert [s for s in ci.STAGES if ci.unavailable_reason(s, "win32")] == ["mutation"]
     assert not [s for s in ci.STAGES if ci.unavailable_reason(s, "linux")]
