@@ -746,7 +746,7 @@ The protocol file root (`Document` in `protocol-v1.json`) contains required keys
 
 With the root `Protocol · {name}` row selected, `Properties` shows `Name`, `Description`, `Author`, `Version`, `Device`, `Byte order`, `Encoding`, and timing fields `Timeout, ms`, `Retries`, `Delay after, ms`, `Min. interval, ms`, and `Byte gap, ms`, plus structural editor buttons:
 
-- `Set up frame...` (`editor.framing`) - simple frame dialog;
+- `Set up frame and CRC...` (`editor.framing`) - configure a standard frame and choose its checksum.
 - `Frame layout (JSON)...` (`editor.layout`) - full `defaults.layout.blocks` array in JSON;
 - `Receive framing...` (`editor.receive`, RU `Границы ответа...`), `Escaping...` (`editor.escaping`), `Byte rules...` (`editor.rules`), `Value tables...` (`editor.tables`), `Channel variants...` (`editor.variants`), `Channel settings...` (`editor.channels`), `Link monitoring...` (`editor.link`), and `Keep-alive...` (`editor.keepalive`).
 
@@ -831,14 +831,23 @@ Other field properties:
 ### 4.4 Prefixes, length, checksums, and escaping
 
 <a id="sec-framing-crc"></a>
-`Set up frame...` (`editor.framing`) opens a compact dialog for a simple frame built from standard blocks. It has four rows:
+Select the top protocol row and click `Set up frame and CRC...` (`editor.framing`) in `Properties`. The dialog has four fields.
 
 - `Prefix, HEX` (`editor.prefix`) - non-empty constant start-of-frame bytes (creates/updates a constant block before command code);
 - `Suffix, HEX` (`editor.suffix`) - constant end-of-frame bytes;
 - `Length field, bytes` (`editor.length`) - computed length size (`None`/`0` or 1, 2, or 4 bytes; inserted before payload slot; hint explains that length covers data bytes and checksum runs from command code to end of data by default);
-- `Checksum` (`editor.checksum`) - combo with first item `None` (`None`) plus all `120` standard checksum names from `checksums.names()`: first the 7 sums/non-CRC checks, then all 113 RevEng CRC algorithms in catalogue order (sorted by numeric CRC width first, then alphabetically within each width).
+- `Checksum` (`editor.checksum`) - choose `None`, one of the first seven algorithms, or one of the 113 CRC models. The models are sorted by width, then by name. Click `Choose CRC...` next to the list to search.
 
-If the frame already contains custom hand-laid blocks, the simple dialog would replace them with the standard set - the program shows a property warning `This layout uses custom blocks. Edit it in Frame layout (JSON).` (`editor.custom`) so complex layouts are edited in JSON or on the block strip rather than overwritten by simple re-framing.
+For frames with custom blocks, the `Choose CRC...` and `OK` buttons in this dialog are disabled. Close the dialog and choose a CRC in the block properties to keep the frame layout intact.
+
+**Find a CRC by name or alias**
+
+1. For a standard frame, click `Choose CRC...` next to `Checksum`. To edit a specific block, select a command, click its `Checksum` block under `Frame` and check `Where to edit`. Choose `This command` to limit the change to the selected command. Click `Choose CRC...` next to `Algorithm`.
+2. Enter part of a name or an alias. The search ignores case, spaces, hyphens and slashes. For example, `crc32c` finds `CRC-32/ISCSI`. Try `darc` and set `Width, bits` to `82`. Only `CRC-82/DARC` remains. Click `Clear filters` to see all 113 models again.
+3. Click a result or use ↑ and ↓ in the search field. Compare Poly, Init, XorOut, RefIn, RefOut and Residue with the device manual. For `CRC-82/DARC`, the `CRC of 123456789` is `0x09EA83F625023801FD612`. This is the check value for the nine ASCII digits.
+4. Click `Select`, press Enter or double-click the row. The algorithm field shows the canonical name. In the standard frame dialog, click `OK` to apply the change. Block properties update the draft immediately. To leave the previous algorithm unchanged, click `Cancel` or press Esc in the catalogue.
+
+Drag the divider between the results and the parameters to resize the panels. ProtoBench remembers the position. Double-click the divider to restore the original proportions.
 
 Seven non-CRC checksums (`SUMS` names are canonical in files):
 
@@ -852,7 +861,7 @@ Seven non-CRC checksums (`SUMS` names are canonical in files):
 | `FLETCHER-16` | Two-component Fletcher sum over 8-bit bytes, 16-bit result. |
 | `ADLER-32` | 32-bit Adler checksum (`zlib.adler32`). |
 
-The other `113` names form Greg Cook's `RevEng` CRC catalogue (`CRC-3/ROHC` and `CRC-8/SMBUS` through `CRC-82/DARC`), embedded statically in the application - opening a file never fetches checksum parameters from the internet. Names are case-sensitive and must match canonical names (e.g. `CRC-8/SMBUS`, not bare `CRC-8`, which is not a primary catalogue name; specific variants such as `CRC-8/SMBUS`, `CRC-8/AUTOSAR`, and `CRC-8/MAXIM-DOW` are). Only official catalogue aliases that are unambiguous are accepted: on import an exact unambiguous alias is replaced by its canonical name before digest computation, with warning `Replaced checksum name {alias} with {name}.` (`formats.alias`). Unknown or wrong-case names fail with `Unknown checksum algorithm: {name}.` (`checksum.error.unknown`).
+Greg Cook's RevEng CRC catalogue is built into the application and available offline. Case and punctuation matter in protocol files. On import, ProtoBench replaces an exact catalogue alias with the canonical name, for example `CRC-8` with `CRC-8/SMBUS`, and displays `Replaced checksum name {alias} with {name}.` (`formats.alias`). Unknown names and incorrect case produce `Unknown checksum algorithm: {name}.` (`checksum.error.unknown`).
 
 On a selected `Checksum` block, the block properties panel offers:
 
@@ -2889,7 +2898,7 @@ Protocol, framing, checksum, and terminal send issues:
 | `Enter two hex digits per byte. Check position {position}.` (`monitor.bad_hex`) | Odd hex digits between spaces, non-hex letter, or quotes in `HEX` terminal. | Separate bytes by spaces in pairs (`AA 55 01 0F`, not `A 5` or `AA-55`). Message position is 1-based (internal index 0-based). |
 | `Invalid escape at position {position}. Use \r, \n, \t, \\ or \xNN.` (`monitor.bad_escape`) | Backslash followed by unsupported character in `Text` terminal (`\x1` missing second hex digit or `\0`). | Use only `\r`, `\n`, `\t`, `\\`, or `\x` plus exactly two hex digits (`\x00`, `\x16`, `\xFF` upper or lower case hex digits). Single NUL byte is `\x00`. |
 | `Command` mode has a disabled `Send` button, or the log shows only transport details | The protocol is missing or still being checked, the request is invalid or the data was sent in a raw mode. | Open the protocol in this session, resolve any editor errors and check the request ID and JSON parameters (Section 3.7). Send in `Command` mode with `Decoding` enabled in `Exchange`. |
-| `Unknown checksum algorithm: {name}.` (`checksum.error.unknown`) | Typo or wrong case in checksum name (`crc-16/modbus` lowercase or `CRC-8` instead of exact `CRC-8/SMBUS`). | Choose algorithm from `Checksum` dropdown in `Set up frame...` or `Algorithm` in checksum block properties (all `120` exact names) - or fix string to exact catalogue case. Unambiguous official aliases normalize with notice; unknown spellings are not guessed. |
+| `Unknown checksum algorithm: {name}.` (`checksum.error.unknown`) | Typo or incorrect case, for example `crc-16/modbus`. | Click `Choose CRC...` in `Set up frame and CRC...` or in the checksum block properties. Find the model and use its canonical name in the file, for example `CRC-16/MODBUS`. |
 | Custom CRC width/poly/range errors (`checksum.error.width`, `poly_even`, field out of `{width}` bits) | Wrong type or value: width outside `1..64`, even `poly` (last hex digit even -> bit `x^0` zero), `init`/`xorout` exceeding `2^width - 1` or negative, `refin`/`refout` given `0`/`1` instead of `true`/`false`. | Use `width` `1..64`, odd `poly` without implicit top bit (e.g. `0x07` or `0x8005` - both odd), `init`/`xorout` within bit width, booleans `true`/`false` for `refin`/`refout`. Start from RevEng row of a known CRC of your width and tweak needed field. |
 | `Data length {length} is not a multiple of the word size {word_size}.` word-length error (`checksum.error.word_length`) | `input_word_reverse` enabled and covered byte count not divisible by word size (5 bytes with 2-byte word). | Adjust checksum `range` so covered length is multiple of `input_word_reverse` (or use 1-byte word where reversal is identity and unnecessary). |
 | Reference check mismatch (`frame.error.check`) | `check` reference value does not match computed checksum: wrong reference hex, wrong `byte_order`/`form`, or missing `check_input` for transformed CRC (default `"123456789"` not valid unchanged when `input_word_reverse` set). | Verify in Python with `registry.algorithm("CRC-16/MODBUS").compute(bytes.fromhex("04 03 02"))` and convert resulting integer to full-width big-endian hex (4 hex chars for CRC-16) for `check`. Keep `byte_order` and `form` separate from numeric `compute` result. |
