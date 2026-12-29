@@ -661,7 +661,11 @@ The reader also accepts single-session ProtoBench JSON Lines and reconstructed P
 
 **Observe a device used by another application**
 
-Choose **External device...** and select the input type. Use **Refresh** to update the list. Search by device name, address or USB identifiers. For a network or TAP source you can enter the instrument manufacturer as a label. Select **Start observing**, wait for the source to connect, then enable recording before you start your external application. ProtoBench does not elevate privileges or install drivers.
+To observe without connecting to the device from ProtoBench, choose **Observation > Choose interface...** or **Connection > Listen on interface...**. The **Session** list on the Observation page contains only ProtoBench sessions.
+
+**Connection** shows detected devices and saved entries. Select an input type to see the devices or local interfaces suitable for observation. The counter shows how many available inputs match your search. Ports in use by ProtoBench sessions are counted separately. Enter part of a name, address or VID/PID, such as `0403:6001`. Use **Refresh** to update the device list.
+
+Select an input. For a network or TAP source you can enter the instrument manufacturer as a label. Select **Start observing**, wait for the source to connect, then enable recording before you start your external application. ProtoBench does not elevate privileges or install drivers.
 
 | Source | Setup and limits |
 | --- | --- |
