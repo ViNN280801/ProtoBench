@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import Future
 from threading import Thread
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -34,6 +34,21 @@ def _scan(ports: External, mode: str, result: Future[tuple[Source, ...]]) -> Non
         result.set_exception(exc)
 
 
+def _title(source: Source) -> str:
+    # System names can already include both the numeric ID and the product name.
+    identity = ":".join(filter(None, (source.vid, source.pid)))
+    parts = (
+        source.name,
+        source.protocol,
+        source.manufacturer,
+        source.model if source.model not in source.name else "",
+        identity if identity not in source.name else "",
+        source.serial,
+        source.address,
+    )
+    return " · ".join(dict.fromkeys(filter(None, parts)))
+
+
 class InputDialog(QDialog):
     def __init__(
         self,
@@ -49,25 +64,25 @@ class InputDialog(QDialog):
         self._ports = ports
         self._occupied = occupied
         self._choices: dict[str, Source] = {}
+        self._reserved: tuple[str, ...] = ()
+        self._notice = "observation.scanning"
         self._scan_mode = ""
         self._task: Future[tuple[Source, ...]] | None = None
         self._poll = QTimer(self)
         self._poll.timeout.connect(self._finish)
-        t = ctx.t
-        self.setWindowTitle(t("observation.external"))
         layout = QVBoxLayout(self)
         head = QHBoxLayout()
         layout.addLayout(head)
         self.mode = QComboBox()
         for source in ("usb", "tap"):
-            self.mode.addItem(t(f"observation.{source}"), source)
+            self.mode.addItem("", source)
         for network in _NETWORK:
-            self.mode.addItem(t(f"connection.kind.{network.value}"), network.value)
+            self.mode.addItem("", network.value)
         if kind == ChannelKind.SERIAL:
             self.mode.setCurrentIndex(self.mode.findData("tap"))
         elif kind in _NETWORK:
             self.mode.setCurrentIndex(self.mode.findData(kind))
-        self.refresh = QPushButton(t("observation.scan"))
+        self.refresh = QPushButton()
         head.addWidget(self.mode, 1)
         head.addWidget(self.refresh)
         self.hint = QLabel()
@@ -75,7 +90,6 @@ class InputDialog(QDialog):
         layout.addWidget(self.hint)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText(t("observation.find"))
         layout.addWidget(self.search)
         self.form = QFormLayout()
         layout.addLayout(self.form)
@@ -85,7 +99,6 @@ class InputDialog(QDialog):
             combo.setSizeAdjustPolicy(
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
             )
-            combo.setPlaceholderText(t("observation.choose"))
         self.first_label = QLabel()
         self.peer_label = QLabel()
         self.number_label = QLabel()
@@ -97,28 +110,33 @@ class InputDialog(QDialog):
         )
         self.vendor = QLineEdit()
         self.vendor.setMaxLength(128)
-        self.vendor.setPlaceholderText(t("observation.optional"))
+        self.second_label = QLabel()
+        self.framing_label = QLabel()
+        self.vendor_label = QLabel()
         self.form.addRow(self.first_label, self.first)
-        self.form.addRow(t("observation.line_tx"), self.second)
+        self.form.addRow(self.second_label, self.second)
         self.form.addRow(self.peer_label, self.peer)
         self.form.addRow(self.number_label, self.number)
-        self.form.addRow(t("observation.framing"), self.framing)
-        self.form.addRow(t("device.prop.manufacturer"), self.vendor)
-        self.confirm = QCheckBox(t("observation.confirm_tap"))
+        self.form.addRow(self.framing_label, self.framing)
+        self.form.addRow(self.vendor_label, self.vendor)
+        self.confirm = QCheckBox()
         layout.addWidget(self.confirm)
+        self.availability = QLabel()
+        self.availability.setWordWrap(True)
+        layout.addWidget(self.availability)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
-        self.start = QPushButton(t("observation.start"))
-        cancel = QPushButton(t("common.cancel"))
+        self.start = QPushButton()
+        self.cancel = QPushButton()
         buttons.addStretch(1)
         buttons.addWidget(self.start)
-        buttons.addWidget(cancel)
+        buttons.addWidget(self.cancel)
         self.start.clicked.connect(self.accept)
-        cancel.clicked.connect(self.reject)
+        self.cancel.clicked.connect(self.reject)
         self.refresh.clicked.connect(self._reload)
         self.mode.currentIndexChanged.connect(self._change)
         self.search.textChanged.connect(self._populate)
@@ -126,10 +144,34 @@ class InputDialog(QDialog):
         self.second.currentIndexChanged.connect(self._validate)
         self.peer.textChanged.connect(self._validate)
         self.confirm.toggled.connect(self._validate)
-        self.resize(self.fontMetrics().horizontalAdvance("0") * 86, self.sizeHint().height())
+        self.destroyed.connect(ctx.translator.subscribe(lambda _: self._translate()))
+        self._translate()
         self._change()
+        self.resize(self.fontMetrics().horizontalAdvance("0") * 86, self.sizeHint().height())
 
-    def _change(self) -> None:
+    def _translate(self) -> None:
+        t = self._ctx.t
+        self.setWindowTitle(t("observation.external"))
+        for index in range(self.mode.count()):
+            name = self.mode.itemData(index)
+            key = f"connection.kind.{name}" if name in _NETWORK else f"observation.{name}"
+            self.mode.setItemText(index, t(key))
+        self.refresh.setText(t("observation.scan"))
+        self.search.setPlaceholderText(t("observation.find"))
+        self.search.setAccessibleName(t("observation.find"))
+        for combo in (self.first, self.second):
+            combo.setPlaceholderText(t("observation.choose"))
+        self.second_label.setText(t("observation.line_tx"))
+        self.framing_label.setText(t("observation.framing"))
+        self.vendor_label.setText(t("device.prop.manufacturer"))
+        self.vendor.setPlaceholderText(t("observation.optional"))
+        self.confirm.setText(t("observation.confirm_tap"))
+        self.start.setText(t("observation.start"))
+        self.cancel.setText(t("common.cancel"))
+        self._mode_labels()
+        self._validate()
+
+    def _mode_labels(self) -> None:
         mode = self.mode.currentData()
         t = self._ctx.t
         tap = mode == "tap"
@@ -148,6 +190,12 @@ class InputDialog(QDialog):
         self.number_label.setText(
             t("observation.baud" if tap else "observation.ethertype" if mac else "observation.port")
         )
+
+    def _change(self) -> None:
+        self._mode_labels()
+        mode = self.mode.currentData()
+        tap = mode == "tap"
+        mac = mode == ChannelKind.ETHERNET
         self.number.setDisplayIntegerBase(16 if mac else 10)
         self.number.setPrefix("0x" if mac else "")
         self.number.setRange(0x600 if mac else 1, 4_000_000 if tap else 65535)
@@ -165,10 +213,11 @@ class InputDialog(QDialog):
 
     def _reload(self) -> None:
         self._choices.clear()
+        self._reserved = ()
+        self._notice = "observation.scanning"
         self._populate()
         self.confirm.setChecked(False)
         self.refresh.setEnabled(False)
-        self.status.setText(self._ctx.t("observation.scanning"))
         if self._task is None:
             self._scan_mode = self.mode.currentData()
             self._task = Future()
@@ -192,30 +241,46 @@ class InputDialog(QDialog):
         try:
             items = result.result()
         except Exception as exc:
-            self.status.setText(self._ctx.t(reason(exc, self._scan_mode)))
+            self._notice = reason(exc, self._scan_mode)
+            self._validate()
             return
-        self._choices = {
-            s.session: s
-            for s in items
-            if self._scan_mode != "tap" or s.session not in self._occupied
-        }
-        self.status.setText(self._ctx.t("observation.no_devices") if not self._choices else "")
+        self._notice = ""
+        occupied = self._occupied if self._scan_mode == "tap" else set()
+        self._reserved = tuple(_title(s).casefold() for s in items if s.session in occupied)
+        self._choices = {s.session: s for s in items if s.session not in occupied}
         self._populate()
 
     def _populate(self) -> None:
         query = self.search.text().strip().casefold()
+        rows: list[tuple[str, str]] = []
+        for key, source in self._choices.items():
+            title = _title(source)
+            if query in title.casefold() or (
+                source.vid and source.pid and query in f"{source.vid}/{source.pid}".casefold()
+            ):
+                rows.append((title, key))
         for combo in (self.first, self.second):
-            combo.clear()
-            for key, s in self._choices.items():
-                title = " · ".join(
-                    x for x in (s.name, s.protocol, s.manufacturer, s.serial, s.address) if x
-                )
-                if query in title.casefold():
+            with QSignalBlocker(combo):
+                combo.clear()
+                for title, key in rows:
                     combo.addItem(title, key)
-            combo.setCurrentIndex(-1)
+                combo.setCurrentIndex(-1)
         self._validate()
 
+    def _empty_reason(self) -> str:
+        query = self.search.text().strip().casefold()
+        if any(query in name for name in self._reserved):
+            return "observation.occupied"
+        if self._choices or self._reserved:
+            return "observation.no_match"
+        if self._scan_mode == "usb":
+            return "observation.no_devices"
+        if self._scan_mode == "tap":
+            return "observation.no_ports"
+        return "observation.no_interfaces"
+
     def _validate(self) -> None:
+        t = self._ctx.t
         mode = self.mode.currentData()
         a, b = self.first.currentData(), self.second.currentData()
         valid = bool(a)
@@ -223,14 +288,21 @@ class InputDialog(QDialog):
             valid = bool(a or b) and a != b and self.confirm.isChecked()
         elif mode in _NETWORK:
             valid = valid and bool(self.peer.text().strip())
-        if self._choices:
-            text = ""
-            if mode == "tap" and bool(a) != bool(b):
-                text = self._ctx.t("observation.one_way")
-            if mode == "usb" and a in self._choices and self._choices[a].coverage == "metadata":
-                text = self._ctx.t("observation.mouse")
-            self.status.setText(text)
         self.start.setEnabled(valid)
+        summary = ""
+        message = self._notice
+        if not message:
+            summary = t("observation.available", shown=self.first.count(), total=len(self._choices))
+            if self._reserved:
+                summary += " · " + t("observation.reserved", count=len(self._reserved))
+            if not self.first.count():
+                message = self._empty_reason()
+            elif mode == "tap" and bool(a) != bool(b):
+                message = "observation.one_way"
+            elif mode == "usb" and a in self._choices and self._choices[a].coverage == "metadata":
+                message = "observation.mouse"
+        self.availability.setText(summary)
+        self.status.setText(t(message) if message else "")
 
     def request(self) -> Request:
         mode = self.mode.currentData()

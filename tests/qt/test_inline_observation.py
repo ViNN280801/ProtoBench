@@ -54,6 +54,10 @@ def test_inline_controls_fit_and_filter_state_survives(
             parent.resize(w, h)
             # A toolbar changing from one row to two posts a second layout request.
             qtbot.waitUntil(lambda: not clipped_widgets(page))
+            assert page.session_label.isVisible() and page.session_label.buddy() is page.devices
+            assert page.session_label.text() == ui_ctx.t("observation.session")
+            assert page.external.isVisible() and page.external.isEnabled()
+            assert page.external.text() == ui_ctx.t("observation_page.source")
             assert page.width() <= w
             assert page.height() <= h
             page.filters.expanded.click()

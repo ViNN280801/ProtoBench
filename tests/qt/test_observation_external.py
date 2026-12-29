@@ -1,6 +1,7 @@
 """Explicit device selection and offline fallback for external inputs."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from threading import Event
 from pathlib import Path
 
@@ -10,10 +11,13 @@ from pytestqt.qtbot import QtBot
 from protobench.application.observation_external import External, Request
 from protobench.application.exchange import Record
 from protobench.application.observation import Source
-from protobench.domain.devices import ChannelKind
+from protobench.domain.devices import ChannelKind, ScanResult
+from protobench.infrastructure.observation_windows import identify
+from protobench.presentation.connection.connection_panel import ConnectionPanel
 from protobench.presentation.context import UiContext
 from protobench.presentation.observation import ObservationWindow
 from protobench.presentation.observation_inputs import InputDialog
+from unit.test_observation_windows import info
 
 pytestmark = pytest.mark.qt
 METER = Source("dev", "Meter", manufacturer="Lab", address="1:2")
@@ -95,3 +99,117 @@ def test_external_dump_restart_and_disconnect(
     window.start.click()
     qtbot.waitUntil(lambda: not window.live and not window.writing)
     window.close()
+
+
+@pytest.mark.parametrize("language", ("ru", "en"))
+def test_input_search_uses_the_device_fields_and_keeps_selection_explicit(
+    qtbot: QtBot, ui_ctx: UiContext, language: str
+) -> None:
+    ui_ctx.translator.set_language(language)
+    device = Source("probe", "Probe", "Acme", "DMM", "0403", "A1B2", "Z19", "1-2", "HID")
+    modes: list[str] = []
+
+    def choices(mode: str) -> tuple[Source, ...]:
+        modes.append(mode)
+        return device, METER
+
+    dialog = InputDialog(ui_ctx, External(choices, _run), set(), kind=ChannelKind.HID)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(dialog.refresh.isEnabled)
+    assert dialog.first.count() == 2
+    for term in ("0403:a1b2", "0403/A1B2", "dmm", "Acme", "Z19", "1-2", "hid"):
+        dialog.search.setText(term)
+        assert dialog.first.count() == 1
+        assert "0403:A1B2" in dialog.first.itemText(0)
+        assert "DMM" in dialog.first.itemText(0)
+        assert dialog.first.currentIndex() == -1 and not dialog.start.isEnabled()
+        dialog.first.setCurrentIndex(0)
+        assert dialog.request().first == device
+
+    dialog.search.setText("absent")
+    assert not dialog.first.count() and not dialog.start.isEnabled()
+    assert dialog.status.text() == ui_ctx.t("observation.no_match")
+    dialog.search.clear()
+    assert dialog.first.count() == 2 and not dialog.start.isEnabled()
+    assert dialog.availability.text() == ui_ctx.t("observation.available", shown=2, total=2)
+    assert modes == ["usb"]
+    dialog.close()
+
+
+def test_connection_and_observation_count_the_same_usb_inventory_differently(
+    qtbot: QtBot, ui_ctx: UiContext
+) -> None:
+    meter, hub = info(), info("09/00/00")
+    hub = replace(
+        hub,
+        system_name="Hub",
+        properties=tuple(
+            replace(p, value="4") if p.key == "address" else p for p in hub.properties
+        ),
+    )
+    scan = ScanResult(ChannelKind.USB, (meter, hub))
+    sources = identify({"bus": (3, 4)}, scan.devices, ())
+    assert ConnectionPanel._type_device_count(scan.kind, scan) == 2
+    dialog = InputDialog(ui_ctx, External(lambda mode: sources, _run), set())
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(dialog.refresh.isEnabled)
+    assert dialog.first.count() == 1
+    assert meter.system_name in dialog.first.itemText(0)
+    assert hub.system_name not in dialog.first.itemText(0)
+    dialog.first.setCurrentIndex(0)
+    ui_ctx.translator.set_language("ru")
+    assert dialog.hint.text() == ui_ctx.t("observation.usb_hint")
+    assert dialog.availability.text() == ui_ctx.t("observation.available", shown=1, total=1)
+    assert dialog.start.isEnabled() and dialog.request().first == sources[0]
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    (
+        (ChannelKind.USB, "observation.no_devices"),
+        (ChannelKind.UDP, "observation.no_interfaces"),
+        (ChannelKind.SERIAL, "observation.no_ports"),
+    ),
+)
+def test_empty_input_list_explains_the_selected_mode(
+    qtbot: QtBot, ui_ctx: UiContext, kind: ChannelKind, message: str
+) -> None:
+    dialog = InputDialog(ui_ctx, External(lambda mode: (), _run), set(), kind=kind)
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(dialog.refresh.isEnabled)
+    dialog.search.setText("anything")
+    assert dialog.status.text() == ui_ctx.t(message)
+    assert not dialog.start.isEnabled()
+    dialog.close()
+
+
+@pytest.mark.parametrize("language", ("en", "ru"))
+def test_tap_reports_reserved_ports_without_offering_them(
+    qtbot: QtBot, ui_ctx: UiContext, language: str
+) -> None:
+    ui_ctx.translator.set_language(language)
+    inputs: tuple[Source, ...] = (OTHER, Source("COM7", "COM7"))
+    dialog = InputDialog(
+        ui_ctx, External(lambda mode: inputs, _run), {"COM3", "COM9"}, kind=ChannelKind.SERIAL
+    )
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(dialog.refresh.isEnabled)
+    assert dialog.first.count() == 1 and dialog.first.itemData(0) == "COM7"
+    assert dialog.second.findData("COM3") == -1
+    assert ui_ctx.t("observation.reserved", count=1) in dialog.availability.text()
+    dialog.search.setText("COM3")
+    assert not dialog.first.count() and not dialog.second.count()
+    assert dialog.status.text() == ui_ctx.t("observation.occupied")
+    dialog.confirm.setChecked(True)
+    assert not dialog.start.isEnabled()
+    dialog.search.setText("COM9")
+    assert dialog.status.text() == ui_ctx.t("observation.no_match")
+    inputs = (OTHER,)
+    dialog.search.clear()
+    dialog.refresh.click()
+    qtbot.waitUntil(dialog.refresh.isEnabled)
+    assert dialog.status.text() == ui_ctx.t("observation.occupied")
+    assert not dialog.start.isEnabled() and not dialog.confirm.isChecked()
+    dialog.close()

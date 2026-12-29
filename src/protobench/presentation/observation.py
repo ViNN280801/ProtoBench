@@ -153,7 +153,10 @@ class ObservationWindow(QDialog):
         self._root = layout = QVBoxLayout(self)
         self._actions = actions = QHBoxLayout()
         layout.addLayout(actions)
+        self.session_label = QLabel(self)
+        actions.addWidget(self.session_label)
         self.devices = QComboBox(self)
+        self.session_label.setBuddy(self.devices)
         self.devices.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -719,6 +722,7 @@ class ObservationWindow(QDialog):
         stopping = bool(self._receiver and self._receiver.stopping)
         ready = not self._receiver or self._receiver.ready.is_set()
         self.devices.setEnabled(idle)
+        self.session_label.setVisible(self._receiver is None)
         self.devices.setVisible(self._receiver is None)
         self.external.setEnabled(idle and self.ctx.external is not None)
         self.start.setEnabled(
@@ -805,12 +809,14 @@ class ObservationWindow(QDialog):
         self.related.setText(t("observation.related"))
         self.related.setEnabled(False)
         self.record.setToolTip(t("observation.sensitive"))
+        self.session_label.setText(t("observation.session"))
+        self.external.setToolTip(t("observation.scope"))
+        self.external.setAccessibleDescription(t("observation.scope"))
         self.devices.setAccessibleName(t("observation.device"))
         self.devices.setPlaceholderText(t("observation.device"))
         if self._workspace:
             self._inspect_title.setText(t("observation_page.inspector"))
             self.external.setText(t("observation_page.source"))
-            self.external.setToolTip(t("observation.external"))
             self.export.setText(t("observation_page.export"))
             self.reset_limits.setAccessibleName(t("common.reset_defaults"))
             self.reset_limits.setText("")
