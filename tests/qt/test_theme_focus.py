@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -51,14 +52,14 @@ def test_checked_navigation_keeps_a_single_focus_ring(
     owner.activateWindow()
     button = chrome.nav["connection"]
     qtbot.waitUntil(owner.isActiveWindow)
-    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
     assert button.isChecked() and not button.icon().isNull()
     clicked = button.grab().toImage()
-    qtbot.keyClick(button, Qt.Key.Key_Backtab)
+    QTest.keyClick(button, Qt.Key.Key_Backtab)
     previous = QApplication.focusWidget()
     assert previous is not None and previous is not button
     idle = button.grab().toImage()
-    qtbot.keyClick(previous, Qt.Key.Key_Tab)
+    QTest.keyClick(previous, Qt.Key.Key_Tab)
     qtbot.waitUntil(button.hasFocus)
     focused = button.grab().toImage()
     assert focused != idle
@@ -91,7 +92,7 @@ def test_combo_focus_leaves_the_editor_and_popup_clear(
         arrow = idle.width() - round(12 * idle.devicePixelRatio())
         y = round(5 * idle.devicePixelRatio())
         assert idle.pixelColor(x, y) == idle.pixelColor(arrow, y)
-        qtbot.keyClick(other, Qt.Key.Key_Tab)
+        QTest.keyClick(other, Qt.Key.Key_Tab)
         qtbot.waitUntil(combo.hasFocus)
         image = combo.grab().toImage()
         x = image.width() // 2
@@ -142,16 +143,14 @@ def test_tab_focus_does_not_paint_over_labels(
         other.setFocus()
         qtbot.waitUntil(other.hasFocus)
         idle = control.grab().toImage()
-        qtbot.keyClick(other, Qt.Key.Key_Tab)
+        QTest.keyClick(other, Qt.Key.Key_Tab)
         qtbot.waitUntil(control.hasFocus)
         focused = control.grab().toImage()
         assert focused != idle
         assert _inside(focused) == _inside(idle), choice
 
 
-def test_primary_action_keeps_contrast_across_the_gradient(
-    qtbot: QtBot, ui_ctx: UiContext
-) -> None:
+def test_primary_action_keeps_contrast_across_the_gradient(qtbot: QtBot, ui_ctx: UiContext) -> None:
     button = QPushButton()
     qtbot.addWidget(button)
     button.setProperty("role", "send")
@@ -190,10 +189,10 @@ def test_current_cell_is_distinct_with_multiple_selections(
             ui_ctx.themes.theme.colors["accent"]
         )
 
-    qtbot.keyClick(table, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClick(table, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
     assert table.currentRow() == 1 and len(table.selectionModel().selectedIndexes()) >= 2
     assert has_marker(1, 0) and not has_marker(0, 0)
-    qtbot.keyClick(table, Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(table, Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)
     assert table.currentRow() == 2
     assert not table.selectionModel().isSelected(table.currentIndex())
     assert has_marker(2, 0) and not has_marker(1, 0)
