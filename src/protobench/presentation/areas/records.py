@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from heapq import merge
 from html import escape
+from itertools import pairwise
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QPersistentModelIndex, QObject
 from PySide6.QtGui import QColor, QFontDatabase
 
@@ -46,6 +47,10 @@ def _order(record: Record) -> tuple[int, str, int]:
     return record.mono_ns, record.session, record.seq
 
 
+def _in_sequence(rows: list[Record]) -> bool:
+    return all(a.seq < b.seq for a, b in pairwise(rows))
+
+
 _ROOT = QModelIndex()
 _BLOCK_CACHE_SIZE = 256
 _HEX_PREVIEW = 32
@@ -70,6 +75,7 @@ class Records(QAbstractTableModel):
         self.ctx = ctx
         self._fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.rows: list[Record] = []
+        self._seq_ordered = True
         self.names: dict[str, str] = {}
         self._last: dict[str, int] = {}
         self._first: dict[str, int] = {}
@@ -280,19 +286,24 @@ class Records(QAbstractTableModel):
         for lo, hi in runs:
             self.dataChanged.emit(self.index(lo, 0), self.index(hi, last_col))
 
+    def _reset_rows(self, rows: list[Record]) -> None:
+        self.beginResetModel()
+        self.rows = rows
+        self._seq_ordered = _in_sequence(rows)
+        self.endResetModel()
+
     def _trim_rows(self, first: dict[str, int], changed: bool) -> None:
         expired = 0
         if self.rows:
-            if len(first) == 1:
+            # A delayed Rx can sort ahead of older sequence numbers in the same log.
+            if len(first) == 1 and self._seq_ordered:
                 while (
                     expired < len(self.rows)
                     and self.rows[expired].seq < first[self.rows[expired].session]
                 ):
                     expired += 1
             elif changed and any(v > 1 for v in first.values()):
-                self.beginResetModel()
-                self.rows = [r for r in self.rows if r.seq >= first[r.session]]
-                self.endResetModel()
+                self._reset_rows([r for r in self.rows if r.seq >= first[r.session]])
         if expired:
             self.beginRemoveRows(QModelIndex(), 0, expired - 1)
             del self.rows[:expired]
@@ -321,22 +332,19 @@ class Records(QAbstractTableModel):
         changed = first != self._first
         self._first = first
         if reset:
-            self.beginResetModel()
-            self.rows = additions
-            self.endResetModel()
+            self._reset_rows(additions)
             for log in log_list:
                 self._revisions[log.session] = log.revision
             return 0
         self._trim_rows(first, changed)
         if additions:
             if self.rows and _order(additions[0]) < _order(self.rows[-1]):
-                self.beginResetModel()
-                self.rows = list(merge(self.rows, additions, key=_order))
-                self.endResetModel()
+                self._reset_rows(list(merge(self.rows, additions, key=_order)))
             else:
                 self.beginInsertRows(
                     QModelIndex(), len(self.rows), len(self.rows) + len(additions) - 1
                 )
+                self._seq_ordered = self._seq_ordered and _in_sequence(additions)
                 self.rows.extend(additions)
                 self.endInsertRows()
         self._refresh_enriched(log_list)
