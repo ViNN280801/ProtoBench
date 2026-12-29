@@ -66,6 +66,8 @@ from protobench.presentation.plots.undo import PlotSettingsCommand
 if TYPE_CHECKING:
     from protobench.application.export_layouts import PlotSeriesSource
     from protobench.application.run_recording import RunRecordingJob
+    from protobench.application.protocol_editor import Checked
+    from protobench.presentation.plots.live_dialog import LivePlotDialog
     from protobench.domain.model.experiment import ExperimentDocument
     from protobench.presentation.program_tab.live_series import RunPlotSource
 
@@ -93,6 +95,11 @@ class PlotsArea(QWidget):
         self._on_not_implemented = on_not_implemented
         self.setObjectName("plots_area")
 
+        self.live_dialog: LivePlotDialog | None = None
+        self._checked_protocol: Checked | None = None
+        self.live_button = QToolButton(self)
+        self.live_button.setObjectName("plots_live")
+        self.live_button.clicked.connect(self.open_live_plot)
         self.add_plot = QToolButton(self)
         self.add_plot.setObjectName("plots_add")
         self.export = QToolButton(self)
@@ -110,6 +117,7 @@ class PlotsArea(QWidget):
         self.settings_toggle.setCheckable(True)
         for button in (
             self.add_plot,
+            self.live_button,
             self.export,
             self.cursor_toggle,
             self.follow_button,
@@ -122,6 +130,7 @@ class PlotsArea(QWidget):
         self.cursor_toggle.toggled.connect(self._on_cursor_toolbar_toggled)
         self.follow_button.clicked.connect(self.resume_auto_scroll)
         bar = QHBoxLayout()
+        bar.addWidget(self.live_button)
         bar.addWidget(self.add_plot)
         bar.addWidget(self.export)
         bar.addWidget(self.cursor_toggle)
@@ -247,7 +256,12 @@ class PlotsArea(QWidget):
         self._canvas_host.expand()
         self.add_plot.hide()
         self.export.hide()
-        for button in (self.cursor_toggle, self.follow_button, self.settings_toggle):
+        for button in (
+            self.live_button,
+            self.cursor_toggle,
+            self.follow_button,
+            self.settings_toggle,
+        ):
             button.setProperty("role", "pill")
         self._metrics_host = QWidget(self)
         row = QHBoxLayout(self._metrics_host)
@@ -464,6 +478,40 @@ class PlotsArea(QWidget):
             self._hint.setText(t("plots.empty.hint"))
             self.action.setText(t("plots.empty.action"))
 
+    def open_live_plot(self) -> None:
+        """A separate view keeps the normal plot controls, export and history independent."""
+        if self._shutdown_done:
+            return
+        if self.live_dialog is None:
+            from protobench.presentation.plots.live_dialog import LivePlotDialog
+
+            self.live_dialog = LivePlotDialog(self._ctx, self, REFRESH_INTERVAL_MS)
+            self.live_dialog.finished.connect(self._live_closed)
+            self._refresh_live_sources()
+        self.live_dialog.showNormal()
+        self.live_dialog.raise_()
+        self.live_dialog.activateWindow()
+
+    def close_live_plot(self) -> None:
+        if self.live_dialog is not None:
+            self.live_dialog.reject()
+
+    def _live_closed(self) -> None:
+        self.live_dialog = None
+
+    def set_live_protocol(self, checked: Checked | None) -> None:
+        self._checked_protocol = checked
+        self._refresh_live_sources()
+
+    def _refresh_live_sources(self) -> None:
+        if self.live_dialog is not None:
+            from protobench.presentation.plots.live_sources import live_inputs
+
+            self.live_dialog.set_sources(
+                live_inputs(self._exchange, self._run_source, self._checked_protocol),
+                self.field_combo.currentData(),
+            )
+
     def _refresh_sources(self) -> None:
         current = self.field_combo.currentData()
         self.field_combo.clear()
@@ -495,12 +543,14 @@ class PlotsArea(QWidget):
             for key in new:
                 self._add_field_choice(*key)
             self._update_source_row()
+            self._refresh_live_sources()
 
     def reset_fields(self) -> None:
         """Drop reply data on a protocol switch. Keep unrelated program plots intact."""
         if self._shutdown_done:
             return
         self._exchange = ExchangeFields()
+        self._checked_protocol = None
         for canvas in self.canvases:
             curves = canvas.settings.curves
             others = tuple(c for c in curves if not exchange_curve(c))
@@ -510,6 +560,7 @@ class PlotsArea(QWidget):
                 else:
                     self.remove_plot(canvas)
         self._refresh_sources()
+        self._refresh_live_sources()
 
     def _remove_active_plot(self) -> None:
         if self._active_canvas is not None:
@@ -806,6 +857,7 @@ class PlotsArea(QWidget):
                 self._run_source.detach(canvas.series, canvas.settings)
         self._run_source = RunPlotSource(document, job)
         self._refresh_sources()
+        self._refresh_live_sources()
         roles, sources = role_series_from_document(document)
         self.set_role_choices(roles, sources, document_series_expressions(document))
         self.settings_panel.set_document_defaults(document_alignment_defaults(document))
@@ -1091,6 +1143,7 @@ class PlotsArea(QWidget):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self.close_live_plot()
         self._run_source = None
         self._exchange = ExchangeFields()
         self._shutdown_export_dialogs()
@@ -1170,6 +1223,11 @@ class PlotsArea(QWidget):
         icons = self._ctx.icons
         self._plot_palette()
         self._update_readouts()
+        self.live_button.setText(t("live_plot.open"))
+        self.live_button.setIcon(icons.icon("run"))
+        self.live_button.setToolTip(t("live_plot.title"))
+        if self.live_dialog is not None:
+            self.live_dialog.retranslate()
         self.add_plot.setText(t("plots.add"))
         self.add_plot.setIcon(icons.icon("add-series"))
         self.add_plot.setToolTip(t("plots.add_tip"))

@@ -139,6 +139,7 @@ class PlotCanvas(QObject):
         self._series = series
         self._on_auto_scroll_change = on_auto_scroll_change
         self._fit_initial_time = fit_initial_time
+        self._fit_all_time = False
         self.settings = settings
         self.widget: Any = pg.PlotWidget(parent=parent)
         self.plot_item: Any = self.widget.getPlotItem()
@@ -359,6 +360,23 @@ class PlotCanvas(QObject):
         self.vb.addItem(item, ignoreBounds=True)
         return item
 
+    def bind_time_series(
+        self, series: PlotSeriesController, settings: PlotSettings, *, fit_all: bool
+    ) -> None:
+        """Switch isolated time traces without recycling cached pixels from a previous reader."""
+        if self._series is not series:
+            self._series = series
+            self._curve_render_state.clear()
+            self._y_range_key = None
+            self._auto_scroll_paused = False
+        if (
+            self._fit_all_time != fit_all
+            or settings.auto_scroll_window_s != self.settings.auto_scroll_window_s
+        ):
+            self._auto_scroll_paused = False
+        self._fit_all_time = fit_all
+        self.apply_settings(settings)
+
     def apply_settings(self, settings: PlotSettings) -> None:
         """Apply look, axes, legend and interaction flags immediately to pyqtgraph."""
         self.settings = settings
@@ -434,7 +452,7 @@ class PlotCanvas(QObject):
             lo, hi = last - window, last
             if self._fit_initial_time and x.range_mode == "auto" and s.x_mode == "time":
                 # Keep an isolated marker fully visible and spread the first readings out.
-                lo = max(first, lo)
+                lo = first if self._fit_all_time else max(first, lo)
                 pad = (hi - lo) * 0.04 if hi > lo else min(0.5, window / 2)
                 lo -= pad
                 hi += pad

@@ -259,6 +259,8 @@ class SessionTab(QWidget):
         if self._plot_draft is not self.protocol.draft:
             self._plot_draft = self.protocol.draft
             self.plots.reset_fields()
+        if self.protocol.checked is not None:
+            self.plots.set_live_protocol(self._terminal_protocol())
 
     def _plot_frame(self, event: object) -> None:
         # The control queue delivers each decoded frame once, on the UI thread.
@@ -298,6 +300,7 @@ class SessionTab(QWidget):
     def shutdown(self) -> None:
         self._example_closed = True
         self.programs.shutdown()
+        self.plots.close_live_plot()
         self._close_example_server()
         self.protocol.shutdown()
         self.terminal.shutdown()
