@@ -19,6 +19,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from buildtools import BUILDERS, DEFAULT_BUILDER, frozen_serial_smoke, package  # noqa: E402
+from buildtools.cli_help import show_option_help  # noqa: E402
+
+EXTENDED_EXAMPLE = "--edition extended --library-input ../profiles/library"
+OPTION_EXAMPLES = {
+    "--edition": EXTENDED_EXAMPLE,
+    "--library-input": EXTENDED_EXAMPLE,
+    "--no-package": "--no-package",
+    "--release-root": "--release-root build/extended " + EXTENDED_EXAMPLE,
+    "--builder": "--builder pyinstaller",
+}
 
 
 def check_appimage(image: Path) -> str:
@@ -148,30 +158,60 @@ def build_edition(
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--no-package", action="store_true", help="do not pack the folder")
+    parser = argparse.ArgumentParser(
+        prog="python deploy.py",
+        description=(
+            "Build and verify ProtoBench for the current OS.\n"
+            "Use --help OPTION for a single option and its example."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"""Examples
+  python deploy.py
+  python deploy.py {EXTENDED_EXAMPLE}
+  python deploy.py {EXTENDED_EXAMPLE} --no-package
+  python deploy.py --builder pyinstaller --release-root build/client
+  python deploy.py --help --library-input
+
+Run from the project root with the standalone dependencies installed.
+Replace ../profiles/library with the folder containing both manifests.""",
+    )
     parser.add_argument(
-        "--edition", choices=("client", "extended"), default="client", help="build edition"
+        "--edition",
+        choices=("client", "extended"),
+        default="client",
+        help="Build the client without profiles (default) or bundle a validated library "
+        "in a separate extended release.",
     )
     parser.add_argument(
         "--library-input",
         type=Path,
-        default=None,
-        help="validated flat library directory (required for --edition extended)",
-    )
-    parser.add_argument(
-        "--release-root",
-        type=Path,
-        default=None,
-        help="custom output root instead of the builder's release directory",
+        metavar="DIR",
+        help="Required for extended only. Supply a flat directory containing manifest.json, "
+        "programs_manifest.json and exactly the protocol and program files they declare.",
     )
     parser.add_argument(
         "--builder",
         choices=BUILDERS,
         default=DEFAULT_BUILDER,
-        help="release builder (default: %(default)s)",
+        help="Nuitka produces a single executable and ZIP (default). PyInstaller produces "
+        "an application folder and a ZIP on Windows or AppImage with runtime sources on Linux.",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--release-root",
+        type=Path,
+        metavar="DIR",
+        help="Write verified outputs under DIR. Defaults to build/release-nuitka for Nuitka "
+        "or build/release for PyInstaller.",
+    )
+    parser.add_argument(
+        "--no-package",
+        action="store_true",
+        help="Keep the verified executable or folder without creating a ZIP or AppImage.",
+    )
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if show_option_help(parser, raw, OPTION_EXAMPLES):
+        return 0
+    args = parser.parse_args(raw)
     try:
         return build_edition(
             edition=args.edition,

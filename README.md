@@ -386,8 +386,17 @@ uv run --locked --extra standalone deploy.py
 ```
 
 Add `--no-package` for the executable alone. The default client edition ships
-without a device library. To bundle a validated library, pass
-`--edition extended --library-input PATH`.
+without a device library. To build the extended edition, point `--library-input`
+at the directory containing `manifest.json`, `programs_manifest.json` and the
+files they declare. Replace `../profiles/library` with that directory.
+
+```sh
+uv run --locked --extra standalone deploy.py --edition extended --library-input ../profiles/library
+uv run --locked --extra standalone deploy.py --help --release-root
+```
+
+The extended output has an `-extended` suffix. Use `--release-root DIR`
+to choose another output directory or `--help` to see all build options.
 
 Optional fields on protocol entries in the library manifest control the
 catalog display. Use `device_class` for the class filter and `preview_png`

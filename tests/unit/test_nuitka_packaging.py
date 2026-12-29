@@ -35,6 +35,25 @@ def _data_dest(cmd: list[str], flag: str = "--include-data-files=") -> set[str]:
     return {part.split("=", 1)[1].split("=", 1)[1] for part in cmd if part.startswith(flag)}
 
 
+@pytest.mark.parametrize(
+    "flag", ["--builder", "--edition", "--library-input", "--release-root", "--no-package"]
+)
+def test_deploy_option_help_without_build(flag: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert deploy.main(["--help", flag]) == 0
+    out = capsys.readouterr().out
+    assert flag in out and "python deploy.py" in out
+    assert flag in out.split("python deploy.py")[-1]
+
+
+def test_deploy_help_shows_extended_command(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        deploy.main(["--help"])
+    assert result.value.code == 0
+    out = capsys.readouterr().out
+    assert "python deploy.py --edition extended --library-input" in out
+    assert "build/release-nuitka" in out
+
+
 def test_command_safety_flags_and_pyinstaller_defaults_unchanged() -> None:
     work = Path("/tmp/nuitka-only-work")
     entry = work / "protobench_entry.py"
