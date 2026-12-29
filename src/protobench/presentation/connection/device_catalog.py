@@ -131,10 +131,14 @@ class _Preview(QWidget):
 
     def sizeHint(self) -> QSize:
         line = self.fontMetrics().lineSpacing()
+        if isinstance(self.parentWidget(), DeviceBanner):
+            return QSize(line * 12, line * 8)
         return QSize(line * 14, line * 9)
 
     def heightForWidth(self, width: int) -> int:
         line = self.fontMetrics().lineSpacing()
+        if isinstance(self.parentWidget(), DeviceBanner):
+            return min(9 * line, max(6 * line, width * 2 // 3))
         return min(11 * line, max(6 * line, width * 2 // 3))
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -212,8 +216,7 @@ class _Cards(QStyledItemDelegate):
         painter.setBrush(QColor(c["base"]))
         painter.drawRoundedRect(bounds, 14, 14)
         panel = bounds.adjusted(8, 8, -8, -3 * line)
-        tint = QColor(c[("ok", "series_2", "series_3")[row % 3]])
-        tint.setAlpha(30)
+        tint = QColor(c["highlight_soft" if selected else "alt_base"])
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(tint)
         painter.drawRoundedRect(panel, 9, 9)
@@ -222,14 +225,20 @@ class _Cards(QStyledItemDelegate):
         if image.isNull():
             icon.paint(painter, panel.adjusted(4, 4, -4, -4))
         else:
+            _draw_preview(painter, image, panel.adjusted(line, 3, -line, -3))
+        self._channel_badge(painter, panel, self._visible[row])
+        if selected:
             side = line * 3 // 2
-            inset = side + 4
-            _draw_preview(painter, image, panel.adjusted(inset, 3, -inset, -3))
             badge = QRect(panel.right() - side - 3, panel.top() + 3, side, side)
-            painter.setBrush(QColor(c["base"]))
+            painter.setBrush(QColor(c["highlight"]))
             painter.drawEllipse(badge)
-            icon.paint(painter, badge.adjusted(2, 2, -2, -2))
-            self._channel_badge(painter, panel, self._visible[row])
+            pen = QPen(QColor(c["highlighted_text"]), 1.6)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            x, y = badge.center().x(), badge.center().y()
+            step = max(1, side // 8)
+            painter.drawLine(x - step * 2, y, x - step, y + step)
+            painter.drawLine(x - step, y + step, x + step * 2, y - step * 2)
         title, _, kind = str(index.data()).rpartition("\n")
         text = QRect(panel.left() + 3, panel.bottom() + 4, panel.width() - 6, line + 2)
         font = self._view.font()
@@ -393,13 +402,14 @@ class DeviceCatalog(QDialog):
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
         row = QHBoxLayout()
-        row.addLayout(search_box, 27 if embedded else (11 if illustrated else 2))
-        row.addWidget(self.detail_scroll, 20 if embedded else (10 if illustrated else 3))
+        row.addLayout(search_box, 2 if embedded else (11 if illustrated else 2))
+        row.addWidget(self.detail_scroll, 1 if embedded else (10 if illustrated else 3))
         layout = QVBoxLayout(self)
         layout.addLayout(row, 1)
         if embedded:
             layout.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(self.fontMetrics().height())
+            row.setSpacing(self.fontMetrics().height() // 2)
+            self.detail_scroll.setMinimumWidth(21 * self.fontMetrics().height())
             self.detail_scroll.setObjectName("catalog_scroll")
             self._inline_card()
         else:
@@ -465,23 +475,25 @@ class DeviceCatalog(QDialog):
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(9)
         banner = DeviceBanner(self.ctx, self.card)
-        heading = QHBoxLayout(banner)
+        summary = QVBoxLayout(banner)
+        summary.setContentsMargins(0, 0, 0, 0)
+        summary.setSpacing(0)
+        heading = QHBoxLayout()
         line = self.fontMetrics().height()
-        heading.setContentsMargins(line, line, line, line)
+        heading.setContentsMargins(line, line // 2, line, line // 2)
         title = QVBoxLayout()
         self.eyebrow = _label(banner)
         self.eyebrow.setProperty("role", "eyebrow")
         self.class_icon = QLabel(banner)
         self.class_icon.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        self.command_count = _label(banner)
-        self.command_count.setProperty("role", "chip")
+        self.command_count = _label(banner.footer)
+        self.command_count.setProperty("role", "muted")
         self.command_count.setWordWrap(False)
-        self.protocol = _label(banner)
-        self.protocol.setProperty("role", "chip")
-        for small in (self.eyebrow, self.command_count, self.protocol):
-            font = small.font()
-            font.setPointSizeF(font.pointSizeF() * 0.87)
-            small.setFont(font)
+        self.protocol = _label(banner.footer)
+        self.protocol.setProperty("role", "eyebrow")
+        font = self.eyebrow.font()
+        font.setPointSizeF(font.pointSizeF() * 0.9)
+        self.eyebrow.setFont(font)
         title.addStretch()
         title.addWidget(self.eyebrow)
         title.addWidget(self.name)
@@ -490,24 +502,28 @@ class DeviceCatalog(QDialog):
         category.addWidget(self.class_icon)
         category.addWidget(self.device_type, 1)
         title.addLayout(category)
-        facts = QHBoxLayout()
-        facts.addWidget(self.command_count)
-        facts.addWidget(self.protocol)
-        facts.addStretch()
-        title.addLayout(facts)
         title.addStretch()
         heading.addLayout(title, 11)
         heading.addWidget(self.preview, 10)
-        content.addWidget(banner, 1)
+        summary.addLayout(heading)
+        facts = QHBoxLayout(banner.footer)
+        facts.setContentsMargins(line, line // 2, line, line // 2)
+        facts.addWidget(self.protocol, 1)
+        facts.addWidget(self.command_count)
+        summary.addWidget(banner.footer)
+        content.addWidget(banner)
         content.addWidget(self._inline_settings())
         self.examples_card = QFrame(self.card)
         self.examples_card.setProperty("role", "card")
         self.examples_layout = QVBoxLayout(self.examples_card)
+        self.examples_layout.setContentsMargins(line, line, line, line // 2)
+        self.examples_layout.setSpacing(2)
         self.examples_label = _label(self.examples_card)
         self.examples_label.setProperty("role", "heading")
         self.examples_layout.addWidget(self.examples_label)
         self.examples_layout.addWidget(self.example)
         content.addWidget(self.examples_card)
+        content.addStretch()
         for heading_label in (self.examples_label, self.connection):
             font = heading_label.font()
             font.setPointSizeF(font.pointSizeF() * 1.13)
@@ -517,6 +533,9 @@ class DeviceCatalog(QDialog):
         block = QFrame(self.card)
         block.setProperty("role", "card")
         fields = QVBoxLayout(block)
+        line = self.fontMetrics().height()
+        fields.setContentsMargins(line, line // 2, line, line)
+        self._quick.setHorizontalSpacing(line)
         top = QHBoxLayout()
         self.connection = _label(block)
         self.connection.setProperty("role", "heading")
@@ -566,6 +585,8 @@ class DeviceCatalog(QDialog):
             "usb.field.report": 1,
         }
         if self._embedded and key in quick:
+            label.setProperty("role", "muted")
+            widget.setMinimumHeight(2 * self.fontMetrics().height())
             self._quick_fields[widget] = label
             self._quick.addWidget(label, 0, quick[key])
             self._quick.addWidget(widget, 1, quick[key])
@@ -687,7 +708,6 @@ class DeviceCatalog(QDialog):
             self.parameters.setText(t("catalog_page.parameters"))
             self.parameters.setToolTip(t("catalog_page.parameters"))
             self.connection.setText(t("connection.title"))
-            self.protocol.setText(t("catalog_page.protocol"))
             self._example_tips()
         self._filter()
         if self._device:
@@ -744,11 +764,15 @@ class DeviceCatalog(QDialog):
         if self.filters:
             slug = d.entry.device_class
             group = self.filters.group_title(slug).upper()
+            protocol = self.ctx.t("catalog_page.protocol")
             name, sep, model = d.name.rpartition(" (")
             if name and sep and model.endswith(")"):
                 self.name.setText(name)
-                group = f"{group} / {model[:-1]}"
-            self.eyebrow.setText(group)
+                protocol = f"{protocol}   {model[:-1]}"
+            self.protocol.setText(protocol)
+            self.protocol.setToolTip(_tip(d.entry.key, d.entry.version))
+            channels = channel_labels(d, self.ctx)
+            self.eyebrow.setText(f"{group} / {channels}" if channels else group)
             self.name.setToolTip(_tip(self.details.text()))
             self.name.setAccessibleDescription(self.details.text())
             self.device_type.show()

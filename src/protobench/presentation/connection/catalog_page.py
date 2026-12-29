@@ -80,6 +80,7 @@ class CatalogFilters(QWidget):
         self.icons: dict[str, QToolButton] = {}
         self.strip = QFrame(self)
         self.strip.setProperty("role", "card")
+        self.strip.setObjectName("catalog_filters")
         buttons = QHBoxLayout(self.strip)
         line = self.fontMetrics().lineSpacing()
         buttons.setContentsMargins(4, 2, 4, 2)
@@ -100,7 +101,8 @@ class CatalogFilters(QWidget):
         self.search.addAction(ctx.icons.icon("search"), QLineEdit.ActionPosition.LeadingPosition)
         self.category.setMinimumContentsLength(6)
         self.category.setIconSize(QSize(line, line))
-        self.search.setMinimumHeight(2 * line)
+        self.search.setMinimumHeight(5 * line // 2)
+        self.category.setMinimumHeight(5 * line // 2)
         self.groups = QTabBar(self)
         self.groups.setObjectName("searchModes")
         self.groups.setExpanding(True)
@@ -179,7 +181,8 @@ class DeviceBanner(QFrame):
     def __init__(self, ctx: UiContext, parent: QWidget) -> None:
         super().__init__(parent)
         self._ctx = ctx
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.footer = QWidget(self)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         colors = self._ctx.themes.theme.colors
@@ -196,13 +199,20 @@ class DeviceBanner(QFrame):
         outline.addRoundedRect(QRectF(self.rect()), radius, radius)
         painter.setClipPath(outline)
         painter.drawPath(outline)
-        circle = QRect(self.width() // 2, self.height() // 2, self.width() // 2, self.width() // 2)
+        top = self.footer.y()
+        side = self.width() // 2
+        circle = QRect(side, top - side // 2, side, side)
         halo = QColor(colors["base"])
         halo.setAlpha(110)
         painter.setBrush(halo)
         painter.drawEllipse(circle.adjusted(-radius, -radius, radius, radius))
         painter.setBrush(QColor(colors["highlight_soft"]))
         painter.drawEllipse(circle)
+        painter.fillRect(0, top, self.width(), self.height() - top, QColor(colors["base"]))
+        painter.setPen(QColor(colors["border"]))
+        painter.drawLine(0, top, self.width(), top)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
         painter.end()
 
 
@@ -216,11 +226,18 @@ class ExampleButton(QToolButton):
         self.setCheckable(True)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.ctx, self.name, self.model = ctx, name, model
+        self.ctx, self.name = ctx, name
+        # The selected instrument is already named above this list.
+        tail = name.removeprefix(model).lstrip()
+        self._title = (
+            tail[1:].strip()
+            if name.startswith(model) and tail.startswith(("-", "\u2013", "\u2014", ":"))
+            else name
+        ) or name
 
     def sizeHint(self) -> QSize:
         line = self.fontMetrics().height()
-        return QSize(15 * line, 3 * line)
+        return QSize(15 * line, 5 * line // 2)
 
     def minimumSizeHint(self) -> QSize:
         return QSize(1, self.sizeHint().height())
@@ -230,32 +247,28 @@ class ExampleButton(QToolButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         active = self.isChecked()
-        focused = self.hasFocus() or self.underMouse()
-        p.setBrush(QColor(colors["highlight_soft" if active else "base"]))
-        p.setPen(QColor(colors["highlight" if active or focused else "border"]))
         line = self.fontMetrics().height()
+        fill = "highlight_soft" if active else "alt_base" if self.underMouse() else "base"
+        p.setBrush(QColor(colors[fill]))
+        p.setPen(QColor(colors["highlight" if self.hasFocus() else fill]))
         p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), line * 0.6, line * 0.6)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(colors["base" if active else "highlight_soft"]))
-        badge = QRect(line // 2, self.height() // 2 - line, line * 2, line * 2)
+        side = line * 3 // 2
+        badge = QRect(line // 3, (self.height() - side) // 2, side, side)
         p.drawEllipse(badge)
-        inset = line // 2
+        inset = (side - line) // 2
         self.ctx.icons.icon("validate" if active else "run").paint(
             p, badge.adjusted(inset, inset, -inset, -inset)
         )
-        x = line * 3
-        w = max(0, self.width() - x - line)
-        rect = QRect(x, self.height() // 2 - line, w, line)
+        rect = self.rect().adjusted(badge.right() + line // 2, 0, -line // 2, 0)
         font = self.font()
-        title = self.name.removeprefix(self.model + " - ") or self.name
-        for text, token, bold in ((title, "text", True), (self.model, "muted_text", False)):
-            font.setBold(bold)
-            p.setFont(font)
-            p.setPen(QColor(colors[token]))
-            p.drawText(
-                rect,
-                int(Qt.AlignmentFlag.AlignVCenter),
-                p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, w),
-            )
-            rect.translate(0, line)
+        font.setBold(active)
+        p.setFont(font)
+        p.setPen(QColor(colors["accent" if active else "text"]))
+        p.drawText(
+            rect,
+            int(Qt.AlignmentFlag.AlignVCenter),
+            p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, rect.width()),
+        )
         p.end()
