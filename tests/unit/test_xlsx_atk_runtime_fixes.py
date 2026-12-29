@@ -230,7 +230,6 @@ def rss_mib():
 
 gaps = []
 peak_rss = []
-last = [time.perf_counter()]
 timer = QTimer()
 timer.setInterval(10)
 def on_tick():
@@ -241,8 +240,13 @@ def on_tick():
 timer.timeout.connect(on_tick)
 
 import gc
+# Finish the initial plot render before measuring the export click and event loop.
+area.flush()
+app.processEvents()
 gc.collect()
+app.processEvents()
 rss_before = rss_mib()
+last = [time.perf_counter()]
 timer.start()
 elapsed = QElapsedTimer()
 elapsed.start()
@@ -253,8 +257,9 @@ while time.perf_counter() < spin_end:
     app.processEvents()
     time.sleep(0.002)
 timer.stop()
+gaps.append((time.perf_counter() - last[0]) * 1000.0)
 
-max_gap = max(gaps) if gaps else 0.0
+max_gap = max(gaps)
 rss_peak = max(peak_rss) if peak_rss else rss_before
 result = {
     "click_ms": click_ms,
