@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import subprocess
+import sys
 from typing import Any, cast
 
 import pytest
@@ -203,9 +205,7 @@ def test_byte_rule_rows_out_of_range_retarget_and_removal(tmp_path: Path) -> Non
 
 
 def test_rule_rows_insert_remove_scopes_and_crc_measured_budget() -> None:
-    from protobench.domain.expr import Code, Environment, ExprError, Limits, evaluate, parse
     from protobench.domain.frame.values import _Catalogue
-    from time import perf_counter
 
     tree = {
         "format": "protobench.protocol",
@@ -282,6 +282,24 @@ def test_rule_rows_insert_remove_scopes_and_crc_measured_budget() -> None:
     assert slow > fast > 0
     assert cat.cost("CRC-64/ECMA-182", bytes(4096)) == slow
 
+    _check_crc_budget()
+
+
+def test_crc_budget_under_200ms() -> None:
+    # Keep the functional check under coverage and time a fresh interpreter.
+    probe = subprocess.run(
+        [sys.executable, __file__], capture_output=True, text=True, check=True, timeout=30
+    )
+    assert float(probe.stdout) < 0.2
+
+
+def _check_crc_budget() -> float:
+    from time import perf_counter
+
+    from protobench.domain.expr import Code, Environment, ExprError, Limits, evaluate, parse
+    from protobench.domain.frame.values import _Catalogue
+
+    cat = _Catalogue()
     data = bytes(range(256)) * 256  # 64 KiB
     call = 'crc("CRC-64/ECMA-182", v)'
     source = "min(" + ",".join([call] * 19) + ")"
@@ -290,7 +308,8 @@ def test_rule_rows_insert_remove_scopes_and_crc_measured_budget() -> None:
     with pytest.raises(ExprError) as info:
         evaluate(parse(source, Limits()), {"v": data}, Environment(checksums=cat, limits=Limits()))
     elapsed = perf_counter() - t0
-    assert info.value.code is Code.BUDGET and elapsed < 0.2
+    assert info.value.code is Code.BUDGET
+    return elapsed
 
 
 def test_s3_cross_format_lossless_and_default_command(tmp_path: Path) -> None:
@@ -594,3 +613,7 @@ def test_f5_send_command_wrong_python_types_raise_invalid() -> None:
         session.close()
         for w in workers:
             w.join(2.0)
+
+
+if __name__ == "__main__":
+    print(_check_crc_budget())
