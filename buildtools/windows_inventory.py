@@ -89,8 +89,8 @@ class Source:
     path: str
 
 
-def _wheel_sources(sizes: set[int]) -> Iterator[tuple[str, Source]]:
-    for name in sorted(runtime_closure()):
+def _wheel_sources(sizes: set[int], names: set[str]) -> Iterator[tuple[str, Source]]:
+    for name in sorted(names):
         try:
             dist = metadata.distribution(name)
         except metadata.PackageNotFoundError:
@@ -111,10 +111,30 @@ def _wheel_sources(sizes: set[int]) -> Iterator[tuple[str, Source]]:
                 yield digest, Source(name, dist.version, item.as_posix())
 
 
-def source_index(sizes: set[int]) -> dict[str, list[Source]]:
+def _system_sources(paths: set[str]) -> Iterator[tuple[str, Source]]:
+    """Check only runtime DLLs observed in the payload, without searching the host."""
+    if sys.platform != "win32":
+        return
+    system = (Path(os.environ["SystemRoot"]) / "System32").resolve()
+    for name in sorted(paths & {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll"}):
+        path = system / name
+        if path.is_file() and path.resolve().parent == system:
+            version = file_version(path) or "unknown"
+            yield sha256(path), Source("windows", version, "System32/" + name)
+
+
+def source_index(sizes: set[int], payload: Iterable[str] = ()) -> dict[str, list[Source]]:
     """Index exact wheel matches, plus local interpreter files with no wheel RECORD."""
+    paths = {p.lower() for p in payload}
+    packages = runtime_closure()
+    # Older onefiles included the optional NumPy type checker and its native dependencies.
+    for name in ("mypy", "ast_serialize", "librt"):
+        if any(path.startswith(name + "/") for path in paths):
+            packages.add(normalise(name))
     matches: dict[str, list[Source]] = {}
-    for digest, source in _wheel_sources(sizes):
+    for digest, source in _system_sources(paths):
+        matches.setdefault(digest, []).append(source)
+    for digest, source in _wheel_sources(sizes, packages):
         matches.setdefault(digest, []).append(source)
     base = Path(sys.base_prefix)
     for directory in (base, base / "DLLs"):
@@ -214,7 +234,7 @@ class Snapshot:
             raise RuntimeError("changed or missing Windows payload catalogue")
         components = load_licences(catalogue.read_bytes())
         records = FileRecords(components, windows=True)
-        sources = source_index({p.stat().st_size for p in self._native.values()})
+        sources = source_index({p.stat().st_size for p in self._native.values()}, self._native)
         rows: list[dict[str, object]] = []
         for path, file in sorted(self._native.items()):
             digest = sha256(file)

@@ -245,3 +245,16 @@ def test_old_notices_and_unexpected_hardlinks_are_detected(isolated: Path, tmp_p
     with pytest.raises(RuntimeError, match="hard link"):
         inventory.Snapshot(tmp_path / "second").capture(root)
     assert external.read_bytes() == b"private"
+
+
+def test_only_observed_development_packages_are_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(inventory, "runtime_closure", lambda: {"numpy"})
+    seen: set[str] = set()
+
+    def sources(_sizes: set[int], packages: set[str]) -> tuple[()]:
+        seen.update(packages)
+        return ()
+
+    monkeypatch.setattr(inventory, "_wheel_sources", sources)
+    inventory.source_index(set(), ["ast_serialize/native.pyd", "mypy/plugin.pyd"])
+    assert seen == {"ast-serialize", "mypy", "numpy"}
