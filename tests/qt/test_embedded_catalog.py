@@ -58,6 +58,27 @@ def embedded(qtbot: QtBot, ui_ctx: UiContext) -> Iterator[DeviceCatalog]:
     yield page
 
 
+def test_card_grid_settles_near_scroll_boundary(embedded: DeviceCatalog) -> None:
+    view = embedded.devices
+    line = view.fontMetrics().lineSpacing()
+    # Four cards fit two rows in the full width, but not after a scrollbar
+    # appears if their size is based on the previous viewport.
+    for rows in (2, 1, 2):
+        view.setFixedSize(26 * line, (10 * rows + 2) * line)
+        for _ in range(8):
+            QApplication.processEvents()
+        widths = []
+        for _ in range(12):
+            QApplication.processEvents()
+            widths.append(view.viewport().width())
+        assert len(set(widths)) == 1
+        assert view.verticalScrollBar().isVisible() == (rows == 1)
+        last = view.visualItemRect(view.item(3))
+        assert last.right() < view.viewport().width()
+        if rows == 2:
+            assert last.bottom() < view.viewport().height()
+
+
 def test_inline_filters_combine_and_clear(embedded: DeviceCatalog, ui_ctx: UiContext) -> None:
     assert not embedded.isWindow()
     assert not embedded.apply_button.isVisible()

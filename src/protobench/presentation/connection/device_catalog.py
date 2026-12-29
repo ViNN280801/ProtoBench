@@ -165,21 +165,29 @@ class _Cards(QStyledItemDelegate):
         view: QListWidget,
         visible: list[CatalogDevice],
         image: Callable[[bytes], QImage],
+        *,
+        embedded: bool,
     ) -> None:
         super().__init__(view)
         self._ctx = ctx
         self._view = view
         self._visible = visible
         self._image = image
+        # The dialog gives more room to its preview and needs a denser grid.
+        self._min_width_lines = 12 if embedded else 11
 
     def sizeHint(
         self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
     ) -> QSize:
         line = self._view.fontMetrics().lineSpacing()
-        # IconMode wraps when the last tile reaches the viewport's right edge.
-        width = max(1, self._view.viewport().width() - 1)
-        columns = max(1, width // (11 * line))
-        tile_height = min(10 * line, max(9 * line, self._view.viewport().height() // 3))
+        # IconMode may measure with the scrollbar hidden and wrap with it visible.
+        # Use the same width in both passes so the last row cannot toggle the bar.
+        gutter = self._view.verticalScrollBar().sizeHint().width()
+        width = max(1, self._view.maximumViewportSize().width() - gutter - 1)
+        columns = max(1, width // (self._min_width_lines * line))
+        rows = max(1, (len(self._visible) + columns - 1) // columns)
+        available = (self._view.viewport().height() - 1) // rows
+        tile_height = min(10 * line, max(9 * line, available))
         return QSize(width // columns, tile_height)
 
     def paint(
@@ -312,7 +320,9 @@ class DeviceCatalog(QDialog):
             self.devices.setMouseTracking(True)
             self.devices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.devices.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-            self.devices.setItemDelegate(_Cards(ctx, self.devices, self._visible, self._image))
+            self.devices.setItemDelegate(
+                _Cards(ctx, self.devices, self._visible, self._image, embedded=embedded)
+            )
         self.category.setIconSize(QSize(side, side) * 0.75)
         self.none_found = _label(self)
         search_box = QVBoxLayout()
