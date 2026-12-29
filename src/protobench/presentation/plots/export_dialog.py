@@ -20,7 +20,7 @@ from typing import Any
 
 import shiboken6
 
-from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtCore import QLocale, QUrl, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -317,6 +317,7 @@ class ExportDialog(QDialog):
             self.method_combo.addItem(self._ctx.t(key), value)
         self.max_gap_spin = QDoubleSpinBox(self.aligned_widget)
         self.max_gap_spin.setObjectName("export_max_gap_ms")
+        self.max_gap_spin.setLocale(QLocale.c())
         self.max_gap_spin.setRange(0.0, 1_000_000_000.0)
         self.max_gap_spin.setDecimals(3)
         self.max_gap_spin.setValue(self._default_gap_ms)

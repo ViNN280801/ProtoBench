@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QLocale, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 from pytestqt.qtbot import QtBot
@@ -184,8 +184,9 @@ def test_r4_dialog_progress_bar_csv_120k_and_plot_rows_xlsx(
     area.shutdown()
 
 
+@pytest.mark.parametrize("locale", ["ru_RU", "en_US"])
 def test_r5_user_max_gap_not_wiped_by_method_or_base_change(
-    qtbot: QtBot, ui_ctx: UiContext
+    qtbot: QtBot, ui_ctx: UiContext, locale: str
 ) -> None:
     from protobench.application.export_layouts import (
         default_max_gap_for_samples,
@@ -194,6 +195,7 @@ def test_r5_user_max_gap_not_wiped_by_method_or_base_change(
 
     src = _source(200)
     dlg = ExportDialog(ui_ctx, plot_source=src)
+    dlg.setLocale(QLocale(locale))
     qtbot.addWidget(dlg)
     _select_data(dlg.layout_name_combo, "aligned")
     _select_data(dlg.method_combo, "auto")
