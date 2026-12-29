@@ -8,6 +8,8 @@ from functools import partial
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtWidgets import QMenu, QHeaderView, QApplication
 from protobench.application.settings import monitor
+from protobench.application.settings.facade import Settings
+from protobench.application.settings.keys import SettingKey
 from protobench.application.exchange import Exchange, VIEWS
 from protobench.presentation.areas.capture import CaptureControls
 from protobench.presentation.areas.log_time_picker import LogClock
@@ -167,6 +169,34 @@ class _EmptyList(QWidget):
         self.box.addWidget(self.view, 1)
         self.box.addWidget(self._empty)
 
+    def remember_widths(self, settings: Settings, keys: tuple[SettingKey[int], ...]) -> None:
+        """Bind the adjustable columns, leaving the last one free to fill the viewport."""
+        header = self.view.horizontalHeader()
+        restoring = False
+
+        def save(index: int, _old: int, width: int) -> None:
+            if not restoring and 0 <= index < len(keys) and width > 0:
+                settings.set(keys[index], min(width, monitor.MAX_COLUMN_WIDTH))
+
+        def restore(name: str) -> None:
+            nonlocal restoring
+            for index, key in enumerate(keys):
+                if key.name != name:
+                    continue
+                width = settings.get(key) or header.defaultSectionSize()
+                if header.sectionSize(index) == width:
+                    return
+                restoring = True
+                try:
+                    header.resizeSection(index, width)
+                finally:
+                    restoring = False
+
+        for key in keys:
+            restore(key.name)
+        header.sectionResized.connect(save)
+        self.destroyed.connect(settings.subscribe(restore))
+
     def add_side_pane(self, pane: QWidget) -> None:
         """Put ``pane`` to the right of the table, in a splitter."""
         self.box.removeWidget(self.view)
@@ -236,6 +266,8 @@ class ExchangeDock(QDockWidget):
         self.view.setColumnHidden(EXCHANGE_COLUMNS.index("client"), True)
         self.events_list = _EmptyList(len(EVENT_COLUMNS))
         self.problems_list = _EmptyList(len(PROBLEM_COLUMNS))
+        self.events_list.remember_widths(ctx.settings, monitor.EVENT_WIDTHS)
+        self.problems_list.remember_widths(ctx.settings, monitor.PROBLEM_WIDTHS)
         self.exchange_list.box.insertLayout(0, self._build_toolbar())
         self.exchange_list.add_side_pane(self._build_detail())
         self.decode.toggled.connect(self._on_decode)
@@ -586,6 +618,8 @@ class ExchangeDock(QDockWidget):
             monitor.CLOCK,
             monitor.TIME_ZONE,
             monitor.PRECISION,
+            *monitor.EVENT_WIDTHS,
+            *monitor.PROBLEM_WIDTHS,
         ):
             settings.reset(key)
         self._loading = True

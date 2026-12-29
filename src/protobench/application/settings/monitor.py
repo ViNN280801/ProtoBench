@@ -20,6 +20,16 @@ CLOCK = SettingKey("exchange/clock", "absolute", ChoiceCodec(TIMES))
 TIME_ZONE = SettingKey("exchange/time_zone", "UTC", StrCodec(128))
 PRECISION = SettingKey("exchange/precision", 6, IntCodec(0, 6))
 COLUMNS = SettingKey("exchange/columns", (), StrListCodec(12, 16))
+MAX_COLUMN_WIDTH = 8192
+# Zero lets the current Qt style supply the default width.
+EVENT_WIDTHS = (
+    SettingKey("exchange/event_time_width", 0, IntCodec(0, MAX_COLUMN_WIDTH)),
+    SettingKey("exchange/event_source_width", 0, IntCodec(0, MAX_COLUMN_WIDTH)),
+)
+PROBLEM_WIDTHS = (
+    SettingKey("exchange/problem_severity_width", 0, IntCodec(0, MAX_COLUMN_WIDTH)),
+    SettingKey("exchange/problem_where_width", 0, IntCodec(0, MAX_COLUMN_WIDTH)),
+)
 COLLAPSED = SettingKey("exchange/collapsed", False, BoolCodec(), in_profile=False)
 FOLDER = SettingKey("capture/folder", "", StrCodec(), in_profile=False)
 FORMAT = SettingKey("capture/format", "jsonl", ChoiceCodec(FORMATS))
@@ -41,6 +51,8 @@ KEYS: tuple[AnyKey, ...] = (
     TIME_ZONE,
     PRECISION,
     COLUMNS,
+    *EVENT_WIDTHS,
+    *PROBLEM_WIDTHS,
     COLLAPSED,
     FOLDER,
     FORMAT,
