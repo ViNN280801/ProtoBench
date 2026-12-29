@@ -200,3 +200,21 @@ def test_side_exchange_fits_the_minimum_window(desktop: Desktop, edge: Qt.DockWi
     scroll.setValue(scroll.maximum())
     QApplication.processEvents()
     assert window.childAt(dock.clear.mapTo(window, dock.clear.rect().center())) is dock.clear
+
+
+@pytest.mark.parametrize("section", ["terminal", "programs"])
+def test_wide_navigation_and_side_dock_leave_a_scrollable_workspace(
+    desktop: Desktop, section: str
+) -> None:
+    window = desktop.owner
+    desktop.ctx.translator.set_language("ru")
+    window.resize(960, 600)
+    dock = window.exchange
+    dock.show_tab(0)
+    window.dock_host.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    desktop.nav[section].click()
+    QApplication.processEvents()
+    drag(desktop.nav_splitter.handle(1), QPoint(window.width(), 0))
+    assert desktop.section == section
+    assert desktop.tab.isVisible() and dock.isVisible()
+    assert not clipped_widgets(window)

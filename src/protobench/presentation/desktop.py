@@ -187,7 +187,7 @@ class Desktop(Chrome):
             label = t("desktop.inventory", count=len(self._library))
         else:
             label = f"{t('app.name')} / {self.session.text().replace('&&', '&')}"
-        self.eyebrow.setText(label.upper())
+        self.eyebrow.set_caption(label.upper())
 
     def _refresh(self) -> None:
         if not self.section or self.owner.tabs.currentIndex() < 0:
@@ -382,11 +382,18 @@ class Desktop(Chrome):
         panel = self.owner.actions_["view_connection_panel"]
         with QSignalBlocker(panel):
             panel.setChecked(section == "connection")
-        # A side dock can leave less than a usable page width even at the default scale.
-        line = self.fontMetrics().height()
-        self.stack.setMinimumSize(38 * line, 0 if page is self.home else 21 * line)
         self.stack.setCurrentWidget(page)
         self._caption()
+        self._sync_page()
+
+    def _sync_page(self) -> None:
+        # Side docks can leave a narrow viewport. Keep the translated inspector tabs
+        # inside the program page and let the outer scroll area handle the overflow.
+        line = self.fontMetrics().height()
+        width = 38 * line
+        if self.section == "programs":
+            width = max(width, self.tab.programs.minimumSizeHint().width())
+        self.stack.setMinimumSize(width, 0 if self.section == "home" else 21 * line)
         self._actions()
         self._refresh()
 
@@ -629,8 +636,7 @@ class Desktop(Chrome):
     def restyle(self) -> None:
         super().restyle()
         if self.section:
-            self._actions()
-            self._refresh()
+            self._sync_page()
 
     def retranslate(self) -> None:
         super().retranslate()
@@ -638,5 +644,4 @@ class Desktop(Chrome):
         if self.section == "home":
             self._show_home()
         elif self.section:
-            self._actions()
-            self._refresh()
+            self._sync_page()

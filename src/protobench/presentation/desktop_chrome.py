@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from protobench.application.settings.app_keys import NAV_WIDTH
 from protobench.application.themes import contrast
 from protobench.presentation.areas.exchange_dock import ExchangeWindow
+from protobench.presentation.areas.workspace_cards import CardCaption
 from protobench.presentation.context import UiContext
 from protobench.presentation.panel_splitter import PanelSplitter
 
@@ -241,10 +242,8 @@ class Chrome(QWidget):
         heading = QHBoxLayout()
         captions = QVBoxLayout()
         captions.setSpacing(0)
-        self.eyebrow = QLabel(self)
-        self.eyebrow.setTextFormat(Qt.TextFormat.PlainText)
+        self.eyebrow = CardCaption(self, role="category")
         self.eyebrow.setObjectName("section_category")
-        self.eyebrow.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.title = QLabel(self)
         self.title.setObjectName("section_title")
         self.title.setTextFormat(Qt.TextFormat.PlainText)
