@@ -41,6 +41,34 @@ PROBLEM_COLUMNS = ("severity", "where", "what")
 SCOPES = ("current", "all")
 
 
+class ExchangeWindow(QMainWindow):
+    """The native dock separator belongs to the window hosting the exchange."""
+
+    def __init__(self, ctx: UiContext, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Widget)
+        self.setObjectName("desktop_workspace")
+        center = QWidget(self)
+        self.setCentralWidget(center)
+        self.content = QVBoxLayout(center)
+        self.content.setContentsMargins(0, 0, 0, 0)
+        self.content.setSpacing(0)
+        self.exchange = ExchangeDock(ctx, self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.exchange)
+        self.exchange.reset_height()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.isSeparator(event.position().toPoint())
+            and self.dockWidgetArea(self.exchange) == Qt.DockWidgetArea.BottomDockWidgetArea
+        ):
+            self.exchange.reset_height()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class _ExpandGrip(QWidget):
     """Keep the collapsed strip under the mouse until the upward drag ends."""
 
@@ -78,7 +106,7 @@ class _ExpandGrip(QWidget):
         return distance >= QApplication.startDragDistance()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        window = self.window()
+        window = self._dock.parentWidget()
         if self._dragging(event) and isinstance(window, QMainWindow):
             if self._line is None:
                 self._line = QRubberBand(QRubberBand.Shape.Line, window)
@@ -89,7 +117,7 @@ class _ExpandGrip(QWidget):
             self._line.hide()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        window = self.window()
+        window = self._dock.parentWidget()
         if event.button() == Qt.MouseButton.LeftButton and isinstance(window, QMainWindow):
             if self._dragging(event):
                 height = self._target(event, window)

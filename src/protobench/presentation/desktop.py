@@ -45,7 +45,7 @@ _TITLES = {"catalog": "catalog.title", "protocol": "desktop.editor", "history": 
 
 class Desktop(Chrome):
     def __init__(self, window: MainWindow, menus: tuple[QMenu, ...]) -> None:
-        super().__init__(window.ctx, window, self.navigate)
+        super().__init__(window.ctx, window, self.navigate, window.dock_host)
         self.owner = window
         self.section = ""
         self._return_to = "home"
@@ -69,9 +69,9 @@ class Desktop(Chrome):
         pages.setWidget(self.stack)
         pages.viewport().setAutoFillBackground(False)
         self.stack.setAutoFillBackground(False)
-        self.content.addWidget(pages, 1)
-        # A maximized window can still have a pending dock layout after restoreState().
-        # Keep its central widget alive through the first resize and move only the tabs.
+        # A restored maximized window can still have a pending native layout. Keep
+        # both the central widget and dock in their host and move only the tabs.
+        self.content.insertWidget(1, pages, 1)
         self.workspace = window.tabs
         self.stack.addWidget(self.workspace)
         self.home = QWidget(self.stack)
@@ -103,11 +103,6 @@ class Desktop(Chrome):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh)
         self.timer.start(250)
-        # Reparenting hides a widget. Keep the dock's restored visibility choice.
-        strip = window.exchange.strip
-        collapsed = not strip.isHidden()
-        self.content.addWidget(strip)
-        strip.setVisible(collapsed)
         layout = window.centralWidget().layout()
         assert layout is not None
         layout.addWidget(self)

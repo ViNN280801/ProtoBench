@@ -35,11 +35,12 @@ def test_exchange_opens_by_drag_and_keeps_the_native_separator(desktop: Desktop)
     assert not desktop.ctx.settings.get(monitor.COLLAPSED)
     chosen = dock.height()
     assert chosen >= 340
-    drag(window, QPoint(0, 80), _separator(window))
+    host = window.dock_host
+    drag(host, QPoint(0, 80), _separator(host))
     assert dock.minimumSizeHint().height() <= dock.height() < chosen
-    drag(window, QPoint(0, -window.height()), _separator(window))
+    drag(host, QPoint(0, -window.height()), _separator(host))
     assert dock.height() > chosen and desktop.stack.height() >= 10 * window.fontMetrics().height()
-    QTest.mouseDClick(window, Qt.MouseButton.LeftButton, pos=_separator(window))
+    QTest.mouseDClick(host, Qt.MouseButton.LeftButton, pos=_separator(host))
     QApplication.processEvents()
     assert dock.height() < chosen and dock.isVisible()
     dock.collapse.click()

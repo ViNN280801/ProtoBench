@@ -213,7 +213,7 @@ class PanelLayouts:
         tab = w.tabs.currentWidget()
         assert isinstance(tab, SessionTab)
         d = w.exchange
-        edge = _AREAS.index(w.dockWidgetArea(d))
+        edge = _AREAS.index(w.dock_host.dockWidgetArea(d))
         size = (
             self._percent(d.height(), w.height(), 35)
             if edge < 2
@@ -260,12 +260,13 @@ class PanelLayouts:
         d = w.exchange
         if not restore:
             d.setFloating(False)
-            w.addDockWidget(_AREAS[item.edge], d)
+            host = w.dock_host
+            host.addDockWidget(_AREAS[item.edge], d)
             d.restore_panel()
             if item.edge < 2:
-                w.resizeDocks([d], [w.height() * item.size // 100], Qt.Orientation.Vertical)
+                host.resizeDocks([d], [w.height() * item.size // 100], Qt.Orientation.Vertical)
             else:
-                w.resizeDocks([d], [w.width() * item.size // 100], Qt.Orientation.Horizontal)
+                host.resizeDocks([d], [w.width() * item.size // 100], Qt.Orientation.Horizontal)
             d.setFloating(bool(item.floating))
             if item.dock == 1:
                 d.collapse_panel()

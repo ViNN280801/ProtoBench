@@ -16,7 +16,6 @@ from PySide6.QtGui import (
     QActionGroup,
     QCloseEvent,
     QKeySequence,
-    QMouseEvent,
     QPaintEvent,
     QUndoGroup,
     QUndoStack,
@@ -34,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from protobench.presentation.areas.exchange_dock import ExchangeDock
+from protobench.presentation.areas.exchange_dock import ExchangeWindow
 from protobench.presentation.connection.discovery_qt import DiscoveryBridge
 
 from protobench.application.programs import ChannelSessionHandle
@@ -179,15 +178,12 @@ class MainWindow(QMainWindow):
         stack = QVBoxLayout(workspace)
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(0)
-        stack.addWidget(self.tabs, 1)
         self.setCentralWidget(workspace)
+        self.dock_host = ExchangeWindow(ctx, workspace)
+        stack.addWidget(self.dock_host)
+        self.dock_host.content.addWidget(self.tabs, 1)
+        self.exchange = self.dock_host.exchange
         self.bridge = DiscoveryBridge(ctx.discovery, ctx.aliases, parent=self)
-        self.exchange = ExchangeDock(ctx, self, self.not_implemented)
-        self.exchange.setObjectName("exchange_dock")
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.exchange)
-        # Start compact: at the minimum window size the session area needs the height
-        # (a saved window state restores the user's own dock height later).
-        self.exchange.reset_height()
         self.statusBar().setObjectName("status_bar")
         self.sessions = SessionManager(lambda n: ctx.t("session.default_name", number=n))
         self._tab_of: dict[str, SessionTab] = {}
@@ -202,7 +198,7 @@ class MainWindow(QMainWindow):
         self.rates = PathLabel("", self)
         self.statusBar().addPermanentWidget(self.rates)
         # Status messages must not hide the buttons for reopening the dock.
-        stack.addWidget(self.exchange.strip)
+        self.dock_host.content.addWidget(self.exchange.strip)
         self.exchange.strip.hide()
         self._rate_timer = QTimer(self)
         self._rate_timer.timeout.connect(self._rates)
@@ -1043,17 +1039,6 @@ class MainWindow(QMainWindow):
             self._refresh_undo()
             self._persist_sessions()
 
-    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self.isSeparator(event.position().toPoint())
-            and self.dockWidgetArea(self.exchange) == Qt.DockWidgetArea.BottomDockWidgetArea
-        ):
-            self.exchange.reset_height()
-            event.accept()
-            return
-        super().mouseDoubleClickEvent(event)
-
     def _toggle_dock(self, on: bool) -> None:
         if on:
             self.exchange.restore_panel()
@@ -1467,7 +1452,7 @@ class MainWindow(QMainWindow):
             self.resize(1280, 800)
         state = settings.get(keys.MAIN_STATE)
         if state:
-            self.restoreState(state)
+            self.dock_host.restoreState(state)
         names = settings.get(keys.SESSION_NAMES) if settings.get(keys.RESTORE_SESSIONS) else ()
         automatic = _auto_numbers(names, settings.get(keys.SESSION_AUTO_NUMBERS))
         ids = settings.get(keys.SESSION_PROFILES)
@@ -1513,7 +1498,7 @@ class MainWindow(QMainWindow):
         settings = self.ctx.settings
         self.layouts.persist()
         settings.set(keys.MAIN_GEOMETRY, bytes(self.saveGeometry().data()))
-        settings.set(keys.MAIN_STATE, bytes(self.saveState().data()))
+        settings.set(keys.MAIN_STATE, bytes(self.dock_host.saveState().data()))
         self._persist_sessions()
         self._final_save_failed = not self.flush_settings()
 

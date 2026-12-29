@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import partial
 
-from PySide6.QtCore import QByteArray, QSize, Qt
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSize, Qt
 from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPixmap, QResizeEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from protobench.application.settings.app_keys import NAV_WIDTH
+from protobench.application.themes import contrast
+from protobench.presentation.areas.exchange_dock import ExchangeWindow
 from protobench.presentation.context import UiContext
 from protobench.presentation.panel_splitter import PanelSplitter
 
@@ -98,6 +100,19 @@ class _Rail(QFrame):
         super().__init__(parent)
         self.buttons: dict[str, QPushButton] = {}
         self.full_width = 0
+        self.scroll = QScrollArea(self)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sections = QWidget()
+        self.top = QVBoxLayout(sections)
+        self.top.setContentsMargins(0, 0, 0, 0)
+        self.scroll.setWidget(sections)
+        self.scroll.viewport().setAutoFillBackground(False)
+        sections.setAutoFillBackground(False)
+        self.scroll.viewport().installEventFilter(self)
+        self.column = QVBoxLayout(self)
+        self.column.addWidget(self.scroll, 1)
 
     def set_labels(self, ctx: UiContext) -> None:
         for key, button in self.buttons.items():
@@ -105,20 +120,20 @@ class _Rail(QFrame):
             button.setText(label)
             button.setAccessibleName(label)
             button.setToolTip(label)
-        layout = self.layout()
-        assert layout is not None
-        margin = layout.contentsMargins()
-        width = max(button.sizeHint().width() for button in self.buttons.values())
-        self.full_width = width + margin.left() + margin.right() + 2 * self.frameWidth()
+        margin = self.column.contentsMargins()
+        self.label_width = max(button.sizeHint().width() for button in self.buttons.values())
+        self.full_width = self.label_width + margin.left() + margin.right() + 2 * self.frameWidth()
         self._fit_labels()
 
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        self._fit_labels()
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Resize and self.full_width:
+            self._fit_labels()
+        return super().eventFilter(watched, event)
 
     def _fit_labels(self) -> None:
+        fits = self.scroll.viewport().width() >= self.label_width
         for button in self.buttons.values():
-            label = button.accessibleName() if self.width() >= self.full_width else ""
+            label = button.accessibleName() if fits else ""
             if label != button.text():
                 button.setText(label)
 
@@ -132,14 +147,7 @@ class _Navigation(PanelSplitter):
         self._settings = ctx.settings
         self._width = self._settings.get(NAV_WIDTH)
         self._rail = rail
-        self._scroll = QScrollArea()
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setWidget(rail)
-        self._scroll.viewport().setAutoFillBackground(False)
-        rail.setAutoFillBackground(False)
-        self.addWidget(self._scroll)
+        self.addWidget(rail)
         self.addWidget(workspace)
         self.setStretchFactor(1, 1)
         self.splitterMoved.connect(self._remember)
@@ -151,11 +159,11 @@ class _Navigation(PanelSplitter):
 
     def fit_rail(self) -> None:
         line = self.fontMetrics().height()
-        gutter = self._scroll.verticalScrollBar().sizeHint().width()
+        gutter = self._rail.scroll.verticalScrollBar().sizeHint().width()
         minimum = 4 * line + gutter
         maximum = max(minimum, min(self.width() // 4, 20 * line))
-        self._scroll.setMinimumWidth(minimum)
-        self._scroll.setMaximumWidth(maximum)
+        self._rail.setMinimumWidth(minimum)
+        self._rail.setMaximumWidth(maximum)
         width = (
             round(line * self._width / 10)
             if self._width
@@ -176,7 +184,13 @@ class _Navigation(PanelSplitter):
 class Chrome(QWidget):
     """A single navigation surface shared by every session."""
 
-    def __init__(self, ctx: UiContext, parent: QWidget, go: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        ctx: UiContext,
+        parent: QWidget,
+        go: Callable[[str], None],
+        dock_host: ExchangeWindow | None = None,
+    ) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.bar = QHBoxLayout()
@@ -207,7 +221,7 @@ class Chrome(QWidget):
         self.rail = _Rail(self)
         self.rail.setObjectName("desktop_rail")
         self.rail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        rail = QVBoxLayout(self.rail)
+        rail = self.rail.column
         self.nav = self.rail.buttons
         self.group = QButtonGroup(self.rail)
         for key in SECTIONS:
@@ -218,8 +232,11 @@ class Chrome(QWidget):
             item.clicked.connect(partial(go, key))
             self.group.addButton(item)
             self.nav[key] = item
-            rail.addWidget(item)
-        rail.addStretch()
+            if key in ("history", "settings"):
+                rail.addWidget(item)
+            else:
+                self.rail.top.addWidget(item)
+        self.rail.top.addStretch()
 
         heading = QHBoxLayout()
         captions = QVBoxLayout()
@@ -242,10 +259,10 @@ class Chrome(QWidget):
         heading.addWidget(self.secondary)
         heading.addWidget(self.primary)
 
-        workspace = QWidget(self)
-        self.content = QVBoxLayout(workspace)
+        workspace = dock_host or QWidget(self)
+        self.content = dock_host.content if dock_host else QVBoxLayout(workspace)
         self.content.setContentsMargins(0, 0, 0, 0)
-        self.content.addLayout(heading)
+        self.content.insertLayout(0, heading)
         self.content.setSpacing(self.fontMetrics().height() * 2 // 3)
         self.nav_splitter = _Navigation(self, ctx, self.rail, workspace)
         layout = QVBoxLayout(self)
@@ -257,6 +274,7 @@ class Chrome(QWidget):
         self.nav_splitter.setHandleWidth(unit)
         rail.setContentsMargins(*([unit // 2] * 4))
         rail.setSpacing(unit // 3)
+        self.rail.top.setSpacing(rail.spacing())
         self.bar.setSpacing(unit // 2)
 
     def retranslate(self) -> None:
@@ -295,6 +313,9 @@ class Chrome(QWidget):
             )
             button.setIcon(icon)
             button.setIconSize(QSize(em * 5 // 3, em * 5 // 3))
+        active = c["accent"]
+        if contrast(active, c["highlight_soft"]) < 4.5:
+            active = c["text"]
         self.setStyleSheet(f"""
         QFrame#desktop_rail {{
             background: {c["base"]}; border: 1px solid {c["base"]}; border-radius: {em}px;
@@ -306,10 +327,12 @@ class Chrome(QWidget):
         }}
         QFrame#desktop_rail QPushButton:hover {{ background: {c["alt_base"]}; }}
         QFrame#desktop_rail QPushButton:checked {{
-            background: {c["highlight_soft"]}; color: {c["accent"]};
+            background: {c["highlight_soft"]}; color: {active};
         }}
-        QFrame#desktop_rail QPushButton:focus, QToolButton#desktop_session:focus,
-        QToolButton#desktop_brand:focus {{border: 1px solid {c["accent"]};}}
+        QFrame#desktop_rail QPushButton:focus {{
+            outline: none; border: 2px solid {c["accent"]};
+            padding: {em // 3 - 1}px {em // 2 - 1}px;
+        }}
         QLabel#section_title {{font-size: {em * 3 // 2}px; font-weight: bold;}}
         QLabel#section_category {{
             font-size: {max(10, em * 2 // 3)}px; font-weight: bold; color: {c["accent"]};
@@ -320,6 +343,9 @@ class Chrome(QWidget):
         }}
         QToolButton#desktop_brand {{
             font-size: {em * 6 // 5}px; color: {c["window_text"]}; font-weight: bold;
+        }}
+        QToolButton#desktop_brand:focus, QToolButton#desktop_session:focus {{
+            outline: none; border: 2px solid {c["accent"]}; padding: 1px;
         }}
         QToolButton#desktop_menu::menu-indicator {{image: none; width: 0;}}
         QTabWidget#session_tabs::pane, QTabWidget#work_tabs::pane {{

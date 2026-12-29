@@ -49,7 +49,7 @@ SCRIPT = textwrap.dedent(
             "theme_applied": ctx.themes.theme.id,
             "title_ok": window.windowTitle() == ctx.t("app.name"),
             "geometry": list(geom),
-            "dock_area": int(window.dockWidgetArea(window.exchange).value),
+            "dock_area": int(window.dock_host.dockWidgetArea(window.exchange).value),
             "panel_checked": bool(window.actions_["view_connection_panel"].isChecked()),
             "work_index": tab.work.currentIndex(),
             "exchange_page": window.exchange.tabs.currentIndex(),
@@ -103,8 +103,8 @@ SCRIPT = textwrap.dedent(
         tab.panel.apply_draft(entry.profile.channel, entry)
 
         window.setGeometry(QRect(40, 50, 1000, 640))
-        window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, window.exchange)
-        window.resizeDocks([window.exchange], [260], Qt.Orientation.Horizontal)
+        window.dock_host.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, window.exchange)
+        window.dock_host.resizeDocks([window.exchange], [260], Qt.Orientation.Horizontal)
         window.actions_["view_connection_panel"].setChecked(False)
         tab.work.setCurrentIndex(min(1, tab.work.count() - 1))
         window.exchange.tabs.setCurrentIndex(1)

@@ -23,7 +23,7 @@ def test_client_home_keeps_the_lower_actions_above_the_exchange_dock(
     assert desktop.section == "home"
     dock = window.exchange
     dock.show_tab(0)
-    window.resizeDocks([dock], [300], Qt.Orientation.Vertical)
+    window.dock_host.resizeDocks([dock], [300], Qt.Orientation.Vertical)
     QApplication.processEvents()
     assert dock.isVisible() and window.height() == 630
     page = desktop.home
@@ -59,7 +59,7 @@ def test_home_cards_fit_on_the_first_layout_after_dock_collapse(
     QApplication.processEvents()
     dock = window.exchange
     dock.show_tab(0)
-    window.resizeDocks([dock], [300], Qt.Orientation.Vertical)
+    window.dock_host.resizeDocks([dock], [300], Qt.Orientation.Vertical)
     QApplication.processEvents()
     page = desktop.home
     actions = [b for b in page.findChildren(QPushButton) if b.isVisible()]
