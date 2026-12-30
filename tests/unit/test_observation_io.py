@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import os
 from pathlib import Path
 from threading import Event
 from zlib import crc32
@@ -299,3 +300,190 @@ def test_input_links_are_not_followed(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         io.export_trace(link, Trace(SOURCE, ()))
     assert io.read_trace(real).records == (ROW,)
+
+
+def _wide_row(count: int) -> Record:
+    values = tuple(
+        BlockValue("v", f"sample[{i}].v", "u8", i, i + 1, 7, b"\x07", "mV", True)
+        for i in range(count)
+    )
+    return replace(
+        ROW,
+        raw=b"\x07" * count,
+        decoded=values,
+        frames=(FrameDecode("read", False, values, tx_id=1),),
+    )
+
+
+def test_large_decoded_snapshot_and_annotation_are_readable(tmp_path: Path) -> None:
+    row = _wide_row(6001)
+    path = tmp_path / "large.pbtrace"
+    io.export_trace(path, Trace(SOURCE, (row,)))
+    assert io.read_trace(path) == Trace(SOURCE, (row,))
+
+    path = tmp_path / "late.pbtrace"
+    writer = io.TraceWriter(path, SOURCE)
+    writer.offer(replace(row, decoded=(), frames=()))
+    writer.annotate(row)
+    writer.stop()
+    assert writer.wait(5) and writer.progress.state == "done"
+    assert io.read_trace(path) == Trace(SOURCE, (row,))
+
+
+def test_unreadable_snapshot_does_not_create_a_partial_file(tmp_path: Path) -> None:
+    from protobench_frames.receive.fields import MAX_FRAME_NODES
+
+    wide = _wide_row(MAX_FRAME_NODES + 1)
+    path = tmp_path / "invalid.pbtrace"
+    for row in (
+        replace(wide, frames=()),
+        replace(wide, decoded=()),
+        replace(ROW, peer="x" * 8193),
+        replace(ROW, args=(("k", "v"),) * 257),
+        replace(ROW, seq=-1),
+        replace(ROW, direction="unknown"),
+    ):
+        with pytest.raises(ValueError):
+            io.export_trace(path, Trace(SOURCE, (ROW, row)))
+        assert not path.exists()
+
+    writer = io.TraceWriter(path, SOURCE)
+    original = replace(wide, frames=(), decoded=())
+    writer.offer(original)
+    writer.annotate(replace(wide, decoded=()))
+    writer.stop()
+    assert writer.wait(5) and writer.progress.state == "io_error"
+    assert io.read_trace(path) == Trace(SOURCE, (original,), incomplete=True)
+
+
+def test_snapshot_checks_whole_line_before_creating_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "original.pbtrace"
+    trace = Trace(SOURCE, (ROW, replace(ROW, seq=36, raw=b"x" * 1024)))
+    io.export_trace(path, trace)
+    limit = max(map(len, path.read_bytes().splitlines(keepends=True)))
+    monkeypatch.setattr(io, "_MAX_LINE", limit)
+    exact = tmp_path / "exact.pbtrace"
+    io.export_trace(exact, trace)
+    assert io.read_trace(exact) == trace
+
+    monkeypatch.setattr(io, "_MAX_LINE", limit - 1)
+    too_big = tmp_path / "oversized.pbtrace"
+    with pytest.raises(ValueError):
+        io.export_trace(too_big, trace)
+    assert not too_big.exists()
+
+
+def test_snapshot_rejects_unreadable_metadata_and_excess_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "snapshot.pbtrace"
+    trace = Trace(SOURCE, (ROW, ROW))
+    for invalid in (
+        replace(trace, lost=-1),
+        replace(trace, source=replace(SOURCE, name="x" * 8193)),
+    ):
+        with pytest.raises(ValueError):
+            io.export_trace(path, invalid)
+    for name in ("_MAX_RECORDS", "_MAX_RETAINED"):
+        with monkeypatch.context() as local:
+            local.setattr(io, name, 1)
+            with pytest.raises(ValueError):
+                io.export_trace(path, trace)
+    assert not list(tmp_path.iterdir())
+
+
+def test_snapshot_refuses_existing_file_and_cleans_up_after_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "reads.pbtrace"
+    saved = Trace(SOURCE, (ROW,))
+    io.export_trace(path, saved)
+    before = path.read_bytes()
+    with pytest.raises(FileExistsError):
+        io.export_trace(path, Trace(SOURCE, ()))
+    assert path.read_bytes() == before
+
+    def fail_sync(fd: int) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as local:
+        local.setattr(os, "fsync", fail_sync)
+        with pytest.raises(OSError, match="sync failed"):
+            io.export_trace(tmp_path / "failed.pbtrace", saved)
+    assert list(tmp_path.iterdir()) == [path]
+    assert io.read_trace(path) == saved
+
+
+def test_snapshot_without_hard_links_still_refuses_existing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    from io import BytesIO
+
+    def no_links(source: Path, target: Path) -> None:
+        raise OSError(errno.EOPNOTSUPP, "links unavailable")
+
+    staged = tmp_path / "staged"
+    snapshot = Trace(SOURCE, (ROW,))
+    io.export_trace(staged, snapshot)
+    monkeypatch.setattr(os, "link", no_links)
+    target = tmp_path / "new.pbtrace"
+    io._publish_posix(staged, target)
+    assert io.read_trace(target) == snapshot
+
+    class Interrupted(BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.tell():
+                raise OSError("copy interrupted")
+            return super().read(size)
+
+    prefix = b"".join(staged.read_bytes().splitlines(keepends=True)[:2])
+    partial = tmp_path / "incomplete.pbtrace"
+    with monkeypatch.context() as local:
+        local.setattr(Path, "open", lambda *args: Interrupted(prefix))
+        with pytest.raises(OSError, match="copy interrupted"):
+            io._publish_posix(staged, partial)
+    assert io.read_trace(partial) == replace(snapshot, incomplete=True)
+
+    staged.write_bytes(b"different")
+    with pytest.raises(FileExistsError):
+        io._publish_posix(staged, target)
+    assert io.read_trace(target) == snapshot
+
+
+def test_snapshot_bounds_cover_the_full_field_list_and_repeated_payloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from protobench_frames.receive.fields import MAX_FRAME_NODES
+
+    path = tmp_path / "maximum.pbtrace"
+    row = replace(_wide_row(MAX_FRAME_NODES), frames=())
+    io.export_trace(path, Trace(SOURCE, (row,)))
+    assert io.read_trace(path).records == (row,)
+
+    monkeypatch.setattr(io, "_MAX_LINE", 1024)
+    field = replace(row.decoded[0], raw=b"v" * 100, value="voltage")
+    for oversized in (
+        replace(ROW, decoded=(field,) * 6),
+        replace(ROW, frames=(FrameDecode("x" * 700, False, (), "y" * 700),)),
+        replace(ROW, frames=(FrameDecode(None, False, ()),) * 4097),
+    ):
+        with pytest.raises(ValueError):
+            io.export_trace(tmp_path / "too-long.pbtrace", Trace(SOURCE, (oversized,)))
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_snapshot_does_not_double_charge_shared_binary_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "shared.pbtrace"
+    data = b"x" * 4096
+    field = BlockValue("raw", "raw", "bytes", 0, len(data), data, data)
+    row = replace(ROW, decoded=(field,))
+    snapshot = Trace(SOURCE, (row,))
+    io.export_trace(path, snapshot)
+    budget = row.memory_cost + len(path.read_bytes().splitlines(keepends=True)[1])
+    monkeypatch.setattr(io, "_MAX_RETAINED", budget)
+    assert io.read_trace(path) == snapshot

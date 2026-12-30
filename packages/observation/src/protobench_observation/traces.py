@@ -8,8 +8,9 @@ a complete recording from the recoverable prefix of an interrupted one.
 from __future__ import annotations
 
 from collections import OrderedDict, deque
-from collections.abc import Callable
-from dataclasses import asdict, fields, replace
+from collections.abc import Callable, Sized
+from dataclasses import fields, replace
+import errno
 import json
 from math import isfinite
 import os
@@ -17,6 +18,7 @@ from pathlib import Path
 from secrets import token_hex
 import shutil
 import stat
+from tempfile import TemporaryDirectory
 from threading import Condition, Thread
 from typing import BinaryIO, cast
 from zlib import crc32
@@ -26,10 +28,14 @@ from protobench_observation.observation import Source, Trace
 from protobench_core import ChannelKind
 from protobench_frames.expr import Value
 from protobench_frames import BlockValue
+from protobench_frames.receive.fields import MAX_FRAME_NODES
 
 type _Object = dict[str, object]
 type _Pending = tuple[bytes, int, bool]
 _MAX_LINE = 8 * MIB
+_MIN_BLOCK_JSON = len(b'["","","",0,0,0,"","",true]')
+_MAX_FRAMES = 4096
+_MAX_ARGS = 256
 _MAX_RECORDS = 200_000
 _MAX_RETAINED = 128 * MIB
 _MAX_PARTS = 1_000
@@ -49,12 +55,16 @@ def _unique(pairs: list[tuple[str, object]]) -> _Object:
     return value
 
 
-def _items(value: object, limit: int = 4096) -> list[object]:
+def _check_count(items: Sized, limit: int) -> None:
+    if len(items) > limit:
+        raise ValueError("too many items")
+
+
+def _items(value: object, limit: int) -> list[object]:
     if not isinstance(value, list):
         raise ValueError("expected list")
     items = cast(list[object], value)
-    if len(items) > limit:
-        raise ValueError("too many items")
+    _check_count(items, limit)
     return items
 
 
@@ -77,6 +87,13 @@ def _flag(value: object) -> bool:
     return value
 
 
+def _direction(value: object) -> str:
+    direction = _text(value)
+    if direction not in ("rx", "tx", "event"):
+        raise ValueError("invalid direction")
+    return direction
+
+
 def _bytes(value: object) -> bytes:
     text = _text(value, _MAX_LINE)
     result = bytes.fromhex(text)
@@ -96,22 +113,23 @@ def _value(value: object) -> Value:
 def _block(block: BlockValue) -> list[object]:
     data = block.value
     return [
-        block.id,
-        block.path,
-        block.kind,
-        block.start,
-        block.end,
-        {"hex": data.hex()} if isinstance(data, bytes) else data,
+        _text(block.id),
+        _text(block.path),
+        _text(block.kind),
+        _integer(block.start),
+        _integer(block.end, block.start),
+        {"hex": data.hex()} if isinstance(data, bytes) else _value(data),
         block.raw.hex(),
-        block.unit,
-        block.field,
+        None if block.unit is None else _text(block.unit),
+        _flag(block.field),
     ]
 
 
 def _decode_blocks(values: object) -> tuple[BlockValue, ...]:
     result: list[BlockValue] = []
-    for item in _items(values):
+    for item in _items(values, MAX_FRAME_NODES):
         key, path, kind, start, end, value, raw, unit, field = _items(item, 9)
+        data, payload = _value(value), _bytes(raw)
         result.append(
             BlockValue(
                 _text(key),
@@ -119,8 +137,8 @@ def _decode_blocks(values: object) -> tuple[BlockValue, ...]:
                 _text(kind),
                 _integer(start),
                 _integer(end, _integer(start)),
-                _value(value),
-                _bytes(raw),
+                payload if data == payload else data,
+                payload,
                 None if unit is None else _text(unit),
                 _flag(field),
             )
@@ -130,7 +148,7 @@ def _decode_blocks(values: object) -> tuple[BlockValue, ...]:
 
 def _decode_frames(values: object) -> tuple[FrameDecode, ...]:
     result: list[FrameDecode] = []
-    for item in _items(values):
+    for item in _items(values, _MAX_FRAMES):
         command, unsolicited, blocks, problem, ref = _items(item, 5)
         result.append(
             FrameDecode(
@@ -145,34 +163,65 @@ def _decode_frames(values: object) -> tuple[FrameDecode, ...]:
 
 
 def _wire(r: Record) -> _Object:
+    _check_count(r.args, _MAX_ARGS)
+    _check_count(r.raw, _MAX_LINE // 2)
     return {
-        "seq": r.seq,
-        "mono_ns": r.mono_ns,
-        "wall_ns": r.wall_ns,
-        "channel": r.channel,
-        "direction": r.direction,
+        "seq": _integer(r.seq),
+        "mono_ns": _integer(r.mono_ns),
+        "wall_ns": _integer(r.wall_ns),
+        "channel": ChannelKind(r.channel),
+        "direction": _direction(r.direction),
         "hex": r.raw.hex(),
         "length": len(r.raw),
-        "peer": r.peer,
-        "local": r.local,
-        "tx_ref": r.tx_ref,
-        "event": r.event,
-        "args": r.args,
-        "error": r.error,
-        "tls": r.tls,
-        "elapsed": r.elapsed,
-        "delta": r.delta,
+        "peer": _text(r.peer),
+        "local": _text(r.local),
+        "tx_ref": None if r.tx_ref is None else _integer(r.tx_ref),
+        "event": _text(r.event),
+        "args": [(_text(k), _text(v)) for k, v in r.args],
+        "error": _flag(r.error),
+        "tls": _flag(r.tls),
+        "elapsed": _integer(r.elapsed, -(1 << 63)),
+        "delta": _integer(r.delta, -(1 << 63)),
     }
 
 
+def _check_decoded_size(r: Record) -> None:
+    _check_count(r.frames, _MAX_FRAMES)
+    # A response can contain many more fields than frames. Bound each field list
+    # by the decoder budget and reject large repeated payloads before hex expansion.
+    remaining = _MAX_LINE - sum(len(f.command_id or "") + len(f.problem) for f in r.frames)
+    if remaining < 0:
+        raise ValueError("trace row too long")
+    for values in (r.decoded, *(f.decoded for f in r.frames)):
+        _check_count(values, MAX_FRAME_NODES)
+        remaining -= len(values) * _MIN_BLOCK_JSON
+        for block in values:
+            remaining -= 2 * len(block.raw) + len(block.id) + len(block.path) + len(block.kind)
+            if block.unit:
+                remaining -= len(block.unit)
+            if isinstance(block.value, bytes):
+                remaining -= 2 * len(block.value)
+            elif isinstance(block.value, str):
+                remaining -= len(block.value)
+            if remaining < 0:
+                raise ValueError("trace row too long")
+
+
 def _decoded(r: Record) -> _Object:
+    _check_decoded_size(r)
     return {
-        "command_id": r.command_id,
-        "unsolicited": r.unsolicited,
-        "problem": r.problem,
+        "command_id": None if r.command_id is None else _text(r.command_id),
+        "unsolicited": _flag(r.unsolicited),
+        "problem": _text(r.problem),
         "decoded": [_block(v) for v in r.decoded],
         "frames": [
-            [f.command_id, f.unsolicited, [_block(v) for v in f.decoded], f.problem, f.tx_id]
+            [
+                None if f.command_id is None else _text(f.command_id),
+                _flag(f.unsolicited),
+                [_block(v) for v in f.decoded],
+                _text(f.problem),
+                None if f.tx_id is None else _integer(f.tx_id),
+            ]
             for f in r.frames
         ],
     }
@@ -187,14 +236,14 @@ def _annotation(r: Record) -> _Object:
 
 
 def _decode_record(row: _Object, session: str) -> Record:
-    direction = _text(row["direction"])
-    if direction not in ("rx", "tx", "event"):
-        raise ValueError("invalid direction")
+    direction = _direction(row["direction"])
     raw = _bytes(row["hex"])
     if len(raw) != _integer(row["length"]):
         raise ValueError("inconsistent length")
     ref, command = row["tx_ref"], row["command_id"]
-    args = tuple((_text(k), _text(v)) for k, v in (_items(a, 2) for a in _items(row["args"], 256)))
+    args = tuple(
+        (_text(k), _text(v)) for k, v in (_items(a, 2) for a in _items(row["args"], _MAX_ARGS))
+    )
     return Record(
         session,
         _integer(row["seq"]),
@@ -242,8 +291,8 @@ class _Segment:
                 "version": 1,
                 "id": token,
                 "part": part,
-                "source": asdict(source),
-                "filtered": filtered,
+                "source": {f.name: _text(getattr(source, f.name)) for f in fields(Source)},
+                "filtered": _flag(filtered),
             }
         )
         self._crc = self.count = self.size = 0
@@ -285,15 +334,57 @@ class _Segment:
             os.fsync(self._stream.fileno())
 
 
-def export_trace(path: Path, trace: Trace) -> None:
-    """Save a snapshot in its supplied order. Never replace an existing capture."""
+def _write_snapshot(path: Path, trace: Trace) -> None:
+    # Unlike a rolling recording, an exported snapshot must fit in one reader view.
+    _check_count(trace.records, _MAX_RECORDS)
+    lost = _integer(trace.lost)
+    incomplete = _flag(trace.incomplete) or lost > 0
+    retained = 0
     with _Segment(path, trace.source, token_hex(16), 1, trace.filtered) as segment:
         for record in trace.records:
             if record.session != trace.source.session:
                 raise ValueError("different session")
-            segment.write(_json(_encode_record(record)))
+            data = _json(_encode_record(record))
+            retained += record.memory_cost + len(data) + 10
+            if retained > _MAX_RETAINED:
+                raise ValueError("snapshot exceeds trace reader budget")
+            segment.write(data)
             segment.count += 1
-        segment.seal(lost=trace.lost, incomplete=trace.incomplete or trace.lost > 0)
+        segment.seal(lost=lost, incomplete=incomplete)
+
+
+def _publish_posix(staged: Path, target: Path) -> None:
+    try:
+        os.link(staged, target)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV):
+            raise
+    # Volumes without hard links still allow exclusive creation. An I/O error
+    # during this copy leaves a recoverable prefix, as in a rolling recording.
+    with (
+        staged.open("rb") as source,
+        open(target, "xb", buffering=0, opener=lambda p, flags: os.open(p, flags, 0o600)) as output,
+    ):
+        while chunk := source.read(MIB):
+            if output.write(chunk) != len(chunk):
+                raise OSError("short trace write")
+        os.fsync(output.fileno())
+
+
+def export_trace(path: Path, trace: Trace) -> None:
+    """Validate and seal a snapshot before publication. Never replace another file.
+
+    On POSIX filesystems without hard links, a failed copy may leave a prefix
+    in the newly created file. Complete rows can be recovered with read_trace.
+    """
+    with TemporaryDirectory(dir=path.parent) as folder:
+        staged = Path(folder) / "snapshot"
+        _write_snapshot(staged, trace)
+        if os.name == "nt":
+            staged.rename(path)  # Windows rename refuses existing destinations.
+        else:
+            _publish_posix(staged, path)
 
 
 class TraceWriter:
