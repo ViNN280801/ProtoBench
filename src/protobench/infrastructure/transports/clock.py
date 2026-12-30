@@ -1,12 +1,5 @@
-"""The process-wide monotonic clock used by every channel."""
+"""Compatibility imports for :mod:`protobench_transports.clock`."""
 
-from __future__ import annotations
+import time as time
 
-import time
-
-
-class PerfCounterClock:
-    """Nanoseconds from ``time.perf_counter_ns`` behind the application Clock port."""
-
-    def monotonic_ns(self) -> int:
-        return time.perf_counter_ns()
+from protobench_transports.clock import PerfCounterClock as PerfCounterClock
