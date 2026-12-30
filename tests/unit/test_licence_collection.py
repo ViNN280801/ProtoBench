@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+RESOURCES = Path("packages/ui/src/protobench_ui/resources")
 sys.path.insert(0, str(ROOT))
 
 from buildtools import licence_collection as collection  # noqa: E402
@@ -31,6 +32,7 @@ def test_collection_is_self_contained_and_deduplicated(tmp_path: Path) -> None:
         "observation",
         "storage",
         "engine",
+        "ui",
     }
     merged: set[str] = set()
     all_ids: set[str] = set()
@@ -51,12 +53,12 @@ def test_collection_is_self_contained_and_deduplicated(tmp_path: Path) -> None:
             for name in (row["text"], *row["extra_texts"]):
                 assert f"texts/{name}" in overview
                 payload = (folder / "texts" / name).read_bytes()
-                assert payload == (ROOT / "src/protobench/resources/licences" / name).read_bytes()
+                assert payload == (ROOT / RESOURCES / "licences" / name).read_bytes()
                 assert data["texts"][name] == hashlib.sha256(payload).hexdigest()
         assert sorted(data["texts"]) == sorted(p.name for p in (folder / "texts").iterdir())
         if folder.name == "all":
             all_ids = set(records)
-            assert len(data["modules"]) == 7
+            assert len(data["modules"]) == 8
         if folder.name == "transports":
             assert "Optional [usb]" in overview
             assert "sys_platform != 'linux'" in overview
@@ -65,6 +67,10 @@ def test_collection_is_self_contained_and_deduplicated(tmp_path: Path) -> None:
             assert "reveng-crc-catalogue.txt" in data["texts"]
             assert "regex" not in data["modules"][0]["required"]
             assert "regex" in data["modules"][0]["extras"]["regex"]["components"]
+        if folder.name == "ui":
+            assert {"protobench-ui", "pyside6", "qt6", "protobench-icons"} <= records.keys()
+            assert not {"protobench", "nuitka-runtime", "hidapi"} & records.keys()
+            assert {"GPL-3.0.txt", "LGPL-3.0.txt", "MIT.txt"} <= data["texts"].keys()
         if folder.name == "engine":
             assert set(data["texts"]) == {"MIT.txt", "reveng-crc-catalogue.txt"}
     assert all_ids == merged
@@ -89,7 +95,7 @@ def test_single_module_and_existing_output(tmp_path: Path) -> None:
 
 def _checkout(tmp_path: Path) -> Path:
     source = tmp_path / "source"
-    resources = Path("src/protobench/resources")
+    resources = RESOURCES
     shutil.copytree(ROOT / resources / "licences", source / resources / "licences")
     for path in [
         ROOT / resources / "licences.toml",
@@ -109,13 +115,14 @@ def _checkout(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("file", "old", "new"),
     [
+        ("packages/ui/pyproject.toml", "psutil", "other"),
         ("packages/engine/pyproject.toml", "protobench-storage", "protobench-observation"),
         ("packages/transports/pyproject.toml", "sys_platform !=", "sys_platform =="),
         ("packages/storage/pyproject.toml", "PyYAML", "other"),
         ("packages/core/LICENSE", "MIT License", "Changed"),
-        ("src/protobench/resources/licences.toml", 'version = "build"', 'version = "stale"'),
+        (f"{RESOURCES}/licences.toml", 'version = "build"', 'version = "stale"'),
         (
-            "src/protobench/resources/licences.toml",
+            f"{RESOURCES}/licences.toml",
             '"pyside6-essentials", "pyside6"',
             '"pyside6-essentials", "other"',
         ),
@@ -126,8 +133,8 @@ def _checkout(tmp_path: Path) -> Path:
         ),
         ("packages/frames/reveng-crc-catalogue.txt", "CRC", "Other"),
         ("uv.lock", 'version = "7.1.0"', 'version = "7.1.1"'),
-        ("src/protobench/resources/licences.toml", 'text = "MIT.txt"', 'text = "../MIT.txt"'),
-        ("src/protobench/resources/licences/CNRI-Python.txt", "", ""),
+        (f"{RESOURCES}/licences.toml", 'text = "MIT.txt"', 'text = "../MIT.txt"'),
+        (f"{RESOURCES}/licences/CNRI-Python.txt", "", ""),
     ],
 )
 def test_stale_or_missing_evidence_prevents_publication(
@@ -156,7 +163,7 @@ def test_collection_cli_needs_only_the_checkout_and_standard_library(tmp_path: P
     assert "protobench-observation" not in data["modules"][0]["required"]
     result = subprocess.run([*cmd, "--module", "bad"], cwd=ROOT, capture_output=True, timeout=15)
     assert result.returncode == 2
-    for name in ("all", "storage"):
+    for name in ("all", "storage", "ui"):
         args = [] if name == "all" else ["--module", name]
         result = subprocess.run(
             [*cmd, "--collect", tmp_path / name, *args], cwd=ROOT, capture_output=True, timeout=15
@@ -172,7 +179,7 @@ def _linux_release(release: Path, version: str = "0.1.0.0", *, notices: bool = T
     (folder / "ProtoBench").write_bytes(b"program")
     (internal / "base_library.zip").write_bytes(b"library")
     if notices:
-        source = ROOT / "src/protobench/resources"
+        source = ROOT / RESOURCES
         resources = internal / "protobench/resources"
         shutil.copytree(source / "licences", resources / "licences")
         shutil.copyfile(source / "licences.toml", resources / "licences.toml")

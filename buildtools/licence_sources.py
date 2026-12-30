@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from buildtools.workspace import MEMBERS
+from buildtools.workspace import MEMBERS, UI_RESOURCES, source_roots
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = map(str, source_roots(ROOT))
 
-from protobench.application.licence_modules import (  # noqa: E402
+from protobench_ui.application.licence_modules import (  # noqa: E402
     CONDITIONAL,
     DEPENDENCIES,
     EXTRAS,
@@ -22,7 +22,7 @@ from protobench.application.licence_modules import (  # noqa: E402
     ModuleLicences,
     licence_modules,
 )
-from protobench.application.licences import (  # noqa: E402
+from protobench_ui.application.licences import (  # noqa: E402
     Component,
     LicencesError,
     load_licences,
@@ -193,7 +193,7 @@ def _check_manifest(
 
 def notice_book(root: Path = ROOT) -> NoticeBook:
     """Refuse a stale graph or incomplete notice set before creating any output."""
-    resources = root / "src/protobench/resources"
+    resources = root / UI_RESOURCES
     try:
         components = load_licences((resources / "licences.toml").read_bytes())
         modules = licence_modules(components)

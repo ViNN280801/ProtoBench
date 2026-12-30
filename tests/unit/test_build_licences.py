@@ -28,7 +28,7 @@ from protobench.application.licences import Component, load_licences  # noqa: E4
 
 pytestmark = pytest.mark.unit
 
-_RESOURCES = resources.files("protobench") / "resources"
+_RESOURCES = resources.files("protobench_ui") / "resources"
 _PAYLOAD = b"\x7fELF payload of a packing tool"
 _GOOD = hashlib.sha256(_PAYLOAD).hexdigest()
 

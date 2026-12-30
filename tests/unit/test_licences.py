@@ -22,7 +22,7 @@ from protobench.application.licences import (
 
 pytestmark = pytest.mark.unit
 
-_RESOURCES = resources.files("protobench") / "resources"
+_RESOURCES = resources.files("protobench_ui") / "resources"
 _ENTRY = (
     'id = "x"\nname = "X"\ngroup = "program"\nversion = "1"\nlicence = "MIT"\n'
     'copyright = "c"\nsource = "s"\nused = "u"\ntext = "MIT.txt"\n'

@@ -5,10 +5,10 @@ from importlib.resources import files
 
 import pytest
 
-from protobench.application.licence_modules import licence_modules
+from protobench.application.licence_modules import display_modules, licence_modules, ui_licences
 from protobench.application.licences import Component, LicencesError, load_licences
 
-CATALOGUE = load_licences((files("protobench") / "resources/licences.toml").read_bytes())
+CATALOGUE = load_licences((files("protobench_ui") / "resources/licences.toml").read_bytes())
 
 
 def ids(components: tuple[Component, ...]) -> set[str]:
@@ -26,6 +26,7 @@ def test_libraries_retain_their_own_records_and_share_only_required_notices() ->
         "observation",
         "storage",
         "engine",
+        "ui",
     ]
     assert ids(modules["core"].components) == {"protobench-core"}
     assert ids(modules["frames"].direct) == {"protobench-core", "reveng-crc-catalogue"}
@@ -54,9 +55,45 @@ def test_libraries_retain_their_own_records_and_share_only_required_notices() ->
         assert module.component.text == "MIT.txt"
         assert module.component in module.required
         assert not ids(module.transitive) & ids(module.direct)
-        if name != "desktop":
+        if name not in {"desktop", "ui"}:
             assert not module.bundled and not module.conditional
             assert not {"pyside6", "python", "numpy", "qt6", "psutil"} & ids(module.components)
+
+
+def test_ui_owns_the_editor_and_plot_notices_without_desktop_drivers() -> None:
+    modules = {m.id: m for m in licence_modules(CATALOGUE)}
+    ui = modules["ui"]
+    assert ui.component.id == "protobench-ui"
+    assert ids(ui.direct) == {
+        "protobench-core",
+        "protobench-engine",
+        "protobench-frames",
+        "protobench-observation",
+        "protobench-storage",
+        "protobench-transports",
+        "protobench-icons",
+        "icons",
+        "pyside6",
+        "numpy",
+        "psutil",
+        "pyqtgraph",
+        "pyyaml",
+        "regex",
+    }
+    assert {"shiboken6", "colorama", "libyaml", "regex-unicode-data"} <= ids(ui.transitive)
+    assert {"qt6", "qt-harfbuzz", "numpy-openblas-windows"} <= ids(ui.bundled)
+    assert not {"protobench", "pyusb", "pyserial", "nuitka-runtime", "python"} & ids(ui.components)
+    assert ids(ui.components) < ids(modules["desktop"].components)
+
+
+def test_embedded_view_accepts_only_a_complete_ui_subset() -> None:
+    ui = ui_licences(CATALOGUE)
+    assert display_modules(ui.components) == (ui,)
+    assert display_modules(CATALOGUE) == licence_modules(CATALOGUE)
+    other = next(c for c in CATALOGUE if c.id == "hidapi")
+    for invalid in (ui.components[1:], ui.components * 2, (*ui.components, other)):
+        with pytest.raises(LicencesError):
+            display_modules(invalid)
 
 
 def test_optional_extras_include_native_and_transitive_notices() -> None:

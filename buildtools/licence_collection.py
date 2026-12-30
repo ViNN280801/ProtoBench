@@ -12,8 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from buildtools.licence_sources import NoticeBook, notice_book
-from protobench.application.licence_modules import MODULE_IDS, LicenceExtra, ModuleLicences
-from protobench.application.licences import Component, LicencesError
+from protobench_ui.application.licence_modules import MODULE_IDS, LicenceExtra, ModuleLicences
+from protobench_ui.application.licences import Component, LicencesError
 
 
 def _ids(components: tuple[Component, ...]) -> list[str]:
@@ -176,7 +176,7 @@ def main() -> int:
         description="Collect source licences offline, including separately identified extras.",
         epilog=(
             "From the repository root, run python -m buildtools.licence_collection "
-            "--collect build/notices. Add --module engine to collect only Engine."
+            "--collect build/notices. Add --module ui to collect only the UI and its dependencies."
         ),
     )
     add_arguments(parser)

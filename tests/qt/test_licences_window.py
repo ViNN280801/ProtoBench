@@ -332,14 +332,32 @@ def test_shared_licence_roles_survive_live_translation_and_filter(
     assert ctx.t("licences.transitive") in window.values["modules"].text()
 
 
+def test_ui_catalogue_is_usable_without_the_desktop(qtbot: QtBot, ctx: UiContext) -> None:
+    from protobench.application.licence_modules import licence_modules
+
+    scope = next(m for m in licence_modules(ctx.licences) if m.id == "ui")
+    ctx.licences = scope.components
+    win = LicencesWindow(ctx)
+    qtbot.addWidget(win)
+    assert win.module.isEnabled()
+    assert win.module.findData("desktop") == -1
+    win.module.setCurrentIndex(win.module.findData("ui"))
+    assert win.selected() == scope.component
+    assert sorted(_visible_ids(win)) == sorted(c.id for c in scope.components)
+    for lang in ("en", "ru"):
+        ctx.translator.set_language(lang)
+        assert win.values["used"].text() == ctx.t("licences.purpose.ui")
+        assert win.text_view.toPlainText() == resource_text(ctx, "MIT.txt")
+
+
 def test_module_keyboard_selection_saved_immediately_and_restored_by_id(
     qtbot: QtBot, ctx: UiContext, window: LicencesWindow
 ) -> None:
     from protobench.application.settings.app_keys import LICENCES_MODULE
 
     QTest.keyClick(window.module, Qt.Key.Key_End)
-    assert window.module.currentData() == "engine"
-    assert ctx.settings.get(LICENCES_MODULE) == "engine"
+    assert window.module.currentData() == "ui"
+    assert ctx.settings.get(LICENCES_MODULE) == "ui"
     assert ctx.settings.registry.get(LICENCES_MODULE.name) is LICENCES_MODULE
     assert LICENCES_MODULE.name not in ctx.settings.profile_texts()
     window.search.setText("Nothing here")
@@ -347,9 +365,9 @@ def test_module_keyboard_selection_saved_immediately_and_restored_by_id(
     ctx.translator.set_language("ru")
     reopened = LicencesWindow(ctx)
     qtbot.addWidget(reopened)
-    assert reopened.module.currentData() == "engine"
+    assert reopened.module.currentData() == "ui"
     assert not reopened.search.text()
-    assert reopened.name_label.text() == "ProtoBench Engine"
+    assert reopened.name_label.text() == "ProtoBench UI"
     reopened.reset.click()
     assert ctx.settings.get(LICENCES_MODULE) == "all"
 

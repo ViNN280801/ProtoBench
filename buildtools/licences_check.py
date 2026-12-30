@@ -22,16 +22,16 @@ from packaging.requirements import Requirement
 
 from buildtools import licence_collection
 from buildtools.licence_sources import NoticeBook, notice_book
-from buildtools.workspace import source_roots
+from buildtools.workspace import UI_RESOURCES, source_roots
 
 ROOT = Path(__file__).resolve().parent.parent
-RESOURCES = ROOT / "src" / "protobench" / "resources"
+RESOURCES = ROOT / UI_RESOURCES
 RELEASE_DIR = ROOT / "build" / "release"
 LINUX_FOLDER = "protobench-*-pyinstaller-*-linux-*"
 
 sys.path[:0] = [str(path) for path in source_roots(ROOT)]
 
-from protobench.application.licences import (  # noqa: E402
+from protobench_ui.application.licences import (  # noqa: E402
     Component,
     LicencesError,
     covered_packages,
