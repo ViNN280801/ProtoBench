@@ -504,14 +504,31 @@ def test_reset_closed_dialog_does_nothing(
 
 def test_theme_list_keyboard_changes_the_theme(window: SettingsWindow, ui_ctx: UiContext) -> None:
     window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("view"))
-    window.theme_list.setFocus()
+    choices = window.theme_list
+    choices.setFocus()
+    choices.doItemsLayout()
     assert ui_ctx.settings.get(keys.THEME) == "light"
-    row = window.theme_list.currentRow()
-    QTest.keyClick(window.theme_list, Qt.Key.Key_Down)
-    assert window.theme_list.currentRow() == row + 1
-    expected = window.theme_list.item(row + 1).data(Qt.ItemDataRole.UserRole)
+    row = choices.currentRow()
+    origin = choices.visualItemRect(choices.currentItem())
+    # Down follows the column of swatches, which can wrap into a two-column grid.
+    selectable = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+    below: list[tuple[int, int]] = []
+    for index in range(choices.count()):
+        item = choices.item(index)
+        if item.isHidden() or item.flags() & selectable != selectable:
+            continue
+        rect = choices.visualItemRect(item)
+        if rect.top() > origin.bottom() and rect.left() <= origin.center().x() <= rect.right():
+            below.append((rect.top(), index))
+    assert below
+    _, target = min(below)
+    expected = choices.item(target).data(Qt.ItemDataRole.UserRole)
+
+    QTest.keyClick(choices, Qt.Key.Key_Down)
+    assert choices.currentRow() == target
     assert ui_ctx.settings.get(keys.THEME) == expected != "light"
-    QTest.keyClick(window.theme_list, Qt.Key.Key_Up)
+    QTest.keyClick(choices, Qt.Key.Key_Up)
+    assert choices.currentRow() == row
     assert ui_ctx.settings.get(keys.THEME) == "light"
 
 
