@@ -18,6 +18,8 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- The `protobench-observation` Python library logs exchanges, filters
+  replies and reads and writes offline traces without Qt or device drivers.
 - The `protobench-transports` Python library provides channel adapters
   and a loopback simulator. The simulator runs without Qt or device drivers.
 

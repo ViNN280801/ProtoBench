@@ -5,7 +5,9 @@ channel kinds and validation issues. [protobench-frames](frames/README.md)
 builds and decodes protocol frames. [protobench-transports](transports/README.md)
 exchanges bytes with a simulated device or a [channel adapter](transports/BACKENDS.md).
 Frames and transports each need core and work independently of one another.
-All three libraries run without Qt.
+[protobench-observation](observation/README.md) filters exchanges and
+reads and writes offline traces. It needs core and frames. All four
+libraries run without Qt.
 
 ## Build and install
 
@@ -16,6 +18,7 @@ Run these commands from the repository root. Each project has a separate
 uv build --package protobench-core --out-dir dist
 uv build --package protobench-frames --out-dir dist
 uv build --package protobench-transports --out-dir dist
+uv build --package protobench-observation --out-dir dist
 ```
 
 Each build produces a source archive and a wheel. For another project, copy
@@ -54,6 +57,23 @@ The command sends the low byte first. The expected output is
 Decoded one complete frame.
 ```
 
+### Inspect a decoded reply
+
+Use the core, frames and observation wheels. The
+[exchange example](examples/observation_log.py) first logs the raw reply.
+When decoding finishes, the example filters the updated row by command
+and prints `0.002000 temperature 21.5`. The
+[trace example](examples/observation_trace.py) saves a measurement with
+its unit, reopens the file and prints `Voltmeter 00 ff 255 mV`.
+
+```sh
+python -m pip install --no-index --find-links dist --only-binary=:all: protobench-observation==0.1.0.0.dev0
+python -I packages/examples/observation_log.py
+python -I packages/examples/observation_trace.py
+python -I packages/tests/test_observation.py -v
+python -I packages/tests/test_traces.py -v
+```
+
 ### Install the desktop application
 
 To install the desktop application from wheels, also run
@@ -67,11 +87,11 @@ with `python -m pip uninstall protobench` leaves the libraries installed.
 ## Develop from the checkout
 
 `uv run --locked -m protobench` resolves the libraries locally. For an
-editable install with pip, name all four projects in one command so pip
+editable install with pip, name all five projects in one command so pip
 can resolve the local versions.
 
 ```sh
-python -m pip install -e packages/core -e packages/frames -e packages/transports -e ".[dev]"
+python -m pip install -e packages/core -e packages/frames -e packages/transports -e packages/observation -e ".[dev]"
 ```
 
 To run the frame example without installing anything, set the two source paths
@@ -94,13 +114,15 @@ try {
 ```
 
 For the loopback example, replace `frames` with `transports` in the source
-paths and run `transport_loopback.py`. For the application, include `src`
-and all three library source directories from the same checkout. The
-application also needs its third-party dependencies.
+paths and run `transport_loopback.py`. For either observation example,
+keep core and frames and add `packages/observation/src`. For the application, include
+`src` and all four library source directories from the same checkout.
+The application also needs its third-party dependencies.
 
 ## Licences
 
 The code is distributed under the MIT licence. See the
 [core licence](core/LICENSE), [frames licence](frames/LICENSE),
-[transport licence](transports/LICENSE) and the
+[transport licence](transports/LICENSE), [observation licence](observation/LICENSE)
+and the
 [CRC RevEng data notice](frames/reveng-crc-catalogue.txt).

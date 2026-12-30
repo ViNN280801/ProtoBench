@@ -376,6 +376,10 @@ For a byte-level exchange, try the [loopback example](packages/examples/transpor
 It sends `PING` to a simulated device and reads the reply two bytes at a time.
 The [transport adapters](packages/transports/BACKENDS.md) use the same interface.
 
+Use [Observation](packages/observation/README.md) to save an exchange and
+filter the recorded replies offline. The [log example](packages/examples/observation_log.py)
+shows how to update a row when its decoded fields arrive later.
+
 ## Build
 
 **Nuitka is the default** for both editions in `deploy.py` and the `ci.py`
@@ -525,10 +529,11 @@ Selecting the current revision runs a control.
 The benchmark extracts the base offline with `git archive` under `build/bench`.
 Each revision loads its own sources. A missing base or a difference in the
 dependency lock or project manifests produces `BASE UNAVAILABLE`. The benchmark
-also recognizes two specific changes to the local packages. It checks the
-initial core and frames split against the old dependency graph. For the
-later transport split it checks both sets of manifests and locks against
-their recorded SHA-256 digests. External dependencies must match in both cases.
+also recognizes specific changes to the local packages. It checks the
+initial core and frames split against the old dependency graph. For each
+subsequent split (transports and observation), it checks both sets of
+manifests and locks against their recorded SHA-256 digests. External
+dependencies must match in every case.
 
 Each variant gets a warm-up and five measured rounds,
 alternating between revisions. Each start has a fresh Qt import as a reference.
@@ -574,6 +579,7 @@ never follows symbolic links.
 | [Core](packages/core) | Channel kinds and structured validation issues |
 | [Frames](packages/frames) | Protocol definitions, command resolution, checksums and decoding |
 | [Transports](packages/transports) | Channel settings, device adapters and loopback simulation |
+| [Observation](packages/observation) | Exchange history, filters and offline trace files |
 | [Domain](src/protobench/domain) | Application data types and compatibility imports for the libraries |
 | [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
 | [Infrastructure](src/protobench/infrastructure) | Files, transport integration and QtCore settings |
