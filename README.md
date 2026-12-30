@@ -365,6 +365,13 @@ On Windows, the native file dialog keeps state in the user registry.
 
 </details>
 
+## Reuse the protocol libraries
+
+Build and decode frames from a Python program without installing the desktop
+application, Qt or device drivers. [Install the libraries](packages/README.md)
+and try the [echo example](packages/examples/frame_roundtrip.py) with Python
+3.12 or 3.13. It splits the incoming frame between the two checksum bytes.
+
 ## Build
 
 **Nuitka is the default** for both editions in `deploy.py` and the `ci.py`
@@ -487,9 +494,10 @@ have separate suites.
   layer requires 85% and 75% respectively.
 - Hypothesis uses 200 examples with a fixed seed in the quick profile and 2,000
   in the full profile, including stateful tests and INI parser comparisons with Qt.
-- On Linux and macOS, mutmut must kill at least 60% of generated mutants for
-  translations and INI parsing. Timeouts are capped at 5%. Missing or inconsistent
-  outcomes fail the stage.
+- On Linux and macOS, mutation testing covers the core and frame libraries,
+  protocol and connection formats, receive patterns, translations and settings.
+  The tests must kill at least 60% of generated mutants. Timeouts are capped
+  at 5%. Missing or inconsistent outcomes fail the stage.
 - The executable stage runs `--check-start` on the built application and any
   Linux AppImage. On Windows it also checks that the executable's file and
   product versions match the four-part package version.
@@ -511,8 +519,13 @@ parent. Other branches and detached checkouts use the merge base with
 Selecting the current revision runs a control.
 
 The benchmark extracts the base offline with `git archive` under `build/bench`.
-A missing base or any difference in `pyproject.toml` or `uv.lock` produces
-`BASE UNAVAILABLE`. Each variant gets a warm-up and five measured rounds,
+Each revision loads its own sources. A missing base or a difference in the
+dependency lock or project manifests produces `BASE UNAVAILABLE`. For a base
+that predates the package split, the benchmark accepts only the two local
+libraries and their associated tooling paths. All external dependencies and
+other settings must match.
+
+Each variant gets a warm-up and five measured rounds,
 alternating between revisions. Each start has a fresh Qt import as a reference.
 The same median, first paint or wall time over the reference, must exceed
 1.5 times its baseline on two attempts to fail. History is diagnostic in
@@ -553,7 +566,9 @@ never follows symbolic links.
 
 | Layer | Responsibility |
 | --- | --- |
-| [Domain](src/protobench/domain) | Data types and validation issues expressed as translation keys |
+| [Core](packages/core) | Channel kinds and structured validation issues |
+| [Frames](packages/frames) | Protocol definitions, command resolution, checksums and decoding |
+| [Domain](src/protobench/domain) | Application data types and compatibility imports for the libraries |
 | [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
 | [Infrastructure](src/protobench/infrastructure) | Files, transport adapters and QtCore settings |
 | [Presentation](src/protobench/presentation) | PySide6 windows and controls |
