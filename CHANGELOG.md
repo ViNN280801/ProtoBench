@@ -18,6 +18,9 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- The `protobench-transports` Python library provides channel adapters
+  and a loopback simulator. The simulator runs without Qt or device drivers.
+
 - The Device catalog groups bundled profiles by instrument class. Search
   by name or ID, preview an instrument, edit its connection settings and
   choose a compatible example before connecting.

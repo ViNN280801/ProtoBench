@@ -372,6 +372,10 @@ application, Qt or device drivers. [Install the libraries](packages/README.md)
 and try the [echo example](packages/examples/frame_roundtrip.py) with Python
 3.12 or 3.13. It splits the incoming frame between the two checksum bytes.
 
+For a byte-level exchange, try the [loopback example](packages/examples/transport_loopback.py).
+It sends `PING` to a simulated device and reads the reply two bytes at a time.
+The [transport adapters](packages/transports/BACKENDS.md) use the same interface.
+
 ## Build
 
 **Nuitka is the default** for both editions in `deploy.py` and the `ci.py`
@@ -494,7 +498,7 @@ have separate suites.
   layer requires 85% and 75% respectively.
 - Hypothesis uses 200 examples with a fixed seed in the quick profile and 2,000
   in the full profile, including stateful tests and INI parser comparisons with Qt.
-- On Linux and macOS, mutation testing covers the core and frame libraries,
+- On Linux and macOS, mutation testing covers the core, frame and transport libraries,
   protocol and connection formats, receive patterns, translations and settings.
   The tests must kill at least 60% of generated mutants. Timeouts are capped
   at 5%. Missing or inconsistent outcomes fail the stage.
@@ -520,10 +524,11 @@ Selecting the current revision runs a control.
 
 The benchmark extracts the base offline with `git archive` under `build/bench`.
 Each revision loads its own sources. A missing base or a difference in the
-dependency lock or project manifests produces `BASE UNAVAILABLE`. For a base
-that predates the package split, the benchmark accepts only the two local
-libraries and their associated tooling paths. All external dependencies and
-other settings must match.
+dependency lock or project manifests produces `BASE UNAVAILABLE`. The benchmark
+also recognizes two specific changes to the local packages. It checks the
+initial core and frames split against the old dependency graph. For the
+later transport split it checks both sets of manifests and locks against
+their recorded SHA-256 digests. External dependencies must match in both cases.
 
 Each variant gets a warm-up and five measured rounds,
 alternating between revisions. Each start has a fresh Qt import as a reference.
@@ -568,9 +573,10 @@ never follows symbolic links.
 | --- | --- |
 | [Core](packages/core) | Channel kinds and structured validation issues |
 | [Frames](packages/frames) | Protocol definitions, command resolution, checksums and decoding |
+| [Transports](packages/transports) | Channel settings, device adapters and loopback simulation |
 | [Domain](src/protobench/domain) | Application data types and compatibility imports for the libraries |
 | [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
-| [Infrastructure](src/protobench/infrastructure) | Files, transport adapters and QtCore settings |
+| [Infrastructure](src/protobench/infrastructure) | Files, transport integration and QtCore settings |
 | [Presentation](src/protobench/presentation) | PySide6 windows and controls |
 
 [app.py](src/protobench/app.py) assembles the application. Qt streams, item

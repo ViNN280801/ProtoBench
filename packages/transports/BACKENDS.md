@@ -48,10 +48,14 @@ The expected output is `b'ok'`. An empty read on this adapter returns
 ## Own the connection
 
 Use one worker thread for opening, reading, writing and closing a backend.
-Another thread can call `cancel()` to interrupt a pending operation. Wait
-for the owner to finish before reusing the target. A stream read can
-return part of a message. Check the byte count from `write()` and the
-`Chunk` returned by `read()` in the calling protocol.
+Use finite read and write timeouts. Another thread can call `cancel()` to
+request interruption, but a pending system call may continue until it
+returns or times out. Wait for the owner to close the connection before
+reusing the target. After cancellation, create a fresh backend instance
+for USB, HID or Ethernet.
+
+A stream read can return part of a message. Check the byte count from
+`write()` and the `Chunk` returned by `read()` in the calling protocol.
 
 USB, HID and Ethernet take the selected `DeviceInfo` and a callback that
 returns a fresh `ScanResult`. The caller supplies the device inventory.
