@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Event, Thread
 
@@ -42,8 +42,10 @@ class ObservationIndex:
         self._capacity = capacity
         self._budget = budget
         self._cost = self._evicted = 0
-        self._ring: deque[Record] = deque()
-        self._matches: deque[Record] = deque()
+        # Arrival positions preserve display order across gaps and out-of-order decodes.
+        self._ring: OrderedDict[int, Record] = OrderedDict()
+        self._rx_positions: dict[int, int] = {}
+        self._matches: dict[int, Record] = {}
         self._request: tuple[int, Predicate, bool] = (0, Filters().compile(), False)
         self._stop = Event()
         self._wake = Event()
@@ -64,61 +66,86 @@ class ObservationIndex:
         self._stop.set()
         self._wake.set()
 
+    def _trim(self) -> None:
+        while self._ring and (self._cost > self._budget or len(self._ring) > self._capacity):
+            position, first = self._ring.popitem(last=False)
+            self._cost -= first.memory_cost
+            self._evicted += 1
+            self._matches.pop(position, None)
+            if self._rx_positions.get(first.seq) == position:
+                del self._rx_positions[first.seq]
+
     def _append(self, rows: tuple[Record, ...], match: Predicate, incremental: bool) -> None:
         for row in rows:
-            self._ring.append(row)
+            position = self._evicted + len(self._ring)
+            self._ring[position] = row
             self._cost += row.memory_cost
+            if row.direction == "rx":
+                self._rx_positions[row.seq] = position
             if incremental and match(self._trace.source, row):
-                self._matches.append(row)
-            while self._ring and (self._cost > self._budget or len(self._ring) > self._capacity):
-                first = self._ring.popleft()
-                self._cost -= first.memory_cost
-                self._evicted += 1
-                if self._matches and self._matches[0] is first:
-                    self._matches.popleft()
+                self._matches[position] = row
+            self._trim()
 
-    def _repair(self, updates: dict[int, Record]) -> None:
-        # An annotation that arrived after publication can change filter membership.
-        self._ring = deque(updates.get(row.seq, row) for row in self._ring)
-        self._cost = sum(row.memory_cost for row in self._ring)
-        while self._ring and self._cost > self._budget:
-            self._cost -= self._ring.popleft().memory_cost
-            self._evicted += 1
+    def _repair(self, updates: dict[int, Record], match: Predicate, incremental: bool) -> None:
+        inserted = False
+        for seq, row in updates.items():
+            position = self._rx_positions.get(seq)
+            if position is None:
+                continue
+            previous = self._ring[position]
+            self._cost += row.memory_cost - previous.memory_cost
+            self._ring[position] = row
+            if incremental:
+                if match(self._trace.source, row):
+                    inserted |= position not in self._matches
+                    self._matches[position] = row
+                else:
+                    self._matches.pop(position, None)
+        self._trim()
+        # Replacements preserve dict order. Only new matches can precede existing ones.
+        if inserted:
+            self._matches = {p: self._matches[p] for p in sorted(self._matches)}
+
+    def _consume(self, feed: LiveFeed, match: Predicate, rebuild: bool) -> bool:
+        rows, updates = feed.take()
+        if not (rows or updates or rebuild):
+            return feed.lost + self._evicted != self.page.lost or (
+                feed.incomplete and not self.page.incomplete
+            )
+        if updates:
+            self._repair(updates, match, not rebuild)
+        self._append(rows, match, not rebuild)
+        return True
 
     def _update(self) -> None:
         trace, feed = self._trace, self.feed
         revision, match, filtered = self._request
         rebuild = self.page.revision != revision
         if feed is not None:
-            rows, updates = feed.take()
-            if updates:
-                self._repair(updates)
-                self._matches.clear()
-                rebuild = True
-            if not rows and not rebuild and feed.lost + self._evicted == self.page.lost:
+            if not self._consume(feed, match, rebuild):
                 return
-            self._append(rows, match, not rebuild)
-            received = len(self._ring) + self._evicted + feed.lost
             lost = self._evicted + feed.lost
+            received = len(self._ring) + lost
+            last = self._ring[next(reversed(self._ring))] if self._ring else None
         else:
             received, lost = len(trace.records), trace.lost
-        history = trace.records if feed is None else self._ring
+            last = trace.records[-1] if trace.records else None
         if rebuild:
-            selected: deque[Record] = deque()
-            for row in history:
+            self._matches.clear()
+            history = enumerate(trace.records) if feed is None else self._ring.items()
+            for position, row in history:
                 if self._stop.is_set() or revision != self._request[0]:
                     return
                 if match(trace.source, row):
-                    selected.append(row)
-            self._matches = selected
+                    self._matches[position] = row
         if self._request[0] == revision:
             self.page = Page(
                 trace.source,
-                tuple(self._matches),
+                tuple(self._matches.values()),
                 received,
                 lost,
                 revision,
-                history[-1].wall_ns if history else None,
+                last.wall_ns if last else None,
                 trace.incomplete
                 or bool(lost)
                 or bool(trace.source.coverage)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, UTC
@@ -39,7 +39,9 @@ def _decoded_cost(values: tuple[BlockValue, ...]) -> int:
     size = getsizeof(values)
     for item in values:
         size += getsizeof(item) + getsizeof(item.raw) + 64
-        size += getsizeof(item.id) + getsizeof(item.path) + 32
+        size += getsizeof(item.id) + getsizeof(item.path) + getsizeof(item.kind) + 32
+        if item.value is not item.raw:
+            size += getsizeof(item.value)
         if item.unit:
             size += getsizeof(item.unit) + 16
     return size
@@ -125,8 +127,7 @@ class Record:
             size += getsizeof(self.problem) + 16
         size += _decoded_cost(self.decoded)
         if self.frames:
-            size += getsizeof(self.frames) + 64 * len(self.frames)
-            size += sum(_decoded_cost(frame.decoded) for frame in self.frames)
+            size += getsizeof(self.frames) + sum(_frame_decode_cost(f) for f in self.frames)
         return size
 
     @property
@@ -209,6 +210,11 @@ class Capture:
 type CaptureFactory = Callable[[Capture], Sink]
 
 
+def _chunk_cost(chunk_id: int) -> int:
+    # Ordered mapping slot, insertion order links and the retained integer key.
+    return 128 + getsizeof(chunk_id)
+
+
 class Exchange:
     """Bounded ring with amortized O(1) append and eviction per row."""
 
@@ -220,7 +226,8 @@ class Exchange:
         self._rx_pending: dict[tuple[bytes, int | None, str], deque[int]] = {}
         self._decoded: dict[int, _DecodedRow] = {}
         self._decoded_cost: dict[int, int] = {}
-        self._chunk_seqs: dict[int, int] = {}
+        self._chunk_seqs: OrderedDict[int, Record] = OrderedDict()
+        self._chunk_bytes = 0
         self._revision = 0
         self._lock = Lock()
         self._limit = limit
@@ -262,19 +269,31 @@ class Exchange:
             record = self._record(event)
             if record is None:
                 return
+            if isinstance(event, StateChanged) and event.state is not ChannelState.OPEN:
+                self._clear_pending()
             stored = self._append(record)
             # An oversized Rx can evict itself. Only retained rows can receive a frame.
             if isinstance(event, Rx) and self._ring:
                 if event.chunk_id:
-                    self._chunk_seqs[event.chunk_id] = stored.seq
-                    if len(self._chunk_seqs) > 256:
-                        self._chunk_seqs.pop(next(iter(self._chunk_seqs)), None)
+                    self._remember_chunk(event.chunk_id, stored)
                 else:
                     key = (stored.raw, stored.tx_ref, stored.peer)
                     self._rx_pending.setdefault(key, deque()).append(stored.seq)
-            elif isinstance(event, StateChanged) and event.state is not ChannelState.OPEN:
-                self._rx_pending.clear()
-                self._chunk_seqs.clear()
+
+    def _remember_chunk(self, chunk_id: int, row: Record) -> None:
+        # Order by the newest use of each id. Evicting a superseded row must
+        # leave the newer mapping intact, even across a long decoding delay.
+        if chunk_id in self._chunk_seqs:
+            self._chunk_seqs.move_to_end(chunk_id)
+        else:
+            self._chunk_bytes += _chunk_cost(chunk_id)
+        self._chunk_seqs[chunk_id] = row
+        self._trim()
+
+    def _clear_pending(self) -> None:
+        self._rx_pending.clear()
+        self._chunk_seqs.clear()
+        self._chunk_bytes = 0
 
     def _append(self, record: Record, *, physical: bool = True) -> Record:
         self._seq += 1
@@ -328,11 +347,15 @@ class Exchange:
 
     def enrich(self, record: Record) -> Record:
         """Return an immutable copy with decoded metadata attached (never mutates ring)."""
+        if record.session != self.session:
+            return record
         with self._lock:
             return self._enrich_locked(record)
 
     def enrichments(self, record: Record) -> tuple[FrameDecode, ...]:
         """All per-frame decoded entries paired to this physical Rx record."""
+        if record.session != self.session:
+            return ()
         with self._lock:
             stored = self._decoded.get(record.seq)
             return tuple(stored.entries) if stored else ()
@@ -341,14 +364,12 @@ class Exchange:
         """Pair only by exact chunk identity, or exact legacy raw/tx match consumed once."""
         if not self._ring:
             return None
-        first = self._ring[0].seq
         if event.chunk_id:
-            seq = self._chunk_seqs.get(event.chunk_id)
-            if seq is not None and first <= seq <= self._seq:
-                rec = self._ring[seq - first]
-                if rec.direction == "rx" and (not event.peer or rec.peer == event.peer):
-                    return rec
+            row = self._chunk_seqs.get(event.chunk_id)
+            if row is not None and (not event.peer or row.peer == event.peer):
+                return row
             return None
+        first = self._ring[0].seq
         key = (event.data, event.matched_tx_id, event.peer)
         pending = self._rx_pending.get(key)
         if not pending:
@@ -462,12 +483,17 @@ class Exchange:
         return None
 
     def _trim(self) -> None:
-        while len(self._ring) > self._limit or self._bytes > self._budget:
+        while self._ring and (
+            len(self._ring) > self._limit or self._bytes + self._chunk_bytes > self._budget
+        ):
             evicted = self._ring.popleft()
             self._bytes -= evicted.memory_cost
             self._bytes -= self._decoded_cost.pop(evicted.seq, 0)
             self._decoded.pop(evicted.seq, None)
             if evicted.direction == "rx":
+                if next(iter(self._chunk_seqs.values()), None) is evicted:
+                    chunk_id, _ = self._chunk_seqs.popitem(last=False)
+                    self._chunk_bytes -= _chunk_cost(chunk_id)
                 key = (evicted.raw, evicted.tx_ref, evicted.peer)
                 pending = self._rx_pending.get(key)
                 if pending and pending[0] == evicted.seq:
@@ -518,10 +544,9 @@ class Exchange:
     def clear(self) -> None:
         with self._lock:
             self._ring.clear()
-            self._rx_pending.clear()
+            self._clear_pending()
             self._decoded.clear()
             self._decoded_cost.clear()
-            self._chunk_seqs.clear()
             self._revision += 1
             self._lost = self._bytes = 0
 
