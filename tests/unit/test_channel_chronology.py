@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from protobench.application import exchange
+from protobench_observation import exchange
 from protobench.application.exchange import Exchange, Record
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.ports import WorkerBinding

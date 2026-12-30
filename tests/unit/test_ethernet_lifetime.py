@@ -778,7 +778,7 @@ def test_close_during_factory_never_opens_adapter() -> None:
 @pytest.mark.parametrize("mode", ["raw", "message", "idle"])
 @pytest.mark.parametrize("fail", [False, True])
 def test_late_packet_precedes_retry(monkeypatch: pytest.MonkeyPatch, mode: str, fail: bool) -> None:
-    from protobench.application import exchange as log
+    from protobench_observation import exchange as log
 
     class Clock(FakeClock):
         def monotonic_ns(self) -> int:
