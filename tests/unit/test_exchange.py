@@ -437,3 +437,14 @@ def test_read_on_deadline_cannot_answer_retry(fragment: bool) -> None:
     finally:
         worker.close()
         assert worker.join(1)
+
+
+def test_chunk_index_drops_evicted_ids_without_a_fixed_history_window() -> None:
+    log = Exchange("s", limit=4)
+    for seq in range(1, 400):
+        log.post(Rx(seq, b"x", chunk_id=seq))
+    assert set(log._chunk_seqs) == {396, 397, 398, 399}
+    log.resize(1)
+    assert set(log._chunk_seqs) == {399}
+    log.clear()
+    assert not log._chunk_seqs

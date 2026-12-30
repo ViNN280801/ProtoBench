@@ -95,11 +95,6 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(page.export(), Trace(trace.source, (rows[0], rows[2]), True, True, 4))
         self.assertEqual(trace.records, rows)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_first_of_257_live_chunks_can_still_receive_updates(self) -> None:
         log = Exchange("test", limit=257)
         for seq in range(1, 258):
@@ -160,3 +155,7 @@ if __name__ == "__main__":
         self.assertTrue(feed.incomplete)
         (queued,) = feed.drain()
         self.assertEqual(len(queued.frames), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

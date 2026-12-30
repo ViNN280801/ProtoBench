@@ -1,10 +1,13 @@
 """Live and offline review use the same background filter."""
 
 import time
+from unittest.mock import patch
 
-from protobench.application.exchange import Exchange
+import pytest
+
+from protobench.application.exchange import Exchange, Record
 from protobench.application.observation import LiveFeed, Source, Trace
-from protobench.application.observation_filters import Filters, Rule
+from protobench.application.observation_filters import Filters, Predicate, Rule
 from protobench.application.observation_index import ObservationIndex
 from protobench.domain.receive import Received
 from protobench.domain.transport import ChannelState, Frame, Rx, StateChanged
@@ -79,5 +82,127 @@ def test_offline_search_carries_incomplete_flag_and_never_changes_original() -> 
         wait_for(index, rev, 1)
         assert index.page.rows == original.records
         assert index.page.export().filtered
+    finally:
+        index.close()
+
+
+def _manual_index(feed: LiveFeed, *, capacity: int = 256, budget: int = 65536) -> ObservationIndex:
+    # Step the actual worker synchronously to inspect one publication at a time.
+    with patch("protobench_observation.observation_index.Thread"):
+        return ObservationIndex(
+            Trace(Source("s", "Meter"), ()), feed, capacity=capacity, budget=budget
+        )
+
+
+def _decode(seq: int, command: str, *, matched: bool = False) -> Frame:
+    answer = Received(b"x", b"x", seq, command_id=command)
+    return Frame(seq, b"x", seq if matched else None, received=answer, chunk_id=seq)
+
+
+def test_dropped_annotation_marks_the_published_page_incomplete_immediately() -> None:
+    log = Exchange("s")
+    feed = LiveFeed(log, queue_bytes=2048)
+    index = _manual_index(feed)
+    try:
+        log.post(Rx(1, b"x", chunk_id=1))
+        index._update()
+        original = index.page
+        assert not original.incomplete
+        log.post(_decode(1, "x" * 4096))
+        assert feed.incomplete
+        index._update()
+        page = index.page
+        assert page.incomplete and page.export().incomplete
+        assert page.rows == original.rows and page.lost == 0 and page.received == 1
+        index._update()
+        assert index.page is page
+    finally:
+        index.close()
+
+
+def test_only_a_late_row_is_reweighed_and_filtered(monkeypatch: pytest.MonkeyPatch) -> None:
+    checked: list[int] = []
+    weighed: list[int] = []
+
+    class CountingFilters(Filters):
+        def compile(self) -> Predicate:
+            matches = super().compile()
+
+            def counted(source: Source, row: Record) -> bool:
+                checked.append(row.seq)
+                return matches(source, row)
+
+            return counted
+
+    log = Exchange("s")
+    index = _manual_index(LiveFeed(log))
+    try:
+        index.search(CountingFilters(direction="rx"))
+        for seq in range(1, 65):
+            log.post(Rx(seq, b"x", chunk_id=seq))
+        index._update()
+        old = index.page
+        checked.clear()
+        log.post(_decode(17, "changed"))
+        cost: property = vars(Record)["memory_cost"]
+
+        def measured(row: Record) -> int:
+            weighed.append(row.seq)
+            return int(cost.__get__(row, Record))
+
+        monkeypatch.setattr(Record, "memory_cost", property(measured))
+        index._update()
+        assert index.page.rows[16].command_id == "changed"
+        assert old.rows[16].command_id is None
+        assert checked == [17]
+        assert weighed and set(weighed) == {17}
+    finally:
+        index.close()
+
+
+def test_reordered_patches_change_membership_and_preserve_gaps_after_eviction() -> None:
+    log = Exchange("s")
+    feed = LiveFeed(log, queue_rows=4)
+    index = _manual_index(feed, capacity=4)
+    try:
+        index.search(Filters(rules=(Rule("command", "keep"),)))
+        for seq in range(1, 6):
+            log.post(Rx(seq, b"x", chunk_id=seq))
+        index._update()
+        for seq in (5, 3, 4, 1):
+            log.post(_decode(seq, "keep"))
+        index._update()
+        assert [row.seq for row in index.page.rows] == [3, 4, 5]
+        log.post(_decode(2, "keep"))
+        log.post(_decode(3, "drop", matched=True))
+        log.post(_decode(4, "extra"))
+        index._update()
+        assert [(r.seq, len(r.frames)) for r in index.page.rows] == [(2, 1), (4, 2), (5, 1)]
+        log.post(Rx(6, b"x", chunk_id=6))
+        index._update()
+        assert [r.seq for r in index.page.rows] == [4, 5]
+        assert index.page.received == 6 and index.page.lost == 2
+        index.search(Filters())
+        index._update()
+        assert [r.seq for r in index.page.rows] == [3, 4, 5, 6]
+    finally:
+        index.close()
+
+
+def test_late_row_can_evict_itself_and_older_rows_without_reappearing() -> None:
+    log = Exchange("s")
+    index = _manual_index(LiveFeed(log), budget=4096)
+    try:
+        for seq in range(1, 4):
+            log.post(Rx(seq, b"x", chunk_id=seq))
+        index._update()
+        log.post(_decode(2, "x" * 8192))
+        index._update()
+        assert [r.seq for r in index.page.rows] == [3]
+        assert index.page.lost == 2 and index.page.received == 3
+        log.post(_decode(1, "again"))
+        index._update()
+        assert [r.seq for r in index.page.rows] == [3]
+        assert index.page.lost == 2
     finally:
         index.close()
