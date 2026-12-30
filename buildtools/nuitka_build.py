@@ -30,7 +30,7 @@ from importlib import metadata
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from buildtools import frozen_serial_smoke, package, windows_inventory
+from buildtools import frozen_serial_smoke, package, windows_inventory, workspace
 
 ROOT = package.ROOT
 WORK = package.BUILD / "nuitka"
@@ -230,10 +230,7 @@ def environment(base: Mapping[str, str] | None = None) -> dict[str, str]:
     patchelf = str(PATCHELF_BIN_DIR)
     parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and p != patchelf]
     env["PATH"] = os.pathsep.join([patchelf, *parts])
-    src = str(ROOT / "src")
-    existing_py = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and p != src]
-    env["PYTHONPATH"] = os.pathsep.join([src, *existing_py])
-    return env
+    return workspace.with_sources(ROOT, env)
 
 
 def _check_work_isolated(work: Path) -> None:

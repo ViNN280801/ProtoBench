@@ -22,7 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import cast
 
-from buildtools import package
+from buildtools import package, workspace
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECK_PREFIX = "CHECK-SERIAL-SMOKE "
@@ -157,9 +157,7 @@ def _environment(scratch: Path) -> dict[str, str]:
             "QT_QPA_PLATFORM": "offscreen",
         }
     )
-    source = str(ROOT / "src")
-    env["PYTHONPATH"] = source + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    return env
+    return workspace.with_sources(ROOT, env)
 
 
 def _run_process(

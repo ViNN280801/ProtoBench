@@ -13,8 +13,8 @@ An empty stage selection is an error (exit 2).
 
 Without ``--no-venv`` the script creates ``venv312`` with uv (Python 3.12), installs the
 project from ``uv.lock`` and runs itself again inside it; an install stamp (hash of
-``pyproject.toml``, ``uv.lock`` and the extras) skips a repeated install. With ``--no-venv``
-(CI runners) it installs ``-e .[dev]`` (``+standalone`` for ``exe``) into the running Python.
+the three project manifests, ``uv.lock`` and the extras) skips a repeated install.
+With ``--no-venv`` it installs both libraries and the application in editable mode.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from buildtools import BUILDERS, DEFAULT_BUILDER, ci_presets  # noqa: E402
+from buildtools import BUILDERS, DEFAULT_BUILDER, ci_presets, workspace  # noqa: E402
 from buildtools.cli_help import show_option_help  # noqa: E402
 
 VENV = ROOT / "venv312"
@@ -72,7 +72,16 @@ OPTION_EXAMPLES = {
     "--skip-test": "--skip-test --skip-coverage",
     "--skip-mutation": "--skip-mutation --stages test,mutation",
 }
-LINT_PATHS = ("src", "tests", "buildtools", "ci.py", "deploy.py")
+LINT_PATHS = (
+    "src",
+    *(f"{member}/src" for member in workspace.MEMBERS),
+    "packages/examples",
+    "packages/tests",
+    "tests",
+    "buildtools",
+    "ci.py",
+    "deploy.py",
+)
 STAMP_NAME = "ci-install.sha256"
 INSIDE_ENV = "PROTOBENCH_CI_INSIDE_VENV"
 COVERAGE_JSON = ROOT / "build" / "coverage" / "coverage.json"
@@ -297,7 +306,9 @@ def extras_for(stages: Sequence[str]) -> str:
 def install_stamp(extras: str) -> str:
     """Hash of what the install depends on."""
     digest = hashlib.sha256()
-    for name in ("pyproject.toml", "uv.lock"):
+    manifests = [f"{member}/pyproject.toml" for member in workspace.MEMBERS]
+    for name in ("pyproject.toml", "uv.lock", *manifests):
+        digest.update(name.encode())
         path = ROOT / name
         digest.update(path.read_bytes() if path.exists() else b"")
     digest.update(extras.encode())
@@ -330,7 +341,9 @@ def stage_env(args: argparse.Namespace, stages: Sequence[str]) -> bool:
         env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(VENV))
         ok = run(["uv", "sync", "--locked", *flags], env)
     else:
-        ok = run(py("-m", "pip", "install", "-e", f".[{extras}]"))
+        # pip does not resolve the local sources declared in tool.uv.sources.
+        libraries = [arg for member in workspace.MEMBERS for arg in ("-e", member)]
+        ok = run(py("-m", "pip", "install", *libraries, "-e", f".[{extras}]"))
     if ok:
         path.write_text(stamp + "\n", "utf-8")
     return ok
@@ -345,7 +358,7 @@ def stage_lint(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
     """ruff check and the import-linter layer contracts (A1)."""
     if not run(py("-m", "ruff", "check", *LINT_PATHS)):
         return False
-    return run([console_script("lint-imports")])
+    return run([console_script("lint-imports")], workspace.with_sources(ROOT, os.environ))
 
 
 def stage_types(_args: argparse.Namespace, _stages: Sequence[str]) -> bool:
@@ -385,6 +398,8 @@ def stage_test(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
             "-m",
             "not fuzz and not security and not bench",
             "--cov=protobench",
+            "--cov=protobench_core",
+            "--cov=protobench_frames",
             "--cov-branch",
             f"--cov-report=json:{COVERAGE_JSON}",
             "--cov-report=term:skip-covered",

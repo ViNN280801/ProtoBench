@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 import ci  # noqa: E402
 import deploy  # noqa: E402
-from buildtools import licences_check, nuitka_build, package  # noqa: E402
+from buildtools import licences_check, nuitka_build, package, workspace  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -405,7 +405,7 @@ def test_nuitka_entry_adds_qt_action_keepalive_and_leaves_pyinstaller_entry_unch
 
 
 def test_no_nuitka_or_pyinstaller_import_in_runtime_src() -> None:
-    for path in (ROOT / "src" / "protobench").rglob("*.py"):
+    for path in (p for source in workspace.source_roots(ROOT) for p in source.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         assert "import nuitka" not in text and "from nuitka" not in text
         assert "import PyInstaller" not in text and "from PyInstaller" not in text

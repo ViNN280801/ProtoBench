@@ -19,11 +19,13 @@ from pathlib import Path
 
 from packaging.requirements import Requirement
 
+from buildtools.workspace import source_roots
+
 ROOT = Path(__file__).resolve().parent.parent
 RESOURCES = ROOT / "src" / "protobench" / "resources"
 RELEASE_DIR = ROOT / "build" / "release"
 
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(path) for path in source_roots(ROOT)]
 
 from protobench.application.licences import (  # noqa: E402
     Component,

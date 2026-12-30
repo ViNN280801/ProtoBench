@@ -16,10 +16,12 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
 
 from buildtools import BUILDERS, DEFAULT_BUILDER, frozen_serial_smoke, package  # noqa: E402
 from buildtools.cli_help import show_option_help  # noqa: E402
+from buildtools.workspace import source_roots  # noqa: E402
 
 EXTENDED_EXAMPLE = "--edition extended --library-input ../profiles/library"
 OPTION_EXAMPLES = {
@@ -226,4 +228,5 @@ Replace ../profiles/library with the folder containing both manifests.""",
 
 
 if __name__ == "__main__":
+    sys.path[:0] = [str(path) for path in source_roots(ROOT)]
     sys.exit(main())

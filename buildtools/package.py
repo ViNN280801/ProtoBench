@@ -36,6 +36,8 @@ from importlib import metadata
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from buildtools import workspace
+
 if TYPE_CHECKING:
     from protobench.application.library_programs import LibraryProgramEntry
     from protobench.application.protocol_editor import LibraryEntry
@@ -460,6 +462,7 @@ def _pyinstaller_cmd(
         "--name", NAME, "--contents-directory", "_internal",
         "--distpath", str(work_dir / "dist"), "--workpath", str(work_dir / "work"),
         "--specpath", str(work_dir),
+        *(f"--paths={path}" for path in workspace.source_roots(ROOT)),
         "--add-data", f"{RESOURCES}{sep}protobench/resources",
         "--copy-metadata", "protobench",
         *icon_options(sys.platform),
@@ -1049,7 +1052,7 @@ def lazy_problems(
 
 def check_lazy_modules(folder: Path) -> list[str]:
     """Check the program carries every lazy module it needs; return one note per module."""
-    sys.path.insert(0, str(ROOT / "src"))
+    sys.path[:0] = [str(path) for path in workspace.source_roots(ROOT)]
     from protobench.lazy import LAZY_MODULES
 
     hidden = hidden_imports(sys.platform)
