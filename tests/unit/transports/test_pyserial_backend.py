@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import queue
+import socket
 from dataclasses import replace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -331,6 +334,61 @@ def test_rfc2217_and_socket_urls_and_write_timeout_are_supported() -> None:
         backend.cancel()
         if not url.startswith("loop"):
             assert port._socket.shutdown_calls == 1
+        backend.close()
+
+
+@pytest.mark.parametrize("scheme", ["socket", "rfc2217"])
+def test_url_cancel_without_native_hooks(scheme: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pyserial 3.5 network ports have a socket but no UART cancellation methods.
+    monkeypatch.delattr(FakePort, "cancel_read")
+    monkeypatch.delattr(FakePort, "cancel_write")
+    backend, port, _ = make_backend(SerialSettings(port=f"{scheme}://127.0.0.1:4001"))
+    shutdown = Mock()
+    monkeypatch.setattr(port._socket, "shutdown", shutdown)
+    backend.open()
+    try:
+        backend.cancel()
+        shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        shutdown.side_effect = OSError("already disconnected")
+        backend.cancel()
+    finally:
+        backend.close()
+    assert port.close_calls == 1
+
+
+@pytest.mark.parametrize("hook", ["cancel_read", "cancel_write"])
+def test_url_shutdown_on_cancel_hook_error(hook: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend, port, _ = make_backend(SerialSettings(port="socket://127.0.0.1:4001"))
+    monkeypatch.setattr(port, hook, Mock(side_effect=OSError("driver cancellation failed")))
+    backend.open()
+    try:
+        with pytest.raises(OSError, match="driver cancellation failed"):
+            backend.cancel()
+        assert port._socket.shutdown_calls == 1
+    finally:
+        backend.close()
+
+
+def test_loop_cancel_with_full_queue_still_cancels_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend, port, _ = make_backend(SerialSettings(port="loop://"))
+    monkeypatch.setattr(port, "cancel_read", Mock(side_effect=queue.Full))
+    backend.open()
+    try:
+        backend.cancel()
+        assert port.cancel_write_calls == 1
+    finally:
+        backend.close()
+
+
+def test_native_cancel_error_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend, port, _ = make_backend(SerialSettings(port="COM17"))
+    monkeypatch.setattr(port, "cancel_read", Mock(side_effect=queue.Full))
+    backend.open()
+    try:
+        with pytest.raises(queue.Full):
+            backend.cancel()
+        assert port._socket.shutdown_calls == 0
+    finally:
         backend.close()
 
 

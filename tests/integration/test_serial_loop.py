@@ -61,3 +61,17 @@ def test_loop_cancel_read_wakes_a_blocked_call() -> None:
     thread.join(1.0)
     backend.close()
     assert result == [None]
+
+
+def test_loop_cancel_with_full_buffer_preserves_the_queued_bytes() -> None:
+    backend = PySerialBackend(SerialSettings(port="loop://"), lazy.serial, platform=sys.platform)
+    backend.open()
+    try:
+        # pyserial 3.5 queues one entry per byte and has 4096 slots.
+        payload = bytes(range(256)) * 16
+        assert backend.write(payload, timeout_s=2) == len(payload)
+        backend.cancel()
+        chunk = backend.read(len(payload), timeout_s=1)
+        assert chunk is not None and chunk.data == payload
+    finally:
+        backend.close()

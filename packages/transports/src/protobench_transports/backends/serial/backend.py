@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import queue
 import socket
 import threading
 from collections.abc import Callable
@@ -348,10 +349,29 @@ class PySerialBackend:
             port = self._serial
         if port is None:
             return
-        port.cancel_read()
+        endpoint = self._settings.port.lower()
+        if endpoint.startswith(("socket://", "rfc2217://")):
+            self._cancel_socket(port)
+            return
+        try:
+            port.cancel_read()
+        except queue.Full:
+            # pyserial's loop endpoint wakes readers by inserting a sentinel.
+            # A full queue already has data for the reader.
+            if not endpoint.startswith("loop://"):
+                raise
         port.cancel_write()
-        if "://" in self._settings.port:
-            raw_socket = getattr(port, "_socket", None)
+
+    @staticmethod
+    def _cancel_socket(port: PySerialPort) -> None:
+        # pyserial 3.5 socket and RFC 2217 ports lack both cancellation hooks.
+        raw_socket = getattr(port, "_socket", None)
+        try:
+            for name in ("cancel_read", "cancel_write"):
+                hook = getattr(port, name, None)
+                if hook is not None:
+                    hook()
+        finally:
             if raw_socket is not None and hasattr(raw_socket, "shutdown"):
                 try:
                     raw_socket.shutdown(socket.SHUT_RDWR)
