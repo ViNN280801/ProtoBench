@@ -6,7 +6,7 @@ import math
 from dataclasses import replace
 from typing import Any
 
-from protobench.application import alignment as align_mod
+from protobench_ui.application import alignment as align_mod
 from protobench.application.alignment import IncrementalAligner, align
 from protobench.application.plot_series import (
     LivePlotAlignment,

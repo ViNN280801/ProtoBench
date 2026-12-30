@@ -25,7 +25,7 @@ from protobench.domain.validation import Level, issue
 from protobench.infrastructure.formats import ExperimentCodec
 from protobench.infrastructure.formats.files import Files
 from protobench.presentation import messages
-from protobench.presentation.areas.programs import _ADD_KIND_ORDER, ProgramsArea
+from protobench_ui.presentation.areas.programs import _ADD_KIND_ORDER, ProgramsArea
 from protobench.presentation.context import UiContext
 from protobench.presentation.main_window import MainWindow
 from protobench.presentation.program_tab import qt_timer as qt_timer_mod

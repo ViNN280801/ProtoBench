@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from protobench.application.edits import EditCommand
-from protobench.application.experiment_editor import (
+from protobench_ui.application.experiment_editor import (
     EditMode,
     ExperimentEditor,
     PureUndoHistory,
@@ -13,7 +13,7 @@ from protobench.application.experiment_editor import (
     _merge_value,
     default_experiment,
 )
-from protobench.application.experiment_editor_run import ProgramRunController, _estimate_ns
+from protobench_ui.application.experiment_editor_run import ProgramRunController, _estimate_ns
 from protobench.application.edits import Document as SnapshotDoc
 from protobench.domain.model.experiment import (
     Branch,
@@ -225,7 +225,7 @@ def test_compatible_node_and_merge_value_non_dict_items() -> None:
     ed = ExperimentEditor(preserved_doc=doc, codec=codec)
     merged = ed.merged_tree()
     assert merged["roles"][0]["id"] == "meter" and merged["program"][0]["id"] == "meter"
-    from protobench.application.experiment_editor import _index_nodes
+    from protobench_ui.application.experiment_editor import _index_nodes
 
     idx = _index_nodes(doc.root)
     cands = idx["meter"]

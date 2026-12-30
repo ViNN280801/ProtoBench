@@ -27,7 +27,7 @@ from protobench.domain.validation import Level
 from protobench.infrastructure.formats import ExperimentCodec
 from protobench.infrastructure.formats.files import Files
 from protobench.application.program_defaults import add_w27_default_step
-from protobench.presentation.areas.programs import _ADD_KIND_ORDER
+from protobench_ui.presentation.areas.programs import _ADD_KIND_ORDER
 from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
 

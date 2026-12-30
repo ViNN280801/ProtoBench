@@ -1,9 +1,6 @@
 """Compatibility imports for :mod:`protobench_ui.application.frame_blocks`."""
 
 from protobench_ui.application.frame_blocks import (
-    _locate as _locate,
-    _overrides_for_scope as _overrides_for_scope,
-    _save_items as _save_items,
     BLOCK_KINDS as BLOCK_KINDS,
     byte_rule_rows as byte_rule_rows,
     ByteRuleRow as ByteRuleRow,

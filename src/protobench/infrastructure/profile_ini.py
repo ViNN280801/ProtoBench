@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from protobench_ui.infrastructure.profile_ini import (
-        _closing_quote as _closing_quote,
         atomic_write as atomic_write,
         check_qt_folder as check_qt_folder,
         check_settings_file as check_settings_file,

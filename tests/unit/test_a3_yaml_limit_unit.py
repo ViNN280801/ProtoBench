@@ -24,7 +24,7 @@ from protobench.domain.formats.document import Decoder
 from protobench.domain.model.experiment_preflight import MAX_STEPS
 from protobench.infrastructure.formats import Document, ExperimentCodec
 from protobench.infrastructure.formats.readers import Budget
-from protobench.presentation.areas.programs import _early_step_limit_issue
+from protobench_ui.presentation.areas.programs import _early_step_limit_issue
 
 _ATTACK_HEADER = (
     "format: protobench.experiment\n"

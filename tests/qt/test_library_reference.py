@@ -38,7 +38,7 @@ from protobench.presentation import messages
 from protobench.presentation.areas.programs import ProgramsArea
 from protobench.presentation.areas.protocol_editor import ProtocolArea
 from protobench.presentation.context import UiContext
-from protobench.presentation.protocol import library_browser as lb
+from protobench_ui.presentation.protocol import library_browser as lb
 from protobench.presentation.protocol.library_browser import ProgramLibraryDialog
 
 pytestmark = pytest.mark.qt

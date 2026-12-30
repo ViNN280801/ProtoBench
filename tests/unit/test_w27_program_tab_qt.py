@@ -17,7 +17,7 @@ from protobench.domain.model.experiment import ParallelStep, SettleStep, StepKin
 from protobench.domain.validation import Level
 from protobench.infrastructure.formats import ExperimentCodec
 from protobench.infrastructure.formats.files import Files
-from protobench.presentation.areas.programs import _ADD_KIND_ORDER, ProgramsArea
+from protobench_ui.presentation.areas.programs import _ADD_KIND_ORDER, ProgramsArea
 from protobench.presentation.context import UiContext
 from qt.layout_probe import clipped_widgets
 from qt.test_areas_smoke import assert_translated

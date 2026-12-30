@@ -13,7 +13,7 @@ from protobench.application.connection_profiles import ChannelDraft, ConnectionP
 from protobench.application.protocol_editor import LibraryEntry
 from protobench.domain.network import TcpSettings
 from protobench.infrastructure.connection_json import decode_profile, encode_profile
-from protobench.infrastructure.protocol_editor import _entry
+from protobench_ui.infrastructure.protocol_editor import _entry
 
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 

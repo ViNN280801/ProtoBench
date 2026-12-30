@@ -20,7 +20,7 @@ from protobench.domain.receive import ResponsePlan
 from protobench.domain.resolve.resolver import resolve
 from protobench.infrastructure.formats import Codec, FormatError
 from protobench.infrastructure.receive_regex import compile_pattern
-from protobench.presentation.areas.records import _value_text
+from protobench_ui.presentation.areas.records import _value_text
 
 yaml = lazy.load("yaml")
 

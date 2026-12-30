@@ -21,7 +21,7 @@ from protobench.infrastructure.formats.files import Files
 from protobench.presentation.areas.programs import ProgramsArea
 from protobench.presentation.context import UiContext
 from protobench.presentation.program_tab.panels import BindingPanel, SessionChoice
-from protobench.presentation.program_tab.properties import _parse_value
+from protobench_ui.presentation.program_tab.properties import _parse_value
 from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
 pytestmark = pytest.mark.qt

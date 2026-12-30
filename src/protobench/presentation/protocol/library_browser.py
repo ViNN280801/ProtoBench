@@ -5,12 +5,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from protobench_ui.presentation.protocol.library_browser import (
-        _check_outside_library as _check_outside_library,
-        _library_root as _library_root,
-        _preflight_errors_free as _preflight_errors_free,
-        _protocol_bytes as _protocol_bytes,
-        _role_refs as _role_refs,
-        _write_staged_bytes as _write_staged_bytes,
         atomic_write_bytes as atomic_write_bytes,
         browse_program_library as browse_program_library,
         choose_program_save_path as choose_program_save_path,

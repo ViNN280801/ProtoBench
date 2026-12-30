@@ -8,7 +8,7 @@ from typing import Any, cast
 import pytest
 
 from protobench import lazy
-from protobench.application import frame_blocks
+from protobench_ui.application import frame_blocks
 from protobench.application.frame_blocks import (
     can_merge,
     can_resize,

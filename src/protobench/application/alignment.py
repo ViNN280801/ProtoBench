@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from protobench_ui.application.alignment import (
-        _point_for_time as _point_for_time,
         align as align,
         align_row_records as align_row_records,
         AlignedPoint as AlignedPoint,

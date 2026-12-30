@@ -13,7 +13,7 @@ from unittest import mock
 
 from hypothesis import example, given, strategies as st
 
-from protobench.application import alignment as align_mod
+from protobench_ui.application import alignment as align_mod
 from protobench.application.alignment import IncrementalAligner, align
 from protobench.application.plot_series import LivePlotAlignment, escape_plot_markup
 from protobench.domain.plot_settings import CurveSettings, DerivedSeriesSpec, PlotSettings

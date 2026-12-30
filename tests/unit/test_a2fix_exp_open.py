@@ -28,7 +28,7 @@ from protobench.domain.model.experiment import ExperimentDocument
 from protobench.domain.model.experiment_preflight import MAX_STEPS
 from protobench.infrastructure.formats import ExperimentCodec
 from protobench.infrastructure.formats.files import Files
-from protobench.presentation.areas.programs import ProgramsArea, _early_step_limit_issue
+from protobench_ui.presentation.areas.programs import ProgramsArea, _early_step_limit_issue
 from protobench.presentation.context import UiContext
 from protobench.presentation.program_tab.step_model import StepTreeModel
 

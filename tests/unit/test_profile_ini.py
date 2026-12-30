@@ -12,7 +12,7 @@ import pytest
 from support import needs_read_denial
 
 from protobench.application.settings.profile import ProfileFormatError, ProfileImportError
-from protobench.infrastructure import profile_ini
+from protobench_ui.infrastructure import profile_ini
 from protobench.infrastructure.profile_ini import (
     MAX_BYTES,
     IniProfileFile,
@@ -223,7 +223,7 @@ def test_startup_check_moves_a_refused_file_aside(tmp_path: Path) -> None:
 
 
 def test_closing_quote_is_found_after_escapes() -> None:
-    assert profile_ini._closing_quote('"a\\"b"') == 5  # pyright: ignore[reportPrivateUsage]
+    assert profile_ini._closing_quote('"a\\"b"') == 5
 
 
 def test_a_bom_after_the_file_bom_is_refused() -> None:
