@@ -384,6 +384,11 @@ Use [Storage](packages/storage/README.md) to read and write protocol, device
 and experiment files. Try [converting an experiment](packages/examples/documents.py)
 or [recovering data from an interrupted run](packages/examples/run_journal.py).
 
+Use [Engine](packages/engine/README.md) to run a program without opening
+the desktop application. Try [sending a command](packages/examples/engine_session.py)
+to a simulated device or [polling a virtual thermometer](packages/examples/run_program.py)
+at 100 ms intervals.
+
 ## Build
 
 **Nuitka is the default** for both editions in `deploy.py` and the `ci.py`
@@ -514,7 +519,7 @@ have separate suites.
   layer requires 85% and 75% respectively.
 - Hypothesis uses 200 examples with a fixed seed in the quick profile and 2,000
   in the full profile, including stateful tests and INI parser comparisons with Qt.
-- On Linux and macOS, mutation testing covers the core, frame and transport libraries,
+- On Linux and macOS, mutation testing covers all six Python libraries,
   protocol and connection formats, receive patterns, translations and settings.
   The tests must kill at least 60% of generated mutants. Timeouts are capped
   at 5%. Missing or inconsistent outcomes fail the stage.
@@ -604,6 +609,7 @@ never follows symbolic links.
 | [Transports](packages/transports) | Channel settings, device adapters and loopback simulation |
 | [Observation](packages/observation) | Exchange history, filters and offline trace files |
 | [Storage](packages/storage) | Document formats, atomic saves, run journals and recovery |
+| [Engine](packages/engine) | Channel sessions, command execution and experiment programs |
 | [Domain](src/protobench/domain) | Application data types and compatibility imports for the libraries |
 | [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
 | [Infrastructure](src/protobench/infrastructure) | Files, transport integration and QtCore settings |

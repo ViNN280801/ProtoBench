@@ -18,6 +18,9 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- The `protobench-engine` Python library opens channel sessions, decodes
+  replies and runs experiment programs without Qt. Its loopback and dry
+  run examples work without hardware or device drivers.
 - The `protobench-storage` Python library reads and writes protocol,
   device and experiment files, records measurements and recovers data
   from interrupted runs without Qt or device drivers.
