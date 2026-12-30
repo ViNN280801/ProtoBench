@@ -138,7 +138,9 @@ def settings_file(tmp_path: Path) -> Iterator[Path]:
 @pytest.fixture
 def ui_ctx(qapp: object, settings_file: Path) -> Iterator[UiContext]:
     """The real presentation context over a fresh settings file: English, Light theme."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
     from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
 
     from protobench.app import build
     from protobench.infrastructure.profile_ini import atomic_write, render_ini
@@ -150,4 +152,13 @@ def ui_ctx(qapp: object, settings_file: Path) -> Iterator[UiContext]:
     assert isinstance(app, QApplication)
     ctx = build(app, settings_file)
     yield ctx
-    ctx.settings.sync()
+    # pytest-qt has closed its widgets and posted deleteLater(). An editor stops
+    # polling on shutdown, but its validation can still be running in the pool.
+    try:
+        if isValid(app) and QApplication.instance() is app:
+            pool = QThreadPool.globalInstance()
+            if not pool.waitForDone(5000):
+                pytest.fail(f"Qt jobs still running after 5 s: {pool.activeThreadCount()}")
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    finally:
+        ctx.settings.sync()
