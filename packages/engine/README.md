@@ -21,14 +21,20 @@ received bytes and decodes the reply as `{'value': 42}`.
 
 `make_loopback_session` returns a closed `ChannelSession`. Subscribe
 to events and set a notifier before calling `open()`. The notifier wakes
-the thread that owns the session. On that thread, call `drain_control()`
-and `drain_bulk()` to deliver events. Wait for `ChannelState.OPEN`
-before sending commands. In a `finally` block call `close()` and keep
-draining until you receive `EventKind.CLOSED`.
+the thread that owns the session. On each wake, call
+`session.drain_control()` and
+`session.drain_bulk(session.clock.monotonic_ns(), force=True)` on that thread.
+The example relies on notifications alone. Without `force=True`, the
+30 Hz limit can leave data queued. Bulk notifications resume only after
+the queue empties and new data arrives.
+
+Wait for `ChannelState.OPEN` before sending commands. In a `finally`
+block call `close()` and keep draining until you receive `EventKind.CLOSED`.
 
 For optional logging, set `session.delivery.observer` before opening
-the channel. The callback runs on the producer thread. Keep it short
-and move expensive processing to a queue.
+the channel. The callback runs on the producer thread while it holds
+the queue lock. Return promptly, never raise an exception and never
+call back into delivery. Queue expensive work for another thread.
 
 ## Run a program
 
