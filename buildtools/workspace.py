@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-MEMBERS = ("packages/core", "packages/frames", "packages/transports")
+MEMBERS = ("packages/core", "packages/frames", "packages/transports", "packages/observation")
 MODULES = tuple(f"protobench_{Path(member).name}" for member in MEMBERS)
 
 

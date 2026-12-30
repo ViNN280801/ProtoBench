@@ -130,6 +130,7 @@ PACKAGES = {
     "protobench_core": Path("packages/core/src/protobench_core"),
     "protobench_frames": Path("packages/frames/src/protobench_frames"),
     "protobench_transports": Path("packages/transports/src/protobench_transports"),
+    "protobench_observation": Path("packages/observation/src/protobench_observation"),
 }
 
 
@@ -141,6 +142,12 @@ def test_gates_inspect_the_local_implementation(name: str) -> None:
     tools = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]
     assert name in tools["coverage"]["run"]["source"]
     assert name in tools["importlinter"]["root_packages"]
+    path = package.parent.relative_to(ROOT).as_posix()
+    assert path in tools["mypy"]["mypy_path"]
+    assert path in tools["pyright"]["extraPaths"]
+    if name != "protobench":
+        assert path in tools["mypy"]["files"]
+        assert path in tools["pyright"]["include"]
     assert package.parent in {ROOT / path for path in ci.LINT_PATHS}
     assert package.parent in {ROOT / path for path in tools["pytest"]["ini_options"]["pythonpath"]}
     assert set(package.rglob("*.py")) <= set(i18n_check.python_files())
@@ -178,7 +185,8 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    "omit", ["", "core", "frames", "transports", "one_file", "installed", "branches"]
+    "omit",
+    ["", "core", "frames", "transports", "observation", "one_file", "installed", "branches"],
 )
 def test_coverage_cli_requires_the_checkout_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omit: str
@@ -189,13 +197,14 @@ def test_coverage_cli_requires_the_checkout_sources(
         PACKAGES["protobench"] / "app.py",
         PACKAGES["protobench_core"] / "validation.py",
         PACKAGES["protobench_frames"] / "receive/response.py",
+        PACKAGES["protobench_observation"] / "events.py",
     ]
     files: dict[str, tuple[int, int, int, int]] = {}
     for path in paths:
         source = tmp_path / path
         source.parent.mkdir(exist_ok=True, parents=True)
         source.write_text("x = 1\n", "utf-8")
-        if omit in {"core", "frames", "transports"} and omit in path.parts:
+        if omit in {"core", "frames", "transports", "observation"} and omit in path.parts:
             continue
         if path.name == "response.py":
             if omit == "one_file":

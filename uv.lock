@@ -19,6 +19,7 @@ members = [
     "protobench",
     "protobench-core",
     "protobench-frames",
+    "protobench-observation",
     "protobench-transports",
 ]
 
@@ -651,6 +652,7 @@ dependencies = [
     { name = "numpy" },
     { name = "protobench-core" },
     { name = "protobench-frames" },
+    { name = "protobench-observation" },
     { name = "protobench-transports" },
     { name = "psutil" },
     { name = "pyqtgraph" },
@@ -695,6 +697,7 @@ requires-dist = [
     { name = "openpyxl", marker = "extra == 'dev'", specifier = "==3.1.5" },
     { name = "protobench-core", editable = "packages/core" },
     { name = "protobench-frames", editable = "packages/frames" },
+    { name = "protobench-observation", editable = "packages/observation" },
     { name = "protobench-transports", editable = "packages/transports" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pyinstaller", marker = "extra == 'standalone'", specifier = "==6.22.3" },
@@ -728,6 +731,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "protobench-core", editable = "packages/core" }]
+
+[[package]]
+name = "protobench-observation"
+version = "0.1.0.0.dev0"
+source = { editable = "packages/observation" }
+dependencies = [
+    { name = "protobench-core" },
+    { name = "protobench-frames" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "protobench-core", editable = "packages/core" },
+    { name = "protobench-frames", editable = "packages/frames" },
+]
 
 [[package]]
 name = "protobench-transports"

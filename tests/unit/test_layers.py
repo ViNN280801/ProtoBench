@@ -20,6 +20,7 @@ LIBRARY_IMPORTS = {
     "protobench_core": ("protobench_core",),
     "protobench_frames": ("protobench_core", "protobench_frames"),
     "protobench_transports": ("protobench_core", "protobench_transports"),
+    "protobench_observation": ("protobench_core", "protobench_frames", "protobench_observation"),
 }
 LIBRARIES = {
     name: ROOT / "packages" / name.removeprefix("protobench_") / "src" / name
@@ -128,6 +129,12 @@ def test_core_layers_import_only_the_stdlib_and_inner_layers(
         ("protobench_transports", "protobench.domain"),
         ("protobench_transports", "serial"),
         ("protobench_transports", "PySide6.QtCore"),
+        ("protobench_core", "protobench_observation"),
+        ("protobench_frames", "protobench_observation"),
+        ("protobench_transports", "protobench_observation"),
+        ("protobench_observation", "protobench_transports"),
+        ("protobench_observation", "protobench.domain"),
+        ("protobench_observation", "PySide6.QtCore"),
     ],
 )
 def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forbidden: str) -> None:
@@ -171,6 +178,7 @@ def test_infrastructure_imports_only_qtcore_of_qt() -> None:
         "protobench.application",
         "protobench.infrastructure",
         "protobench_transports",
+        "protobench_observation",
     )
     for path in modules("infrastructure"):
         names = imports_of(path)

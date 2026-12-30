@@ -18,7 +18,12 @@ sys.path.insert(0, str(ROOT))
 import ci  # noqa: E402
 from buildtools import nuitka_build, package  # noqa: E402
 
-LIBRARIES = ("core", "frames", "transports")
+LIBRARIES: dict[str, tuple[str, ...]] = {
+    "core": (),
+    "frames": ("core",),
+    "transports": ("core",),
+    "observation": ("core", "frames"),
+}
 SOURCES = [ROOT / "src", *(ROOT / "packages" / name / "src" for name in LIBRARIES)]
 
 
@@ -28,23 +33,30 @@ def test_local_package_graph_and_notices() -> None:
     assert uv["workspace"]["members"] == [f"packages/{name}" for name in LIBRARIES]
     resources = ROOT / "src" / "protobench" / "resources"
     records = tomllib.loads((resources / "licences.toml").read_text("utf-8"))["component"]
-    expected: list[str] = []
+    lock = tomllib.loads((ROOT / "uv.lock").read_text("utf-8"))
+    records_by_name = {record["name"]: record for record in lock["package"]}
+    expected: dict[str, str] = {}
     for name in LIBRARIES:
         path = ROOT / "packages" / name
         project = tomllib.loads((path / "pyproject.toml").read_text("utf-8"))["project"]
         dist = f"protobench-{name}"
         assert project["name"] == dist
         assert project["requires-python"] == config["project"]["requires-python"]
-        assert project["dependencies"] == expected[:1]
+        assert project["dependencies"] == [expected[dep] for dep in LIBRARIES[name]]
+        assert records_by_name[dist].get("dependencies", []) == [
+            {"name": f"protobench-{dep}"} for dep in LIBRARIES[name]
+        ]
         assert uv["sources"][dist] == {"workspace": True}
-        expected.append(f"{dist}=={project['version']}")
+        assert records_by_name[dist]["source"] == {"editable": f"packages/{name}"}
+        assert {"name": dist} in records_by_name["protobench"]["dependencies"]
+        expected[name] = f"{dist}=={project['version']}"
         assert project["license"] == "MIT"
         assert (path / "LICENSE").read_text("utf-8") == (ROOT / "LICENSE").read_text("utf-8")
         (record,) = (item for item in records if dist in item.get("packages", []))
         assert record["version"] == project["version"]
         assert record["licence"] == project["license"]
         assert (path / "src" / f"protobench_{name}" / "py.typed").is_file()
-    assert set(expected) <= set(config["project"]["dependencies"])
+    assert set(expected.values()) <= set(config["project"]["dependencies"])
     notice = "reveng-crc-catalogue.txt"
     assert (ROOT / "packages" / "frames" / notice).read_text("utf-8") == (
         resources / "licences" / notice
@@ -117,11 +129,15 @@ def test_editable_install_and_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         ("tests/test_transports.py", "transports"),
         ("tests/test_backends.py", "transports"),
         ("examples/transport_loopback.py", "transports"),
+        ("tests/test_observation.py", "observation"),
+        ("tests/test_traces.py", "observation"),
+        ("examples/observation_log.py", "observation"),
+        ("examples/observation_trace.py", "observation"),
     ],
 )
 def test_standalone_consumer_from_source(script: str, library: str, tmp_path: Path) -> None:
     """Exercise the public API without the desktop application or site-packages."""
-    sources = [ROOT / "packages" / name / "src" for name in ("core", library)]
+    sources = [ROOT / "packages" / name / "src" for name in (*LIBRARIES[library], library)]
     subprocess.run(
         [
             sys.executable,

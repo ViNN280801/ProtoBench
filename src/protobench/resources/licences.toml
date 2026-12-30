@@ -56,6 +56,19 @@ packages = ["protobench-transports"]
 files = ["_internal/protobench_transports/*", "_internal/protobench_transports-*.dist-info/*"]
 
 [[component]]
+id = "protobench-observation"
+name = "ProtoBench Observation"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/observation"
+used = "Exchange logs, observation filters and offline traces"
+text = "MIT.txt"
+packages = ["protobench-observation"]
+files = ["_internal/protobench_observation/*", "_internal/protobench_observation-*.dist-info/*"]
+
+[[component]]
 id = "protobench-icons"
 name = "ProtoBench icons"
 group = "icons"
