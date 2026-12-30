@@ -16,7 +16,31 @@ from protobench.lazy import LAZY_MODULES
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "protobench"
+UI_DEPENDENCIES = (
+    "protobench_core",
+    "protobench_engine",
+    "protobench_frames",
+    "protobench_observation",
+    "protobench_storage",
+    "protobench_transports.devices",
+    "protobench_transports.ethernet_settings",
+    "protobench_transports.location",
+    "protobench_transports.network",
+    "protobench_transports.network_capabilities",
+    "protobench_transports.ports",
+    "protobench_transports.serial_capabilities",
+    "protobench_transports.serial_settings",
+    "protobench_transports.usb_settings",
+)
+UI_CORE = (*UI_DEPENDENCIES, "protobench_ui.domain", "protobench_ui.application")
 LIBRARY_IMPORTS = {
+    "protobench_ui": (
+        *UI_DEPENDENCIES,
+        "protobench_ui",
+        "protobench_transports.backends.tcp.tls",
+        "PySide6",
+        "shiboken6",
+    ),
     "protobench_core": ("protobench_core",),
     "protobench_frames": ("protobench_core", "protobench_frames"),
     "protobench_transports": ("protobench_core", "protobench_transports"),
@@ -48,6 +72,9 @@ LIBRARIES = {
     name: ROOT / "packages" / name.removeprefix("protobench_") / "src" / name
     for name in LIBRARY_IMPORTS
 }
+UI = LIBRARIES["protobench_ui"]
+HEADLESS = tuple(name for name in LIBRARIES if name != "protobench_ui")
+UI_LOADERS = {"pyqtgraph", "pyqtgraph.exporters", "numpy", "psutil", "yaml", "regex"}
 STDLIB = sys.stdlib_module_names
 DRIVERS = LIBRARIES["protobench_transports"] / "backends/drivers.py"
 DRIVER_MODULES = {"hid", "libusb_package", "serial", "usb"}
@@ -70,7 +97,10 @@ def imports_of(path: Path, *, dynamic: bool = False) -> list[str]:
             names.extend(f"{node.module}.{alias.name}" for alias in node.names)
         elif dynamic and isinstance(node, ast.Call):
             name = _dynamic_import(node)
-            if path == DRIVERS and name in DRIVER_MODULES and _in_function_body(tree, node):
+            if (
+                (path == DRIVERS and name in DRIVER_MODULES)
+                or (path == UI / "lazy.py" and name in UI_LOADERS)
+            ) and _in_function_body(tree, node):
                 continue
             if name is not None:
                 names.append(name)
@@ -121,12 +151,19 @@ def outside(names: list[str], allowed: tuple[str, ...]) -> list[str]:
     ("layer", "allowed"),
     [
         *LIBRARY_IMPORTS.items(),
-        ("domain", ("protobench.domain", *LIBRARIES)),
-        ("application", ("protobench.domain", "protobench.application", *LIBRARIES)),
-        ("presentation/viewmodels", ("protobench.domain", "protobench.application")),
+        ("domain", ("protobench.domain", "protobench_ui.domain", *HEADLESS)),
+        ("application", ("protobench.domain", "protobench.application", *UI_CORE, *HEADLESS)),
+        (
+            "presentation/viewmodels",
+            (
+                "protobench.domain",
+                "protobench.application",
+                "protobench_ui.presentation.viewmodels",
+            ),
+        ),
     ],
 )
-def test_core_layers_import_only_the_stdlib_and_inner_layers(
+def test_layers_import_only_their_declared_dependencies(
     layer: str, allowed: tuple[str, ...]
 ) -> None:
     files = modules(layer)
@@ -141,6 +178,16 @@ def test_core_layers_import_only_the_stdlib_and_inner_layers(
 @pytest.mark.parametrize(
     ("package", "forbidden"),
     [
+        ("protobench_core", "protobench_ui"),
+        ("protobench_frames", "protobench_ui"),
+        ("protobench_transports", "protobench_ui"),
+        ("protobench_observation", "protobench_ui"),
+        ("protobench_storage", "protobench_ui"),
+        ("protobench_engine", "protobench_ui"),
+        ("protobench_ui", "protobench.application"),
+        ("protobench_ui", "protobench.app"),
+        ("protobench_ui", "protobench.infrastructure"),
+        ("protobench_ui", "protobench_transports.backends.drivers"),
         ("protobench_core", "protobench_frames"),
         ("protobench_frames", "protobench.domain"),
         ("protobench_frames", "PySide6.QtCore"),
@@ -187,7 +234,7 @@ def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forb
 
 
 @pytest.mark.parametrize(
-    "package", ["protobench_frames", "protobench_storage", "protobench_engine"]
+    "package", ["protobench_frames", "protobench_storage", "protobench_engine", "protobench_ui"]
 )
 @pytest.mark.parametrize(
     "call",
@@ -225,11 +272,30 @@ def test_only_driver_loaders_may_resolve_optional_modules(
     assert outside(imports_of(sample, dynamic=True), allowed) == denied
 
 
+@pytest.mark.parametrize(
+    ("layer", "allowed"),
+    [
+        ("domain", ("protobench_ui.domain", "protobench_core", "protobench_frames")),
+        ("application", UI_CORE),
+        ("presentation/viewmodels", UI_CORE),
+        ("infrastructure", (*UI_CORE, "protobench_ui.infrastructure", "PySide6.QtCore")),
+    ],
+)
+def test_embedded_editor_layers_keep_their_own_boundaries(
+    layer: str, allowed: tuple[str, ...]
+) -> None:
+    files = sorted((UI / layer).rglob("*.py"))
+    assert any(path.name != "__init__.py" for path in files)
+    for path in files:
+        assert outside(imports_of(path, dynamic=True), allowed) == [], path
+
+
 def test_infrastructure_imports_only_qtcore_of_qt() -> None:
     allowed = (
         "protobench.domain",
         "protobench.application",
         "protobench.infrastructure",
+        "protobench_ui.infrastructure",
         "protobench_transports",
         "protobench_observation",
         "protobench_storage",
@@ -243,8 +309,9 @@ def test_infrastructure_imports_only_qtcore_of_qt() -> None:
 
 
 def test_presentation_never_imports_infrastructure() -> None:
-    for path in modules("presentation"):
-        assert not [n for n in imports_of(path) if n.startswith("protobench.infrastructure")], path
+    forbidden = ("protobench.infrastructure", "protobench_ui.infrastructure")
+    for path in [*modules("presentation"), *(UI / "presentation").rglob("*.py")]:
+        assert not [n for n in imports_of(path, dynamic=True) if n.startswith(forbidden)], path
 
 
 def test_only_lazy_module_imports_heavy_libraries() -> None:
@@ -339,7 +406,7 @@ def test_only_edits_replaces_a_document_snapshot() -> None:
     offenders = [
         path
         for path in all_modules()
-        if not (SRC in path.parents and path.name == "edits.py")
+        if path != UI / "application/edits.py"
         and private_calls(path.read_text(encoding="utf-8"), "_replace")
     ]
     assert offenders == []
