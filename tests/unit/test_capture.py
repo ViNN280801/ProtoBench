@@ -140,3 +140,32 @@ def test_limits_do_not_delete(tmp_path: Path) -> None:
     big = Writer(Capture(str(tmp_path), "s1", "csv", segment_bytes=2))
     big.stop()
     assert big.wait(2) and big.progress.state == "invalid"
+
+
+@pytest.mark.parametrize(
+    ("clock", "view", "precision"),
+    [("unknown", "hex", 6), ("relative", "unknown", 6), ("absolute", "ascii", 10)],
+)
+def test_invalid_text_options_do_not_start_a_file(
+    tmp_path: Path, clock: str, view: str, precision: int
+) -> None:
+    from protobench.infrastructure.capture import serialize
+
+    existing = tmp_path / "existing.txt"
+    existing.write_bytes(b"previous")
+    options = Capture(str(tmp_path), "s1", "txt", view, clock, precision, snapshot=(sample(),))
+    writer = Writer(options)
+    assert writer.wait(2)
+    assert writer.progress.state == "invalid"
+    assert writer.progress.segment == writer.progress.confirmed == 0
+    assert list(tmp_path.iterdir()) == [existing]
+    assert existing.read_bytes() == b"previous"
+    with pytest.raises(ValueError):
+        serialize(sample(), "txt", view, clock, precision)
+
+
+def test_unknown_export_format_is_rejected() -> None:
+    from protobench.infrastructure.capture import serialize
+
+    with pytest.raises(ValueError):
+        serialize(sample(), "unknown")

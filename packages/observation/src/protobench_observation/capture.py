@@ -15,7 +15,15 @@ from pathlib import Path
 from threading import Condition, Thread
 from typing import BinaryIO, Protocol
 
-from protobench_observation.exchange import Capture, Record, Progress, FORMATS, display_bytes
+from protobench_observation.exchange import (
+    FORMATS,
+    TIMES,
+    VIEWS,
+    Capture,
+    Progress,
+    Record,
+    display_bytes,
+)
 from protobench_core import ChannelKind
 from protobench_observation import pcapng
 
@@ -76,6 +84,13 @@ def _event_text(row: Record, translator: Translate | Translator | None) -> str:
         raise ValueError("event translation failed") from exc
 
 
+def _check_text_options(view: str, clock: str, precision: int) -> None:
+    if view not in VIEWS or clock not in TIMES:
+        raise ValueError("invalid text format")
+    if type(precision) is not int or not 0 <= precision <= 9:
+        raise ValueError("invalid timestamp precision")
+
+
 def serialize(
     r: Record,
     fmt: str,
@@ -84,11 +99,14 @@ def serialize(
     precision: int = 6,
     translator: Translate | Translator | None = None,
 ) -> bytes:
+    if fmt not in FORMATS:
+        raise ValueError("unknown export format")
     if fmt == "bin":
         return r.raw
     if fmt == "pcapng":
         return pcapng.packet(r)
     if fmt == "txt":
+        _check_text_options(view, clock, precision)
         if r.event:
             payload = _event_text(r, translator)
             payload = payload.replace("\r", "\\r").replace("\n", "\\n")
@@ -234,10 +252,13 @@ class Writer:
             stream.close()
 
     def _run(self) -> None:
-        status = "done"
+        status = "invalid"
         try:
+            options = self._options
+            if options.fmt == "txt":
+                _check_text_options(options.view, options.clock, options.precision)
             try:
-                snapshot = self._options.snapshot
+                snapshot = options.snapshot
                 self._open(snapshot[0].channel if snapshot else self._kind)
                 if snapshot is not None:
                     for r in snapshot:
@@ -247,6 +268,7 @@ class Writer:
                         self._save(record)
             finally:
                 self._close()
+            status = "done"
         except _Limit:
             status = "limit"
         except (OSError, OverflowError):
