@@ -730,7 +730,7 @@ def test_new_defensive_decoder_branches_cover_typed_errors(
 
 
 def test_simulator_sample_value_branches_and_expander_limits() -> None:
-    from protobench.domain.simulator.binding import _expand_repeats
+    from protobench_storage.simulator.binding import _expand_repeats
 
     layout = {
         "blocks": [
