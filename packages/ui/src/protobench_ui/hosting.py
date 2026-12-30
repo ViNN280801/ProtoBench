@@ -158,12 +158,26 @@ def create_context(
         experiment_codec_factory=lambda: ExperimentCodec(lazy.load),
         experiment_files=Files(ExperimentCodec(lazy.load), writer),
         temporary_workspace=temporary,
+        settings_path_is_file=False,
     )
+
+
+def _prepare_view(context: UiContext) -> None:
+    # Hosts can import a profile before the first view or between two views.
+    settings = context.settings
+    key = settings.registry.get("ui/language")
+    if key is not None:
+        language = settings.text_of(key)
+        if language in context.translator.languages():
+            context.translator.set_language(language)
+    context.themes.prepare_workspace(settings.get(THEME))
+    context.icons.set_theme(context.themes.theme)
 
 
 def create_window(context: UiContext) -> MainWindow:
     """Return an unshown workbench. The host owns the event loop and its exit policy."""
     _require_gui_thread()
+    _prepare_view(context)
     window = MainWindow(context, hosted=True)
     window.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
     window.setWindowIcon(context.icons.app_icon())
@@ -181,6 +195,8 @@ def _parent_widget(parent: object) -> QWidget:
 def create_workspace(context: UiContext, parent: QWidget) -> MainWindow:
     """Return a workbench child for a host layout. Call shutdown before removing it."""
     _require_gui_thread()
-    workspace = MainWindow(context, _parent_widget(parent), hosted=True)
+    owner = _parent_widget(parent)
+    _prepare_view(context)
+    workspace = MainWindow(context, owner, hosted=True)
     workspace.use_desktop()
     return workspace

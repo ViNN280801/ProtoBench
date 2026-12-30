@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -279,10 +280,13 @@ class SettingsWindow(QDialog):
         layout.addLayout(body)
         layout.addLayout(buttons)
         self.nav.currentRowChanged.connect(self._on_page)
-        self._unsubscribe = [
-            ctx.translator.subscribe(lambda _: self.retranslate()),
-            ctx.settings.subscribe(lambda _: self.sync_from_settings()),
-        ]
+        # Deleting a parent can destroy the inline settings without emitting finished.
+        # Keep cleanup independent of the dialog and safe after a normal close.
+        self._subscriptions = ExitStack()
+        self._subscriptions.callback(ctx.translator.subscribe(lambda _: self.retranslate()))
+        self._subscriptions.callback(ctx.settings.subscribe(lambda _: self.sync_from_settings()))
+        self._subscriptions.callback(self.keys_page.detach)
+        self.destroyed.connect(self._subscriptions.close)
         self.finished.connect(self._save_and_detach)
         geometry = ctx.settings.get(keys.SETTINGS_GEOMETRY)
         if not embedded and (not geometry or not self.restoreGeometry(geometry)):
@@ -382,10 +386,13 @@ class SettingsWindow(QDialog):
 
     def _build_profile_page(self) -> None:
         page, layout = self._page()
-        layout.addWidget(self._label(page, "settings.profile.title", "heading"))
-        path = PathLabel(str(self._ctx.settings_path), page)
-        path.setObjectName("settings_profile_path")
-        layout.addWidget(path)
+        if self._ctx.settings_path_is_file:
+            layout.addWidget(self._label(page, "settings.profile.title", "heading"))
+            path = PathLabel(str(self._ctx.settings_path), page)
+            path.setObjectName("settings_profile_path")
+            layout.addWidget(path)
+        else:
+            layout.addWidget(self._label(page, "settings.profile.hosted_title", "heading"))
         layout.addWidget(self._label(page, "settings.profile.hint", "muted"))
         row = QHBoxLayout()
         # Kept on the window: PySide holds the connected bound methods weakly.
@@ -633,7 +640,4 @@ class SettingsWindow(QDialog):
     def _save_and_detach(self, _result: int = 0) -> None:
         if not self._embedded:
             self._ctx.settings.set(keys.SETTINGS_GEOMETRY, bytes(self.saveGeometry().data()))
-        for unsubscribe in self._unsubscribe:
-            unsubscribe()
-        self._unsubscribe.clear()
-        self.keys_page.detach()
+        self._subscriptions.close()

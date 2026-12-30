@@ -766,13 +766,21 @@ class ThemeManager(QObject):
             root.setStyleSheet(sheet)
         return style
 
-    def apply(self, choice: str) -> None:
-        """Select the theme and notify windows, styling the application only if it owns it."""
+    def prepare_workspace(self, choice: str) -> None:
+        """Read hosted preferences before widgets subscribe to live changes."""
+        self._application_wide = False
+        self._select(choice)
+
+    def _select(self, choice: str) -> None:
         concrete = resolve(choice, os_prefers_dark())
         if concrete not in self._themes:
             choice, concrete = "system", resolve("system", os_prefers_dark())
         self._choice = choice
         self._theme = self._themes[concrete]
+
+    def apply(self, choice: str) -> None:
+        """Select the theme and notify windows, styling the application only if it owns it."""
+        self._select(choice)
         app = QApplication.instance()
         if self._application_wide and isinstance(app, QApplication):
             sheet = build_stylesheet(self._theme.colors, self._base, theme_id=self._theme.id)

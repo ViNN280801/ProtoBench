@@ -194,7 +194,10 @@ def test_profile_page_shows_path(window: SettingsWindow, ui_ctx: UiContext) -> N
     window.nav.setCurrentRow(keys.SETTINGS_PAGES.index("profile"))
     path = window.findChild(QLabel, "settings_profile_path")
     assert path is not None
-    assert path.text() == str(ui_ctx.settings_path)
+    for language in ("ru", "en"):
+        ui_ctx.translator.set_language(language)
+        assert path.text() == str(ui_ctx.settings_path)
+        assert ui_ctx.t("settings.profile.title") in {w.text() for w in window.findChildren(QLabel)}
     for name, key in (
         ("export", "action.settings_export_profile"),
         ("import", "action.settings_import_profile"),
@@ -203,6 +206,29 @@ def test_profile_page_shows_path(window: SettingsWindow, ui_ctx: UiContext) -> N
         button = window.findChild(QPushButton, f"settings_profile_{name}")
         assert button is not None
         assert button.text() == ui_ctx.t(key)
+
+
+@pytest.mark.parametrize("custom_store", [False, True])
+def test_hosted_profile_does_not_claim_an_ini_file(
+    qtbot: QtBot, tmp_path: Path, custom_store: bool
+) -> None:
+    from support import MemoryStore
+
+    from protobench_ui import create_context
+
+    store = MemoryStore() if custom_store else None
+    ctx = create_context(workspace_dir=tmp_path, settings_store=store)
+    dialog = SettingsWindow(ctx, page="profile")
+    qtbot.addWidget(dialog)
+    assert dialog.findChild(QLabel, "settings_profile_path") is None
+    for language in ("ru", "en"):
+        ctx.translator.set_language(language)
+        texts = {w.text() for w in dialog.findChildren(QLabel)}
+        assert ctx.t("settings.profile.hosted_title") in texts
+        assert ctx.t("settings.profile.title") not in texts
+        assert str(tmp_path / "settings.ini") not in texts
+        assert ctx.t("settings.profile.hint") in texts
+    assert not (tmp_path / "settings.ini").exists()
 
 
 def test_profile_buttons_call_the_actions(

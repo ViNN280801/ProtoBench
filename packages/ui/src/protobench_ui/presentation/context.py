@@ -75,6 +75,8 @@ class UiContext:
     external: External | None = None
     # Keep default drafts and profiles alive for as long as their context.
     temporary_workspace: QTemporaryDir | None = field(default=None, repr=False)
+    # Hosts may use settings_path only to locate sibling drafts and templates.
+    settings_path_is_file: bool = True
 
     def t(self, key: str, /, **args: object) -> str:
         """Shortcut for ``translator.t``."""

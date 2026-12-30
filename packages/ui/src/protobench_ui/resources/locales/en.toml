@@ -167,6 +167,7 @@ title = "Interface language"
 hint = "Open windows switch at once, without a restart. The decimal separator is always a point."
 
 [settings.profile]
+hosted_title = "Settings profile"
 title = "Settings profile file"
 hint = "The profile holds the look of windows and panels, theme, language and keys. Connection profiles, protocols and programs are not in it and stay as they are on a reset."
 

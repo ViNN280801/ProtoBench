@@ -1,2 +1,2 @@
 include examples/embed.py
-include tests/test_embedding.py
+include tests/test_*.py
