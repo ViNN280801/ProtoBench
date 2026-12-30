@@ -229,7 +229,7 @@ class Exchange:
         self._lost = 0
         self._seq = 0
         self._start: int | None = None
-        self._previous = 0
+        self._previous: int = 0
         self.stats: Totals = Totals()
         self._sinks: dict[str, Sink] = {}
         self._observers: set[Callable[[Record], None]] = set()
