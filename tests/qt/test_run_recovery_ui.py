@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QDeadlineTimer, QSize
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu
 from pytestqt.qtbot import QtBot
 from qt.layout_probe import clipped_widgets
 
-from protobench.application import run_journal_recovery as recovery
+import protobench_storage.recovery as recovery
 from protobench.application.run_journal import RunJournalWriter
 from protobench.application.settings import app_keys as keys
 from protobench.domain.program.journal import LONG_CSV_HEADER, JournalHeader
@@ -69,8 +69,14 @@ def window(qtbot: QtBot, ui_ctx: UiContext, runs: _Runs) -> MainWindow:
 def _history(window: MainWindow, qtbot: QtBot) -> RunHistory:
     from protobench.presentation.run_history import RunHistory
 
-    window.show()
-    qtbot.waitUntil(lambda: window.findChild(RunHistory) is not None)
+    startup = QDeadlineTimer(5000)
+    if not window.isVisible():
+        # Startup queues history creation from the first paint, including on X11.
+        with qtbot.waitSignal(window.first_painted, timeout=startup.remainingTime()):
+            window.show()
+    qtbot.waitUntil(
+        lambda: window.findChild(RunHistory) is not None, timeout=startup.remainingTime()
+    )
     dialog = window.findChild(RunHistory)
     assert dialog is not None
     qtbot.waitUntil(lambda: not dialog.busy)
