@@ -131,6 +131,7 @@ PACKAGES = {
     "protobench_frames": Path("packages/frames/src/protobench_frames"),
     "protobench_transports": Path("packages/transports/src/protobench_transports"),
     "protobench_observation": Path("packages/observation/src/protobench_observation"),
+    "protobench_engine": Path("packages/engine/src/protobench_engine"),
     "protobench_storage": Path("packages/storage/src/protobench_storage"),
 }
 
@@ -194,6 +195,7 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
         "transports",
         "observation",
         "storage",
+        "engine",
         "one_file",
         "installed",
         "branches",
@@ -210,6 +212,7 @@ def test_coverage_cli_requires_the_checkout_sources(
         PACKAGES["protobench_frames"] / "receive/response.py",
         PACKAGES["protobench_observation"] / "events.py",
         PACKAGES["protobench_storage"] / "formats/document.py",
+        PACKAGES["protobench_engine"] / "session.py",
     ]
     files: dict[str, tuple[int, int, int, int]] = {}
     for path in paths:

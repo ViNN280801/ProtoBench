@@ -186,7 +186,9 @@ def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forb
     assert outside(imports_of(sample), LIBRARY_IMPORTS[package]) == [forbidden]
 
 
-@pytest.mark.parametrize("package", ["protobench_frames", "protobench_storage", "protobench_engine"])
+@pytest.mark.parametrize(
+    "package", ["protobench_frames", "protobench_storage", "protobench_engine"]
+)
 @pytest.mark.parametrize(
     "call",
     [
