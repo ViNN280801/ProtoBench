@@ -558,6 +558,17 @@ An incomplete stream, measurement error or timeout fails immediately.
 | 300 samples with a 1 ms Python switch interval under 2 ms GUI work slices | The p99 limits are 10 ms of wake lateness after a 5 ms sleep and 20 ms for queued Qt signal delivery. Idle and default-interval measurements are diagnostic. |
 | UDP writer, 1,000 synthetic datagrams at one per millisecond | The check records the confirmed sequence, peak outstanding writes, file size and queue and segment limits. |
 
+On Windows 10 version 2004 and later, the channel worker requests a 1 ms
+period when it waits within 50 ms of a scheduled send. It releases the
+request before writing. Linux, older Windows versions and systems where
+the request fails use the normal timer resolution. Windows 11 may ignore
+the request for a hidden window.
+
+The idle and busy probes at the 1 ms Python switch interval share the
+same timer request across both sample sets. The timings exclude the cost
+of acquiring and releasing it for each send. The default probe runs
+before the request.
+
 For one sample without history, run
 `uv run --locked --extra dev -m buildtools.channel_bench`.
 Keep the Qt platform consistent across runs. Linux CI uses offscreen Qt.

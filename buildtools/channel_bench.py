@@ -26,6 +26,7 @@ from protobench.application.transport.session import ChannelSession, EventKind
 from protobench.domain.devices import ChannelKind
 from protobench.domain.transport import BulkEvent, Chunk, ControlOp, Frame, Rx
 from protobench.infrastructure.transports.clock import PerfCounterClock
+from protobench.infrastructure.transports.timing import scheduled_wait
 from protobench.infrastructure.transports.worker import ChannelWorker
 from protobench.presentation.areas.exchange_dock import ExchangeDock
 from protobench.presentation.connection.session_pump import QtSessionPump
@@ -359,11 +360,12 @@ def measure(app: QApplication, scratch: Path) -> dict[str, float]:
     results.update({"default_" + k: v for k, v in latency(busy=True).items()})
     with SwitchIntervalPolicy().scoped():
         results["switch_ms"] = sys.getswitchinterval() * 1000
-        for prefix, busy in (("idle_", False), ("busy_", True)):
-            sample = latency(busy=busy)
-            results.update({prefix + k: v for k, v in sample.items() if k != "busy_slices"})
-            if busy:
-                results["busy_slices"] = sample["busy_slices"]
+        with scheduled_wait():
+            for prefix, busy in (("idle_", False), ("busy_", True)):
+                sample = latency(busy=busy)
+                results.update({prefix + k: v for k, v in sample.items() if k != "busy_slices"})
+                if busy:
+                    results["busy_slices"] = sample["busy_slices"]
         serial(app, scratch, count=500)
         runs: list[dict[str, float]] = []
         for _ in range(5):

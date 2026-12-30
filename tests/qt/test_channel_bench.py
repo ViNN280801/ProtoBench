@@ -112,3 +112,38 @@ def test_no_vacuous_gui_measurements() -> None:
         sample.update(changes)
         with pytest.raises(RuntimeError):
             channels.validate_target(sample)
+
+
+def test_default_latency_and_streams_stay_outside_the_scheduled_wait(
+    monkeypatch: pytest.MonkeyPatch, qapp: QApplication, tmp_path: Path
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    calls: list[tuple[bool, bool]] = []
+    active = False
+
+    @contextmanager
+    def wait() -> Iterator[None]:
+        nonlocal active
+        active = True
+        try:
+            yield
+        finally:
+            active = False
+
+    def latency(*, busy: bool) -> dict[str, float]:
+        calls.append((busy, active))
+        return {"busy_slices": float(busy)}
+
+    def stream(app: QApplication, scratch: Path, *, count: int) -> None:
+        assert not active
+        raise StopIteration("stop before the stream")
+
+    monkeypatch.setattr(channels, "scheduled_wait", wait, raising=False)
+    monkeypatch.setattr(channels, "latency", latency)
+    monkeypatch.setattr(channels, "wait_diagnostics", dict)
+    monkeypatch.setattr(channels, "serial", stream)
+    with pytest.raises(StopIteration, match="stop before the stream"):
+        channels.measure(qapp, tmp_path)
+    assert calls == [(True, False), (False, True), (True, True)]
