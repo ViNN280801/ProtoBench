@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-storage"
+version = "0.1.0.0.dev0"
+description = "Read and write protocol, device and experiment files and recover run journals"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE", "reveng-crc-catalogue.txt"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = [
+    "protobench-core==0.1.0.0.dev0",
+    "protobench-frames==0.1.0.0.dev0",
+    "protobench-transports==0.1.0.0.dev0",
+]
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6.0.4"]
+regex = ["regex>=2026.12.19"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_storage", "protobench_storage.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_storage = ["py.typed"]

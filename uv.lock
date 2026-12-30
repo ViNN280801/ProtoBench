@@ -20,6 +20,7 @@ members = [
     "protobench-core",
     "protobench-frames",
     "protobench-observation",
+    "protobench-storage",
     "protobench-transports",
 ]
 
@@ -653,6 +654,7 @@ dependencies = [
     { name = "protobench-core" },
     { name = "protobench-frames" },
     { name = "protobench-observation" },
+    { name = "protobench-storage" },
     { name = "protobench-transports" },
     { name = "psutil" },
     { name = "pyqtgraph" },
@@ -698,6 +700,7 @@ requires-dist = [
     { name = "protobench-core", editable = "packages/core" },
     { name = "protobench-frames", editable = "packages/frames" },
     { name = "protobench-observation", editable = "packages/observation" },
+    { name = "protobench-storage", editable = "packages/storage" },
     { name = "protobench-transports", editable = "packages/transports" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pyinstaller", marker = "extra == 'standalone'", specifier = "==6.22.3" },
@@ -746,6 +749,34 @@ requires-dist = [
     { name = "protobench-core", editable = "packages/core" },
     { name = "protobench-frames", editable = "packages/frames" },
 ]
+
+[[package]]
+name = "protobench-storage"
+version = "0.1.0.0.dev0"
+source = { editable = "packages/storage" }
+dependencies = [
+    { name = "protobench-core" },
+    { name = "protobench-frames" },
+    { name = "protobench-transports" },
+]
+
+[package.optional-dependencies]
+regex = [
+    { name = "regex" },
+]
+yaml = [
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "protobench-core", editable = "packages/core" },
+    { name = "protobench-frames", editable = "packages/frames" },
+    { name = "protobench-transports", editable = "packages/transports" },
+    { name = "pyyaml", marker = "extra == 'yaml'", specifier = ">=6.0.4" },
+    { name = "regex", marker = "extra == 'regex'", specifier = ">=2026.12.19" },
+]
+provides-extras = ["regex", "yaml"]
 
 [[package]]
 name = "protobench-transports"

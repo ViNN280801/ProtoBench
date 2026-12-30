@@ -24,6 +24,7 @@ LIBRARIES: dict[str, tuple[str, ...]] = {
     "frames": ("core",),
     "transports": ("core",),
     "observation": ("core", "frames"),
+    "storage": ("core", "frames", "transports"),
 }
 SOURCES = [ROOT / "src", *(ROOT / "packages" / name / "src" for name in LIBRARIES)]
 
@@ -59,9 +60,27 @@ def test_local_package_graph_and_notices() -> None:
         assert (path / "src" / f"protobench_{name}" / "py.typed").is_file()
     assert set(expected.values()) <= set(config["project"]["dependencies"])
     notice = "reveng-crc-catalogue.txt"
-    assert (ROOT / "packages" / "frames" / notice).read_text("utf-8") == (
-        resources / "licences" / notice
-    ).read_text("utf-8")
+    for name in ("frames", "storage"):
+        path = ROOT / "packages" / name
+        project = tomllib.loads((path / "pyproject.toml").read_text("utf-8"))["project"]
+        assert project["license-files"] == ["LICENSE", notice]
+        assert (path / notice).read_text("utf-8") == (resources / "licences" / notice).read_text(
+            "utf-8"
+        )
+
+
+def test_storage_extras_reuse_desktop_requirements() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
+    storage = ROOT / "packages/storage/pyproject.toml"
+    extras = tomllib.loads(storage.read_text("utf-8"))["project"]["optional-dependencies"]
+    assert extras == {"yaml": ["PyYAML>=6.0.4"], "regex": ["regex>=2026.12.19"]}
+    lock = tomllib.loads((ROOT / "uv.lock").read_text("utf-8"))
+    packages = {record["name"]: record for record in lock["package"]}
+    optional = packages["protobench-storage"]["optional-dependencies"]
+    assert optional == {"yaml": [{"name": "pyyaml"}], "regex": [{"name": "regex"}]}
+    for extra, requirements in extras.items():
+        assert set(requirements) <= set(config["project"]["dependencies"])
+        assert optional[extra][0] in packages["protobench"]["dependencies"]
 
 
 def test_driver_extras_reuse_desktop_requirements() -> None:
@@ -134,6 +153,10 @@ def test_editable_install_and_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         ("tests/test_traces.py", "observation"),
         ("examples/observation_log.py", "observation"),
         ("examples/observation_trace.py", "observation"),
+        ("tests/test_documents.py", "storage"),
+        ("tests/test_storage_journal.py", "storage"),
+        ("examples/documents.py", "storage"),
+        ("examples/run_journal.py", "storage"),
     ],
 )
 def test_standalone_consumer_from_source(script: str, library: str, tmp_path: Path) -> None:

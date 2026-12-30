@@ -69,6 +69,19 @@ packages = ["protobench-observation"]
 files = ["_internal/protobench_observation/*", "_internal/protobench_observation-*.dist-info/*"]
 
 [[component]]
+id = "protobench-storage"
+name = "ProtoBench Storage"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/storage"
+used = "Protocol, device and experiment files, run recording and journal recovery"
+text = "MIT.txt"
+packages = ["protobench-storage"]
+files = ["_internal/protobench_storage/*", "_internal/protobench_storage-*.dist-info/*"]
+
+[[component]]
 id = "protobench-icons"
 name = "ProtoBench icons"
 group = "icons"
@@ -88,7 +101,7 @@ version = "2026-12-09"
 licence = "LicenseRef-Facts"
 copyright = "Greg Cook, Catalogue of parametrised CRC algorithms"
 source = "Original snapshots: https://github.com/madler/crcany/blob/20aa3c34eb0b1af7ec9a7edfdc34c796956c2054/allcrcs.txt, https://github.com/akhilles/crc-catalog/blob/68383903c9ed3441b436b8b32395774fadf6d14f/src/algorithm.rs; primary recheck: https://reveng.sourceforge.io/crc-catalogue/all.htm on 2026-12-10, 113/113 entries, 0 mismatches, preserved primary text SHA-256 3e719a62f15aa149bea199e815d914f06d94b48d4861233e9197f021f9373f6d"
-used = "CRC parameters and check values of the checksum catalogue"
+used = "CRC parameters, check values and algorithm aliases"
 text = "reveng-crc-catalogue.txt"
 packages = []
 

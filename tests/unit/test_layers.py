@@ -21,6 +21,17 @@ LIBRARY_IMPORTS = {
     "protobench_frames": ("protobench_core", "protobench_frames"),
     "protobench_transports": ("protobench_core", "protobench_transports"),
     "protobench_observation": ("protobench_core", "protobench_frames", "protobench_observation"),
+    "protobench_storage": (
+        "protobench_core",
+        "protobench_frames",
+        "protobench_storage",
+        "protobench_transports.ethernet_settings",
+        "protobench_transports.loopback",
+        "protobench_transports.network",
+        "protobench_transports.serial_settings",
+        "protobench_transports.simulator",
+        "protobench_transports.usb_settings",
+    ),
 }
 LIBRARIES = {
     name: ROOT / "packages" / name.removeprefix("protobench_") / "src" / name
@@ -135,6 +146,17 @@ def test_core_layers_import_only_the_stdlib_and_inner_layers(
         ("protobench_observation", "protobench_transports"),
         ("protobench_observation", "protobench.domain"),
         ("protobench_observation", "PySide6.QtCore"),
+        ("protobench_core", "protobench_storage"),
+        ("protobench_frames", "protobench_storage"),
+        ("protobench_transports", "protobench_storage"),
+        ("protobench_observation", "protobench_storage"),
+        ("protobench_storage", "protobench_observation"),
+        ("protobench_storage", "protobench.domain"),
+        ("protobench_storage", "PySide6.QtCore"),
+        ("protobench_storage", "protobench_transports.backends.drivers"),
+        ("protobench_storage", "serial"),
+        ("protobench_storage", "yaml"),
+        ("protobench_storage", "regex"),
     ],
 )
 def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forbidden: str) -> None:
@@ -143,13 +165,21 @@ def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forb
     assert outside(imports_of(sample), LIBRARY_IMPORTS[package]) == [forbidden]
 
 
+@pytest.mark.parametrize("package", ["protobench_frames", "protobench_storage"])
 @pytest.mark.parametrize(
-    "call", ["__import__('protobench.app')", "importlib.import_module('serial')"]
+    "call",
+    [
+        "__import__('protobench.app')",
+        "importlib.import_module('serial')",
+        "import_module('protobench_transports.backends.drivers')",
+        "import_module('yaml')",
+        "import_module('regex')",
+    ],
 )
-def test_library_rule_checks_dynamic_module_names(tmp_path: Path, call: str) -> None:
+def test_library_rule_checks_dynamic_module_names(tmp_path: Path, package: str, call: str) -> None:
     sample = tmp_path / "sample.py"
     sample.write_text(f"def load():\n    return {call}\n", encoding="utf-8")
-    assert outside(imports_of(sample, dynamic=True), LIBRARY_IMPORTS["protobench_frames"])
+    assert outside(imports_of(sample, dynamic=True), LIBRARY_IMPORTS[package])
 
 
 @pytest.mark.parametrize(
@@ -179,6 +209,7 @@ def test_infrastructure_imports_only_qtcore_of_qt() -> None:
         "protobench.infrastructure",
         "protobench_transports",
         "protobench_observation",
+        "protobench_storage",
     )
     for path in modules("infrastructure"):
         names = imports_of(path)
