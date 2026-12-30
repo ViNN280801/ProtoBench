@@ -33,6 +33,9 @@ pytestmark = pytest.mark.unit
 
 
 def test_protocol_trees_validate_and_roundtrip() -> None:
+    from protobench_storage.simulator import world_protocol
+
+    assert photometer_protocol is world_protocol.photometer_protocol
     codec = Codec(importlib.import_module)
     th = codec.validate(thermostat_protocol_tree("custom_th")).protocol
     ph = codec.validate(photometer_protocol_tree("custom_ph")).protocol
