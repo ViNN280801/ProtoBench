@@ -10,5 +10,4 @@ from protobench_engine.worker import (
     PartialAction as PartialAction,
     PartialFramePool as PartialFramePool,
     ReconnectPolicy as ReconnectPolicy,
-    _Active as _Active,
 )

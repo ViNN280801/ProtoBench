@@ -336,7 +336,7 @@ def test_worker_discard_and_partials_cleared_on_reconnect_and_inbound() -> None:
 def test_worker_protocol_partial_registry_cap_and_token_mismatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from protobench.infrastructure.transports.worker import _Active
+    from protobench_engine.worker import _Active
 
     delivery = SessionDelivery(lambda _lane: None)
     worker = ChannelWorker(lambda: QueueBackend(), delivery, PerfCounterClock())

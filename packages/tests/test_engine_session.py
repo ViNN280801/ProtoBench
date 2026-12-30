@@ -1,6 +1,6 @@
 """Channels can execute and decode commands with or without an event sink."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from threading import Event
 from time import monotonic
@@ -40,7 +40,7 @@ class SessionTests(unittest.TestCase):
         self._drain(session, wake, done.is_set)
 
     @contextmanager
-    def _open(self, session: ChannelSession) -> Iterator[Event]:
+    def _open(self, session: ChannelSession) -> Generator[Event]:
         wake = Event()
         session.delivery.set_notifier(lambda _lane: wake.set())
         self.assertIs(session.state, ChannelState.CLOSED)
