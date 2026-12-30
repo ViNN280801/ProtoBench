@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-frames"
+version = "0.1.0.0.dev0"
+description = "Build protocol frames, compute checksums and decode incoming byte streams"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE", "reveng-crc-catalogue.txt"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = ["protobench-core==0.1.0.0.dev0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_frames", "protobench_frames.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_frames = ["py.typed"]
