@@ -724,7 +724,6 @@ class ThemeManager(QObject):
     ) -> None:
         super().__init__()
         self._application_wide = application_wide
-        self._local_style: _ControlStyle | None = None
         self._themes = dict(themes)
         self._base = base
         self._choice = "system"
@@ -750,19 +749,22 @@ class ThemeManager(QObject):
         """Resolve the colors of a swatch without changing the active theme."""
         return self._themes[resolve(choice, os_prefers_dark())]
 
-    def style_workspace(self, root: QWidget) -> QStyle:
-        """Apply the colours locally and keep the control proxy alive with this context."""
+    def style_workspace(self, root: QWidget, style: QStyle | None = None) -> QStyle:
+        """Apply this theme to a single workbench without replacing the host's style."""
         self._application_wide = False
-        if self._local_style is None:
-            self._local_style = _ControlStyle(self._theme)
-            self._local_style.setParent(self)
+        if isinstance(style, _ControlStyle):
+            style.set_theme(self._theme)
         else:
-            self._local_style.set_theme(self._theme)
+            # Widgets borrow their style. Python may release the context before Qt
+            # destroys the window. Keep the proxy alive until its children are gone.
+            style = _ControlStyle(self._theme)
+            style.setParent(QApplication.instance())
+            root.destroyed.connect(style.deleteLater)
         root.setPalette(build_palette(self._theme.colors))
         sheet = build_stylesheet(self._theme.colors, self._base, theme_id=self._theme.id)
         if root.styleSheet() != sheet:
             root.setStyleSheet(sheet)
-        return self._local_style
+        return style
 
     def apply(self, choice: str) -> None:
         """Select the theme and notify windows, styling the application only if it owns it."""

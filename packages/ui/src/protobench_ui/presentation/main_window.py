@@ -1193,7 +1193,7 @@ class MainWindow(QMainWindow):
 
     def _on_theme_changed(self) -> None:
         if self._hosted:
-            self.ctx.themes.style_workspace(self)
+            self.ctx.themes.style_workspace(self, self._undo_filter.local_style)
         self.ctx.icons.set_theme(self.ctx.themes.theme)
         self.actions_.refresh_icons()
         if self.observation is not None:

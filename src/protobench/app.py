@@ -18,16 +18,15 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QObject, QLocale, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from protobench.application.devices.aliases import DEVICE_KEYS, AliasBook
+from protobench.application.devices.aliases import AliasBook
 from protobench.application.i18n.catalogue import Catalogue, load_catalogue
 from protobench.application.i18n.translator import FALLBACK_LANGUAGE, Translator, pick_language
 from protobench.application.licences import load_licences
-from protobench.application.settings.app_keys import LANGUAGES, THEME, build_registry
+from protobench.application.settings.app_keys import LANGUAGES, THEME
 from protobench.application.ports import SettingsStore
 from protobench.application.transport.channel_state import ChannelKindBook, TlsPasswordBook
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.network_settings import (
-    NETWORK_KEYS,
     TcpSettingsFacade,
     UdpSettingsFacade,
 )
@@ -35,24 +34,16 @@ from protobench.application.devices.ports import DeviceDiscovery
 from protobench.application.observation_external import External
 from protobench.application.transport.ports import Backend, WorkerBinding
 from protobench.application.transport.policy import SwitchIntervalPolicy
-from protobench.application.transport.usb_settings import USB_KEYS
-from protobench.application.transport.ethernet_settings import ETHERNET_KEYS
 from protobench.domain.ethernet import EthernetSettings
 from protobench.infrastructure.transports.ethernet import EthernetBackend, EthernetError
-from protobench.application.transport.serial_settings import SERIAL_KEYS, SerialSettingsFacade
+from protobench.application.transport.serial_settings import SerialSettingsFacade
 from protobench.application.transport.session import ChannelSession
 from protobench.application.settings.facade import CURRENT_FORMAT, FORMAT_KEY, Settings
 from protobench.application.settings.memory_store import MemorySettingsStore
 from protobench.application.settings.profile import ProfileService
 from protobench.application.shortcuts import load_actions
 from protobench.application.settings.profile import ProfileFormatError
-from protobench.application.themes import (
-    SYSTEM,
-    THEME_ORDER,
-    load_base_tokens,
-    load_theme,
-    resolve,
-)
+from protobench.application.themes import THEME_ORDER, load_theme, resolve
 from protobench import lazy
 from protobench.application.protocol_editor import ProtocolFiles
 from protobench.domain.devices import ChannelKind
@@ -101,12 +92,12 @@ from protobench.infrastructure.transports.tcp.backend import TcpClientBackend, T
 from protobench.infrastructure.discovery.network import psutil_snapshot
 from protobench.infrastructure.transports.udp.backend import UdpBackend
 from protobench.infrastructure.transports.worker import ChannelWorker
-from protobench.presentation.context import UiContext
-from protobench.presentation.icons import IconProvider
-from protobench.presentation.main_window import MainWindow
-from protobench.presentation.splash import Splash
-from protobench.presentation.theme_qt import ThemeManager, os_prefers_dark
-from protobench.resource_files import read_licence_resource, read_resource, resources_dir
+from protobench_ui import MainWindow, UiContext
+from protobench_ui.hosting import load_themes, settings_registry
+from protobench_ui.presentation.icons import IconProvider
+from protobench_ui.presentation.splash import Splash
+from protobench_ui.presentation.theme_qt import os_prefers_dark
+from protobench_ui.resource_files import read_licence_resource, read_resource, resources_dir
 from protobench.version import version
 
 CHECK_START_OK = "CHECK-START OK"
@@ -667,9 +658,7 @@ def build(app: QApplication, path: Path) -> UiContext:
     catalogues = load_catalogues()
     specs = load_actions(read_resource("actions.toml"))
     default_language = pick_language(QLocale.system().name(), frozenset(catalogues))
-    registry = build_registry(default_language, (s.id for s in specs))
-    for device_key in (*DEVICE_KEYS, *SERIAL_KEYS, *NETWORK_KEYS, *USB_KEYS, *ETHERNET_KEYS):
-        registry.register(device_key)
+    registry = settings_registry(default_language, specs)
     check = check_settings_file(path, registry.names() | {FORMAT_KEY.name}, CURRENT_FORMAT)
     settings = Settings(open_store(path, check), registry)
     settings.migrate()
@@ -678,13 +667,7 @@ def build(app: QApplication, path: Path) -> UiContext:
         settings.text_of(language_setting) if language_setting is not None else default_language
     )
     translator = Translator(catalogues, language)
-    themes = {
-        tid: load_theme(read_resource("themes", f"{tid}.toml"), tid)
-        for tid in THEME_ORDER
-        if tid != SYSTEM
-    }
-    manager = ThemeManager(themes, load_base_tokens(read_resource("themes", "tokens.base.toml")))
-    manager.apply(settings.get(THEME))
+    manager = load_themes(settings.get(THEME), application_wide=True)
     icons = IconProvider(resources_dir() / "icons", manager.theme)
     aliases = AliasBook(settings)
     discoveries = build_discoveries(
