@@ -272,7 +272,8 @@ class LicencesWindow(QDialog):
         for field, caption in self.field_labels.items():
             caption.setText(t(f"licences.field.{field}"))
             self.values[field].setAccessibleName(t(f"licences.field.{field}"))
-        self.qt_note.setText(t("licences.qt_note"))
+        embedded = "ui" in self._modules and "desktop" not in self._modules
+        self.qt_note.setText(t("licences.qt_ui_note" if embedded else "licences.qt_note"))
         self.full_text_button.setText(t("licences.full_text"))
         self.full_text_button.setAccessibleName(t("licences.full_text"))
         self.text_view.setAccessibleName(t("licences.text_view"))

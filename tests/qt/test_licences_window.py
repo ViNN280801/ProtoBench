@@ -348,6 +348,10 @@ def test_ui_catalogue_is_usable_without_the_desktop(qtbot: QtBot, ctx: UiContext
         ctx.translator.set_language(lang)
         assert win.values["used"].text() == ctx.t("licences.purpose.ui")
         assert win.text_view.toPlainText() == resource_text(ctx, "MIT.txt")
+        win.select_component("pyside6")
+        assert win.qt_note.text() == ctx.t("licences.qt_ui_note")
+        assert "PyInstaller" not in win.qt_note.text() and "Nuitka" not in win.qt_note.text()
+        win.select_component("protobench-ui")
 
 
 def test_module_keyboard_selection_saved_immediately_and_restored_by_id(
