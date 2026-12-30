@@ -228,7 +228,7 @@ def test_f2_nan_inf_json_constants_and_huge_time_fields_and_toctou(
     bad2 = tmp_path / "run-f2-toctou-bad"
     bad2.mkdir()
     (bad2 / "journal.jsonl").write_bytes(b"{}\n")
-    import protobench.application.run_journal_recovery as rec_mod
+    import protobench_storage.recovery as rec_mod
 
     orig_read = rec_mod.read_journal
 
@@ -321,7 +321,7 @@ def test_f4_finish_unserializable_extra_refused_before_state_change(tmp_path: Pa
 def test_f4_manifest_write_failure_returns_false_and_not_clean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import protobench.application.run_journal as rj
+    import protobench_storage.journal_writer as rj
 
     w = RunJournalWriter.create(
         tmp_path / "failmanifest", header=make_header("run-f4-mfail"), clock=PerfCounterClock()
@@ -977,7 +977,7 @@ def test_p3_7_recording_default_t0_matches_journal_header(tmp_path: Path) -> Non
 def test_extra_reader_safety_nets_and_format_overflow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import protobench.application.run_journal_recovery as rmod
+    import protobench_storage.recovery as rmod
     from protobench.domain.program.journal import format_csv_seconds
 
     assert format_csv_seconds(10**400) == ""
@@ -1059,7 +1059,7 @@ def test_scanner_rejects_linked_journal_and_folder(tmp_path: Path) -> None:
 
 
 def test_extra_scanner_folder_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import protobench.application.run_journal_recovery as rmod
+    import protobench_storage.recovery as rmod
 
     make_run(tmp_path, "run-sc-ok", clean=False)
     only_m = tmp_path / "run-only-manifest"
@@ -1097,7 +1097,7 @@ def test_extra_scanner_folder_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_extra_export_destination_guards_and_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import protobench.application.run_journal_recovery as rmod
+    import protobench_storage.recovery as rmod
 
     data = tmp_path / "data"
     data.mkdir()
@@ -1128,7 +1128,7 @@ def test_extra_export_destination_guards_and_cleanup(
 
 @needs_symlinks
 def test_export_symlink_guards_and_cleanup(tmp_path: Path) -> None:
-    import protobench.application.run_journal_recovery as rmod
+    import protobench_storage.recovery as rmod
 
     data = tmp_path / "data"
     data.mkdir()
@@ -1182,7 +1182,7 @@ def test_export_symlink_guards_and_cleanup(tmp_path: Path) -> None:
 def test_extra_recording_flush_and_fallback_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import protobench.infrastructure.run_recording as recmod
+    import protobench_storage.recording as recmod
 
     d = tmp_path / "rec_cov"
     d.mkdir()

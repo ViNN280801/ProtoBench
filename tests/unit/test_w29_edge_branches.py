@@ -17,7 +17,7 @@ from typing import Any, Mapping, cast
 import pytest
 from support import needs_symlinks
 
-from protobench.application import run_journal_recovery as rec_mod
+import protobench_storage.recovery as rec_mod
 from protobench.application.ports import SessionHandle, TimerHandle, TransactionHandle
 from protobench.application.programs import ProgramService
 from protobench.application.run_journal import (
@@ -1071,7 +1071,7 @@ def test_retention_extra_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert rep.removed == () and rep.kept_complete == 1
 
     # Retention rmtree and resolve failures produce typed issues.
-    import protobench.infrastructure.run_recording as rmod
+    import protobench_storage.recording as rmod
 
     orig_rmtree = shutil.rmtree
 
