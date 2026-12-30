@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-engine"
+version = "0.1.0.0.dev0"
+description = "Run channel sessions and experiment programs without a desktop application"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = [
+    "protobench-core==0.1.0.0.dev0",
+    "protobench-frames==0.1.0.0.dev0",
+    "protobench-storage==0.1.0.0.dev0",
+    "protobench-transports==0.1.0.0.dev0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_engine", "protobench_engine.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_engine = ["py.typed"]

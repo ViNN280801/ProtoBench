@@ -85,6 +85,19 @@ packages = ["protobench-storage"]
 files = ["_internal/protobench_storage/*", "_internal/protobench_storage-*.dist-info/*"]
 
 [[component]]
+id = "protobench-engine"
+name = "ProtoBench Engine"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/engine"
+used = "Channel sessions, command execution and program recording"
+text = "MIT.txt"
+packages = ["protobench-engine"]
+files = ["_internal/protobench_engine/*", "_internal/protobench_engine-*.dist-info/*"]
+
+[[component]]
 id = "protobench-icons"
 name = "ProtoBench icons"
 group = "icons"

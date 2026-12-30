@@ -21,6 +21,17 @@ LIBRARY_IMPORTS = {
     "protobench_frames": ("protobench_core", "protobench_frames"),
     "protobench_transports": ("protobench_core", "protobench_transports"),
     "protobench_observation": ("protobench_core", "protobench_frames", "protobench_observation"),
+    "protobench_engine": (
+        "protobench_core",
+        "protobench_engine",
+        "protobench_frames",
+        "protobench_storage",
+        "protobench_transports.clock",
+        "protobench_transports.network",
+        "protobench_transports.ports",
+        "protobench_transports.simulator",
+        "protobench_transports.transport",
+    ),
     "protobench_storage": (
         "protobench_core",
         "protobench_frames",
@@ -157,6 +168,16 @@ def test_core_layers_import_only_the_stdlib_and_inner_layers(
         ("protobench_storage", "serial"),
         ("protobench_storage", "yaml"),
         ("protobench_storage", "regex"),
+        ("protobench_core", "protobench_engine"),
+        ("protobench_frames", "protobench_engine"),
+        ("protobench_transports", "protobench_engine"),
+        ("protobench_observation", "protobench_engine"),
+        ("protobench_storage", "protobench_engine"),
+        ("protobench_engine", "protobench_observation"),
+        ("protobench_engine", "protobench.application"),
+        ("protobench_engine", "PySide6.QtCore"),
+        ("protobench_engine", "protobench_transports.backends.drivers"),
+        ("protobench_engine", "serial"),
     ],
 )
 def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forbidden: str) -> None:
@@ -165,7 +186,7 @@ def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forb
     assert outside(imports_of(sample), LIBRARY_IMPORTS[package]) == [forbidden]
 
 
-@pytest.mark.parametrize("package", ["protobench_frames", "protobench_storage"])
+@pytest.mark.parametrize("package", ["protobench_frames", "protobench_storage", "protobench_engine"])
 @pytest.mark.parametrize(
     "call",
     [
@@ -210,6 +231,7 @@ def test_infrastructure_imports_only_qtcore_of_qt() -> None:
         "protobench_transports",
         "protobench_observation",
         "protobench_storage",
+        "protobench_engine",
     )
     for path in modules("infrastructure"):
         names = imports_of(path)

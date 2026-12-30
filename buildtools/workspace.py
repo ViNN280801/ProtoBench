@@ -12,6 +12,7 @@ MEMBERS = (
     "packages/transports",
     "packages/observation",
     "packages/storage",
+    "packages/engine",
 )
 MODULES = tuple(f"protobench_{Path(member).name}" for member in MEMBERS)
 

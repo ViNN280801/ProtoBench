@@ -25,6 +25,7 @@ LIBRARIES: dict[str, tuple[str, ...]] = {
     "transports": ("core",),
     "observation": ("core", "frames"),
     "storage": ("core", "frames", "transports"),
+    "engine": ("core", "frames", "storage", "transports"),
 }
 SOURCES = [ROOT / "src", *(ROOT / "packages" / name / "src" for name in LIBRARIES)]
 
@@ -157,6 +158,10 @@ def test_editable_install_and_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         ("tests/test_storage_journal.py", "storage"),
         ("examples/documents.py", "storage"),
         ("examples/run_journal.py", "storage"),
+        ("tests/test_engine_session.py", "engine"),
+        ("tests/test_engine_programs.py", "engine"),
+        ("examples/engine_session.py", "engine"),
+        ("examples/run_program.py", "engine"),
     ],
 )
 def test_standalone_consumer_from_source(script: str, library: str, tmp_path: Path) -> None:

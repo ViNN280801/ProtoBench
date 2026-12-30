@@ -18,6 +18,7 @@ supported-markers = [
 members = [
     "protobench",
     "protobench-core",
+    "protobench-engine",
     "protobench-frames",
     "protobench-observation",
     "protobench-storage",
@@ -652,6 +653,7 @@ dependencies = [
     { name = "libusb-package" },
     { name = "numpy" },
     { name = "protobench-core" },
+    { name = "protobench-engine" },
     { name = "protobench-frames" },
     { name = "protobench-observation" },
     { name = "protobench-storage" },
@@ -698,6 +700,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "openpyxl", marker = "extra == 'dev'", specifier = "==3.1.5" },
     { name = "protobench-core", editable = "packages/core" },
+    { name = "protobench-engine", editable = "packages/engine" },
     { name = "protobench-frames", editable = "packages/frames" },
     { name = "protobench-observation", editable = "packages/observation" },
     { name = "protobench-storage", editable = "packages/storage" },
@@ -723,6 +726,25 @@ provides-extras = ["dev", "standalone"]
 name = "protobench-core"
 version = "0.1.0.0.dev0"
 source = { editable = "packages/core" }
+
+[[package]]
+name = "protobench-engine"
+version = "0.1.0.0.dev0"
+source = { editable = "packages/engine" }
+dependencies = [
+    { name = "protobench-core" },
+    { name = "protobench-frames" },
+    { name = "protobench-storage" },
+    { name = "protobench-transports" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "protobench-core", editable = "packages/core" },
+    { name = "protobench-frames", editable = "packages/frames" },
+    { name = "protobench-storage", editable = "packages/storage" },
+    { name = "protobench-transports", editable = "packages/transports" },
+]
 
 [[package]]
 name = "protobench-frames"
