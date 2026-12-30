@@ -4,7 +4,7 @@ import unittest
 from time import monotonic, sleep
 
 from protobench_core import ChannelKind
-from protobench_frames import Received
+from protobench_frames import BlockValue, Received
 from protobench_observation import (
     Exchange,
     FilterError,
@@ -94,3 +94,69 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(page.received, 3)
         self.assertEqual(page.export(), Trace(trace.source, (rows[0], rows[2]), True, True, 4))
         self.assertEqual(trace.records, rows)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+    def test_first_of_257_live_chunks_can_still_receive_updates(self) -> None:
+        log = Exchange("test", limit=257)
+        for seq in range(1, 258):
+            log.post(Rx(seq, b"x", chunk_id=seq))
+        before = log.since(0)
+        answer = Received(b"x", b"x", 1, command_id="late")
+        log.post(Frame(260, b"x", received=answer, chunk_id=1))
+        changes = log.since(before.last, revision=before.revision)
+        self.assertEqual((changes.records, changes.lost, changes.last), ((), 0, 257))
+        (row,) = changes.updated
+        self.assertEqual((row.seq, row.command_id), (1, "late"))
+
+    def test_reused_chunk_id_tracks_the_latest_row_across_eviction(self) -> None:
+        log = Exchange("test", limit=2)
+        log.post(Rx(1, b"old", chunk_id=9))
+        log.post(Rx(2, b"new", chunk_id=9))
+        log.post(Tx(3, b"next", tx_id=1))
+        answer = Received(b"new", b"new", 2, command_id="latest")
+        log.post(Frame(4, b"new", received=answer, chunk_id=9))
+        batch = log.since(0)
+        self.assertEqual(batch.lost, 1)
+        self.assertEqual([(r.seq, r.command_id) for r in batch.records], [(2, "latest"), (3, None)])
+
+    def test_identical_sequence_numbers_do_not_link_different_sessions(self) -> None:
+        left, right = Exchange("left"), Exchange("right")
+        for log in (left, right):
+            log.post(Rx(1, b"x", chunk_id=4))
+        answer = Received(b"x", b"x", 1, command_id="only-left")
+        left.post(Frame(2, b"x", received=answer, chunk_id=4))
+        (other,) = right.since(0).records
+        self.assertIs(left.enrich(other), other)
+        self.assertEqual(left.enrichments(other), ())
+
+    def test_large_decoded_value_counts_toward_both_budgets(self) -> None:
+        log = Exchange("test", budget=4096)
+        feed = LiveFeed(log, queue_bytes=4096)
+        self.addCleanup(feed.close)
+        log.post(Rx(1, b"x", chunk_id=7))
+        value = BlockValue("name", "name", "text", 0, 1, "a" * 8192, b"x")
+        answer = Received(b"x", b"x", 1, values=(value,))
+        log.post(Frame(2, b"x", received=answer, chunk_id=7))
+        self.assertEqual(log.since(0).records, ())
+        self.assertTrue(feed.incomplete)
+        (row,) = feed.drain()
+        self.assertEqual(row.decoded, ())
+
+    def test_secondary_frame_text_counts_toward_the_queue_budget(self) -> None:
+        log = Exchange("test")
+        feed = LiveFeed(log, queue_bytes=4096)
+        self.addCleanup(feed.close)
+        log.post(Rx(1, b"ab", chunk_id=1))
+        for command in ("first", "b" * 8192):
+            frame = Received(b"a", b"a", 1, command_id=command)
+            log.post(Frame(1, b"a", received=frame, chunk_id=1))
+        (stored,) = log.since(0).records
+        self.assertEqual(len(stored.frames), 2)
+        self.assertGreater(stored.memory_cost, 8192)
+        self.assertTrue(feed.incomplete)
+        (queued,) = feed.drain()
+        self.assertEqual(len(queued.frames), 1)

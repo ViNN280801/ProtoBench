@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -138,7 +139,7 @@ def test_editable_install_and_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_standalone_consumer_from_source(script: str, library: str, tmp_path: Path) -> None:
     """Exercise the public API without the desktop application or site-packages."""
     sources = [ROOT / "packages" / name / "src" for name in (*LIBRARIES[library], library)]
-    subprocess.run(
+    result = subprocess.run(
         [
             sys.executable,
             "-P",
@@ -149,6 +150,11 @@ def test_standalone_consumer_from_source(script: str, library: str, tmp_path: Pa
         ],
         cwd=tmp_path,
         env=dict(os.environ, PYTHONPATH=os.pathsep.join(str(p) for p in sources)),
-        check=True,
+        stderr=subprocess.PIPE,
+        text=True,
         timeout=30,
     )
+    assert result.returncode == 0, result.stderr
+    if script.startswith("tests/"):
+        # A unittest module without its main entry point also exits successfully.
+        assert re.search(r"^Ran [1-9]\d* tests?\b", result.stderr, re.MULTILINE), result.stderr
