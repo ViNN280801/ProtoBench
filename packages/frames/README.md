@@ -19,6 +19,11 @@ Pass monotonic timestamps in nanoseconds. Regex framing requires a
 caller-supplied compiler with bounded execution. The desktop application's
 regex adapter is outside this package.
 
+`protobench_frames.events` defines the shared session events. `Rx` holds raw
+input and `Frame` carries the decoded result when available. Match them by
+`chunk_id` within a session. The engine and the optional observation library
+use these same types, so a subscriber can accept events directly.
+
 The MIT license for the code is in `LICENSE`. The CRC table uses parameters,
 check values and residues from Greg Cook's *Catalogue of parametrised CRC
 algorithms*. See `reveng-crc-catalogue.txt` for the sources and verification

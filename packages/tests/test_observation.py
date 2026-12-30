@@ -4,7 +4,7 @@ import unittest
 from time import monotonic, sleep
 
 from protobench_core import ChannelKind
-from protobench_frames import BlockValue, Received
+from protobench_frames import BlockValue, Received, events
 from protobench_observation import (
     Exchange,
     FilterError,
@@ -22,6 +22,11 @@ from protobench_observation import (
 
 
 class ObservationTests(unittest.TestCase):
+    def test_engine_events_are_accepted_without_conversion(self) -> None:
+        self.assertIs(Frame, events.Frame)
+        self.assertIs(Rx, events.Rx)
+        self.assertIs(Tx, events.Tx)
+
     def test_archive_and_queue_discard_independently(self) -> None:
         log = Exchange("test", limit=2)
         feed = LiveFeed(log, queue_rows=1)
