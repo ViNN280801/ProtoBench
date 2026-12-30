@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-ui"
+version = "0.1.0.0.dev0"
+description = "Embeddable Qt workbench for device protocols, programs and plots"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = [
+    "protobench-core==0.1.0.0.dev0",
+    "protobench-engine==0.1.0.0.dev0",
+    "protobench-frames==0.1.0.0.dev0",
+    "protobench-observation==0.1.0.0.dev0",
+    "protobench-storage==0.1.0.0.dev0",
+    "protobench-transports==0.1.0.0.dev0",
+    "numpy>=2.0",
+    "psutil>=7.2.2",
+    "PySide6-Essentials>=6.9.3,<6.10",
+    "pyqtgraph>=0.14.0,<0.15",
+    "PyYAML>=6.0.4",
+    "regex>=2026.12.19",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_ui", "protobench_ui.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_ui = [
+    "py.typed",
+    "resources/actions.toml",
+    "resources/icons/**/*.svg",
+    "resources/licences.toml",
+    "resources/licences/*.txt",
+    "resources/locales/*.toml",
+    "resources/schemas/*.json",
+    "resources/themes/*.toml",
+]
+
+[tool.pytest.ini_options]
+qt_api = "pyside6"
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib"]

@@ -13,7 +13,9 @@ MEMBERS = (
     "packages/observation",
     "packages/storage",
     "packages/engine",
+    "packages/ui",
 )
+UI_RESOURCES = Path("packages/ui/src/protobench_ui/resources")
 MODULES = tuple(f"protobench_{Path(member).name}" for member in MEMBERS)
 
 

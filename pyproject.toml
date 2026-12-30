@@ -25,6 +25,7 @@ dependencies = [
     "protobench-observation==0.1.0.0.dev0",
     "protobench-storage==0.1.0.0.dev0",
     "protobench-engine==0.1.0.0.dev0",
+    "protobench-ui==0.1.0.0.dev0",
     "PySide6-Essentials>=6.9.3,<6.10",
     # Device discovery (architecture 6.8): serial ports on every OS, network interfaces (A85).
     # Generic transfers use the bundled libusb everywhere. Linux HID uses hidraw.
@@ -72,7 +73,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-protobench = ["py.typed", "resources/**/*"]
+protobench = ["py.typed"]
 
 [tool.uv]
 # The lock is universal; these are the platforms the project ships for.
@@ -85,7 +86,7 @@ environments = [
 [tool.uv.workspace]
 members = [
     "packages/core", "packages/frames", "packages/transports", "packages/observation",
-    "packages/storage", "packages/engine",
+    "packages/storage", "packages/engine", "packages/ui",
 ]
 
 [tool.uv.sources]
@@ -95,6 +96,7 @@ protobench-transports = { workspace = true }
 protobench-observation = { workspace = true }
 protobench-storage = { workspace = true }
 protobench-engine = { workspace = true }
+protobench-ui = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -117,11 +119,11 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 show_error_codes = true
-mypy_path = ["src", "tests", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src"]
+mypy_path = ["src", "tests", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src"]
 files = [
     "src/protobench", "tests", "ci.py", "deploy.py", "buildtools",
-    "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src",
-    "packages/examples", "packages/tests",
+    "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src",
+    "packages/examples", "packages/tests", "packages/ui/examples", "packages/ui/tests",
 ]
 explicit_package_bases = true
 
@@ -133,18 +135,18 @@ disallow_incomplete_defs = false
 [tool.pyright]
 include = [
     "src/protobench", "tests", "ci.py", "deploy.py", "buildtools",
-    "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src",
-    "packages/examples", "packages/tests",
+    "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src",
+    "packages/examples", "packages/tests", "packages/ui/examples", "packages/ui/tests",
 ]
 exclude = ["**/__pycache__", "build", "mutants", "venv312"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false
-extraPaths = ["src", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src"]
+extraPaths = ["src", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src"]
 
 [[tool.pyright.executionEnvironments]]
 root = "tests"
-extraPaths = ["src", "tests", ".", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src"]
+extraPaths = ["src", "tests", ".", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src"]
 reportPrivateUsage = false
 reportUnknownMemberType = false
 reportUnknownArgumentType = false
@@ -155,11 +157,11 @@ reportUnknownLambdaType = false
 
 [[tool.pyright.executionEnvironments]]
 root = "src"
-extraPaths = ["packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src"]
+extraPaths = ["packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["tests", "src", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "."]
+testpaths = ["tests", "packages/ui/tests"]
+pythonpath = ["tests", "src", "packages/core/src", "packages/frames/src", "packages/transports/src", "packages/observation/src", "packages/storage/src", "packages/engine/src", "packages/ui/src", "."]
 qt_api = "pyside6"
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
@@ -174,7 +176,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["protobench", "protobench_core", "protobench_frames", "protobench_transports", "protobench_observation", "protobench_storage", "protobench_engine"]
+source = ["protobench", "protobench_core", "protobench_frames", "protobench_transports", "protobench_observation", "protobench_storage", "protobench_engine", "protobench_ui"]
 branch = true
 parallel = true
 data_file = "build/coverage/.coverage"
@@ -189,7 +191,7 @@ exclude_also = [
 ]
 
 [tool.importlinter]
-root_packages = ["protobench", "protobench_core", "protobench_frames", "protobench_transports", "protobench_observation", "protobench_storage", "protobench_engine"]
+root_packages = ["protobench", "protobench_core", "protobench_frames", "protobench_transports", "protobench_observation", "protobench_storage", "protobench_engine", "protobench_ui"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -200,6 +202,9 @@ layers = [
     "protobench.presentation | protobench.infrastructure",
     "protobench.application",
     "protobench.domain",
+    "protobench_ui.presentation | protobench_ui.infrastructure",
+    "protobench_ui.application",
+    "protobench_ui.domain",
     "protobench_engine",
     "protobench_observation | protobench_storage",
     "protobench_frames | protobench_transports",
@@ -211,10 +216,17 @@ name = "Core layers import no Qt and no third-party packages"
 type = "forbidden"
 source_modules = [
     "protobench.domain", "protobench.application", "protobench.presentation.viewmodels",
+    "protobench_ui.domain", "protobench_ui.application", "protobench_ui.presentation.viewmodels",
     "protobench_observation", "protobench_storage", "protobench_engine",
     "protobench_frames", "protobench_transports", "protobench_core",
 ]
 forbidden_modules = ["PySide6", "shiboken6"]
+
+[[tool.importlinter.contracts]]
+name = "The embeddable UI has no desktop dependency"
+type = "forbidden"
+source_modules = ["protobench_ui"]
+forbidden_modules = ["protobench"]
 
 # import-linter refuses subpackages of external packages as forbidden modules, so the rule
 # "infrastructure imports only QtCore" is checked by the AST test tests/unit/test_layers.py.
@@ -230,6 +242,7 @@ source_paths = [
     "packages/observation/src/protobench_observation/",
     "packages/storage/src/protobench_storage/",
     "packages/engine/src/protobench_engine/",
+    "packages/ui/src/protobench_ui/",
 ]
 only_mutate = [
     "packages/core/src/protobench_core/*",
@@ -238,15 +251,11 @@ only_mutate = [
     "packages/observation/src/protobench_observation/*",
     "packages/storage/src/protobench_storage/*",
     "packages/engine/src/protobench_engine/*",
-    "src/protobench/application/i18n/*",
-    "src/protobench/infrastructure/profile_ini.py",
-    "src/protobench/infrastructure/connection_tree.py",
-    "src/protobench/infrastructure/connection_json.py",
-    "src/protobench/domain/model/*",
+    "packages/ui/src/protobench_ui/application/i18n/*",
+    "packages/ui/src/protobench_ui/infrastructure/profile_ini.py",
+    "packages/ui/src/protobench_ui/infrastructure/connection_json.py",
+    "packages/ui/src/protobench_ui/infrastructure/formats/*",
     "src/protobench/domain/resolve/*",
-    "src/protobench/infrastructure/receive_regex.py",
-    "src/protobench/domain/formats/*",
-    "src/protobench/infrastructure/formats/*",
 ]
 also_copy = [
     "packages/core/pyproject.toml", "packages/core/LICENSE", "packages/core/README.md",
@@ -258,6 +267,8 @@ also_copy = [
     "packages/storage/pyproject.toml", "packages/storage/LICENSE", "packages/storage/README.md",
     "packages/storage/reveng-crc-catalogue.txt",
     "packages/engine/pyproject.toml", "packages/engine/LICENSE", "packages/engine/README.md",
+    "packages/ui/pyproject.toml", "packages/ui/LICENSE", "packages/ui/README.md",
+    "packages/ui/tests/", "packages/ui/examples/",
     "uv.lock",
     "packages/frames/reveng-crc-catalogue.txt", "packages/tests/", "packages/examples/",
     "buildtools/", "ci.py", "ci-presets.json", "deploy.py",

@@ -77,6 +77,8 @@ LINT_PATHS = (
     *(f"{member}/src" for member in workspace.MEMBERS),
     "packages/examples",
     "packages/tests",
+    "packages/ui/examples",
+    "packages/ui/tests",
     "tests",
     "buildtools",
     "ci.py",
