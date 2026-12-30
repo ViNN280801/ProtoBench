@@ -154,6 +154,9 @@ def nuitka_cmd(
         version = metadata.version("protobench")
         windows_flags = [
             "--windows-console-mode=attach",
+            # PDF export uses QtGui.QPdfWriter. There is no PDF image reader in the app.
+            "--noinclude-dlls=PySide6/qt-plugins/imageformats/qpdf.dll",
+            f"--user-plugin={Path(__file__).with_name('nuitka_entry_plugin.py')}",
             f"--windows-icon-from-ico={package.icon_options(plat)[1]}",
             f"--product-name={package.NAME}",
             f"--file-version={version}",
@@ -260,6 +263,7 @@ def run_nuitka(
     *,
     extra_data: Sequence[tuple[Path, str]] = (),
     work_root: Path | None = None,
+    entry_digest: Path | None = None,
     jobs: int = DEFAULT_JOBS,
 ) -> Path:
     """Compile the onefile binary in isolated ``work`` and return its absolute path.
@@ -277,12 +281,16 @@ def run_nuitka(
     out = built_binary(work)
     out.unlink(missing_ok=True)
     cmd = nuitka_cmd(entry, work=work, extra_data=extra_data, jobs=jobs)
-    _ = target
+    env = environment()
+    if target.os_name == "windows":
+        if entry_digest is None or os.path.lexists(entry_digest):
+            raise RuntimeError("expected a fresh destination for the compiled entry digest")
+        env["PROTOBENCH_ENTRY_DIGEST"] = str(entry_digest.resolve())
     try:
         subprocess.run(
             cmd,
             cwd=ROOT,
-            env=environment(),
+            env=env,
             check=True,
             timeout=BUILD_TIMEOUT_S,
         )
@@ -667,7 +675,8 @@ def _verify_and_place(
         windows_inventory.check_destination(folder)
         out_root.mkdir(parents=True, exist_ok=True)
         report = windows_inventory.report_path(folder)
-        count = snapshot.write(exe, report, nv)
+        entry_sha256 = (scratch / "entry.sha256").read_text(encoding="ascii")
+        count = snapshot.write(exe, report, nv, entry_sha256=entry_sha256)
         print(f"{report.name}: {count} problems, run the licences stage before release", flush=True)
         dest_exe.unlink(missing_ok=True)
     elif folder.exists():
@@ -704,8 +713,9 @@ def build_edition(
         nv = ensure_available()
         target = package.current_target()
         with tempfile.TemporaryDirectory(prefix="protobench-nuitka-client-") as scratch_s:
-            built = run_nuitka(target, jobs=jobs)
-            _verify_and_place(built, target, nv, None, "client", root, no_package, Path(scratch_s))
+            scratch = Path(scratch_s)
+            built = run_nuitka(target, jobs=jobs, entry_digest=scratch / "entry.sha256")
+            _verify_and_place(built, target, nv, None, "client", root, no_package, scratch)
         return 0
     if edition != "extended":
         raise ValueError(f"unknown edition: {edition!r}")
@@ -719,6 +729,12 @@ def build_edition(
     with tempfile.TemporaryDirectory(prefix="protobench-nuitka-library-") as scratch_s:
         scratch = Path(scratch_s)
         staged, dest = package.stage_library_input(plan, scratch / "library")
-        built = run_nuitka(target, extra_data=[(staged, dest)], work_root=work_root, jobs=jobs)
+        built = run_nuitka(
+            target,
+            extra_data=[(staged, dest)],
+            work_root=work_root,
+            jobs=jobs,
+            entry_digest=scratch / "entry.sha256",
+        )
         _verify_and_place(built, target, nv, plan, "extended", root, no_package, scratch)
     return 0

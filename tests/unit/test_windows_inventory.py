@@ -26,12 +26,16 @@ pytestmark = pytest.mark.unit
 FOLDER = "ProtoBench-0.1.0.0-nuitka-4.3.5-python3.12-windows-x86_64"
 PLUGIN = "PySide6/qt-plugins/platforms/qwindows.dll"
 USB = "libusb-1.0.dll"
+ENTRY = "protobench_entry.dll"
+VERSION = "0.1.0.0"
+ENTRY_DIGEST = hashlib.sha256(b"generated").hexdigest()
 
 
 def _payload(root: Path) -> Path:
     files = {
         PLUGIN: b"plugin",
         USB: b"usb",
+        ENTRY: b"generated",
         "protobench/resources/licences.toml": (package.RESOURCES / "licences.toml").read_bytes(),
         "protobench/resources/library/private.json": b"confidential",
     }
@@ -58,7 +62,11 @@ def _sources() -> dict[str, list[inventory.Source]]:
 
 @pytest.fixture
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(inventory, "file_version", lambda path: "1.2.3.4" if path else None)
+    monkeypatch.setattr(
+        inventory,
+        "file_version",
+        lambda path: VERSION if path.read_bytes() == b"generated" else "1.2.3.4",
+    )
     monkeypatch.setattr(inventory, "source_index", lambda *_a: _sources())
     monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path / "release")
     return tmp_path / "release-nuitka"
@@ -71,7 +79,7 @@ def _build(folder: Path, payload: Path, work: Path) -> Path:
     snapshot = inventory.Snapshot(work)
     snapshot.capture(payload)
     report = inventory.report_path(folder)
-    snapshot.write(exe, report, "4.3.5")
+    snapshot.write(exe, report, "4.3.5", entry_sha256=ENTRY_DIGEST)
     return report
 
 
@@ -90,7 +98,7 @@ def test_unpacked_files_verified_by_digest_after_relocation(
     doc = json.loads(raw)
     assert doc["executable_sha256"] == hashlib.sha256(b"compiled").hexdigest()
     rows = {row["path"]: row for row in doc["native"]}
-    assert set(rows) == {PLUGIN, USB}
+    assert set(rows) == {PLUGIN, USB, ENTRY}
     assert rows[PLUGIN]["file_version"] == "1.2.3.4"
     assert rows[PLUGIN]["sha256"] == hashlib.sha256(b"plugin").hexdigest()
     assert rows[PLUGIN]["sources"][0]["path"] == "PySide6/plugins/platforms/qwindows.dll"
@@ -221,6 +229,7 @@ def test_windows_build_with_open_gaps_keeps_report_out_of_zip(
     monkeypatch.setattr(package, "check_start", lambda *_: "OK")
     exe = tmp_path / "ProtoBench.exe"
     exe.write_bytes(b"executable")
+    (tmp_path / "entry.sha256").write_text(ENTRY_DIGEST, encoding="ascii")
     target = package.Target("0.1.0.0", "6.22.3", "3.12", "windows", "x86_64")
     folder = nuitka_build._verify_and_place(
         exe, target, "4.3.5", None, "client", isolated, False, tmp_path
@@ -302,3 +311,150 @@ def test_windows_zip_alone_requires_report(isolated: Path) -> None:
     with ZipFile(isolated / (FOLDER + ".zip"), "w") as archive:
         archive.writestr(FOLDER + "/ProtoBench.exe", b"compiled")
     assert licences_check.main() == 1
+
+
+MSVCP = "numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
+
+
+@pytest.mark.parametrize(
+    ("path", "provider", "version", "relative", "pe", "record"),
+    [
+        ("python312.dll", "python", "3.12.0", "python312.dll", "3.12.150.1013", "python-windows"),
+        ("libffi-8.dll", "python", "3.12.0", "DLLs/libffi-8.dll", None, "libffi-windows"),
+        (
+            "msvcp140.dll",
+            "msvc-redist",
+            "14.51.36247.0",
+            "Microsoft.VC145.CRT/msvcp140.dll",
+            "14.51.36247.0",
+            "msvc-windows",
+        ),
+        (
+            "vcruntime140_1.dll",
+            "python",
+            "3.12.0",
+            "vcruntime140_1.dll",
+            "14.34.31938.0",
+            "msvc-windows",
+        ),
+        (
+            "shiboken6/msvcp140_codecvt_ids.dll",
+            "shiboken6",
+            "6.9.3",
+            "shiboken6/msvcp140_codecvt_ids.dll",
+            "14.44.35211.0",
+            "msvc-windows",
+        ),
+        (MSVCP, "numpy", "2.5.5", MSVCP, "14.40.33810.0", "msvc-windows"),
+    ],
+)
+def test_windows_runtime_attribution_requires_matching_source_and_version(
+    path: str, provider: str, version: str, relative: str, pe: str | None, record: str
+) -> None:
+    catalogue = inventory.load_licences((package.RESOURCES / "licences.toml").read_bytes())
+    files = licences_check.FileRecords(catalogue, windows=True)
+    source = inventory.Source(provider, version, relative)
+
+    def row(origin: inventory.Source, file_version: str | None) -> dict[str, object]:
+        return inventory._native_row(path, "b" * 64, file_version, [origin], files)
+
+    assert row(source, pe)["records"] == [record]
+    assert not row(source, pe)["problems"]
+    assert row(inventory.Source(provider, "99", relative), pe)["problems"]
+    assert row(inventory.Source("other", version, relative), pe)["problems"]
+    assert row(inventory.Source(provider, version, "unexpected.dll"), pe)["problems"]
+    if record == "msvc-windows":
+        assert row(source, "98.0.0.0")["problems"]
+        if provider != "msvc-redist":
+            assert row(source, "14.51.36247.0")["problems"]
+
+
+@pytest.mark.parametrize("damage", ["", "bytes", "version", "source", "missing", "renamed"])
+def test_compiled_module_needs_independent_digest_and_version(
+    isolated: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    root = _payload(tmp_path / "unpacked")
+    (root / ENTRY).unlink()
+    entry = root / ("other.dll" if damage == "renamed" else ENTRY)
+    if damage != "missing":
+        entry.write_bytes(b"changed" if damage == "bytes" else b"generated")
+    monkeypatch.setattr(
+        inventory, "file_version", lambda _p: "9.9.9.9" if damage == "version" else VERSION
+    )
+    folder = isolated / FOLDER
+    folder.mkdir(parents=True)
+    exe = folder / "ProtoBench.exe"
+    exe.write_bytes(b"compiled")
+    report = inventory.report_path(folder)
+    snapshot = inventory.Snapshot(tmp_path / "check")
+    snapshot.capture(root)
+    digest = hashlib.sha256(b"generated").hexdigest()
+    snapshot.write(exe, report, "4.3.5", entry_sha256=None if damage == "source" else digest)
+
+    problems = inventory.check(
+        folder, inventory.load_licences((package.RESOURCES / "licences.toml").read_bytes())
+    )
+    if damage:
+        assert problems
+    else:
+        assert not problems
+        doc = json.loads(report.read_bytes())
+        row = next(item for item in doc["native"] if item["path"] == ENTRY)
+        assert row["sources"] == [{"provider": "protobench", "version": VERSION, "path": ENTRY}]
+        assert row["records"] == ["protobench"]
+        assert row["sha256"] == digest == doc["entry_sha256"]
+        row["sha256"] = "a" * 64
+        doc.pop("checksum")
+        doc["checksum"] = inventory._checksum(doc)
+        report.write_text(json.dumps(doc), encoding="utf-8")
+        assert licences_check.main() == 1
+
+
+def test_windows_redist_source_requires_installed_release_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "Redist"
+    name = "msvcp140.dll"
+    for relative in ("System32", "x64/Microsoft.VC145.DebugCRT", "x86/Microsoft.VC145.CRT"):
+        path = root / relative / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"unverified")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(inventory, "_redist_directories", lambda: iter([root]))
+    monkeypatch.setattr(inventory, "file_version", lambda _: "14.51.36247.0")
+    assert not list(inventory._redist_sources({name}))
+
+    dll = root / "x64" / "Microsoft.VC145.CRT" / name
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(b"crt")
+    assert list(inventory._redist_sources({name})) == [
+        (
+            hashlib.sha256(b"crt").hexdigest(),
+            inventory.Source("msvc-redist", "14.51.36247.0", "Microsoft.VC145.CRT/msvcp140.dll"),
+        )
+    ]
+
+
+def test_entry_plugin_writes_digest_once_from_compiler_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from buildtools.nuitka_entry_plugin import EntryDigestPlugin
+
+    entry = tmp_path / ENTRY
+    entry.write_bytes(b"generated")
+    target = tmp_path / "entry.sha256"
+    monkeypatch.setenv("PROTOBENCH_ENTRY_DIGEST", str(target))
+    plugin = EntryDigestPlugin()
+    with pytest.raises(RuntimeError, match="standalone entry"):
+        plugin.onStandaloneBinary(str(tmp_path / "unrelated.dll"))
+    plugin.onStandaloneBinary(str(entry))
+    assert target.read_bytes() == ENTRY_DIGEST.encode()
+    with pytest.raises(FileExistsError):
+        plugin.onStandaloneBinary(str(entry))
+
+
+def test_missing_redist_points_to_the_developer_shell() -> None:
+    components = inventory.load_licences((package.RESOURCES / "licences.toml").read_bytes())
+    records = licences_check.FileRecords(components, windows=True)
+    row = inventory._native_row("MSVCP140.dll", "a" * 64, "14.51.36247.0", [], records)
+    assert "VCToolsRedistDir" in str(row["problems"])

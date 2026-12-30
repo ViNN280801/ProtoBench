@@ -422,3 +422,17 @@ def test_locales_and_schemas_in_source_resources_parse() -> None:
 
 def test_nuitka_module_is_properly_typed_module() -> None:
     assert isinstance(nuitka_build, ModuleType)
+
+
+def test_windows_compiler_records_entry_before_cleanup_and_omits_unused_pdf_reader() -> None:
+    def flags(platform: str) -> list[str]:
+        return nuitka_build.nuitka_cmd(Path("entry.py"), work=Path("build"), platform=platform)
+
+    plugin = Path(nuitka_build.__file__).with_name("nuitka_entry_plugin.py")
+    for option in (
+        "--noinclude-dlls=PySide6/qt-plugins/imageformats/qpdf.dll",
+        f"--user-plugin={plugin}",
+    ):
+        assert option in flags("win32")
+        assert option not in flags("linux")
+    assert plugin.is_file()

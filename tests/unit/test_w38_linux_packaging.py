@@ -258,6 +258,7 @@ def test_nuitka_build_edition_client_atomic_release_and_isolation(
         *,
         extra_data: Sequence[tuple[Path, str]] = (),
         work_root: Path | None = None,
+        entry_digest: Path | None = None,
         jobs: int = 4,
     ) -> Path:
         calls.append("run_nuitka")
@@ -318,6 +319,7 @@ def test_nuitka_build_edition_extended_stages_and_verifies(
         *,
         extra_data: Sequence[tuple[Path, str]] = (),
         work_root: Path | None = None,
+        entry_digest: Path | None = None,
         jobs: int = 4,
     ) -> Path:
         assert target_arg.suffix == "-extended" and target_arg.folder.endswith("-extended")

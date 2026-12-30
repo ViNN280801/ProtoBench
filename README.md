@@ -426,6 +426,14 @@ finish with unresolved entries. Before release, run
 `--release-root DIR` for a custom Nuitka output directory. Missing or outdated
 reports and unresolved entries fail the check.
 
+The Windows inventory checks the compiled entry DLL against the digest
+recorded by Nuitka before packing. It compares runtime files with the
+interpreter, wheel records and the Visual C++ Redistributable. For a custom
+Visual Studio installation, set `VCToolsRedistDir` to the MSVC redistributable
+directory containing `x64/Microsoft.VC14*.CRT`. Review the catalogue and
+notices when changing the Windows interpreter or runtime versions. The
+inventory does not establish redistribution rights.
+
 Optional fields on protocol entries in the library manifest control the
 catalog display. Use `device_class` for the class filter and `preview_png`
 for a Base64-encoded PNG up to 520 by 344 pixels and 64 KiB decoded.

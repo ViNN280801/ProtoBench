@@ -34,6 +34,15 @@ FORMAT = "protobench-windows-onefile-1"
 NATIVE = (".exe", ".dll", ".pyd")
 CATALOGUE = "protobench/resources/licences.toml"
 REPORT_SUFFIX = ".windows-files.json"
+ENTRY_DLL = "protobench_entry.dll"
+REDIST_FILES = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll"}
+# Check each copy separately. The wheel and interpreter releases ship different MSVC builds.
+MSVC_VERSIONS = {
+    "python": "14.34.31938.0",
+    "numpy": "14.40.33810.0",
+    "shiboken6": "14.44.35211.0",
+    "msvc-redist": "14.51.36247.0",
+}
 
 
 def report_path(folder: Path) -> Path:
@@ -113,16 +122,31 @@ def _wheel_sources(sizes: set[int], names: set[str]) -> Iterator[tuple[str, Sour
                 yield digest, Source(name, dist.version, item.as_posix())
 
 
-def _system_sources(paths: set[str]) -> Iterator[tuple[str, Source]]:
-    """Check only runtime DLLs observed in the payload, without searching the host."""
-    if sys.platform != "win32":
+def _redist_directories() -> Iterator[Path]:
+    """Use the developer shell or a standard Visual Studio installation."""
+    explicit = os.environ.get("VCToolsRedistDir")
+    if explicit:
+        yield Path(explicit)
         return
-    system = (Path(os.environ["SystemRoot"]) / "System32").resolve()
-    for name in sorted(paths & {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll"}):
-        path = system / name
-        if path.is_file() and path.resolve().parent == system:
-            version = file_version(path) or "unknown"
-            yield sha256(path), Source("windows", version, "System32/" + name)
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        if root := os.environ.get(variable):
+            yield from (Path(root) / "Microsoft Visual Studio").glob("*/*/VC/Redist/MSVC/14.*")
+
+
+def _redist_sources(paths: set[str]) -> Iterator[tuple[str, Source]]:
+    """Require the same bytes in a release CRT. A system directory alone is insufficient."""
+    names = paths & REDIST_FILES
+    if sys.platform != "win32" or not names:
+        return
+    directories = {root.resolve() for root in _redist_directories()}
+    for directory in sorted(directories):
+        for crt in (directory / "x64").glob("Microsoft.VC14?.CRT"):
+            for name in sorted(names):
+                path = crt / name
+                if not path.is_file() or not path.resolve().is_relative_to(directory):
+                    continue
+                if version := file_version(path):
+                    yield sha256(path), Source("msvc-redist", version, f"{crt.name}/{name}")
 
 
 def source_index(sizes: set[int], payload: Iterable[str] = ()) -> dict[str, list[Source]]:
@@ -134,7 +158,7 @@ def source_index(sizes: set[int], payload: Iterable[str] = ()) -> dict[str, list
         if any(path.startswith(name + "/") for path in paths):
             packages.add(normalise(name))
     matches: dict[str, list[Source]] = {}
-    for digest, source in _system_sources(paths):
+    for digest, source in sorted(set(_redist_sources(paths))):
         matches.setdefault(digest, []).append(source)
     for digest, source in _wheel_sources(sizes, packages):
         matches.setdefault(digest, []).append(source)
@@ -152,6 +176,58 @@ def source_index(sizes: set[int], payload: Iterable[str] = ()) -> dict[str, list
     return matches
 
 
+def _source_path(source: Source) -> str:
+    if source.provider == "python":
+        return source.path.removeprefix("DLLs/")
+    if source.provider == "msvc-redist":
+        return PureWindowsPath(source.path).name
+    return source.path
+
+
+def _matches_runtime(
+    component: Component, source: Source, path: str, version: str | None, records: FileRecords
+) -> bool:
+    """A wheel or interpreter carrying another vendor's DLL has a separate version."""
+    name = path.lower()
+    if component.id == "protobench":
+        return (
+            path == ENTRY_DLL
+            and source == Source("protobench", metadata.version("protobench"), ENTRY_DLL)
+            and source.version == version
+        )
+    if component.id in {"python-windows", "libffi-windows"}:
+        relative = ("DLLs/" if name.endswith(".pyd") or name == "libffi-8.dll" else "") + name
+        return (
+            source.provider == "python"
+            and source.version == records.version("python-windows")
+            and source.path.lower() == relative.lower()
+        )
+    if component.id != "msvc-windows":
+        return True
+    if version != MSVC_VERSIONS.get(source.provider) or version not in component.version.split(
+        ", "
+    ):
+        return False
+    if name.startswith("msvcp"):
+        return (
+            source.provider == "msvc-redist"
+            and source.version == version
+            and re.fullmatch(r"Microsoft\.VC14[0-9]\.CRT/" + re.escape(name), source.path)
+            is not None
+        )
+    if name.startswith("shiboken6/"):
+        provider, owner = "shiboken6", "shiboken6"
+    elif name.startswith("numpy.libs/"):
+        provider, owner = "numpy", "numpy"
+    else:
+        provider, owner = "python", "python-windows"
+    return (
+        source.provider == provider
+        and source.version == records.version(owner)
+        and source.path.lower() == name
+    )
+
+
 def _native_row(
     path: str,
     digest: str,
@@ -165,17 +241,24 @@ def _native_row(
     problems: list[str] = []
     if not matches:
         problems.append("no verified source")
+        if path.lower() in REDIST_FILES:
+            problems.append("set VCToolsRedistDir to a matching Visual C++ Redistributable")
     for source in matches:
-        relative = source.path.removeprefix("DLLs/") if source.provider == "python" else source.path
+        relative = _source_path(source)
         recorded = records.match("_internal/" + relative)
         owners.update(recorded)
         if not recorded:
             problems.append("source has no record")
         for component in recorded:
             providers = {normalise(p) for p in component.packages}
-            if source.provider in providers or source.provider == component.id == "python":
-                if source.version != component.version:
-                    problems.append(f"{component.id} version differs from catalogue")
+            if not _matches_runtime(component, source, path, version, records):
+                problems.append(f"{component.id} source or version differs from catalogue")
+            elif (
+                component.id != "protobench"
+                and source.provider in providers
+                and source.version != component.version
+            ):
+                problems.append(f"{component.id} version differs from catalogue")
     if not owners:
         problems.append("no record")
     if len(owners) > 1:
@@ -229,7 +312,9 @@ class Snapshot:
         if not self._catalogue or not self._native or sorted(_files(root)) != paths:
             raise RuntimeError("incomplete or changing Windows payload")
 
-    def write(self, exe: Path, report: Path, builder_version: str) -> int:
+    def write(
+        self, exe: Path, report: Path, builder_version: str, *, entry_sha256: str | None
+    ) -> int:
         """Persist all gaps for the later mandatory check. Return the number of problems."""
         catalogue = package.RESOURCES / "licences.toml"
         if sha256(catalogue) != self._catalogue:
@@ -241,10 +326,13 @@ class Snapshot:
         for path, file in sorted(self._native.items()):
             digest = sha256(file)
             matches = sorted(sources.get(digest, ()))
+            if path == ENTRY_DLL and digest == entry_sha256:
+                matches.append(Source("protobench", metadata.version("protobench"), path))
             rows.append(_native_row(path, digest, file_version(file), matches, records))
         body: dict[str, object] = {
             "format": FORMAT,
             "builder_version": builder_version,
+            "entry_sha256": entry_sha256,
             "executable_sha256": sha256(exe),
             "catalogue_sha256": self._catalogue,
             "notices": self._notices,
@@ -337,6 +425,9 @@ def _problems(body: dict[str, object], components: Iterable[Component]) -> list[
     for path in data:
         if _relative(path).lower().endswith(NATIVE) or not records.match("_internal/" + path):
             problems.append(f"no record for {path}")
+    entry = [row for row in rows if row["path"] == ENTRY_DLL]
+    if len(entry) != 1 or entry[0]["sha256"] != body.get("entry_sha256"):
+        problems.append("missing or mismatched compiler digest for the Windows entry DLL")
     names: set[str] = set()
     for row in rows:
         name, issues = _verify_row(row, records)

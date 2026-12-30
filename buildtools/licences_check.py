@@ -94,12 +94,17 @@ class FileRecords:
 
     def __init__(self, components: Iterable[Component], *, windows: bool) -> None:
         self._windows = windows
+        entries = tuple(components)
+        self._versions = {c.id: c.version for c in entries}
         self._patterns = [
             (pattern.lower() if windows else pattern, component)
-            for component in components
+            for component in entries
             for pattern in component.files
         ]
         self._native = [(p, c) for p, c in self._patterns if p.endswith((".dll", ".pyd", ".exe"))]
+
+    def version(self, component_id: str) -> str | None:
+        return self._versions.get(component_id)
 
     def match(self, relative: str) -> set[Component]:
         name = relative.lower() if self._windows else relative
