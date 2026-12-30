@@ -199,10 +199,10 @@ def test_archive_materializes_offline_and_isolates_imports(
     )
 
 
-LIBRARIES = ("core", "frames", "transports", "observation", "storage")
+LIBRARIES = ("core", "frames", "transports", "observation", "storage", "engine")
 
 
-@pytest.mark.parametrize("count", [0, 2, 3, 4, 5])
+@pytest.mark.parametrize("count", [0, 2, 3, 4, 5, 6])
 def test_each_revision_uses_only_its_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
@@ -431,7 +431,7 @@ def workspace_revision_files(count: int) -> dict[str, bytes]:
     return files
 
 
-@pytest.mark.parametrize("count", [3, 4, 5])
+@pytest.mark.parametrize("count", [3, 4, 5, 6])
 def test_workspace_layout_checks_every_manifest(tmp_path: Path, count: int) -> None:
     base, current = tmp_path / "base", tmp_path / "current"
     for name, data in workspace_revision_files(count).items():
@@ -480,31 +480,32 @@ def test_workspace_transition_checks_both_trees(
     assert not bench_workspace.compatible(base, current)
 
 
-def _storage_pair(base: Path, current: Path) -> None:
+def _split_pair(base: Path, current: Path, before: int) -> None:
     """Only the new local distribution and its source paths differ."""
-    for count, tree in ((4, base), (5, current)):
+    for count, tree in ((before, base), (before + 1, current)):
         for name, data in workspace_revision_files(count).items():
             (tree / name).parent.mkdir(parents=True, exist_ok=True)
             (tree / name).write_bytes(data)
-        split = count == 5
-        paths = '["src", "packages/observation/src"]'
-        if split:
-            paths = '["src", "packages/observation/src", "packages/storage/src"]'
         members = LIBRARIES[:count]
+        paths = ["src", *(f"packages/{name}/src" for name in members[3:])]
         directories = [f"packages/{name}" for name in members]
         modules = [f"protobench_{name}" for name in members]
         dists = [module.replace("_", "-") for module in modules]
         extras = ["regex>=2026.12.19", "PyYAML>=6.0.4"]
         deps = [f"{name}==0.1.0.0.dev0" for name in dists] + extras
         sources = "\n".join(f"{name} = {{ workspace = true }}" for name in dists)
-        peer = "protobench_observation" + (" | protobench_storage" if split else "")
-        copy = ["uv.lock"]
-        if split:
-            files = ["pyproject.toml", "LICENSE", "README.md", "reveng-crc-catalogue.txt"]
-            copy[:0] = [f"packages/storage/{name}" for name in files]
-        roots = ["src/", "packages/observation/src/protobench_observation/"]
-        if split:
-            roots.append("packages/storage/src/protobench_storage/")
+        layers = ["protobench.domain"]
+        if "engine" in members:
+            layers.append("protobench_engine")
+        layers.append(" | ".join(modules[3:5]))
+        copy = []
+        for member in members[4:]:
+            files = ["pyproject.toml", "LICENSE", "README.md"]
+            if member == "storage":
+                files.append("reveng-crc-catalogue.txt")
+            copy.extend(f"packages/{member}/{name}" for name in files)
+        copy.append("uv.lock")
+        roots = ["src/", *(f"packages/{name}/src/protobench_{name}/" for name in members[3:])]
         project = f"""
 [project]
 dependencies = {deps}
@@ -529,7 +530,7 @@ source = {modules}
 [tool.importlinter]
 root_packages = {modules}
 [[tool.importlinter.contracts]]
-layers = ["protobench.domain", "{peer}"]
+layers = {layers}
 [[tool.importlinter.contracts]]
 source_modules = {modules}
 [tool.mutmut]
@@ -557,7 +558,7 @@ dependencies = [{entries}]
 [package.metadata]
 requires-dist = [{editable}]
 {records}"""
-        if split:
+        if "storage" in members:
             record = """version = "0.1.0.0.dev0"
 source = { editable = "packages/storage" }
 dependencies = [
@@ -582,12 +583,33 @@ provides-extras = ["regex", "yaml"]
             lock = lock.replace(line, line + record)
             src = Path(__file__).resolve().parents[2] / "packages/storage/pyproject.toml"
             (tree / "packages/storage/pyproject.toml").write_bytes(src.read_bytes())
+        if "engine" in members:
+            record = """version = "0.1.0.0.dev0"
+source = { editable = "packages/engine" }
+dependencies = [
+    {name = "protobench-core"},
+    {name = "protobench-frames"},
+    {name = "protobench-storage"},
+    {name = "protobench-transports"},
+]
+[package.metadata]
+requires-dist = [
+    {name = "protobench-core", editable = "packages/core"},
+    {name = "protobench-frames", editable = "packages/frames"},
+    {name = "protobench-storage", editable = "packages/storage"},
+    {name = "protobench-transports", editable = "packages/transports"},
+]
+"""
+            line = 'name = "protobench-engine"\n'
+            lock = lock.replace(line, line + record)
+            src = Path(__file__).resolve().parents[2] / "packages/engine/pyproject.toml"
+            (tree / "packages/engine/pyproject.toml").write_bytes(src.read_bytes())
         (tree / "uv.lock").write_text(lock, "utf-8")
 
 
 def test_storage_split_accepts_only_its_local_graph(tmp_path: Path) -> None:
     base, current = tmp_path / "base", tmp_path / "current"
-    _storage_pair(base, current)
+    _split_pair(base, current, before=4)
     assert bench_workspace.compatible(base, current)
     assert not bench_workspace.compatible(current, base)
     for path, old, new in (
@@ -600,6 +622,33 @@ def test_storage_split_accepts_only_its_local_graph(tmp_path: Path) -> None:
         (current / "packages/core/pyproject.toml", "protobench-core", "other"),
         (current / "packages/storage/pyproject.toml", "setuptools>=77", "other>=1"),
         (current / "packages/storage/pyproject.toml", "PyYAML>=6.0.4", "PyYAML>=1"),
+    ):
+        text = path.read_text("utf-8")
+        assert old in text
+        path.write_text(text.replace(old, new, 1), "utf-8")
+        assert not bench_workspace.compatible(base, current), (path, old)
+        path.write_text(text, "utf-8")
+
+
+def test_engine_split_accepts_only_its_local_graph(tmp_path: Path) -> None:
+    base, current = tmp_path / "base", tmp_path / "current"
+    _split_pair(base, current, before=5)
+    assert bench_workspace.compatible(base, current)
+    assert not bench_workspace.compatible(current, base)
+    manifest = current / "packages/engine/pyproject.toml"
+    for path, old, new in (
+        (base / "uv.lock", "sha256:abc", "sha256:other"),
+        (current / "uv.lock", "packages/engine", "packages/other"),
+        (current / "uv.lock", ">=6.0.4", ">=7"),
+        (current / "uv.lock", "protobench-storage", "protobench-observation"),
+        (current / "pyproject.toml", "regex>=2026.12.19", "other>=1"),
+        (current / "pyproject.toml", "packages/engine/src", "external/src"),
+        (current / "pyproject.toml", "protobench_engine/*", "other/*"),
+        (base / "packages/storage/pyproject.toml", "setuptools>=77", "other>=1"),
+        (manifest, "protobench-storage==", "protobench-observation=="),
+        (manifest, "setuptools>=77", "other>=1"),
+        (manifest, "py.typed", "other"),
+        (manifest, "namespaces = false", "namespaces = true"),
     ):
         text = path.read_text("utf-8")
         assert old in text

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -169,18 +170,64 @@ def _transition(base: Path, root: Path) -> bool:
     return _same(read(base, "uv.lock"), lock)
 
 
-_STORAGE = "protobench-storage"
-_STORAGE_DIR = "packages/storage"
-_STORAGE_MODULE = "protobench_storage"
-_STORAGE_DEPS = (*_NAMES, "protobench-transports")
-_STORAGE_EXTRAS = {"yaml": ["PyYAML>=6.0.4"], "regex": ["regex>=2026.12.19"]}
+@dataclass(frozen=True)
+class _Split:
+    """The local edges and files introduced by one package extraction."""
+
+    name: str
+    previous: str
+    lock_before: str
+    dependencies: tuple[str, ...]
+    notices: tuple[str, ...] = ()
+    extras: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def module(self) -> str:
+        return f"protobench_{self.name}"
+
+    @property
+    def distribution(self) -> str:
+        return f"protobench-{self.name}"
+
+    @property
+    def directory(self) -> str:
+        return f"packages/{self.name}"
 
 
-def _storage_metadata(doc: dict[str, Any], app: dict[str, Any]) -> bool:
-    """Check the local build and require both optional libraries in the desktop already."""
-    if any(items[0] not in app["dependencies"] for items in _STORAGE_EXTRAS.values()):
+_STORAGE = _Split(
+    "storage",
+    "observation",
+    "protobench-transports",
+    (*_NAMES, "protobench-transports"),
+    ("reveng-crc-catalogue.txt",),
+    (("yaml", "PyYAML>=6.0.4"), ("regex", "regex>=2026.12.19")),
+)
+_ENGINE = _Split(
+    "engine",
+    "storage",
+    "protobench-frames",
+    (*_NAMES, "protobench-storage", "protobench-transports"),
+)
+_SPLITS = {(4, 5): _STORAGE, (5, 6): _ENGINE}
+
+
+def _split_metadata(doc: dict[str, Any], app: dict[str, Any], split: _Split) -> bool:
+    """Check the local build and require any optional libraries in the desktop already."""
+    if any(requirement not in app["dependencies"] for _, requirement in split.extras):
         return False
-    package = doc["project"]
+    project = {
+        "name": split.distribution,
+        "version": _VERSION,
+        "description": doc["project"]["description"],
+        "readme": "README.md",
+        "requires-python": app["requires-python"],
+        "license": "MIT",
+        "license-files": ["LICENSE", *split.notices],
+        "authors": app["authors"],
+        "dependencies": [f"{name}=={_VERSION}" for name in split.dependencies],
+    }
+    if split.extras:
+        project["optional-dependencies"] = {k: [v] for k, v in split.extras}
     return _same(
         doc,
         {
@@ -188,44 +235,35 @@ def _storage_metadata(doc: dict[str, Any], app: dict[str, Any]) -> bool:
                 "build-backend": "setuptools.build_meta",
                 "requires": ["setuptools>=77"],
             },
-            "project": {
-                "name": _STORAGE,
-                "version": _VERSION,
-                "description": package["description"],
-                "readme": "README.md",
-                "requires-python": app["requires-python"],
-                "license": "MIT",
-                "license-files": ["LICENSE", "reveng-crc-catalogue.txt"],
-                "authors": app["authors"],
-                "dependencies": [f"{name}=={_VERSION}" for name in _STORAGE_DEPS],
-                "optional-dependencies": _STORAGE_EXTRAS,
-            },
+            "project": project,
             "tool": {
                 "setuptools": {
                     "packages": {
                         "find": {
                             "where": ["src"],
-                            "include": [_STORAGE_MODULE, f"{_STORAGE_MODULE}.*"],
+                            "include": [split.module, f"{split.module}.*"],
                             "namespaces": False,
                         },
                     },
-                    "package-data": {_STORAGE_MODULE: ["py.typed"]},
+                    "package-data": {split.module: ["py.typed"]},
                 }
             },
         },
     )
 
 
-def _extend_storage(project: dict[str, Any]) -> None:
-    """Reproduce just the paths and dependency edges of the storage split."""
+def _extend_project(project: dict[str, Any], split: _Split) -> None:
+    """Reproduce just the paths and dependency edges of a known split."""
     deps = project["project"]["dependencies"]
-    deps.insert(deps.index(f"protobench-observation=={_VERSION}") + 1, f"{_STORAGE}=={_VERSION}")
+    previous = deps.index(f"protobench-{split.previous}=={_VERSION}")
+    deps.insert(previous + 1, f"{split.distribution}=={_VERSION}")
     tools = project["tool"]
     uv = tools["uv"]
-    if _STORAGE in uv["sources"] or uv["workspace"]["members"] != list(MEMBERS[:4]):
+    expected = list(MEMBERS[: MEMBERS.index(split.directory)])
+    if split.distribution in uv["sources"] or uv["workspace"]["members"] != expected:
         raise ValueError("unexpected workspace")
-    uv["workspace"]["members"].append(_STORAGE_DIR)
-    uv["sources"][_STORAGE] = {"workspace": True}
+    uv["workspace"]["members"].append(split.directory)
+    uv["sources"][split.distribution] = {"workspace": True}
     mypy, pyright = tools["mypy"], tools["pyright"]
     for paths in (
         mypy["mypy_path"],
@@ -235,79 +273,84 @@ def _extend_storage(project: dict[str, Any]) -> None:
         *(env["extraPaths"] for env in pyright["executionEnvironments"]),
         tools["pytest"]["ini_options"]["pythonpath"],
     ):
-        paths.insert(paths.index("packages/observation/src") + 1, f"{_STORAGE_DIR}/src")
-    tools["coverage"]["run"]["source"].append(_STORAGE_MODULE)
+        paths.insert(paths.index(f"packages/{split.previous}/src") + 1, f"{split.directory}/src")
+    tools["coverage"]["run"]["source"].append(split.module)
     linter = tools["importlinter"]
-    linter["root_packages"].append(_STORAGE_MODULE)
+    linter["root_packages"].append(split.module)
     layers, forbidden = linter["contracts"]
-    index = layers["layers"].index("protobench_observation")
-    layers["layers"][index] = f"protobench_observation | {_STORAGE_MODULE}"
+    order = layers["layers"]
+    if split == _STORAGE:
+        order[order.index("protobench_observation")] = "protobench_observation | protobench_storage"
+    else:
+        order.insert(order.index("protobench_observation | protobench_storage"), split.module)
     sources = forbidden["source_modules"]
-    sources.insert(sources.index("protobench_observation") + 1, _STORAGE_MODULE)
+    sources.insert(sources.index(f"protobench_{split.previous}") + 1, split.module)
     mutation = tools["mutmut"]
-    root = f"{_STORAGE_DIR}/src/{_STORAGE_MODULE}/"
+    root = f"{split.directory}/src/{split.module}/"
     mutation["source_paths"].append(root)
     patterns = mutation["only_mutate"]
-    previous = patterns.index("packages/observation/src/protobench_observation/*")
+    previous = patterns.index(f"packages/{split.previous}/src/protobench_{split.previous}/*")
     patterns.insert(previous + 1, root + "*")
     copies = mutation["also_copy"]
-    files = ("pyproject.toml", "LICENSE", "README.md", "reveng-crc-catalogue.txt")
+    files = ("pyproject.toml", "LICENSE", "README.md", *split.notices)
     index = copies.index("uv.lock")
-    copies[index:index] = [f"{_STORAGE_DIR}/{name}" for name in files]
+    copies[index:index] = [f"{split.directory}/{name}" for name in files]
 
 
-def _extend_storage_lock(lock: dict[str, Any]) -> None:
+def _extend_lock(lock: dict[str, Any], split: _Split) -> None:
     """Keep all original records, requirements, markers and wheel hashes intact."""
     members = lock["manifest"]["members"]
-    members.insert(members.index("protobench-transports"), _STORAGE)
+    members.insert(members.index(split.lock_before), split.distribution)
     records = lock["package"]
     (app,) = (item for item in records if item["name"] == "protobench")
-    source = {"editable": _STORAGE_DIR}
-    entry = {"name": _STORAGE}
+    source = {"editable": split.directory}
+    entry = {"name": split.distribution}
     for edges, new in (
         (app["dependencies"], entry),
         (app["metadata"]["requires-dist"], {**entry, **source}),
     ):
-        index = [edge["name"] for edge in edges].index("protobench-transports")
+        index = [edge["name"] for edge in edges].index(split.lock_before)
         edges.insert(index, new)
     required = [
         {"name": name, "editable": "packages/" + name.removeprefix("protobench-")}
-        for name in _STORAGE_DEPS
+        for name in split.dependencies
     ]
-    optional: dict[str, list[dict[str, str]]] = {}
-    for extra, requirements in _STORAGE_EXTRAS.items():
-        dist, version = requirements[0].lower().split(">=")
-        optional[extra] = [{"name": dist}]
-        required.append(
-            {"name": dist, "marker": f"extra == '{extra}'", "specifier": f">={version}"}
-        )
-    index = [item["name"] for item in records].index("protobench-transports")
-    records.insert(
-        index,
-        {
-            **entry,
-            "source": source,
-            "version": _VERSION,
-            "dependencies": [{"name": name} for name in _STORAGE_DEPS],
-            "optional-dependencies": optional,
-            "metadata": {"requires-dist": required, "provides-extras": sorted(optional)},
-        },
-    )
+    metadata: dict[str, Any] = {"requires-dist": required}
+    package: dict[str, Any] = {
+        **entry,
+        "source": source,
+        "version": _VERSION,
+        "dependencies": [{"name": name} for name in split.dependencies],
+        "metadata": metadata,
+    }
+    if split.extras:
+        optional: dict[str, list[dict[str, str]]] = {}
+        for extra, requirement in split.extras:
+            dist, version = requirement.lower().split(">=")
+            optional[extra] = [{"name": dist}]
+            required.append(
+                {"name": dist, "marker": f"extra == '{extra}'", "specifier": f">={version}"}
+            )
+        package["optional-dependencies"] = optional
+        metadata["provides-extras"] = sorted(optional)
+    index = [item["name"] for item in records].index(split.lock_before)
+    records.insert(index, package)
 
 
-def _storage_transition(base: Path, root: Path) -> bool:
-    if any(_read(base / name) != _read(root / name) for name in _LIBRARIES[:4]):
+def _split_transition(base: Path, root: Path, split: _Split) -> bool:
+    count = MEMBERS.index(split.directory)
+    if any(_read(base / name) != _read(root / name) for name in _LIBRARIES[:count]):
         return False
 
     def read(tree: Path, name: str) -> dict[str, Any]:
         return tomllib.loads(_read(tree / name).decode("utf-8"))
 
     project = read(base, "pyproject.toml")
-    if not _storage_metadata(read(root, _LIBRARIES[4]), project["project"]):
+    if not _split_metadata(read(root, _LIBRARIES[count]), project["project"], split):
         return False
-    _extend_storage(project)
+    _extend_project(project, split)
     lock = read(base, "uv.lock")
-    _extend_storage_lock(lock)
+    _extend_lock(lock, split)
     return _same(project, read(root, "pyproject.toml")) and _same(lock, read(root, "uv.lock"))
 
 
@@ -344,10 +387,10 @@ def compatible(base: Path, root: Path) -> bool:
     if counts in TRANSITIONS:
         pair = manifest_digest(base, counts[0]), manifest_digest(root, counts[1])
         return pair == TRANSITIONS[counts]
-    if counts in {(0, 2), (4, 5)}:
+    if counts == (0, 2) or counts in _SPLITS:
         try:
-            if counts == (4, 5):
-                return _storage_transition(base, root)
+            if counts in _SPLITS:
+                return _split_transition(base, root, _SPLITS[counts])
             return _transition(base, root)
         except (KeyError, ValueError, TypeError, AttributeError, IndexError):
             return False
