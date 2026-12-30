@@ -85,8 +85,7 @@ def _distributions() -> set[str]:
     return required
 
 
-def _check_lock(records: dict[str, Record], components: tuple[Component, ...]) -> None:
-    by_id = {c.id: c for c in components}
+def _check_owners(components: tuple[Component, ...]) -> None:
     owners: dict[str, str] = {}
     for c in components:
         for package in c.packages:
@@ -94,15 +93,23 @@ def _check_lock(records: dict[str, Record], components: tuple[Component, ...]) -
             if name in owners:
                 raise LicencesError(f"ambiguous owner for {name}")
             owners[name] = c.id
+    expected = {name: name for name in _distributions()}
+    expected.update({"pyside6-essentials": "pyside6", "pyside6": "pyside6"})
+    if owners != expected:
+        raise LicencesError("distribution ownership changed")
+
+
+def _check_lock(records: dict[str, Record], components: tuple[Component, ...]) -> None:
+    _check_owners(components)
+    by_id = {c.id: c for c in components}
     for name, cid in _BUILD_TOOLS.items():
         if records[name]["version"] != by_id[cid].version:
             raise LicencesError(f"{name}: stale builder version")
     for name in sorted(_distributions()):
         row = records[name]
         owner = "pyside6" if name == "pyside6-essentials" else name
-        if owners.get(name) != owner:
-            raise LicencesError(f"{name}: wrong component")
-        if name != "protobench" and row["version"] != by_id[owner].version:
+        expected_version = "build" if name == "protobench" else row["version"]
+        if by_id[owner].version != expected_version:
             raise LicencesError(f"{name}: stale component version")
         base = DEPENDENCIES.get(name, ())
         conditional = tuple(n for deps in CONDITIONAL.get(name, {}).values() for n in deps)
@@ -136,6 +143,15 @@ def _requirement(text: str, records: dict[str, Record], extra: str) -> dict[str,
     return edge
 
 
+def _check_edges(
+    requirements: list[dict[str, str]], edges: list[dict[str, str]], dist: str
+) -> None:
+    ordered = sorted(requirements, key=lambda row: row["name"])
+    actual = [{k: v for k, v in row.items() if k in ("name", "marker")} for row in ordered]
+    if actual != edges:
+        raise LicencesError(f"{dist}: requirement and lock edges disagree")
+
+
 def _check_manifest(
     folder: Path, module: ModuleLicences, records: dict[str, Record], texts: dict[str, bytes]
 ) -> None:
@@ -164,7 +180,11 @@ def _check_manifest(
     if set(groups) != expected_groups:
         raise LicencesError(f"{dist}: optional dependencies changed")
     requirements = [_requirement(s, records, "") for s in project["dependencies"]]
+    _check_edges(requirements, record.get("dependencies", []), dist)
     for extra, values in groups.items():
+        if module.id != "desktop":
+            group_edges = [_requirement(s, records, "") for s in values]
+            _check_edges(group_edges, record["optional-dependencies"][extra], dist)
         requirements.extend(_requirement(s, records, extra) for s in values)
     metadata = record.get("metadata", {})
     if sorted(requirements, key=lambda row: row["name"]) != metadata.get("requires-dist", []):
@@ -185,6 +205,7 @@ def notice_book(root: Path = ROOT) -> NoticeBook:
         workspace = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["tool"]["uv"]
         if (
             workspace["workspace"]["members"] != list(MEMBERS)
+            or workspace["sources"] != {m.component.id: {"workspace": True} for m in modules[1:]}
             or sorted(f"packages/{m.id}" for m in modules[1:]) != sorted(MEMBERS)
             or lock["manifest"]["members"] != sorted(m.component.id for m in modules)
         ):

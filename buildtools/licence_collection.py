@@ -45,7 +45,57 @@ def _membership(m: ModuleLicences) -> dict[str, object]:
     }
 
 
-def _manifest(book: NoticeBook, module: ModuleLicences | None) -> tuple[str, list[str]]:
+_USAGE = (
+    "Required records include the module itself. Extras apply only when enabled. "
+    "Check conditional markers on the target platform. Platform and builder records "
+    "cover multiple build variants. Verify the actual payload separately."
+)
+
+
+def _module_lines(module: ModuleLicences) -> list[str]:
+    lines = [
+        f"Module {module.id} - {module.component.name}",
+        f"  Own licence - {module.component.id}",
+    ]
+    for title, records in (
+        ("Direct dependencies and notices", module.direct),
+        ("Transitive dependencies and notices", module.transitive),
+        ("Platform and builder variants", module.bundled),
+    ):
+        if records:
+            lines.append(f"  {title} - {', '.join(_ids(records))}")
+    for kind, features in (("Optional", module.extras), ("Conditional", module.conditional)):
+        for f in features:
+            marker = f" ({f.marker})" if f.marker else ""
+            lines.append(f"  {kind} [{f.name}]{marker} - {', '.join(_ids(f.components))}")
+    return lines
+
+
+def _overview(book: NoticeBook, module: ModuleLicences | None) -> str:
+    lines = ["ProtoBench licence notices", "Source catalogue", "", _USAGE]
+    for scope in (module,) if module else book.modules:
+        lines.extend(["", *_module_lines(scope)])
+    components = module.components if module else book.components
+    lines.extend(["", f"Component records ({len(components)})"])
+    for c in components:
+        version = book.version if c.version == "build" else c.version
+        lines.extend(
+            [
+                "",
+                f"[{c.id}] {c.name} {version}",
+                c.copyright,
+                f"Licence - {c.licence}",
+                f"Used for - {c.used}",
+                f"Source - {c.source}",
+                *(f"  texts/{name}" for name in (c.text, *c.extra_texts)),
+            ]
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _manifest(
+    book: NoticeBook, module: ModuleLicences | None, *, ascii_only: bool = False
+) -> tuple[str, list[str]]:
     components = module.components if module else book.components
     modules = (module,) if module else book.modules
     names = sorted({name for c in components for name in (c.text, *c.extra_texts)})
@@ -57,16 +107,12 @@ def _manifest(book: NoticeBook, module: ModuleLicences | None) -> tuple[str, lis
         records.append(row)
     manifest = {
         "scope": "source catalogue",
-        "usage": (
-            "Required records include the module itself. Extras apply only when enabled. "
-            "Check conditional markers on the target platform. Platform and builder records "
-            "cover multiple build variants. Verify the actual payload separately."
-        ),
+        "usage": _USAGE,
         "modules": [_membership(m) for m in modules],
         "components": records,
         "texts": {name: hashlib.sha256(book.texts[name]).hexdigest() for name in names},
     }
-    return json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n", names
+    return json.dumps(manifest, indent=2, ensure_ascii=ascii_only, sort_keys=True) + "\n", names
 
 
 def _selected(book: NoticeBook, name: str) -> ModuleLicences:
@@ -92,6 +138,9 @@ def export(book: NoticeBook, output: Path, module: str | None = None) -> None:
             for name in names:
                 (texts / name).write_bytes(book.texts[name])
             (folder / "manifest.json").write_text(content, encoding="utf-8", newline="\n")
+            (folder / "NOTICES.txt").write_text(
+                _overview(book, selected), encoding="utf-8", newline="\n"
+            )
         staging.rename(output)
 
 
@@ -119,7 +168,7 @@ def report(book: NoticeBook, output: Path | None, module: str | None) -> None:
         print(f"Collected licence notices in {output}")
     else:
         selected = _selected(book, module) if module is not None else None
-        print(_manifest(book, selected)[0], end="")
+        print(_manifest(book, selected, ascii_only=True)[0], end="")
 
 
 def main() -> int:
