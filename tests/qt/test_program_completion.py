@@ -63,8 +63,8 @@ def test_last_step_loses_current_marker(
 
 
 def test_done_survives_frame_compaction_between_refreshes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("protobench.domain.program.runner.MAX_FRAME_JOURNAL_ENTRIES", 1)
-    monkeypatch.setattr("protobench.domain.program.runner.FRAME_JOURNAL_COMPACT_SLACK", 8)
+    monkeypatch.setattr("protobench_engine.runner.MAX_FRAME_JOURNAL_ENTRIES", 1)
+    monkeypatch.setattr("protobench_engine.runner.FRAME_JOURNAL_COMPACT_SLACK", 8)
     clock = FakeClock(1_000_000_000)
     controller = ProgramRunController(clock, FakeTimer(clock))
     doc = make_doc((WaitStep(id="last", duration_ms=1000),))

@@ -14,7 +14,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
-from protobench.application.programs import _FRAME_DRAIN_MAX_PER_TURN, ProgramService
+from protobench_engine.programs import _FRAME_DRAIN_MAX_PER_TURN, ProgramService
 from protobench.domain.expr import Value
 
 from protobench.domain.model.experiment import (

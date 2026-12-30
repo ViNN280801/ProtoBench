@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from protobench.application.programs import ProgramService, _to_outcome
+from protobench_engine.programs import ProgramService, _to_outcome
 from protobench.domain.expr import Value
 from protobench.domain.transport import TxStatus
 from protobench.domain.model.experiment import (
@@ -33,7 +33,7 @@ from protobench.domain.model.experiment import (
     VariableType,
     WaitStep,
 )
-from protobench.domain.program.runner import (
+from protobench_engine.runner import (
     Record,
     SendAt,
     AbandonCleanupEvent,

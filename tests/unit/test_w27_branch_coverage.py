@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 
-import protobench.domain.program.runner as runner_mod
+import protobench_engine.runner as runner_mod
 from protobench.domain.model.experiment import (
     AwaitMode,
     Branch,

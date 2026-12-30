@@ -11,7 +11,7 @@ from unit.test_w25_support import FakeClock, FakeHandle, FakeTimer
 
 from protobench.domain.expr import Value
 
-from protobench.application.programs import _FRAME_DRAIN_MAX_PER_TURN, ProgramService
+from protobench_engine.programs import _FRAME_DRAIN_MAX_PER_TURN, ProgramService
 from protobench.application.run_journal import JournaledProgramService, RunJournalWriter
 from protobench.application.run_journal_recovery import read_journal
 from protobench.domain.model.experiment import (
@@ -319,8 +319,8 @@ def test_backlogged_journal_compacts_only_when_a_frame_can_be_removed() -> None:
     first = runner._journal_seq
     runner.acknowledge_journal(first - 1)
     with (
-        patch("protobench.domain.program.runner.MAX_FRAME_JOURNAL_ENTRIES", 2),
-        patch("protobench.domain.program.runner.FRAME_JOURNAL_COMPACT_SLACK", 1),
+        patch("protobench_engine.runner.MAX_FRAME_JOURNAL_ENTRIES", 2),
+        patch("protobench_engine.runner.FRAME_JOURNAL_COMPACT_SLACK", 1),
         patch.object(runner, "_compact_frame_journal", wraps=runner._compact_frame_journal) as scan,
     ):
         for i in range(10):
