@@ -693,6 +693,48 @@ def test_multi_protocol_clones_collision_and_error_paths(
     assert list(tmp_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("services", ["editor_only", "no_files", "no_codec"])
+@pytest.mark.parametrize("action", ["open", "copy"])
+def test_program_library_declines_partial_services_without_writing(
+    qtbot: QtBot,
+    ui_ctx: UiContext,
+    bundle: SyntheticBundle,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    services: str,
+    action: str,
+) -> None:
+    class EditorOnlyCodec:
+        def __init__(self) -> None:
+            codec = ExperimentCodec(lazy.load)
+            self.validate = codec.validate
+            self.from_model = codec.from_model
+
+    area = ProgramsArea(ui_ctx)
+    qtbot.addWidget(area)
+    if services == "editor_only":
+        area.set_file_services(EditorOnlyCodec(), ui_ctx.experiment_files)
+    elif services == "no_codec":
+        area.set_file_services(None, ui_ctx.experiment_files)
+    else:
+        area.set_file_services(ExperimentCodec(lazy.load), None)
+    target = tmp_path / "copies" / "program.json"
+    monkeypatch.setattr(
+        lb, "browse_program_library", lambda *a: (bundle.program_entries[0], action)
+    )
+    monkeypatch.setattr(lb, "choose_program_save_path", lambda *a: target)
+    prompts: list[str] = []
+    monkeypatch.setattr(messages, "inform", lambda *a, **k: prompts.append(a[2]))
+    original = area.editor
+    snapshot = bundle.snapshot()
+
+    assert not area.open_library_programs()
+    assert prompts == [ui_ctx.t("programs.file.no_services")]
+    assert area.editor is original
+    assert not target.parent.exists()
+    assert bundle.snapshot() == snapshot
+
+
 def test_programs_open_error_paths_inform_cleanly(
     qtbot: QtBot,
     ui_ctx: UiContext,
@@ -1064,6 +1106,7 @@ def test_flow_b_json_filter_and_suffix_normalization(
     assert expected_name in saved_names
     if raw_name != expected_name:
         assert raw_name not in saved_names
+    assert ui_ctx.experiment_files is not None
     loaded_doc = ui_ctx.experiment_files.read(expected_path)
     assert [i for i in loaded_doc.issues if i.level == Level.ERROR] == []
     assert loaded_doc.experiment.roles[0].protocol.file.endswith(".json")
@@ -1245,6 +1288,7 @@ def test_save_program_copies_cloned_digest_pin_and_no_backups(
 
     stored_clone = bundle.files.read(proto_paths[0])
     assert stored_clone.report == () or all(i.level != Level.ERROR for i in stored_clone.report)
+    assert ui_ctx.experiment_files is not None
     model = ui_ctx.experiment_files.read(program_path).experiment
     ref = model.roles[0].protocol
     assert ref.id != "proto_alpha"

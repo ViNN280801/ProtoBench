@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from protobench.application.photometer_example import ExampleServerPort
 from protobench.application.protocol_editor import EditorFactory
@@ -27,6 +27,7 @@ from protobench.presentation.icons import IconProvider
 from protobench.presentation.theme_qt import ThemeManager
 
 if TYPE_CHECKING:
+    from protobench.application.experiment_editor import FilesPort, ProgramCodecPort
     from protobench.application.observation import TraceFiles
     from protobench.application.observation_external import External
     from protobench.application.run_recording import RunCoordinator
@@ -64,8 +65,8 @@ class UiContext:
     channel_kinds: ChannelKindBook | None = None
     tls_passwords: TlsPasswordBook | None = None
     capture_factory: CaptureFactory | None = None
-    experiment_codec_factory: Callable[[], Any] | None = None
-    experiment_files: Any = None
+    experiment_codec_factory: Callable[[], ProgramCodecPort] | None = None
+    experiment_files: FilesPort | None = None
     photometer_server_factory: Callable[[], ExampleServerPort] | None = None
 
     runs: RunCoordinator | None = None

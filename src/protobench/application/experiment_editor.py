@@ -15,12 +15,14 @@ from copy import deepcopy
 from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast, runtime_checkable
+
+from protobench_storage.formats import Document as FormatDocument
 
 from protobench.application.edits import Document as SnapshotDocument
 from protobench.application.edits import Edit, EditCommand
 from protobench.application.program_defaults import W27_ADD_STEP_KINDS, w27_default_step
-from protobench.domain.formats.descriptors import ID
+from protobench.domain.formats.descriptors import ID, Tree
 from protobench.domain.formats.document import Decoder, FormatError, Frozen, Node
 from protobench.domain.model.experiment import (
     Branch,
@@ -75,19 +77,28 @@ class EditMode(StrEnum):
 
 
 class CodecPort(Protocol):
-    """Subset of W24 ``ExperimentCodec`` used by the editor (injected by caller)."""
+    """Create and validate documents for editing."""
 
-    def validate(self, tree: dict[str, Any], *, source: str = "") -> Any: ...
+    def validate(self, tree: Tree, *, source: str = "") -> FormatDocument: ...
 
-    def from_model(self, model: ExperimentDocument) -> Any: ...
+    def from_model(self, model: ExperimentDocument) -> FormatDocument: ...
+
+
+@runtime_checkable
+class ProgramCodecPort(CodecPort, Protocol):
+    """Library copies must also round-trip the encoded bytes before writing."""
+
+    def encode(self, document: FormatDocument) -> bytes: ...
+
+    def decode(self, data: bytes, fmt: str) -> FormatDocument: ...
 
 
 class FilesPort(Protocol):
-    """Subset of W24 ``Files`` used by the editor (injected by caller)."""
+    """Read and save program documents with their disk digests."""
 
-    def read(self, path: Path) -> Any: ...
+    def read(self, path: Path) -> FormatDocument: ...
 
-    def save(self, doc: Any, path: Path) -> Any: ...
+    def save(self, doc: FormatDocument, path: Path) -> FormatDocument: ...
 
 
 _ID_RE = re.compile(ID)
@@ -511,7 +522,7 @@ class ExperimentEditor:
         codec: CodecPort | None = None,
         files: FilesPort | None = None,
         history: Any = None,
-        preserved_doc: Any = None,
+        preserved_doc: FormatDocument | None = None,
     ) -> None:
         self._codec = codec
         self._files = files
@@ -520,16 +531,16 @@ class ExperimentEditor:
         self._disk_digest: str | None = None
         self._root: Node | None = None
         if preserved_doc is not None:
-            model = cast("ExperimentDocument", preserved_doc.experiment)
-            self._root = cast("Node", preserved_doc.root)
-            self._disk_digest = cast("str | None", preserved_doc.disk_digest)
+            model = preserved_doc.experiment
+            self._root = preserved_doc.root
+            self._disk_digest = preserved_doc.disk_digest
         elif model is None:
             model = default_experiment()
         if not model.app_version:
             model = replace(model, app_version=DEFAULT_APP_VERSION)
         if self._root is None and codec is not None:
             try:
-                self._root = cast("Node", codec.from_model(model).root)
+                self._root = codec.from_model(model).root
             except FormatError:
                 self._root = None
         self._sources: dict[str, dict[str, Node]] = {
@@ -1348,8 +1359,8 @@ class ExperimentEditor:
             saved = self._files.save(doc, target)
         except FormatError as exc:
             return SaveResult(ok=False, error=exc.problem, path=target)
-        self._root = cast("Node", saved.root)
-        self._disk_digest = cast("str | None", saved.disk_digest)
+        self._root = saved.root
+        self._disk_digest = saved.disk_digest
         self._path = Path(target)
         self._doc.mark_saved()
         return SaveResult(ok=True, path=target)

@@ -44,8 +44,11 @@ from PySide6.QtWidgets import (
 
 from protobench.presentation.areas.workspace_cards import CardCaption, WorkspaceCard
 from protobench.application.experiment_editor import (
+    CodecPort,
     EditMode,
     ExperimentEditor,
+    FilesPort,
+    ProgramCodecPort,
     SaveResult,
 )
 from protobench.application.experiment_editor_run import ProgramRunController
@@ -245,8 +248,8 @@ class ProgramsArea(QWidget):
         *,
         editor: ExperimentEditor | None = None,
         controller: ProgramRunController | None = None,
-        codec: Any = None,
-        files: Any = None,
+        codec: CodecPort | None = None,
+        files: FilesPort | None = None,
         handles: Mapping[str, SessionHandle] | None = None,
         bindings: Mapping[str, str] | None = None,
         session_choices: Sequence[SessionChoice] | Callable[[], Sequence[SessionChoice]] = (),
@@ -791,7 +794,7 @@ class ProgramsArea(QWidget):
                     pass
         self._connected_stacks.clear()
 
-    def set_file_services(self, codec: Any, files: Any) -> None:
+    def set_file_services(self, codec: CodecPort | None, files: FilesPort | None) -> None:
         self._codec = codec
         self._files = files
         self._editor.attach_services(codec, files)
@@ -1674,12 +1677,6 @@ class ProgramsArea(QWidget):
         chosen = self._ask_save_path()
         return self.save_to_path(chosen).ok if chosen is not None else False
 
-    def _program_library_codec(self) -> Any:
-        if self._codec is not None:
-            return self._codec
-        factory = self._ctx.experiment_codec_factory
-        return factory() if factory is not None else None
-
     def open_library_programs(self) -> bool:
         from protobench.presentation.protocol.library_browser import (
             browse_program_library,
@@ -1697,8 +1694,9 @@ class ProgramsArea(QWidget):
             if choice is None:
                 return False
             entry, action = choice
-            codec = self._program_library_codec()
-            if codec is None:
+            # Both actions must be able to open the copy using this editor's services.
+            codec = self._codec
+            if self._files is None or not isinstance(codec, ProgramCodecPort):
                 messages.inform(
                     self,
                     t("library.programs_title"),

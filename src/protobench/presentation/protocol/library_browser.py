@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from protobench.application.experiment_editor import ProgramCodecPort
 from protobench.application.library_programs import (
     LibraryProgramEntry,
     ProgramLibraryItem,
@@ -335,7 +336,7 @@ def _preflight_errors_free(
         raise FormatError(Finding("formats.value"))
 
 
-def _codec_or_raise(codec: Any) -> Any:
+def _codec_or_raise[T](codec: T | None) -> T:
     if codec is None:
         raise FormatError(Finding("formats.io"))
     return codec
@@ -379,7 +380,7 @@ def _write_staged_bytes(path: Path, data: bytes) -> None:
         os.fsync(handle.fileno())
 
 
-def _verify_program_round_trip(codec: Any, raw: bytes, digest: str) -> None:
+def _verify_program_round_trip(codec: ProgramCodecPort, raw: bytes, digest: str) -> None:
     decoded = codec.decode(raw, "json")
     issues: tuple[Finding, ...] = decoded.issues
     if decoded.digest != digest or any(f.level == Level.ERROR for f in issues):
@@ -418,7 +419,7 @@ def _clone_protocol_output(
 
 
 def materialize_program_copy(
-    ctx: UiContext, codec: Any, entry: LibraryProgramEntry
+    ctx: UiContext, codec: ProgramCodecPort | None, entry: LibraryProgramEntry
 ) -> MaterializedProgram:
     """Write verified bundled protocols and program into a fresh user-cache folder."""
     program_codec = _codec_or_raise(codec)
@@ -585,7 +586,7 @@ class _StagedSetCommit:
 
 
 def save_program_copies(
-    ctx: UiContext, codec: Any, entry: LibraryProgramEntry, program_path: Path
+    ctx: UiContext, codec: ProgramCodecPort | None, entry: LibraryProgramEntry, program_path: Path
 ) -> tuple[Path, tuple[Path, ...]]:
     """Clone referenced protocols and retargeted program atomically as one JSON set."""
     program_codec = _codec_or_raise(codec)
