@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 from pytestqt.qtbot import QtBot
+from support import source_pythonpath
 
-import protobench
 from protobench import app as app_module
 from protobench.application.protocol_editor import Draft
 from protobench.infrastructure.profile_ini import parse_ini
@@ -92,7 +92,7 @@ def _child_env(tmp_path: Path) -> dict[str, str]:
         "XDG_DATA_HOME": str(tmp_path / "xdg_data"),
         "XDG_CACHE_HOME": str(tmp_path / "xdg_cache"),
         "QT_QPA_PLATFORM": "offscreen",
-        "PYTHONPATH": str(Path(protobench.__file__).resolve().parents[1]),
+        "PYTHONPATH": source_pythonpath(),
     }
 
 

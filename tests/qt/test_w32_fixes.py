@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 from pytestqt.qtbot import QtBot
+from support import source_pythonpath
 
 from protobench.app import build
 from protobench.application.series_store import SeriesStore
@@ -641,7 +642,7 @@ def test_p3_last_look_loaded_on_start_without_eager_pyqtgraph(qtbot: QtBot, tmp_
     env.pop("TMPDIR", None)
     env["QT_QPA_PLATFORM"] = "offscreen"
     root = Path(__file__).resolve().parents[2]
-    env["PYTHONPATH"] = os.pathsep.join([str(root / "src"), str(root / "tests")])
+    env["PYTHONPATH"] = source_pythonpath(root / "tests")
     done = subprocess.run(
         [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=60
     )

@@ -11,6 +11,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QApplication, QMainWindow
 import pytest
 from pytestqt.qtbot import QtBot
+from support import source_pythonpath
 
 from protobench.application.exchange import Exchange
 from protobench.application.themes import contrast_failures
@@ -352,7 +353,7 @@ assert contrast_failures(ctx.themes.theme) == []
         os.environ,
         QT_QPA_PLATFORM="offscreen",
         QT_SCALE_FACTOR="2",
-        PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(ROOT / "tests"), str(ROOT)]),
+        PYTHONPATH=source_pythonpath(ROOT / "tests", ROOT),
     )
     done = subprocess.run(
         [sys.executable, "-c", code],

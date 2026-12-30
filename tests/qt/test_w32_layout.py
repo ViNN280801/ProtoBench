@@ -14,6 +14,7 @@ import pytest
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
+from support import source_pythonpath
 
 from protobench.app import build
 from protobench.domain.plot_settings import PlotSettings
@@ -218,7 +219,7 @@ def test_plots_layout_200_percent_scale(qtbot: QtBot, tmp_path: Path, language: 
     script = SCALE_SCRIPT.replace('for lang in ("ru", "en"):', f'for lang in ("{language}",):')
     env = dict(os.environ, QT_SCALE_FACTOR="2", QT_QPA_PLATFORM="offscreen")
     root = Path(__file__).resolve().parents[2]
-    env["PYTHONPATH"] = os.pathsep.join([str(root / "src"), str(root / "tests")])
+    env["PYTHONPATH"] = source_pythonpath(root / "tests")
     env.pop("TMPDIR", None)
     done = subprocess.run(
         [sys.executable, "-c", script],

@@ -9,6 +9,7 @@ import sys
 
 import openpyxl  # type: ignore[import-untyped]
 import pytest
+from support import source_pythonpath
 
 from protobench.application.export_layouts import PlotSeriesSource
 from protobench.application.export_xlsx import export_plot_data
@@ -16,8 +17,7 @@ from protobench.application.export_xlsx import export_plot_data
 
 def _child_env(tmp_path: Path) -> dict[str, str]:
     env = dict(os.environ)
-    src_root = Path(__file__).resolve().parents[2] / "src"
-    env["PYTHONPATH"] = str(src_root)
+    env["PYTHONPATH"] = source_pythonpath()
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["W34_EXIT_MARKER"] = str(tmp_path / "late_atexit_marker.txt")
     return env

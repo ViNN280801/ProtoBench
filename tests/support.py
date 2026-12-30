@@ -14,6 +14,14 @@ import pytest
 from protobench.application.ports import SyncStatus
 
 
+def source_pythonpath(*extra: Path) -> str:
+    """An isolated PYTHONPATH for a Python subprocess testing this source tree."""
+    from buildtools.workspace import source_roots
+
+    roots = source_roots(Path(__file__).resolve().parents[1])
+    return os.pathsep.join(map(str, (*roots, *extra)))
+
+
 def _is_root() -> bool:
     """True for the POSIX superuser, who ignores file modes."""
     if sys.platform == "win32":

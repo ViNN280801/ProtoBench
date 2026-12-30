@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 import pytest
+from support import source_pythonpath
 
 from protobench.domain.plot_settings import CurveSettings, PlotSettings
 from protobench.presentation.areas.plots import PlotsArea
@@ -40,7 +41,7 @@ def _run_exit_child(body: str, tmp_path: Path) -> tuple[int, float, str, str]:
         "from protobench.presentation.plots.export_render import ExportThread\n" + body
     )
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(_SRC_ROOT)
+    env["PYTHONPATH"] = source_pythonpath()
     env["QT_QPA_PLATFORM"] = "offscreen"
     t0 = time.monotonic()
     proc = subprocess.run(
@@ -309,7 +310,7 @@ def test_export_click_offloads_large_snapshot_off_gui_thread(tmp_path: Path) -> 
         cwd=str(_SRC_ROOT.parent),
         env=dict(
             os.environ,
-            PYTHONPATH=f"{_SRC_ROOT}{os.pathsep}{_SRC_ROOT.parent}",
+            PYTHONPATH=source_pythonpath(_SRC_ROOT.parent),
             QT_QPA_PLATFORM="offscreen",
         ),
         capture_output=True,

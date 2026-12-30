@@ -857,6 +857,7 @@ def test_lazy_start_yaml(tmp_path: Path, ui_ctx: UiContext) -> None:
     import os
     import sys
     import subprocess
+    from support import source_pythonpath
     from protobench.application.protocol_editor import Draft
 
     path = tmp_path / "saved.yaml"
@@ -888,7 +889,7 @@ assert seen==[False] and area.draft.name=="After paint"
 window.shutdown()
 """
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    env["PYTHONPATH"] = source_pythonpath()
     subprocess.run([sys.executable, "-c", script], env=env, cwd=tmp_path, check=True, timeout=20)
 
 

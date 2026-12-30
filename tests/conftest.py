@@ -17,6 +17,8 @@ from pathlib import Path
 
 from qt.offscreen import configure_offscreen_font
 
+from buildtools.workspace import with_sources
+
 
 def _set_platform_fontdir(platform: str, environ: MutableMapping[str, str]) -> None:
     """Give the offscreen plugin real fonts on platforms whose wheels carry none."""
@@ -31,6 +33,10 @@ def _set_platform_fontdir(platform: str, environ: MutableMapping[str, str]) -> N
     environ["QT_QPA_FONTDIR"] = folder
 
 
+# pytest's pythonpath applies only to the current interpreter. Give child processes
+# the same checkout, including the mutation copy when running inside mutants/.
+_ROOT = Path(__file__).resolve().parents[1]
+os.environ["PYTHONPATH"] = with_sources(_ROOT, os.environ)["PYTHONPATH"]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # The offscreen plugin on Windows reads fonts only from QT_QPA_FONTDIR (by default Qt's
 # lib/fonts, which the wheels lack); without fonts every glyph measures as a 12 px box
