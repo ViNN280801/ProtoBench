@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from protobench.application import experiment_open_index
+from protobench_ui.application import experiment_open_index
 from protobench.application.experiment_open_index import (
     MAX_JSON_BYTES,
     json_step_limit_issue,
@@ -391,5 +391,7 @@ def test_experiment_open_index_has_no_ui_yaml_or_infra_imports() -> None:
             continue
         for name in names:
             assert not name.startswith(("PySide", "PyQt", "yaml"))
-            assert not name.startswith("protobench.infrastructure")
-            assert not name.startswith("protobench.presentation")
+            assert not name.startswith(
+                ("protobench.infrastructure", "protobench_ui.infrastructure")
+            )
+            assert not name.startswith(("protobench.presentation", "protobench_ui.presentation"))
