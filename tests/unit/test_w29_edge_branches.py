@@ -20,11 +20,10 @@ from support import needs_symlinks
 import protobench_storage.recovery as rec_mod
 from protobench.application.ports import SessionHandle, TimerHandle, TransactionHandle
 from protobench.application.programs import ProgramService
+from protobench_engine.run_journal import _JournaledTransactionHandle, _SendHint
 from protobench.application.run_journal import (
     JournaledProgramService,
     RunJournalWriter,
-    _JournaledTransactionHandle,
-    _SendHint,
     atomic_write_bytes,
     build_header,
     format_journal_issue,

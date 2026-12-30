@@ -13,7 +13,7 @@ from protobench.application.programs import (
     PerfCounterClock,
     ProgramService,
 )
-from protobench.application.run_journal import (
+from protobench_engine.run_journal import (
     _JournaledSessionHandle,
     _JournaledTransactionHandle,
     _SendHint,

@@ -18,11 +18,10 @@ from support import needs_symlinks
 from protobench.application.i18n.translator import Translator
 from protobench.application.ports import TransactionHandle
 from protobench.application.programs import PerfCounterClock
+from protobench_engine.run_journal import _JournaledTransactionHandle, _SendHint
 from protobench.application.run_journal import (
     JournaledProgramService,
     RunJournalWriter,
-    _JournaledTransactionHandle,
-    _SendHint,
     format_journal_issue,
 )
 from protobench.application.run_journal_recovery import (
