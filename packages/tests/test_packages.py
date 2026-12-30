@@ -13,7 +13,9 @@ WIRE = b"123456789\x37\x4b"
 LAYOUT = (
     frames.Code("command"),
     frames.Const("body", b"23456789"),
-    frames.Checksum("crc", frames.SpanRange("command", "body"), "CRC-16/MODBUS", byte_order="little"),
+    frames.Checksum(
+        "crc", frames.SpanRange("command", "body"), "CRC-16/MODBUS", byte_order="little"
+    ),
 )
 ECHO = frames.Protocol(
     blocks=LAYOUT,
@@ -79,7 +81,8 @@ class PackageTests(unittest.TestCase):
         stream = reader()
         damaged = WIRE[:-1] + b"\x00"
         bad, good = stream.feed(damaged + WIRE, 1)
-        self.assertIsInstance(bad.problem, core.Issue)
+        if not isinstance(bad.problem, core.Issue):
+            self.fail("The corrupted frame did not produce a validation issue")
         self.assertEqual(bad.problem.code, "receive.error.checksum")
         self.assertFalse(bad.matches)
         self.assertTrue(good.matches)
@@ -91,7 +94,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(stream.feed(WIRE[:-1], 1), [])
         (partial,) = stream.finish(2)
         self.assertEqual(partial.wire, WIRE[:-1])
-        self.assertIsInstance(partial.problem, core.Issue)
+        if not isinstance(partial.problem, core.Issue):
+            self.fail("The truncated frame did not produce a validation issue")
         self.assertEqual(partial.problem.code, "receive.error.incomplete")
         self.assertFalse(partial.matches)
         self.assertEqual(stream.finish(3), [])
