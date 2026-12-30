@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from buildtools import licences_check, nuitka_build, package  # noqa: E402
 from buildtools import windows_inventory as inventory  # noqa: E402
+from protobench.application.licences import load_licences  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -351,7 +352,7 @@ MSVCP = "numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
 def test_windows_runtime_attribution_requires_matching_source_and_version(
     path: str, provider: str, version: str, relative: str, pe: str | None, record: str
 ) -> None:
-    catalogue = inventory.load_licences((package.RESOURCES / "licences.toml").read_bytes())
+    catalogue = load_licences((package.RESOURCES / "licences.toml").read_bytes())
     files = licences_check.FileRecords(catalogue, windows=True)
     source = inventory.Source(provider, version, relative)
 
@@ -392,7 +393,7 @@ def test_compiled_module_needs_independent_digest_and_version(
     snapshot.write(exe, report, "4.3.5", entry_sha256=None if damage == "source" else digest)
 
     problems = inventory.check(
-        folder, inventory.load_licences((package.RESOURCES / "licences.toml").read_bytes())
+        folder, load_licences((package.RESOURCES / "licences.toml").read_bytes())
     )
     if damage:
         assert problems
@@ -454,7 +455,7 @@ def test_entry_plugin_writes_digest_once_from_compiler_output(
 
 
 def test_missing_redist_points_to_the_developer_shell() -> None:
-    components = inventory.load_licences((package.RESOURCES / "licences.toml").read_bytes())
+    components = load_licences((package.RESOURCES / "licences.toml").read_bytes())
     records = licences_check.FileRecords(components, windows=True)
     row = inventory._native_row("MSVCP140.dll", "a" * 64, "14.51.36247.0", [], records)
     assert "VCToolsRedistDir" in str(row["problems"])

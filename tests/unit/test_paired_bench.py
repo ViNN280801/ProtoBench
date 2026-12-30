@@ -498,7 +498,7 @@ def _split_pair(base: Path, current: Path, before: int) -> None:
         if "engine" in members:
             layers.append("protobench_engine")
         layers.append(" | ".join(modules[3:5]))
-        copy = []
+        copy: list[str] = []
         for member in members[4:]:
             files = ["pyproject.toml", "LICENSE", "README.md"]
             if member == "storage":
