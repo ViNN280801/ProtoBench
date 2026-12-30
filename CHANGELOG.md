@@ -18,6 +18,9 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- **Help > Licences** lists components for each module and for the whole
+  application. The offline collector exports the same module assignments,
+  notice texts and a combined index.
 - The `protobench-engine` Python library opens channel sessions, decodes
   replies and runs experiment programs without Qt. Its loopback and dry
   run examples work without hardware or device drivers.

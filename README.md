@@ -639,5 +639,18 @@ and colours in the [themes](src/protobench/resources/themes).
 
 ## Licence
 
-ProtoBench uses the [MIT licence](LICENSE). See **Help > Licences** or the
-[component catalogue](src/protobench/resources/licences.toml) for bundled licences.
+ProtoBench uses the [MIT licence](LICENSE). Open **Help > Licences** and
+choose a **Module** to see its own licence, dependencies and optional
+components. Choose **All modules** to browse the combined
+[component catalogue](src/protobench/resources/licences.toml).
+
+From the repository root, collect notices for the desktop application,
+each library and the complete workspace with Python 3.12 or 3.13.
+
+```sh
+python -S -m buildtools.licence_collection --collect build/notices
+```
+
+Open `build/notices/all/NOTICES.txt` for the combined index. See
+[Module licences](packages/README.md#licences) to collect one module,
+read the manifests and check the contents of a release.

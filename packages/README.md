@@ -171,3 +171,53 @@ The code is distributed under the MIT licence. See the
 [storage licence](storage/LICENSE) and [engine licence](engine/LICENSE).
 Both frames and storage include
 the [CRC RevEng data notice](frames/reveng-crc-catalogue.txt).
+
+### Collect notices for an SDK or a library
+
+Run these commands from the repository root with Python 3.12 or 3.13.
+The collector uses the standard library and reads the source checkout
+offline. Use a new output directory for each run.
+
+```sh
+python -S -m buildtools.licence_collection --collect build/notices
+python -S -m buildtools.licence_collection --module engine --collect build/engine-notices
+```
+
+The first command creates `all`, `desktop`, `core`, `frames`, `transports`,
+`observation`, `storage` and `engine` under `build/notices`. The second
+creates only `build/engine-notices/engine`. Omit `--collect` to print the
+JSON manifest to standard output. Omit `--module` to select all modules.
+
+Build the SDK wheels and generate the notices from the same revision.
+For a complete SDK, include the whole `build/notices` directory. For one
+library, copy its entire subdirectory beside the matching wheels.
+
+- Start with `NOTICES.txt`. It lists each module's own licence, direct
+  and transitive dependencies, optional features and build-specific
+  components. Each component has a version, source and paths to its texts.
+- `manifest.json` records the same assignments by component ID. The `texts`
+  map gives each file's SHA-256 digest. The combined report lists each
+  component once, even when several modules use it.
+- `texts/` contains the primary and accompanying notices. Modules that
+  share one text file each receive a copy in their own directory.
+
+For example, Engine uses Frames and Storage, so its folder includes the
+CRC RevEng notice once. Storage's YAML and regex extras and the serial,
+USB and HID extras of Transports have their own entries in those modules.
+Installing Engine alone does not enable them. If an SDK includes extra
+drivers, include the corresponding module's notices too.
+
+### Verify a desktop release
+
+The source catalogue covers several platforms and builders. An entry
+marked `from the build system` needs the corresponding build information.
+In the configured build environment, run the release audit to check
+the installed dependencies and packaged files before exporting notices.
+
+```sh
+python -m buildtools.licences_check --collect build/release-notices
+```
+
+The audit also accepts `--module`. It always checks the complete release
+before writing any selected notices. Source collection alone cannot
+establish which files are present in a particular binary.
