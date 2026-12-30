@@ -1,4 +1,6 @@
+from collections import deque
 from pathlib import Path
+from sys import getsizeof
 import csv
 import json
 import pytest
@@ -448,3 +450,49 @@ def test_chunk_index_drops_evicted_ids_without_a_fixed_history_window() -> None:
     assert set(log._chunk_seqs) == {399}
     log.clear()
     assert not log._chunk_seqs
+
+
+def test_legacy_pending_queues_stay_smaller_than_the_budget_for_distinct_replies() -> None:
+    budget = 65536
+    log = Exchange("s", budget=budget)
+    for seq in range(1000):
+        log.post(Rx(seq, seq.to_bytes(4, "big")))
+    pending = log._rx_pending
+    assert len(pending) == len(log.since(0).records) > 0
+    # Count only the extra table, keys and queues. Records own the payloads.
+    extra = getsizeof(pending) + sum(getsizeof(k) for k in pending)
+    extra += sum(getsizeof(v) for v in pending.values() if isinstance(v, (deque, tuple)))
+    assert extra < budget
+
+
+def test_legacy_duplicates_shrink_after_eviction_and_decode_in_fifo_order() -> None:
+    log = Exchange("s", limit=3)
+    for seq in range(1, 4):
+        log.post(Rx(seq, b"x", peer="p", matched_tx_id=9))
+    log.post(Rx(4, b"x", peer="other", matched_tx_id=9))
+    for command in ("second", "third"):
+        answer = Received(b"x", b"x", 5, command_id=command)
+        log.post(Frame(5, b"x", 9, "p", answer))
+        assert all(not isinstance(entry, deque) for entry in log._rx_pending.values())
+    assert [r.command_id for r in log.since(0).records] == ["second", "third", None]
+    log.post(Frame(6, b"x", 9, "other", Received(b"x", b"x", 6, command_id="fourth")))
+    assert not log._rx_pending
+    assert log.since(0).records[-1].command_id == "fourth"
+
+
+@pytest.mark.parametrize("evict", [True, False])
+def test_legacy_fifo_does_not_pin_the_first_payload_after_removal(evict: bool) -> None:
+    log = Exchange("s")
+    for seq in range(1, 6):
+        log.post(Rx(seq, bytes(bytearray(b"same"))))
+    original = log.since(0).records
+    for i, row in enumerate(original):
+        (key,) = log._rx_pending
+        assert key[0] is row.raw
+        if evict and i < 4:
+            log.resize(4 - i)
+        else:
+            answer = Received(b"same", b"same", i, command_id=str(i))
+            log.post(Frame(i, b"same", received=answer))
+            assert log.enrich(row).command_id == str(i)
+    assert not log._rx_pending

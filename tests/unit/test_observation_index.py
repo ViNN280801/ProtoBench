@@ -9,6 +9,7 @@ from protobench.application.exchange import Exchange, Record
 from protobench.application.observation import LiveFeed, Source, Trace
 from protobench.application.observation_filters import Filters, Predicate, Rule
 from protobench.application.observation_index import ObservationIndex
+from protobench.domain.devices import ChannelKind
 from protobench.domain.receive import Received
 from protobench.domain.transport import ChannelState, Frame, Rx, StateChanged
 
@@ -80,7 +81,8 @@ def test_offline_search_carries_incomplete_flag_and_never_changes_original() -> 
         assert index.page.lost == 4
         rev = index.search(Filters())
         wait_for(index, rev, 1)
-        assert index.page.rows == original.records
+        assert index.page.rows is original.records
+        assert not index._matches
         assert index.page.export().filtered
     finally:
         index.close()
@@ -204,5 +206,26 @@ def test_late_row_can_evict_itself_and_older_rows_without_reappearing() -> None:
         index._update()
         assert [r.seq for r in index.page.rows] == [3]
         assert index.page.lost == 2
+    finally:
+        index.close()
+
+
+def test_unfiltered_history_has_one_position_per_row_and_keeps_duplicate_sequences() -> None:
+    feed = LiveFeed(Exchange("s"))
+    index = _manual_index(feed, capacity=3)
+    try:
+        for i, seq in enumerate((9, 3, 3, 20)):
+            feed._accept(Record("s", seq, i, i, ChannelKind.UDP, "rx", bytes([i])))
+        index._update()
+        assert [r.mono_ns for r in index.page.rows] == [1, 2, 3]
+        assert not index._matches
+        index.search(Filters(query="02", mode="hex"))
+        index._update()
+        assert [r.mono_ns for r in index.page.rows] == [2]
+        index.search(Filters())
+        index._update()
+        assert [r.mono_ns for r in index.page.rows] == [1, 2, 3]
+        assert not index._matches
+        assert index.page.lost == 1
     finally:
         index.close()

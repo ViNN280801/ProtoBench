@@ -208,6 +208,8 @@ class Capture:
 
 
 type CaptureFactory = Callable[[Capture], Sink]
+type _LegacyKey = tuple[bytes, int | None, str]
+type _PendingReplies = Record | tuple[Record, Record] | deque[Record]
 
 
 def _chunk_cost(chunk_id: int) -> int:
@@ -223,7 +225,7 @@ class Exchange:
         self.channel = ChannelKind.SERIAL
         self.tls = False
         self._ring: deque[Record] = deque()
-        self._rx_pending: dict[tuple[bytes, int | None, str], deque[int]] = {}
+        self._rx_pending: dict[_LegacyKey, _PendingReplies] = {}
         self._decoded: dict[int, _DecodedRow] = {}
         self._decoded_cost: dict[int, int] = {}
         self._chunk_seqs: OrderedDict[int, Record] = OrderedDict()
@@ -277,8 +279,42 @@ class Exchange:
                 if event.chunk_id:
                     self._remember_chunk(event.chunk_id, stored)
                 else:
-                    key = (stored.raw, stored.tx_ref, stored.peer)
-                    self._rx_pending.setdefault(key, deque()).append(stored.seq)
+                    self._remember_legacy(stored)
+
+    def _remember_legacy(self, row: Record) -> None:
+        # Most payloads occur once. Reserve a deque only for longer runs of equal keys.
+        key = (row.raw, row.tx_ref, row.peer)
+        pending = self._rx_pending.get(key)
+        if pending is None:
+            self._rx_pending[key] = row
+        elif isinstance(pending, Record):
+            self._rx_pending[key] = (pending, row)
+        elif isinstance(pending, tuple):
+            self._rx_pending[key] = deque((*pending, row))
+        else:
+            pending.append(row)
+
+    def _take_legacy(self, key: _LegacyKey, *, evicted: Record | None = None) -> Record | None:
+        pending = self._rx_pending.get(key)
+        if pending is None:
+            return None
+        first = pending if isinstance(pending, Record) else pending[0]
+        if evicted is not None and first is not evicted:
+            return None
+        # Reinsert with the next row's own bytes. Updating an equal dict key
+        # in place would retain the original payload after its row was evicted.
+        del self._rx_pending[key]
+        if isinstance(pending, Record):
+            return first
+        if isinstance(pending, tuple):
+            head = pending[1]
+            rest: _PendingReplies = head
+        else:
+            pending.popleft()
+            head = pending[0]
+            rest = (head, pending[1]) if len(pending) == 2 else pending
+        self._rx_pending[head.raw, head.tx_ref, head.peer] = rest
+        return first
 
     def _remember_chunk(self, chunk_id: int, row: Record) -> None:
         # Order by the newest use of each id. Evicting a superseded row must
@@ -369,20 +405,7 @@ class Exchange:
             if row is not None and (not event.peer or row.peer == event.peer):
                 return row
             return None
-        first = self._ring[0].seq
-        key = (event.data, event.matched_tx_id, event.peer)
-        pending = self._rx_pending.get(key)
-        if not pending:
-            return None
-        while pending and pending[0] < first:
-            pending.popleft()
-        if not pending:
-            self._rx_pending.pop(key, None)
-            return None
-        seq = pending.popleft()
-        if not pending:
-            self._rx_pending.pop(key, None)
-        return self._ring[seq - first]
+        return self._take_legacy((event.data, event.matched_tx_id, event.peer))
 
     def _post_frame(self, event: Frame) -> None:
         received = event.received
@@ -495,11 +518,7 @@ class Exchange:
                     chunk_id, _ = self._chunk_seqs.popitem(last=False)
                     self._chunk_bytes -= _chunk_cost(chunk_id)
                 key = (evicted.raw, evicted.tx_ref, evicted.peer)
-                pending = self._rx_pending.get(key)
-                if pending and pending[0] == evicted.seq:
-                    pending.popleft()
-                    if not pending:
-                        self._rx_pending.pop(key, None)
+                self._take_legacy(key, evicted=evicted)
             self._lost += 1
 
     def resize(self, limit: int) -> None:
