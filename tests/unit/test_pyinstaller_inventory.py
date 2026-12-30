@@ -1,4 +1,4 @@
-"""Native dependencies and licence texts in a Windows PyInstaller folder."""
+"""Desktop metadata, native dependencies and licence texts in PyInstaller folders."""
 
 from __future__ import annotations
 
@@ -21,6 +21,47 @@ TLS = "libssl-3.dll"
 USB = "libusb_package/libusb-1.0.dll"
 PLUGIN = "PySide6/plugins/platforms/qwindows.dll"
 NOTICES = "protobench/resources/licences"
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("extra", [None, "unknown.txt", "nested/file.txt", "SOURCES.txt/item"])
+def test_editable_ui_metadata_is_omitted_only_for_the_exact_desktop_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, extra: str | None
+) -> None:
+    work = tmp_path / "work"
+    source = work / "dist" / package.NAME / "_internal"
+    ui = "protobench_ui.egg-info"
+    files = {"PKG-INFO", "SOURCES.txt", "dependency_links.txt", "requires.txt", "top_level.txt"}
+    if extra:
+        files.discard(extra.split("/")[0])
+        files.add(extra)
+    keep = {
+        "protobench.egg-info/PKG-INFO",
+        "protobench_ui-0.1.0.0.dev0.dist-info/METADATA",
+        "other.egg-info/PKG-INFO",
+        f"vendor/{ui}/PKG-INFO",
+    }
+    for name in keep | {f"{ui}/{file}" for file in files}:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(package, "generated_entry", lambda: "")
+    monkeypatch.setattr(package, "prune_linux", lambda folder: [])
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    system = "windows" if platform == "win32" else "linux"
+    target = package.Target("1.2.3.4", "6.22.3", "3.12", system, "x86_64")
+    folder = package.pyinstaller(target, work_root=work, release_root=tmp_path / "release")
+
+    internal = folder / "_internal"
+    assert all((source / ui / file).is_file() for file in files)
+    assert all((internal / name).read_text("utf-8") == name for name in keep)
+    if extra is None:
+        assert not (internal / ui).exists()
+    else:
+        records = load_licences((package.RESOURCES / "licences.toml").read_bytes())
+        assert f"_internal/{ui}/{extra}" in licences_check.uncovered_files(folder, records)
 
 
 def test_windows_copy_leaves_host_files_out_of_the_release(

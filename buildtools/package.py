@@ -515,6 +515,21 @@ _WINDOWS_OMISSIONS = {
 }  # fmt: skip
 
 
+# PyInstaller collects metadata for the standalone UI factories. The desktop supplies
+# its own version. Keep any unexpected contents visible to the release file audit.
+_UI_EGG_INFO = "protobench_ui.egg-info"
+_UI_FILES = {"PKG-INFO", "SOURCES.txt", "dependency_links.txt", "requires.txt", "top_level.txt"}
+
+
+def _editable_ui_metadata(path: Path) -> bool:
+    if path.is_symlink() or path.is_junction() or not path.is_dir():
+        return False
+    entries = list(path.iterdir())
+    return {p.name for p in entries} == _UI_FILES and all(
+        stat.S_ISREG(p.lstat().st_mode) for p in entries
+    )
+
+
 def pyinstaller(
     target: Target,
     *,
@@ -543,16 +558,21 @@ def pyinstaller(
     out_root.mkdir(parents=True, exist_ok=True)
     built = work / "dist" / (f"{NAME}.app" if sys.platform == "darwin" else NAME)
 
-    def skip_windows_files(directory: str, names: list[str]) -> set[str]:
+    def skip_files(directory: str, names: list[str]) -> set[str]:
         relative = Path(directory).relative_to(built)
-        return {name for name in names if (relative / name).as_posix().lower() in omissions}
+        skip = {name for name in names if (relative / name).as_posix().lower() in omissions}
+        if relative == Path("_internal") and _UI_EGG_INFO in names:
+            if _editable_ui_metadata(Path(directory) / _UI_EGG_INFO):
+                skip.add(_UI_EGG_INFO)
+        return skip
 
-    omissions = {"_internal/" + name for name in _WINDOWS_OMISSIONS}
+    binaries = _WINDOWS_OMISSIONS if sys.platform == "win32" else set()
+    omissions = {"_internal/" + name for name in binaries}
     shutil.copytree(
         built,
         folder / built.name if sys.platform == "darwin" else folder,
         symlinks=True,
-        ignore=skip_windows_files if sys.platform == "win32" else None,
+        ignore=skip_files if sys.platform.startswith(("linux", "win32")) else None,
     )
     if sys.platform.startswith("linux"):
         dropped = prune_linux(folder)
