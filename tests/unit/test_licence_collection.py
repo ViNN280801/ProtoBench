@@ -165,7 +165,70 @@ def test_collection_cli_needs_only_the_checkout_and_standard_library(tmp_path: P
         assert (tmp_path / name / name / "manifest.json").is_file()
 
 
-def test_release_audit_still_gates_a_single_module(
+def _linux_release(release: Path, version: str = "0.1.0.0", *, notices: bool = True) -> Path:
+    folder = release / f"ProtoBench-{version}-pyinstaller-6.22.3-python3.12-linux-x86_64"
+    internal = folder / "_internal"
+    internal.mkdir(parents=True)
+    (folder / "ProtoBench").write_bytes(b"program")
+    (internal / "base_library.zip").write_bytes(b"library")
+    if notices:
+        source = ROOT / "src/protobench/resources"
+        resources = internal / "protobench/resources"
+        shutil.copytree(source / "licences", resources / "licences")
+        shutil.copyfile(source / "licences.toml", resources / "licences.toml")
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("path", "action"),
+    [
+        ("licences.toml", "missing"),
+        ("licences.toml", "stale"),
+        ("licences/MIT.txt", "stale"),
+        ("licences/GPL-3.0.txt", "missing"),
+        ("licences/CNRI-Python.txt", "stale"),
+        ("licences/unexpected.txt", "extra"),
+        ("", "placeholder"),
+        ("", "no payload"),
+        ("", "no executable"),
+        ("", "empty library"),
+    ],
+)
+def test_linux_export_rejects_any_incomplete_release(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    action: str,
+) -> None:
+    from buildtools import licences_check
+
+    release = tmp_path / "release"
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", release)
+    monkeypatch.setattr(licences_check, "built_distributions", lambda _: set())
+    _linux_release(release)
+    folder = _linux_release(release, "0.1.0.1", notices=action != "placeholder")
+    file = folder / "_internal/protobench/resources" / path
+    if action == "missing":
+        file.unlink()
+    elif action in ("stale", "extra"):
+        file.write_bytes(b"stale text")
+    elif action == "no payload":
+        (folder / "_internal").rename(tmp_path / "detached")
+    elif action == "no executable":
+        (folder / "ProtoBench").unlink()
+    elif action == "empty library":
+        (folder / "_internal/base_library.zip").write_bytes(b"")
+    assert licences_check.main(module="core") == 1
+    captured = capsys.readouterr()
+    assert not captured.out and folder.name in captured.err
+    assert "PyInstaller" in captured.err
+    target = tmp_path / "out"
+    assert licences_check.main(collect=target) == 1
+    assert not target.exists()
+
+
+def test_linux_release_audit_still_gates_a_single_module(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from buildtools import licences_check
@@ -173,11 +236,10 @@ def test_release_audit_still_gates_a_single_module(
     target = tmp_path / "out"
     release = tmp_path / "release"
     monkeypatch.setattr(licences_check, "RELEASE_DIR", release)
-    folder = release / "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-linux-x86_64"
-    internal = folder / "_internal"
-    internal.mkdir(parents=True)
-    (folder / "ProtoBench").write_bytes(b"program")
-    (internal / "base_library.zip").write_bytes(b"library")
+    _linux_release(release)
+    # An explicit root must contain a verified Windows Nuitka release.
+    assert licences_check.main(release, collect=target) == 1
+    assert not target.exists()
     assert licences_check.main(collect=target, module="core") == 0
     assert (target / "core/texts/MIT.txt").is_file()
     monkeypatch.setattr(licences_check, "runtime_closure", lambda: {"missing-distribution"})

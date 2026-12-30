@@ -27,6 +27,7 @@ from buildtools.workspace import source_roots
 ROOT = Path(__file__).resolve().parent.parent
 RESOURCES = ROOT / "src" / "protobench" / "resources"
 RELEASE_DIR = ROOT / "build" / "release"
+LINUX_FOLDER = "protobench-*-pyinstaller-*-linux-*"
 
 sys.path[:0] = [str(path) for path in source_roots(ROOT)]
 
@@ -218,7 +219,7 @@ def verify_windows_folder(folder: Path) -> None:
         raise RuntimeError("\n".join(problems))
 
 
-def _pyinstaller_archives(root: Path) -> list[str]:
+def _pyinstaller_archives(root: Path, *, require_build: bool) -> list[str]:
     """Check ZIPs independently so removing a folder cannot hide an old archive."""
     from buildtools import windows_inventory
 
@@ -226,6 +227,9 @@ def _pyinstaller_archives(root: Path) -> list[str]:
         return []
     problems: list[str] = []
     for path in sorted(root.iterdir()):
+        if require_build and fnmatchcase(path.name.lower(), LINUX_FOLDER):
+            if path.is_dir() and not (path / "_internal").is_dir():
+                problems.append(f"{path.name}: missing Linux PyInstaller payload")
         if not fnmatchcase(path.name.lower(), "protobench-*-pyinstaller-*-windows-*"):
             continue
         if path.suffix.lower() == ".zip":
@@ -236,25 +240,19 @@ def _pyinstaller_archives(root: Path) -> list[str]:
     return problems
 
 
-def _release_payload(folder: Path) -> bool:
-    """Exclude placeholder folders and distribution-only scans from release exports."""
-    if "-windows-" in folder.name.lower():
-        # The Windows inventory already requires the executable and runtime files.
-        return True
-    if not fnmatchcase(folder.name.lower(), "protobench-*-pyinstaller-*-linux-*"):
-        return False
+def _linux_export_problems(folder: Path) -> list[str]:
+    """Require a populated onedir release with exactly the source notices."""
+    from buildtools import windows_inventory
+
     internal = folder / "_internal"
-    if (
-        folder.is_symlink()
-        or internal.is_symlink()
-        or folder.is_junction()
-        or internal.is_junction()
-    ):
-        return False
-    return all(
-        path.is_file() and not path.is_symlink() and path.stat().st_size
-        for path in (folder / "ProtoBench", internal / "base_library.zip")
-    )
+    if any(path.is_symlink() or path.is_junction() for path in (folder, internal)):
+        return ["unexpected link in Linux PyInstaller release"]
+    problems = []
+    for path in (folder / "ProtoBench", internal / "base_library.zip"):
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            problems.append(f"missing or empty Linux PyInstaller file: {path.name}")
+    problems.extend(windows_inventory.check_pyinstaller_notices(internal))
+    return problems
 
 
 def _audit(book: NoticeBook, release_root: Path | None, *, require_build: bool) -> bool:
@@ -268,16 +266,20 @@ def _audit(book: NoticeBook, release_root: Path | None, *, require_build: bool) 
     problems = check(components, needed)
     checked = 0
     for folder, _internal in builds:
-        if "-linux-" in folder.name or "-windows-" in folder.name.lower():
+        name = folder.name.lower()
+        if "-linux-" in name or "-windows-" in name:
             issues = _folder_problems(folder, components)
+            linux = fnmatchcase(name, LINUX_FOLDER)
+            if require_build and linux:
+                issues.extend(_linux_export_problems(folder))
             problems.extend(f"{folder.name}: {issue}" for issue in issues)
             if not issues:
                 print(f"build {folder.name}: every file has a record")
-                if require_build and _release_payload(folder):
+                if "-windows-" in name or linux:
                     checked += 1
         else:
             print(f"build {folder.name}: per-file records skipped (checked by distribution)")
-    problems.extend(_pyinstaller_archives(RELEASE_DIR))
+    problems.extend(_pyinstaller_archives(RELEASE_DIR, require_build=require_build))
     onefiles, issues = _audit_onefiles(release_root, components)
     problems.extend(issues)
     if require_build and not (checked or onefiles):

@@ -214,7 +214,10 @@ The source catalogue covers several platforms and builders. An entry
 marked `from the build system` needs the corresponding build information.
 In the configured build environment, run the release audit to check
 the installed dependencies and packaged files before exporting notices.
-For a Windows Nuitka build, point `--release-root` to its output directory.
+The audit always scans PyInstaller folders under `build/release`. For
+Linux and Windows PyInstaller exports, the packaged catalogue and all
+notice texts must match the source files. To check a Windows Nuitka
+build as well, point `--release-root` to its output directory.
 
 ```sh
 python -m buildtools.licences_check --release-root build/release-nuitka --collect build/release-notices

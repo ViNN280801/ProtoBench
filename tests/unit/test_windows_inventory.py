@@ -217,6 +217,22 @@ def test_checked_release_exports_clean_module_json_and_rejects_stale_evidence(
     assert not output.exists()
 
 
+def test_explicit_nuitka_root_does_not_hide_stale_linux_notices(
+    isolated: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    custom = tmp_path / "custom"
+    _build(custom / FOLDER, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    folder = (
+        licences_check.RELEASE_DIR / "ProtoBench-0.1-pyinstaller-6.22.3-python3.12-linux-x86_64"
+    )
+    (folder / "_internal").mkdir(parents=True)
+    (folder / "ProtoBench").write_bytes(b"program")
+    (folder / "_internal/base_library.zip").write_bytes(b"library")
+    assert licences_check.main(custom, module="engine") == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "PyInstaller licence catalogue" in captured.err
+
+
 def test_unexpected_contents_protected_before_rebuild(tmp_path: Path) -> None:
     folder = tmp_path / FOLDER
     folder.mkdir()

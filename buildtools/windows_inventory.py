@@ -338,6 +338,23 @@ def _folder_notices(files: dict[str, Path]) -> list[str]:
     return problems
 
 
+def check_pyinstaller_notices(internal: Path) -> list[str]:
+    """Check the bundled texts without walking platform-specific runtime links."""
+    catalogue = internal / CATALOGUE
+    try:
+        for directory in (catalogue.parent.parent, catalogue.parent):
+            if not stat.S_ISDIR(_mode(directory)):
+                return ["invalid PyInstaller resource directory"]
+        if not stat.S_ISREG(_mode(catalogue)):
+            return ["invalid PyInstaller licence catalogue"]
+        files = {CATALOGUE: catalogue}
+        for path in _files(catalogue.parent / "licences"):
+            files[path.relative_to(internal).as_posix()] = path
+        return _folder_notices(files)
+    except (OSError, RuntimeError):
+        return ["missing or unsafe PyInstaller licence catalogue or notices"]
+
+
 def _required_folder_files(folder: Path, files: dict[str, Path]) -> list[str]:
     required = {
         "base_library.zip",
