@@ -1640,6 +1640,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self, self.first_painted.emit)
 
     def event(self, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.WindowStateChange:
+        if event.type() == QEvent.Type.DeferredDelete and self._hosted:
+            # deleteLater bypasses closeEvent. Widgets are still usable here.
+            self.shutdown()
+        elif event.type() == QEvent.Type.WindowStateChange:
             self.actions_["view_full_screen"].setChecked(self.isFullScreen())
         return super().event(event)

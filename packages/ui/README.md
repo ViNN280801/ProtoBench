@@ -45,7 +45,10 @@ returns false, cancel the host close so the user can continue editing.
 After the host has resolved any unsaved work, call
 `workspace.shutdown()` before discarding the widget. It stops the
 attached services and flushes settings without asking for confirmation.
-Repeated calls are safe. See `examples/embed.py` for both paths.
+Repeated calls are safe. Deleting the parent or using `deleteLater()`
+also shuts down the workbench. Neither path prompts for unsaved work.
+Use `close()` first if the user needs a chance to cancel. See
+`examples/embed.py` for the interactive close and explicit shutdown paths.
 
 ## Open a separate window
 
