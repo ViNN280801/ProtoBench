@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import ci
-from buildtools import bench
+from buildtools import bench, bench_workspace
 
 pytestmark = pytest.mark.unit
 
@@ -199,17 +199,17 @@ def test_archive_materializes_offline_and_isolates_imports(
     )
 
 
-@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("count", [0, 2, 3])
 def test_each_revision_uses_only_its_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
     root = tmp_path / "revision"
     installed = tmp_path / "installed"
-    for name in ("core", "frames"):
+    for index, name in enumerate(("core", "frames", "transports")):
         sibling = installed / f"protobench_{name}"
         sibling.mkdir(parents=True)
         (sibling / "__init__.py").write_text("origin = 'installed'", "utf-8")
-        if split:
+        if index < count:
             package = root / "packages" / name / "src" / sibling.name
             package.mkdir(parents=True)
             (package / "__init__.py").write_text("origin = 'revision'", "utf-8")
@@ -221,14 +221,14 @@ def test_each_revision_uses_only_its_packages(
     probe = f"""
 import sys
 sys.path.append({str(installed)!r})
-for package in ("protobench_core", "protobench_frames"):
+for package in ("protobench_core", "protobench_frames", "protobench_transports"):
     try:
         print(__import__(package).origin)
     except ModuleNotFoundError:
         print("absent")
 """
     _, output = bench._timed([sys.executable, "-c", probe], root)
-    assert output.splitlines() == (["revision"] * 2 if split else ["absent"] * 2)
+    assert output.splitlines() == ["revision"] * count + ["absent"] * (3 - count)
 
 
 def revision_files(*, split: bool, marker: str = "current") -> dict[str, bytes]:
@@ -416,6 +416,64 @@ def test_archives_reject_unrelated_changes_and_incomplete_packages(
     with pytest.raises(bench.BaseUnavailable):
         with bench.materialize_base(BASE_SHA):
             pass
+
+
+def transport_revision_files() -> dict[str, bytes]:
+    files = revision_files(split=True)
+    files["packages/transports/src/protobench_transports/__init__.py"] = b""
+    files["packages/transports/pyproject.toml"] = b'[project]\nname = "protobench-transports"\n'
+    files["uv.lock"] += b'\n[[package]]\nname = "protobench-transports"\n'
+    return files
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "pyproject.toml",
+        "uv.lock",
+        "packages/core/pyproject.toml",
+        "packages/frames/pyproject.toml",
+        "packages/transports/pyproject.toml",
+    ],
+)
+def test_transport_layout_checks_every_manifest(tmp_path: Path, path: str) -> None:
+    base, current = tmp_path / "base", tmp_path / "current"
+    for name, data in transport_revision_files().items():
+        for tree in (base, current):
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_bytes(data if tree == base else data.replace(b"\n", b"\r\n"))
+    assert bench_workspace.compatible(base, current)
+    (current / path).write_bytes((current / path).read_bytes() + b"# changed")
+    assert not bench_workspace.compatible(base, current)
+
+
+def test_transport_transition_checks_both_trees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, current = tmp_path / "base", tmp_path / "current"
+    for tree, files in ((base, revision_files(split=True)), (current, transport_revision_files())):
+        for name, data in files.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_bytes(data)
+    assert not bench_workspace.compatible(base, current)
+    pair = bench_workspace.manifest_digest(base, 2), bench_workspace.manifest_digest(current, 3)
+    monkeypatch.setattr(bench_workspace, "TRANSPORT_TRANSITION", pair)
+    assert bench_workspace.compatible(base, current)
+    assert not bench_workspace.compatible(current, base)
+    for tree in (base, current):
+        for path in (tree / "uv.lock", *tree.rglob("pyproject.toml")):
+            data = path.read_bytes()
+            path.write_bytes(data.replace(b"\n", b"\r\n"))
+            assert bench_workspace.compatible(base, current)
+            if path.name == "uv.lock":
+                assert b"sha256:abc" in data
+                path.write_bytes(data.replace(b"sha256:abc", b"sha256:def"))
+            else:
+                path.write_bytes(data + b"\n# changed")
+            assert not bench_workspace.compatible(base, current)
+            path.write_bytes(data)
+    (current / "packages/transports/src/protobench_transports/__init__.py").unlink()
+    assert not bench_workspace.compatible(base, current)
 
 
 def test_lock_mismatch_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

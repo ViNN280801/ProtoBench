@@ -8,19 +8,29 @@ build requirements and all lock metadata, must survive the comparison.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tomllib
 from pathlib import Path
 from typing import Any
 
-from buildtools.workspace import MEMBERS, source_roots
+from buildtools.workspace import MEMBERS, MODULES, source_roots
 
+# The transport split changes only local packages. Pin both full manifest sets
+# for this comparison so no later dependency or tooling change can use it.
+TRANSPORT_TRANSITION = (
+    "0f3a00b74485576840655392d108edfd7fae114b9a0af426d8ea7c14ef7d490b",
+    "6425f0eb59842454b115774923efd8c9960620af5903b95d95d6e5f41756b2d7",
+)
+_LIBRARIES = [f"{member}/pyproject.toml" for member in MEMBERS]
+
+# The original transition predates transports.
+_ORIGINAL_MEMBERS = MEMBERS[:2]
 _NAMES = ("protobench-core", "protobench-frames")
 _IMPORTS = ("protobench_core", "protobench_frames")
 _VERSION = "0.1.0.0.dev0"
 _PINS = [f"{name}=={_VERSION}" for name in _NAMES]
-_LIBRARIES = [f"{member}/pyproject.toml" for member in MEMBERS]
-_SOURCES = [f"{member}/src" for member in MEMBERS]
+_SOURCES = [f"{member}/src" for member in _ORIGINAL_MEMBERS]
 
 
 def _extend_tools(tools: dict[str, Any]) -> None:
@@ -57,7 +67,7 @@ def _extend_tools(tools: dict[str, Any]) -> None:
         copies.insert(copies.index("README.md"), "LICENSE")
         metadata = [
             f"{member}/{file}"
-            for member in MEMBERS
+            for member in _ORIGINAL_MEMBERS
             for file in ("pyproject.toml", "LICENSE", "README.md")
         ]
         copies[:0] = [
@@ -104,7 +114,7 @@ def _remove_local_edges(lock: dict[str, Any]) -> None:
     packages: list[dict[str, Any]] = lock["package"]
     (app,) = (pkg for pkg in packages if pkg["name"] == "protobench")
     entries = [{"name": name} for name in _NAMES]
-    sources = [{"editable": path} for path in MEMBERS]
+    sources = [{"editable": path} for path in _ORIGINAL_MEMBERS]
     requires = [{**e, **s} for e, s in zip(entries, sources, strict=True)]
     for i, entry in enumerate(entries):
         app["dependencies"].remove(entry)
@@ -134,7 +144,7 @@ def _transition(base: Path, root: Path) -> bool:
 
     project = read(base, "pyproject.toml")
     python = project["project"]["requires-python"]
-    for i, name in enumerate(_LIBRARIES):
+    for i, name in enumerate(_LIBRARIES[:2]):
         if not _metadata_matches(read(root, name), python, i):
             return False
     project["project"]["dependencies"][:0] = _PINS
@@ -142,7 +152,7 @@ def _transition(base: Path, root: Path) -> bool:
     uv = tools["uv"]
     if "workspace" in uv or "sources" in uv:
         return False
-    uv["workspace"] = {"members": list(MEMBERS)}
+    uv["workspace"] = {"members": list(_ORIGINAL_MEMBERS)}
     uv["sources"] = {name: {"workspace": True} for name in _NAMES}
     _extend_tools(tools)
     if not _same(project, read(root, "pyproject.toml")):
@@ -152,12 +162,24 @@ def _transition(base: Path, root: Path) -> bool:
     return _same(read(base, "uv.lock"), lock)
 
 
+def manifest_digest(root: Path, members: int) -> str:
+    """Hash length-prefixed files in application, lock and workspace order."""
+    digest = hashlib.sha256()
+    for name in ("pyproject.toml", "uv.lock", *_LIBRARIES[:members]):
+        data = _read(root / name)
+        digest.update(len(data).to_bytes(8))
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def revision_sources(root: Path) -> tuple[Path, ...]:
     """A complete monolith or workspace, never a mix with installed packages."""
     sources = source_roots(root)
-    if not any((root / path).exists() for path in MEMBERS):
-        sources = sources[:1]
-    for path, name in zip(sources, ("protobench", *_IMPORTS), strict=False):
+    if not (root / "packages/transports").exists():
+        sources = (
+            sources[:3] if any((root / p).exists() for p in _ORIGINAL_MEMBERS) else sources[:1]
+        )
+    for path, name in zip(sources, ("protobench", *MODULES), strict=False):
         init = path / name / "__init__.py"
         if not init.is_file() or not init.resolve().is_relative_to(root.resolve()):
             return ()
@@ -165,18 +187,19 @@ def revision_sources(root: Path) -> tuple[Path, ...]:
 
 
 def compatible(base: Path, root: Path) -> bool:
-    """Accept identical installations or the precise monolith-to-workspace transition."""
+    """Accept identical installations or one known local package split."""
     archived, current = revision_sources(base), revision_sources(root)
     if not archived or not current:
         return False
-    base_split = len(archived) > 1
-    split = len(current) > 1
-    if not base_split and split:
+    counts = len(archived) - 1, len(current) - 1
+    if counts == (2, 3):
+        return (manifest_digest(base, 2), manifest_digest(root, 3)) == TRANSPORT_TRANSITION
+    if counts == (0, 2):
         try:
             return _transition(base, root)
         except (KeyError, ValueError, TypeError, AttributeError, IndexError):
             return False
-    if base_split != split:
+    if len(archived) != len(current):
         return False
-    paths = ["pyproject.toml", "uv.lock", *(_LIBRARIES if split else ())]
+    paths = ["pyproject.toml", "uv.lock", *_LIBRARIES[: counts[0]]]
     return all(_read(base / path) == _read(root / path) for path in paths)

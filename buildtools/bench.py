@@ -36,7 +36,7 @@ from functools import partial
 from pathlib import Path
 
 from buildtools import bench_workspace
-from buildtools.workspace import source_roots, with_sources
+from buildtools.workspace import MODULES, source_roots, with_sources
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_DIR = ROOT / "build" / "bench"
@@ -202,11 +202,10 @@ def _timed(cmd: list[str], root: Path = ROOT) -> tuple[float, str]:
     # Isolated mode drops the working directory and inherited PYTHONPATH. Even
     # installed editable libraries must be unavailable to pre-split archives.
     paths = list(map(str, bench_workspace.revision_sources(root)))
-    code = f"import sys\nsys.path[:0] = {paths!r}\n"
-    if len(paths) == 1:
-        code += "sys.modules.update(protobench_core=None, protobench_frames=None)\n"
-    elif len(paths) != 3:
+    if not paths:
         raise BaseUnavailable("incomplete source tree")
+    hidden = dict.fromkeys(MODULES[len(paths) - 1 :])
+    code = f"import sys\nsys.path[:0] = {paths!r}\nsys.modules.update({hidden!r})\n"
     executable, mode, target, *args = cmd
     if mode == "-m":
         code += f"import runpy\nrunpy.run_module({target!r}, run_name='__main__', alter_sys=True)"
