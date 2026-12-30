@@ -92,7 +92,7 @@ def test_matcher_unknown_mode_and_regex_fallbacks(monkeypatch: pytest.MonkeyPatc
     assert not ResponseMatcher("regex", search=invalid_search).matches(b"abc")
 
     clock = iter((0, 10_000_000))
-    monkeypatch.setattr("protobench.domain.receive.matcher.thread_time_ns", lambda: next(clock))
+    monkeypatch.setattr("protobench_frames.receive.matcher.thread_time_ns", lambda: next(clock))
     slow = ResponseMatcher("regex", search=lambda data, budget: True, budget_s=0.001)
     assert not slow.matches(b"abc")
 

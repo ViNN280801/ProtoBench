@@ -206,7 +206,7 @@ def test_regex_match_timeout_reports_timeout_problem(monkeypatch: pytest.MonkeyP
     # Deterministic CPU-budget overrun (no wall-clock sleep).
     m = ResponseMatcher("regex", search=lambda data, budget: True, budget_s=0.001)
     ticks = iter((0, 50_000_000))
-    monkeypatch.setattr("protobench.domain.receive.matcher.thread_time_ns", lambda: next(ticks))
+    monkeypatch.setattr("protobench_frames.receive.matcher.thread_time_ns", lambda: next(ticks))
     ok, problem = m.evaluate(b"abc")
     assert not ok and problem is not None and problem.code == "receive.error.timeout"
 
@@ -248,7 +248,7 @@ def test_public_decode_and_feed_never_leak_builtin_lookup_or_value_errors(
 ) -> None:
     plan = next_plan((Field("t", "text", size="rest"),))
     monkeypatch.setattr(
-        "protobench.domain.receive.fields.decode",
+        "protobench_frames.receive.fields.decode",
         lambda *a, **k: (_ for _ in ()).throw(LookupError("unknown encoding")),
     )
     with pytest.raises(Invalid):
@@ -687,7 +687,7 @@ def test_new_defensive_decoder_branches_cover_typed_errors(
 ) -> None:
     from protobench.domain import expr
     from protobench.domain.model.layout import Length, SpanRange
-    from protobench.domain.receive.fields import (
+    from protobench_frames.receive.fields import (
         DecodeShared,
         LayoutDecoder,
         _constant_matches,
@@ -697,7 +697,7 @@ def test_new_defensive_decoder_branches_cover_typed_errors(
     assert _constant_matches("f64", 0.25, 0.25)
 
     monkeypatch.setattr(
-        "protobench.domain.receive.fields._codec_name",
+        "protobench_frames.receive.fields._codec_name",
         lambda settings, b: "missing_codec_xyz",
     )
     tok = next_plan((Field("t", "bytes", token=0),))

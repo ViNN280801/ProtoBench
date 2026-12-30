@@ -277,7 +277,7 @@ def test_boundary_inside_preamble_and_overflow_discard_to_terminator() -> None:
 
 
 def test_regex_compilation_and_total_search_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.domain.receive import stream
+    from protobench_frames.receive import stream
 
     timer = iter((1, 40_000_001, 70_000_000, 110_000_000))
     monkeypatch.setattr(stream, "thread_time_ns", lambda: next(timer))

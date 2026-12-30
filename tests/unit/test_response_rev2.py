@@ -18,7 +18,7 @@ from protobench.domain.model.layout import BitField, Bits, Block, Const, Field, 
 from protobench.domain.model.protocol import Match, Parameter, Receive, Settings
 from protobench.domain.model.types import Invalid
 from protobench.domain.receive import BlockValue, Received, ResponsePlan
-from protobench.domain.receive.response import _field_names
+from protobench_frames.receive.response import _field_names
 from protobench.domain.transport import Frame, Rx, StateChanged, ChannelState
 from protobench.infrastructure.formats import Codec, FormatError
 from protobench.infrastructure.formats.device import DeviceCodec

@@ -1,6 +1,6 @@
 """Device discovery records and alias identity keys (architecture 6.8, A76, A82).
 
-Stdlib only. A scan returns :class:`DeviceInfo` records; each record offers its identity keys
+A scan returns :class:`DeviceInfo` records; each record offers its identity keys
 in tiers, strongest first. The key text never holds a translated word: property keys and
 warnings are message ids that the presentation layer translates.
 """
@@ -9,21 +9,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Literal
 
-
-class ChannelKind(StrEnum):
-    """Connection types of the type drop-down (UX design section 07)."""
-
-    SERIAL = "serial"
-    TCP_CLIENT = "tcp_client"
-    TCP_SERVER = "tcp_server"
-    UDP = "udp"
-    ETHERNET = "ethernet"
-    USB = "usb"
-    HID = "hid"
-
+from protobench_core.channels import ChannelKind as ChannelKind
 
 #: Order of the type drop-down.
 KIND_ORDER: tuple[ChannelKind, ...] = (

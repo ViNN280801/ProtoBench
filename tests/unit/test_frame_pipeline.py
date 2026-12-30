@@ -416,7 +416,7 @@ def test_represented_payload_placeholders_are_zero_bytes_at_final_width() -> Non
 
 @pytest.mark.parametrize("source", ["frame[0]", "blk.data[0]"])
 def test_expansion_budget_precedes_scope_copy(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
-    from protobench.domain.frame import values
+    from protobench_frames.frame import values
 
     monkeypatch.setattr(values, "MAX_EXPANSION_STEPS", 50)
     result = assembled(Const("data", b"a" * 4096), Field("copy", "u8", expr=source))
@@ -425,7 +425,7 @@ def test_expansion_budget_precedes_scope_copy(monkeypatch: pytest.MonkeyPatch, s
 
 
 def test_expansion_budget_bounds_dependency_graph(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.domain.frame import values
+    from protobench_frames.frame import values
 
     monkeypatch.setattr(values, "MAX_EXPANSION_STEPS", 100)
     protocol = Protocol(
@@ -456,7 +456,7 @@ def test_expression_origin_survives_later_formatting() -> None:
 
 
 def test_repeated_reference_expands_payload_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.domain.frame import values
+    from protobench_frames.frame import values
 
     monkeypatch.setattr(values, "MAX_EXPANSION_STEPS", 198)
     protocol = Protocol(
@@ -490,7 +490,7 @@ def test_value_origin_of_bound_params_bits_and_session_address() -> None:
 def test_expansion_budget_covers_walks_of_cached_expression_trees(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from protobench.domain.frame import values
+    from protobench_frames.frame import values
 
     fields = tuple(BitField(f"bit{i}", 3 * i, 3, expr="1+1+1+1+1") for i in range(8))
     monkeypatch.setattr(values, "MAX_EXPANSION_STEPS", 50)

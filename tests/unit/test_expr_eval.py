@@ -30,7 +30,7 @@ from protobench.domain.expr import (
     evaluate,
     parse,
 )
-from protobench.domain.expr import evaluator
+from protobench_frames.expr import evaluator
 from protobench.domain.expr.evaluator import HINT_CANDIDATES, HINT_NAME_CHARS, nearest
 from protobench.application.i18n.catalogue import Catalogue
 from protobench.application.i18n.format import format_text
@@ -982,7 +982,7 @@ def test_evaluate_lets_a_type_error_through() -> None:
 def test_parse_turns_a_python_failure_into_an_internal_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import protobench.domain.expr.parser as parser_module
+    import protobench_frames.expr.parser as parser_module
 
     def broken(_source: str, _limits: Limits) -> object:
         raise ValueError("boom")

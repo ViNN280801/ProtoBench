@@ -205,7 +205,7 @@ def test_byte_rule_rows_out_of_range_retarget_and_removal(tmp_path: Path) -> Non
 
 
 def test_rule_rows_insert_remove_scopes_and_crc_measured_budget() -> None:
-    from protobench.domain.frame.values import _Catalogue
+    from protobench_frames.frame.values import _Catalogue
 
     tree = {
         "format": "protobench.protocol",
@@ -297,7 +297,7 @@ def _check_crc_budget() -> float:
     from time import perf_counter
 
     from protobench.domain.expr import Code, Environment, ExprError, Limits, evaluate, parse
-    from protobench.domain.frame.values import _Catalogue
+    from protobench_frames.frame.values import _Catalogue
 
     cat = _Catalogue()
     data = bytes(range(256)) * 256  # 64 KiB
