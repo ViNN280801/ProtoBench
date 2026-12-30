@@ -640,9 +640,7 @@ def seed_settings(
     from protobench.infrastructure.settings_qt import QSettingsStore
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
-    actions_data = tomllib.loads(
-        (ROOT / UI_RESOURCES / "actions.toml").read_text(encoding="utf-8")
-    )
+    actions_data = tomllib.loads((ROOT / UI_RESOURCES / "actions.toml").read_text(encoding="utf-8"))
     action_ids = [k for k, v in actions_data.items() if isinstance(v, dict) and "label" in v]
     reg = ak.build_registry(lang, action_ids)
     store = QSettingsStore(settings_path)

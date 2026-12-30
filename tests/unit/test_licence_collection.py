@@ -67,10 +67,6 @@ def test_collection_is_self_contained_and_deduplicated(tmp_path: Path) -> None:
             assert "reveng-crc-catalogue.txt" in data["texts"]
             assert "regex" not in data["modules"][0]["required"]
             assert "regex" in data["modules"][0]["extras"]["regex"]["components"]
-        if folder.name == "ui":
-            assert {"protobench-ui", "pyside6", "qt6", "protobench-icons"} <= records.keys()
-            assert not {"protobench", "nuitka-runtime", "hidapi"} & records.keys()
-            assert {"GPL-3.0.txt", "LGPL-3.0.txt", "MIT.txt"} <= data["texts"].keys()
         if folder.name == "engine":
             assert set(data["texts"]) == {"MIT.txt", "reveng-crc-catalogue.txt"}
     assert all_ids == merged
@@ -79,6 +75,22 @@ def test_collection_is_self_contained_and_deduplicated(tmp_path: Path) -> None:
     for file in (standalone / "transports").rglob("*"):
         if file.is_file():
             assert file.read_bytes() == (output / file.relative_to(standalone)).read_bytes()
+
+
+def test_standalone_ui_collection_matches_the_embedded_window(tmp_path: Path) -> None:
+    from protobench_ui.application.licence_modules import ui_licences
+    from protobench_ui.application.licences import load_licences
+    from protobench_ui.resource_files import read_resource
+
+    output = tmp_path / "notices"
+    collection.collect(ROOT, output, "ui")
+    data = json.loads((output / "ui/manifest.json").read_text("utf-8"))
+    records = {item["id"] for item in data["components"]}
+    ui = ui_licences(load_licences(read_resource("licences.toml")))
+    assert records == {c.id for c in ui.components}
+    assert {"protobench-ui", "pyside6", "qt6", "protobench-icons"} <= records
+    assert not {"protobench", "nuitka-runtime", "hidapi"} & records
+    assert {"GPL-3.0.txt", "LGPL-3.0.txt", "MIT.txt"} <= data["texts"].keys()
 
 
 def test_single_module_and_existing_output(tmp_path: Path) -> None:

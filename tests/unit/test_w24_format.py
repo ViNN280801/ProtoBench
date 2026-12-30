@@ -575,9 +575,7 @@ def codes(items: list[Issue] | tuple[Issue, ...]) -> set[str]:
 
 
 def flat_catalogue(name: str) -> dict[str, str]:
-    raw = tomllib.loads(
-        (resources_dir() / f"locales/{name}.toml").read_text(encoding="utf-8")
-    )
+    raw = tomllib.loads((resources_dir() / f"locales/{name}.toml").read_text(encoding="utf-8"))
     out: dict[str, str] = {}
 
     def walk(prefix: str, node: object) -> None:
