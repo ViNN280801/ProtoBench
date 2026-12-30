@@ -1,9 +1,9 @@
 """Compatibility of the archived and current dependency graphs for paired timings.
 
-Within one layout all manifests and the lock must match after CRLF normalization. For an archive
-predating the library split, model just the two new local distributions and their
-tool paths. Everything else, including dev requirements, markers, sources, hashes,
-build requirements and all lock metadata, must survive the comparison.
+Within one layout all manifests and the lock must match after CRLF normalization.
+For known package splits, check both manifest sets or model only the additional
+local distributions and tool paths. Dev requirements, markers, sources, hashes,
+build requirements and all lock metadata must survive the comparison.
 """
 
 from __future__ import annotations
@@ -169,6 +169,148 @@ def _transition(base: Path, root: Path) -> bool:
     return _same(read(base, "uv.lock"), lock)
 
 
+_STORAGE = "protobench-storage"
+_STORAGE_DIR = "packages/storage"
+_STORAGE_MODULE = "protobench_storage"
+_STORAGE_DEPS = (*_NAMES, "protobench-transports")
+_STORAGE_EXTRAS = {"yaml": ["PyYAML>=6.0.4"], "regex": ["regex>=2026.12.19"]}
+
+
+def _storage_metadata(doc: dict[str, Any], app: dict[str, Any]) -> bool:
+    """Check the local build and require both optional libraries in the desktop already."""
+    if any(items[0] not in app["dependencies"] for items in _STORAGE_EXTRAS.values()):
+        return False
+    package = doc["project"]
+    return _same(
+        doc,
+        {
+            "build-system": {
+                "build-backend": "setuptools.build_meta",
+                "requires": ["setuptools>=77"],
+            },
+            "project": {
+                "name": _STORAGE,
+                "version": _VERSION,
+                "description": package["description"],
+                "readme": "README.md",
+                "requires-python": app["requires-python"],
+                "license": "MIT",
+                "license-files": ["LICENSE", "reveng-crc-catalogue.txt"],
+                "authors": app["authors"],
+                "dependencies": [f"{name}=={_VERSION}" for name in _STORAGE_DEPS],
+                "optional-dependencies": _STORAGE_EXTRAS,
+            },
+            "tool": {
+                "setuptools": {
+                    "packages": {
+                        "find": {
+                            "where": ["src"],
+                            "include": [_STORAGE_MODULE, f"{_STORAGE_MODULE}.*"],
+                            "namespaces": False,
+                        },
+                    },
+                    "package-data": {_STORAGE_MODULE: ["py.typed"]},
+                }
+            },
+        },
+    )
+
+
+def _extend_storage(project: dict[str, Any]) -> None:
+    """Reproduce just the paths and dependency edges of the storage split."""
+    deps = project["project"]["dependencies"]
+    deps.insert(deps.index(f"protobench-observation=={_VERSION}") + 1, f"{_STORAGE}=={_VERSION}")
+    tools = project["tool"]
+    uv = tools["uv"]
+    if _STORAGE in uv["sources"] or uv["workspace"]["members"] != list(MEMBERS[:4]):
+        raise ValueError("unexpected workspace")
+    uv["workspace"]["members"].append(_STORAGE_DIR)
+    uv["sources"][_STORAGE] = {"workspace": True}
+    mypy, pyright = tools["mypy"], tools["pyright"]
+    for paths in (
+        mypy["mypy_path"],
+        mypy["files"],
+        pyright["include"],
+        pyright["extraPaths"],
+        *(env["extraPaths"] for env in pyright["executionEnvironments"]),
+        tools["pytest"]["ini_options"]["pythonpath"],
+    ):
+        paths.insert(paths.index("packages/observation/src") + 1, f"{_STORAGE_DIR}/src")
+    tools["coverage"]["run"]["source"].append(_STORAGE_MODULE)
+    linter = tools["importlinter"]
+    linter["root_packages"].append(_STORAGE_MODULE)
+    layers, forbidden = linter["contracts"]
+    index = layers["layers"].index("protobench_observation")
+    layers["layers"][index] = f"protobench_observation | {_STORAGE_MODULE}"
+    sources = forbidden["source_modules"]
+    sources.insert(sources.index("protobench_observation") + 1, _STORAGE_MODULE)
+    mutation = tools["mutmut"]
+    root = f"{_STORAGE_DIR}/src/{_STORAGE_MODULE}/"
+    mutation["source_paths"].append(root)
+    patterns = mutation["only_mutate"]
+    previous = patterns.index("packages/observation/src/protobench_observation/*")
+    patterns.insert(previous + 1, root + "*")
+    copies = mutation["also_copy"]
+    files = ("pyproject.toml", "LICENSE", "README.md", "reveng-crc-catalogue.txt")
+    index = copies.index("uv.lock")
+    copies[index:index] = [f"{_STORAGE_DIR}/{name}" for name in files]
+
+
+def _extend_storage_lock(lock: dict[str, Any]) -> None:
+    """Keep all original records, requirements, markers and wheel hashes intact."""
+    members = lock["manifest"]["members"]
+    members.insert(members.index("protobench-transports"), _STORAGE)
+    records = lock["package"]
+    (app,) = (item for item in records if item["name"] == "protobench")
+    source = {"editable": _STORAGE_DIR}
+    entry = {"name": _STORAGE}
+    for edges, new in (
+        (app["dependencies"], entry),
+        (app["metadata"]["requires-dist"], {**entry, **source}),
+    ):
+        index = [edge["name"] for edge in edges].index("protobench-transports")
+        edges.insert(index, new)
+    required = [
+        {"name": name, "editable": "packages/" + name.removeprefix("protobench-")}
+        for name in _STORAGE_DEPS
+    ]
+    optional: dict[str, list[dict[str, str]]] = {}
+    for extra, requirements in _STORAGE_EXTRAS.items():
+        dist, version = requirements[0].lower().split(">=")
+        optional[extra] = [{"name": dist}]
+        required.append(
+            {"name": dist, "marker": f"extra == '{extra}'", "specifier": f">={version}"}
+        )
+    index = [item["name"] for item in records].index("protobench-transports")
+    records.insert(
+        index,
+        {
+            **entry,
+            "source": source,
+            "version": _VERSION,
+            "dependencies": [{"name": name} for name in _STORAGE_DEPS],
+            "optional-dependencies": optional,
+            "metadata": {"requires-dist": required, "provides-extras": sorted(optional)},
+        },
+    )
+
+
+def _storage_transition(base: Path, root: Path) -> bool:
+    if any(_read(base / name) != _read(root / name) for name in _LIBRARIES[:4]):
+        return False
+
+    def read(tree: Path, name: str) -> dict[str, Any]:
+        return tomllib.loads(_read(tree / name).decode("utf-8"))
+
+    project = read(base, "pyproject.toml")
+    if not _storage_metadata(read(root, _LIBRARIES[4]), project["project"]):
+        return False
+    _extend_storage(project)
+    lock = read(base, "uv.lock")
+    _extend_storage_lock(lock)
+    return _same(project, read(root, "pyproject.toml")) and _same(lock, read(root, "uv.lock"))
+
+
 def manifest_digest(root: Path, members: int) -> str:
     """Hash length-prefixed files in application, lock and workspace order."""
     digest = hashlib.sha256()
@@ -202,8 +344,10 @@ def compatible(base: Path, root: Path) -> bool:
     if counts in TRANSITIONS:
         pair = manifest_digest(base, counts[0]), manifest_digest(root, counts[1])
         return pair == TRANSITIONS[counts]
-    if counts == (0, 2):
+    if counts in {(0, 2), (4, 5)}:
         try:
+            if counts == (4, 5):
+                return _storage_transition(base, root)
             return _transition(base, root)
         except (KeyError, ValueError, TypeError, AttributeError, IndexError):
             return False

@@ -199,10 +199,10 @@ def test_archive_materializes_offline_and_isolates_imports(
     )
 
 
-LIBRARIES = ("core", "frames", "transports", "observation")
+LIBRARIES = ("core", "frames", "transports", "observation", "storage")
 
 
-@pytest.mark.parametrize("count", [0, 2, 3, 4])
+@pytest.mark.parametrize("count", [0, 2, 3, 4, 5])
 def test_each_revision_uses_only_its_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
@@ -431,7 +431,7 @@ def workspace_revision_files(count: int) -> dict[str, bytes]:
     return files
 
 
-@pytest.mark.parametrize("count", [3, 4])
+@pytest.mark.parametrize("count", [3, 4, 5])
 def test_workspace_layout_checks_every_manifest(tmp_path: Path, count: int) -> None:
     base, current = tmp_path / "base", tmp_path / "current"
     for name, data in workspace_revision_files(count).items():
@@ -478,6 +478,134 @@ def test_workspace_transition_checks_both_trees(
     name = LIBRARIES[counts[1] - 1]
     (current / f"packages/{name}/src/protobench_{name}/__init__.py").unlink()
     assert not bench_workspace.compatible(base, current)
+
+
+def _storage_pair(base: Path, current: Path) -> None:
+    """Only the new local distribution and its source paths differ."""
+    for count, tree in ((4, base), (5, current)):
+        for name, data in workspace_revision_files(count).items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_bytes(data)
+        split = count == 5
+        paths = '["src", "packages/observation/src"]'
+        if split:
+            paths = '["src", "packages/observation/src", "packages/storage/src"]'
+        members = LIBRARIES[:count]
+        directories = [f"packages/{name}" for name in members]
+        modules = [f"protobench_{name}" for name in members]
+        dists = [module.replace("_", "-") for module in modules]
+        extras = ["regex>=2026.12.19", "PyYAML>=6.0.4"]
+        deps = [f"{name}==0.1.0.0.dev0" for name in dists] + extras
+        sources = "\n".join(f"{name} = {{ workspace = true }}" for name in dists)
+        peer = "protobench_observation" + (" | protobench_storage" if split else "")
+        copy = ["uv.lock"]
+        if split:
+            files = ["pyproject.toml", "LICENSE", "README.md", "reveng-crc-catalogue.txt"]
+            copy[:0] = [f"packages/storage/{name}" for name in files]
+        roots = ["src/", "packages/observation/src/protobench_observation/"]
+        if split:
+            roots.append("packages/storage/src/protobench_storage/")
+        project = f"""
+[project]
+dependencies = {deps}
+authors = [{{ name = "Vladislav Semykin" }}]
+requires-python = ">=3.12,<3.14"
+[tool.uv.workspace]
+members = {directories}
+[tool.uv.sources]
+{sources}
+[tool.mypy]
+mypy_path = {paths}
+files = {paths}
+[tool.pyright]
+include = {paths}
+extraPaths = {paths}
+[[tool.pyright.executionEnvironments]]
+extraPaths = {paths}
+[tool.pytest.ini_options]
+pythonpath = {paths}
+[tool.coverage.run]
+source = {modules}
+[tool.importlinter]
+root_packages = {modules}
+[[tool.importlinter.contracts]]
+layers = ["protobench.domain", "{peer}"]
+[[tool.importlinter.contracts]]
+source_modules = {modules}
+[tool.mutmut]
+source_paths = {roots}
+only_mutate = {[path + "*" for path in roots]}
+also_copy = {copy}
+"""
+        (tree / "pyproject.toml").write_text(project, "utf-8")
+        entries = ", ".join(f'{{name = "{name}"}}' for name in sorted(dists))
+        editable = ", ".join(
+            f'{{name = "{name}", editable = "packages/{name.removeprefix("protobench-")}"}}'
+            for name in sorted(dists)
+        )
+        records = "".join(f'[[package]]\nname = "{n}"\n' for n in sorted(dists))
+        lock = f"""
+version = 1
+[manifest]
+members = {["protobench", *sorted(dists)]}
+[[package]]
+name = "example"
+wheels = [{{url = "example.whl", hash = "sha256:abc"}}]
+[[package]]
+name = "protobench"
+dependencies = [{entries}]
+[package.metadata]
+requires-dist = [{editable}]
+{records}"""
+        if split:
+            record = """version = "0.1.0.0.dev0"
+source = { editable = "packages/storage" }
+dependencies = [
+    {name = "protobench-core"},
+    {name = "protobench-frames"},
+    {name = "protobench-transports"},
+]
+[package.optional-dependencies]
+regex = [{ name = "regex" }]
+yaml = [{ name = "pyyaml" }]
+[package.metadata]
+requires-dist = [
+    {name = "protobench-core", editable = "packages/core"},
+    {name = "protobench-frames", editable = "packages/frames"},
+    {name = "protobench-transports", editable = "packages/transports"},
+    {name = "pyyaml", marker = "extra == 'yaml'", specifier = ">=6.0.4"},
+    {name = "regex", marker = "extra == 'regex'", specifier = ">=2026.12.19"},
+]
+provides-extras = ["regex", "yaml"]
+"""
+            line = 'name = "protobench-storage"\n'
+            lock = lock.replace(line, line + record)
+            src = Path(__file__).resolve().parents[2] / "packages/storage/pyproject.toml"
+            (tree / "packages/storage/pyproject.toml").write_bytes(src.read_bytes())
+        (tree / "uv.lock").write_text(lock, "utf-8")
+
+
+def test_storage_split_accepts_only_its_local_graph(tmp_path: Path) -> None:
+    base, current = tmp_path / "base", tmp_path / "current"
+    _storage_pair(base, current)
+    assert bench_workspace.compatible(base, current)
+    assert not bench_workspace.compatible(current, base)
+    for path, old, new in (
+        (base / "uv.lock", "sha256:abc", "sha256:other"),
+        (current / "uv.lock", "packages/storage", "packages/other"),
+        (current / "uv.lock", ">=6.0.4", ">=7"),
+        (current / "pyproject.toml", "regex>=2026.12.19", "other>=1"),
+        (base / "pyproject.toml", "workspace = true", "workspace = false"),
+        (current / "pyproject.toml", "packages/storage/src", "external/src"),
+        (current / "packages/core/pyproject.toml", "protobench-core", "other"),
+        (current / "packages/storage/pyproject.toml", "setuptools>=77", "other>=1"),
+        (current / "packages/storage/pyproject.toml", "PyYAML>=6.0.4", "PyYAML>=1"),
+    ):
+        text = path.read_text("utf-8")
+        assert old in text
+        path.write_text(text.replace(old, new, 1), "utf-8")
+        assert not bench_workspace.compatible(base, current), (path, old)
+        path.write_text(text, "utf-8")
 
 
 def test_lock_mismatch_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
