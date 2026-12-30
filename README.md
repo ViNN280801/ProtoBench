@@ -422,6 +422,11 @@ uv run --locked --extra standalone deploy.py --help --release-root
 The extended output has an `-extended` suffix. Use `--release-root DIR`
 to choose another output directory or `--help` to see all build options.
 
+The Windows release catalogue currently covers 64-bit CPython 3.12.0
+for x86-64. Source builds support Python 3.12 and 3.13. Before packaging
+another interpreter version, review its native files and update the licence
+records and notices.
+
 On Windows, Nuitka builds also produce a `*.windows-files.json` report beside
 the release folder. It records files seen during extraction, SHA-256 and PE file
 versions for native modules, matching installation files and unresolved entries.
@@ -461,7 +466,14 @@ the complete default check with the same builder. Output goes to
 `build/release/ProtoBench-<version>-pyinstaller-<version>-python<version>-<os>-<arch>`,
 with support files in `_internal`.
 
-Windows packages the folder as a ZIP. On Linux the AppImage build needs
+Windows packages the folder as a ZIP. The build checks each native dependency
+against the installed interpreter or wheel records and compares the bundled
+licence catalogue and notices with the source files. A sibling ZIP must match
+the folder, even after a build with `--no-package`. Use a separate output
+directory to keep an earlier build. The Windows folder uses the system UCRT,
+Qt raster rendering and the OpenSSL libraries supplied by CPython.
+
+On Linux the AppImage build needs
 `readelf` from binutils and fetches appimagetool and its runtime into
 `build/tools` once. The Linux folder omits the GTK platform theme, system
 libraries such as D-Bus, systemd, Kerberos and PAM, and Astra-specific libraries.
