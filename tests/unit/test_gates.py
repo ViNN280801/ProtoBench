@@ -129,6 +129,7 @@ PACKAGES = {
     "protobench": Path("src/protobench"),
     "protobench_core": Path("packages/core/src/protobench_core"),
     "protobench_frames": Path("packages/frames/src/protobench_frames"),
+    "protobench_transports": Path("packages/transports/src/protobench_transports"),
 }
 
 
@@ -145,7 +146,7 @@ def test_gates_inspect_the_local_implementation(name: str) -> None:
     assert set(package.rglob("*.py")) <= set(i18n_check.python_files())
 
 
-@pytest.mark.parametrize("name", ["protobench_core", "protobench_frames"])
+@pytest.mark.parametrize("name", [name for name in PACKAGES if name != "protobench"])
 def test_mutation_targets_the_library_implementations(name: str) -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]["mutmut"]
     paths = {ROOT / source for source in config["source_paths"]}
@@ -176,7 +177,9 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("omit", ["", "core", "frames", "one_file", "installed", "branches"])
+@pytest.mark.parametrize(
+    "omit", ["", "core", "frames", "transports", "one_file", "installed", "branches"]
+)
 def test_coverage_cli_requires_the_checkout_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omit: str
 ) -> None:
@@ -192,7 +195,7 @@ def test_coverage_cli_requires_the_checkout_sources(
         source = tmp_path / path
         source.parent.mkdir(exist_ok=True, parents=True)
         source.write_text("x = 1\n", "utf-8")
-        if omit in {"core", "frames"} and omit in path.parts:
+        if omit in {"core", "frames", "transports"} and omit in path.parts:
             continue
         if path.name == "response.py":
             if omit == "one_file":

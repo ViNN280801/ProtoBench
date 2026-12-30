@@ -1,4 +1,4 @@
-"""The application and its two independently installable libraries."""
+"""The application and its independently installable libraries."""
 
 from __future__ import annotations
 
@@ -18,14 +18,14 @@ sys.path.insert(0, str(ROOT))
 import ci  # noqa: E402
 from buildtools import nuitka_build, package  # noqa: E402
 
-LIBRARIES = ("core", "frames")
+LIBRARIES = ("core", "frames", "transports")
 SOURCES = [ROOT / "src", *(ROOT / "packages" / name / "src" for name in LIBRARIES)]
 
 
 def test_local_package_graph_and_notices() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
     uv = config["tool"]["uv"]
-    assert uv["workspace"]["members"] == ["packages/core", "packages/frames"]
+    assert uv["workspace"]["members"] == [f"packages/{name}" for name in LIBRARIES]
     resources = ROOT / "src" / "protobench" / "resources"
     records = tomllib.loads((resources / "licences.toml").read_text("utf-8"))["component"]
     expected: list[str] = []
@@ -35,7 +35,7 @@ def test_local_package_graph_and_notices() -> None:
         dist = f"protobench-{name}"
         assert project["name"] == dist
         assert project["requires-python"] == config["project"]["requires-python"]
-        assert project["dependencies"] == expected
+        assert project["dependencies"] == expected[:1]
         assert uv["sources"][dist] == {"workspace": True}
         expected.append(f"{dist}=={project['version']}")
         assert project["license"] == "MIT"
@@ -49,6 +49,30 @@ def test_local_package_graph_and_notices() -> None:
     assert (ROOT / "packages" / "frames" / notice).read_text("utf-8") == (
         resources / "licences" / notice
     ).read_text("utf-8")
+
+
+def test_driver_extras_reuse_desktop_requirements() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
+    transport = ROOT / "packages/transports/pyproject.toml"
+    extras = tomllib.loads(transport.read_text("utf-8"))["project"]["optional-dependencies"]
+    assert extras == {
+        "serial": ["pyserial>=3.5"],
+        "usb": ["pyusb>=1.3.1", "libusb-package>=1.0.30.1"],
+        "hid": ["hidapi>=0.16.0; sys_platform != 'linux'"],
+    }
+    for group in extras.values():
+        assert set(group) <= set(config["project"]["dependencies"])
+    lock = tomllib.loads((ROOT / "uv.lock").read_text("utf-8"))
+    packages = {record["name"]: record for record in lock["package"]}
+    app = packages["protobench"]
+    backend = packages["protobench-transports"]
+    assert backend["dependencies"] == [{"name": "protobench-core"}]
+    assert set(backend["optional-dependencies"]) == set(extras)
+    for drivers in backend["optional-dependencies"].values():
+        assert drivers
+        for driver in drivers:
+            assert driver in app["dependencies"]
+            assert "registry" in packages[driver["name"]]["source"]
 
 
 def test_builders_prefer_checkout_sources() -> None:
@@ -79,13 +103,25 @@ def test_editable_install_and_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         file.parent.mkdir(parents=True)
         file.write_text("new", "utf-8")
         assert ci.stage_env(args, ["test"])
-    assert len(commands) == 3
-    assert commands[0][-6:] == ["-e", "packages/core", "-e", "packages/frames", "-e", ".[dev]"]
+    assert len(commands) == len(LIBRARIES) + 1
+    args_expected = [arg for name in LIBRARIES for arg in ("-e", f"packages/{name}")]
+    args_expected.extend(["-e", ".[dev]"])
+    assert commands[0][-len(args_expected) :] == args_expected
 
 
-@pytest.mark.parametrize("script", ["tests/test_packages.py", "examples/frame_roundtrip.py"])
-def test_standalone_consumer_from_source(script: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("script", "library"),
+    [
+        ("tests/test_packages.py", "frames"),
+        ("examples/frame_roundtrip.py", "frames"),
+        ("tests/test_transports.py", "transports"),
+        ("tests/test_backends.py", "transports"),
+        ("examples/transport_loopback.py", "transports"),
+    ],
+)
+def test_standalone_consumer_from_source(script: str, library: str, tmp_path: Path) -> None:
     """Exercise the public API without the desktop application or site-packages."""
+    sources = [ROOT / "packages" / name / "src" for name in ("core", library)]
     subprocess.run(
         [
             sys.executable,
@@ -96,7 +132,7 @@ def test_standalone_consumer_from_source(script: str, tmp_path: Path) -> None:
             str(ROOT / "packages" / script),
         ],
         cwd=tmp_path,
-        env=dict(os.environ, PYTHONPATH=os.pathsep.join(str(p) for p in SOURCES[1:])),
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(str(p) for p in sources)),
         check=True,
         timeout=30,
     )

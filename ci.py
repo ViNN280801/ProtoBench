@@ -13,8 +13,8 @@ An empty stage selection is an error (exit 2).
 
 Without ``--no-venv`` the script creates ``venv312`` with uv (Python 3.12), installs the
 project from ``uv.lock`` and runs itself again inside it; an install stamp (hash of
-the three project manifests, ``uv.lock`` and the extras) skips a repeated install.
-With ``--no-venv`` it installs both libraries and the application in editable mode.
+all project manifests, ``uv.lock`` and the extras) skips a repeated install.
+With ``--no-venv`` it installs the libraries and the application in editable mode.
 """
 
 from __future__ import annotations
@@ -398,8 +398,7 @@ def stage_test(args: argparse.Namespace, _stages: Sequence[str]) -> bool:
             "-m",
             "not fuzz and not security and not bench",
             "--cov=protobench",
-            "--cov=protobench_core",
-            "--cov=protobench_frames",
+            *(f"--cov={name}" for name in workspace.MODULES),
             "--cov-branch",
             f"--cov-report=json:{COVERAGE_JSON}",
             "--cov-report=term:skip-covered",

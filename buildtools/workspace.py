@@ -6,11 +6,12 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-MEMBERS = ("packages/core", "packages/frames")
+MEMBERS = ("packages/core", "packages/frames", "packages/transports")
+MODULES = tuple(f"protobench_{Path(member).name}" for member in MEMBERS)
 
 
 def source_roots(root: Path) -> tuple[Path, ...]:
-    """Keep the application and both libraries on the same revision."""
+    """Keep the application and its libraries on the same revision."""
     return (root / "src", *(root / member / "src" for member in MEMBERS))
 
 

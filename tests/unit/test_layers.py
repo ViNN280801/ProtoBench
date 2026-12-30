@@ -19,12 +19,15 @@ SRC = ROOT / "src" / "protobench"
 LIBRARY_IMPORTS = {
     "protobench_core": ("protobench_core",),
     "protobench_frames": ("protobench_core", "protobench_frames"),
+    "protobench_transports": ("protobench_core", "protobench_transports"),
 }
 LIBRARIES = {
     name: ROOT / "packages" / name.removeprefix("protobench_") / "src" / name
     for name in LIBRARY_IMPORTS
 }
 STDLIB = sys.stdlib_module_names
+DRIVERS = LIBRARIES["protobench_transports"] / "backends/drivers.py"
+DRIVER_MODULES = {"hid", "libusb_package", "serial", "usb"}
 
 # mutmut rewrites the sources in mutants/ with imports of its trampoline.
 pytestmark = pytest.mark.skipif("mutants" in SRC.parts, reason="mutated copy of the sources")
@@ -44,9 +47,21 @@ def imports_of(path: Path, *, dynamic: bool = False) -> list[str]:
             names.extend(f"{node.module}.{alias.name}" for alias in node.names)
         elif dynamic and isinstance(node, ast.Call):
             name = _dynamic_import(node)
+            if path == DRIVERS and name in DRIVER_MODULES and _in_function_body(tree, node):
+                continue
             if name is not None:
                 names.append(name)
     return names
+
+
+def _in_function_body(tree: ast.Module, call: ast.Call) -> bool:
+    """Exclude module-level calls, decorators and default argument expressions."""
+    return any(
+        call in ast.walk(statement)
+        for function in tree.body
+        if isinstance(function, ast.FunctionDef)
+        for statement in function.body
+    )
 
 
 def _dynamic_import(node: ast.Call) -> str | None:
@@ -107,6 +122,12 @@ def test_core_layers_import_only_the_stdlib_and_inner_layers(
         ("protobench_frames", "protobench.domain"),
         ("protobench_frames", "PySide6.QtCore"),
         ("protobench_core", "serial"),
+        ("protobench_core", "protobench_transports"),
+        ("protobench_frames", "protobench_transports"),
+        ("protobench_transports", "protobench_frames"),
+        ("protobench_transports", "protobench.domain"),
+        ("protobench_transports", "serial"),
+        ("protobench_transports", "PySide6.QtCore"),
     ],
 )
 def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forbidden: str) -> None:
@@ -124,8 +145,33 @@ def test_library_rule_checks_dynamic_module_names(tmp_path: Path, call: str) -> 
     assert outside(imports_of(sample, dynamic=True), LIBRARY_IMPORTS["protobench_frames"])
 
 
+@pytest.mark.parametrize(
+    ("source", "denied"),
+    [
+        ("def load():\n    return import_module('serial')", []),
+        ("def load():\n    return import_module('numpy')", ["numpy"]),
+        ("def load():\n    import serial", ["serial"]),
+        ("def load(driver=import_module('serial')):\n    pass", ["serial"]),
+        ("driver = import_module('serial')", ["serial"]),
+    ],
+)
+def test_only_driver_loaders_may_resolve_optional_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, denied: list[str]
+) -> None:
+    sample = tmp_path / "drivers.py"
+    sample.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "DRIVERS", sample)
+    allowed = LIBRARY_IMPORTS["protobench_transports"]
+    assert outside(imports_of(sample, dynamic=True), allowed) == denied
+
+
 def test_infrastructure_imports_only_qtcore_of_qt() -> None:
-    allowed = ("protobench.domain", "protobench.application", "protobench.infrastructure")
+    allowed = (
+        "protobench.domain",
+        "protobench.application",
+        "protobench.infrastructure",
+        "protobench_transports",
+    )
     for path in modules("infrastructure"):
         names = imports_of(path)
         qt = [n for n in names if n.split(".")[0] in ("PySide6", "shiboken6")]
