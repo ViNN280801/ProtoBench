@@ -202,19 +202,25 @@ class _AreaShutdownGuard(QObject):
             cb()
 
 
+def _release_run(controller: ProgramRunController, owned_timer: QtTimer | None) -> None:
+    controller.force_release_handles()
+    if owned_timer is not None and shiboken6.isValid(owned_timer):
+        owned_timer.close()
+        owned_timer.deleteLater()
+
+
 class _CloseCleanup(QObject):
     """Releases run handles and closes the timer port on a QtTimer-owned context."""
 
     def __init__(
         self,
-        timer_parent: QObject,
         controller: ProgramRunController,
-        qt_timer: QtTimer,
+        owned_timer: QtTimer,
         delay_ms: int = 800,
     ) -> None:
-        super().__init__(timer_parent)
+        super().__init__(owned_timer)
         self._controller: ProgramRunController | None = controller
-        self._qt_timer: QtTimer | None = qt_timer
+        self._owned_timer = owned_timer
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.run)
@@ -223,12 +229,8 @@ class _CloseCleanup(QObject):
     def run(self) -> None:
         self._timer.stop()
         if self._controller is not None:
-            self._controller.force_release_handles()
+            _release_run(self._controller, self._owned_timer)
             self._controller = None
-        if self._qt_timer is not None and shiboken6.isValid(self._qt_timer):
-            self._qt_timer.close()
-        self._qt_timer = None
-        self.deleteLater()
 
 
 class ProgramsArea(QWidget):
@@ -267,13 +269,10 @@ class ProgramsArea(QWidget):
         self._files = files
         self.library_run_guard: Callable[[], bool] | None = None
         self._clock: Clock = clock or PerfCounterClock()
-        self._qt_timer: QtTimer | None = timer if isinstance(timer, QtTimer) else None
+        self._owned_timer: QtTimer | None = None
         if timer is None:
-            qt_timer = QtTimer(None, self._clock)
-            self._qt_timer = qt_timer
-            timer_port: Timer = qt_timer
-        else:
-            timer_port = timer
+            self._owned_timer = QtTimer(None, self._clock)
+            timer = self._owned_timer
 
         self.history = QtHistory(self._undo_label, self)
         if editor is None:
@@ -318,7 +317,7 @@ class ProgramsArea(QWidget):
 
         self.controller = controller or ProgramRunController(
             self._clock,
-            timer_port,
+            timer,
             on_change=self._on_run_change,
             on_prompt=self._on_new_prompt,
         )
@@ -1789,17 +1788,16 @@ class ProgramsArea(QWidget):
             self._unsub_lang = None
         self.controller.set_callbacks(None, None)
         self.controller.close()
-        if self._qt_timer is None:
-            self.controller.force_release_handles()
+        timer, self._owned_timer = self._owned_timer, None
+        if (
+            timer is None
+            or not shiboken6.isValid(timer)
+            or self._closing
+            or self.controller.state in (RunState.IDLE, RunState.FINISHED)
+        ):
+            _release_run(self.controller, timer)
             return
-        if not shiboken6.isValid(self._qt_timer):
-            self.controller.force_release_handles()
-            return
-        if self._closing or self.controller.state in (RunState.IDLE, RunState.FINISHED):
-            self.controller.force_release_handles()
-            self._qt_timer.close()
-            return
-        self._close_cleanup = _CloseCleanup(self._qt_timer, self.controller, self._qt_timer)
+        self._close_cleanup = _CloseCleanup(self.controller, timer)
 
     def _on_destroyed(self, *_args: object) -> None:
         self.shutdown()
