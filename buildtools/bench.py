@@ -35,6 +35,9 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 
+from buildtools import bench_workspace
+from buildtools.workspace import source_roots, with_sources
+
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_DIR = ROOT / "build" / "bench"
 ROUNDS = 5
@@ -187,10 +190,7 @@ def materialize_base(sha: str) -> Generator[Path]:
         if not (base / "src" / "protobench" / "__init__.py").is_file():
             raise BaseUnavailable("base archive has no protobench package")
         try:
-            same_lock = all(
-                (base / name).read_bytes() == (ROOT / name).read_bytes()
-                for name in ("pyproject.toml", "uv.lock")
-            )
+            same_lock = bench_workspace.compatible(base, ROOT)
         except OSError as exc:
             raise BaseUnavailable("cannot compare dependency lock files") from exc
         if not same_lock:
@@ -199,10 +199,31 @@ def materialize_base(sha: str) -> Generator[Path]:
 
 
 def _timed(cmd: list[str], root: Path = ROOT) -> tuple[float, str]:
+    # Isolated mode drops the working directory and inherited PYTHONPATH. Even
+    # installed editable libraries must be unavailable to pre-split archives.
+    paths = list(map(str, bench_workspace.revision_sources(root)))
+    code = f"import sys\nsys.path[:0] = {paths!r}\n"
+    if len(paths) == 1:
+        code += "sys.modules.update(protobench_core=None, protobench_frames=None)\n"
+    elif len(paths) != 3:
+        raise BaseUnavailable("incomplete source tree")
+    executable, mode, target, *args = cmd
+    if mode == "-m":
+        code += f"import runpy\nrunpy.run_module({target!r}, run_name='__main__', alter_sys=True)"
+    elif mode == "-c":
+        code += target
+    else:
+        raise ValueError(f"unknown benchmark mode {mode!r}")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
     started = time.perf_counter()
-    env = dict(os.environ, PYTHONPATH=str(root / "src"))
     done = subprocess.run(
-        cmd, cwd=root, env=env, capture_output=True, text=True, timeout=120, check=True
+        [executable, "-I", "-c", code, *args],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
     )
     return (time.perf_counter() - started) * 1000, done.stdout
 
@@ -468,7 +489,7 @@ def measure_channels() -> dict[str, float]:
     done = subprocess.run(
         [sys.executable, "-m", "buildtools.channel_bench"],
         cwd=ROOT,
-        env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        env=with_sources(ROOT, os.environ),
         stdout=subprocess.PIPE,
         text=True,
         timeout=150,
@@ -533,8 +554,13 @@ CHECKSUM_CASES = (
 def measure_checksums(size: int = 1 << 20) -> dict[str, float]:
     """MB/s (10^6 bytes per second) of each case over ``size`` pseudo-random bytes, best of
     three runs; ``escape/HDLC`` is the byte stuffing of the same bytes."""
-    from protobench.domain.checksums import Rejected, algorithm
-    from protobench.domain.frame.escape import HDLC
+    paths = list(map(str, source_roots(ROOT)))
+    sys.path[:0] = paths
+    try:
+        from protobench_frames.checksums import Rejected, algorithm
+        from protobench_frames.frame.escape import HDLC
+    finally:
+        del sys.path[: len(paths)]
 
     data = random.Random(1).randbytes(size)
     jobs: dict[str, Callable[[], object]] = {}

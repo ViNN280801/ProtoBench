@@ -159,6 +159,8 @@ def write_locks(root: Path, *, pyproject: bytes = b"project", lock: bytes = b"lo
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_bytes(pyproject)
     (root / "uv.lock").write_bytes(lock)
+    (root / "src/protobench").mkdir(parents=True)
+    (root / "src/protobench/__init__.py").touch()
 
 
 def test_archive_materializes_offline_and_isolates_imports(
@@ -195,6 +197,225 @@ def test_archive_materializes_offline_and_isolates_imports(
         for part in cmd
         for forbidden in ("fetch", "checkout", "worktree")
     )
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_each_revision_uses_only_its_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: bool
+) -> None:
+    root = tmp_path / "revision"
+    installed = tmp_path / "installed"
+    for name in ("core", "frames"):
+        sibling = installed / f"protobench_{name}"
+        sibling.mkdir(parents=True)
+        (sibling / "__init__.py").write_text("origin = 'installed'", "utf-8")
+        if split:
+            package = root / "packages" / name / "src" / sibling.name
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("origin = 'revision'", "utf-8")
+    app = root / "src/protobench"
+    app.mkdir(parents=True)
+    (app / "__init__.py").touch()
+    monkeypatch.setenv("PYTHONPATH", str(installed))
+    # Simulate a site-packages entry even when the subprocess replaces PYTHONPATH.
+    probe = f"""
+import sys
+sys.path.append({str(installed)!r})
+for package in ("protobench_core", "protobench_frames"):
+    try:
+        print(__import__(package).origin)
+    except ModuleNotFoundError:
+        print("absent")
+"""
+    _, output = bench._timed([sys.executable, "-c", probe], root)
+    assert output.splitlines() == (["revision"] * 2 if split else ["absent"] * 2)
+
+
+def revision_files(*, split: bool, marker: str = "current") -> dict[str, bytes]:
+    """A minimal dependency graph with a third-party runtime and a dev extra."""
+    project = """
+[project]
+name = "protobench"
+requires-python = ">=3.12,<3.14"
+dependencies = ["example==1"]
+[project.optional-dependencies]
+dev = ["tool==1"]
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+[tool.coverage.run]
+source = ["protobench"]
+branch = true
+"""
+    lock = """
+version = 1
+[[package]]
+name = "protobench"
+source = { editable = "." }
+dependencies = [{name = "example"}]
+[package.metadata]
+requires-dist = [{name = "example", specifier = "==1"}]
+[[package]]
+name = "example"
+version = "1"
+wheels = [{url = "example.whl", hash = "sha256:abc"}]
+"""
+    files = {"src/protobench/__init__.py": f"origin = '{marker}'".encode()}
+    if split:
+        project = project.replace(
+            '["example==1"]',
+            '["protobench-core==0.1.0.0.dev0","protobench-frames==0.1.0.0.dev0","example==1"]',
+        ).replace('["protobench"]', '["protobench", "protobench_core", "protobench_frames"]')
+        project += """
+[tool.uv.workspace]
+members = ["packages/core", "packages/frames"]
+[tool.uv.sources]
+protobench-core = { workspace = true }
+protobench-frames = { workspace = true }
+"""
+        lock = (
+            lock.replace(
+                "version = 1",
+                "version = 1\n[manifest]\n"
+                'members = ["protobench","protobench-core","protobench-frames"]',
+            )
+            .replace(
+                '{name = "example"}]',
+                '{name = "example"}, {name = "protobench-core"}, {name = "protobench-frames"}]',
+            )
+            .replace(
+                'specifier = "==1"}]',
+                'specifier = "==1"}, {name = "protobench-core", editable = "packages/core"},'
+                '{name = "protobench-frames", editable = "packages/frames"}]',
+            )
+        )
+        for name in ("core", "frames"):
+            lock += f"""
+[[package]]
+name = "protobench-{name}"
+version = "0.1.0.0.dev0"
+source = {{ editable = "packages/{name}" }}
+"""
+            deps = '["protobench-core==0.1.0.0.dev0"]' if name == "frames" else "[]"
+            files[f"packages/{name}/pyproject.toml"] = f"""
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "protobench-{name}"
+version = "0.1.0.0.dev0"
+requires-python = ">=3.12,<3.14"
+dependencies = {deps}
+""".encode()
+            path = f"packages/{name}/src/protobench_{name}/__init__.py"
+            files[path] = f"origin = '{marker}'".encode()
+        lock += """
+dependencies = [{name = "protobench-core"}]
+[package.metadata]
+requires-dist = [{name = "protobench-core", editable = "packages/core"}]
+"""
+    files["pyproject.toml"] = project.encode()
+    files["uv.lock"] = lock.encode()
+    return files
+
+
+def prepare_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    current: dict[str, bytes],
+    *,
+    split_base: bool,
+) -> None:
+    root = tmp_path / "current"
+    for path, data in current.items():
+        (root / path).parent.mkdir(exist_ok=True, parents=True)
+        (root / path).write_bytes(data)
+    archive = archive_bytes(revision_files(split=split_base, marker="base"))
+    real_run = subprocess.run
+
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if cmd[:2] == ["git", "archive"]:
+            return completed(cmd, archive)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(bench, "ROOT", root)
+    monkeypatch.setattr(bench, "HISTORY_DIR", tmp_path / "history")
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("change", [b"", b"# changed", b"\r"])
+def test_matching_layouts_allow_only_checkout_line_endings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: bool, change: bytes
+) -> None:
+    current = revision_files(split=split)
+    for path, data in current.items():
+        if path.endswith(("pyproject.toml", "uv.lock")):
+            current[path] = data.replace(b"\n", b"\r\n")
+    current["uv.lock"] += change
+    prepare_pair(tmp_path, monkeypatch, current, split_base=split)
+    if change:
+        with pytest.raises(bench.BaseUnavailable, match="dependency lock differs"):
+            with bench.materialize_base(BASE_SHA):
+                pass
+    else:
+        with bench.materialize_base(BASE_SHA) as base:
+            assert (base / "uv.lock").is_file()
+
+
+@pytest.mark.parametrize("split_base", [True, False])
+def test_archive_and_current_import_their_own_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split_base: bool
+) -> None:
+    prepare_pair(tmp_path, monkeypatch, revision_files(split=True), split_base=split_base)
+    with bench.materialize_base(BASE_SHA) as base:
+        for root, split, expected in ((base, split_base, "base"), (bench.ROOT, True, "current")):
+            modules = ["protobench"]
+            if split:
+                modules.extend(["protobench_core", "protobench_frames"])
+            code = f"for name in {modules!r}: print(__import__(name).origin)"
+            _, out = bench._timed([sys.executable, "-c", code], root)
+            assert out.splitlines() == [expected] * len(modules)
+
+
+@pytest.mark.parametrize("split_base", [True, False])
+@pytest.mark.parametrize(
+    ("file", "before", "after"),
+    [
+        ("pyproject.toml", "tool==1", "tool==2"),
+        ("pyproject.toml", "example==1", "example==2"),
+        ("pyproject.toml", "branch = true", "branch = false"),
+        ("pyproject.toml", "workspace = true", "workspace = false"),
+        ("uv.lock", "sha256:abc", "sha256:xyz"),
+        ("uv.lock", 'version = "1"', 'version = "2"'),
+        ("uv.lock", 'editable = "packages/core"', 'editable = "elsewhere"'),
+        ("packages/core/pyproject.toml", "dependencies = []", 'dependencies = ["extra"]'),
+        ("packages/frames/pyproject.toml", "setuptools>=77", "setuptools>=99"),
+        ("src/protobench/__init__.py", "", ""),
+        ("packages/frames/src/protobench_frames/__init__.py", "", ""),
+        ("packages/core/pyproject.toml", "", ""),
+        ("packages/frames/pyproject.toml", "", ""),
+        ("pyproject.toml", "", ""),
+        ("uv.lock", "", ""),
+    ],
+)
+def test_archives_reject_unrelated_changes_and_incomplete_packages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    split_base: bool,
+    file: str,
+    before: str,
+    after: str,
+) -> None:
+    current = revision_files(split=True)
+    if before:
+        assert before.encode() in current[file]
+        current[file] = current[file].replace(before.encode(), after.encode(), 1)
+    else:
+        del current[file]
+    prepare_pair(tmp_path, monkeypatch, current, split_base=split_base)
+    with pytest.raises(bench.BaseUnavailable):
+        with bench.materialize_base(BASE_SHA):
+            pass
 
 
 def test_lock_mismatch_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
