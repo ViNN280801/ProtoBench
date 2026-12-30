@@ -17,13 +17,16 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from buildtools.workspace import source_roots
+
 ROOT = Path(__file__).resolve().parent.parent
+SOURCES = source_roots(ROOT)
 PACKAGE = ROOT / "src" / "protobench"
 RESOURCES = PACKAGE / "resources"
 LOCALES = RESOURCES / "locales"
-CODE_ROOTS = (ROOT / "src", ROOT / "tests", ROOT / "buildtools", ROOT / "ci.py", ROOT / "deploy.py")
+CODE_ROOTS = (*SOURCES, ROOT / "tests", ROOT / "buildtools", ROOT / "ci.py", ROOT / "deploy.py")
 
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = map(str, SOURCES)
 
 from protobench.application.i18n.catalogue import Catalogue, CatalogueError, load_catalogue  # noqa: E402
 from protobench.application.i18n.format import placeholders  # noqa: E402
@@ -240,7 +243,7 @@ def check_code(cats: dict[str, Catalogue], report: Report, files: Iterable[Path]
         for lineno, line in enumerate(source.splitlines(), start=1):
             if CYRILLIC.search(line):
                 report.add(f"{path.relative_to(ROOT)}:{lineno}: Cyrillic outside locales/")
-        in_package = PACKAGE in path.parents
+        in_package = any(root in path.parents for root in SOURCES)
         scan_source(path, source, scan, report, check_widgets=in_package)
     known = set(cats["en"].messages)
     for key, where in sorted(scan.required):

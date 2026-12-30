@@ -5,7 +5,9 @@ report of an earlier run."""
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import glob
+import importlib.util
 import json
 import sys
 import tomllib
@@ -18,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import ci  # noqa: E402
-from buildtools import coverage_gate, mutation  # noqa: E402
+from buildtools import coverage_gate, i18n_check, mutation  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -123,6 +125,39 @@ def test_every_only_mutate_glob_matches_a_file() -> None:
         assert found, f"only_mutate {pattern!r} matches no file"
 
 
+PACKAGES = {
+    "protobench": Path("src/protobench"),
+    "protobench_core": Path("packages/core/src/protobench_core"),
+    "protobench_frames": Path("packages/frames/src/protobench_frames"),
+}
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_gates_inspect_the_local_implementation(name: str) -> None:
+    package = ROOT / PACKAGES[name]
+    spec = importlib.util.find_spec(name)
+    assert spec and spec.origin and Path(spec.origin).resolve() == package / "__init__.py"
+    tools = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]
+    assert name in tools["coverage"]["run"]["source"]
+    assert name in tools["importlinter"]["root_packages"]
+    assert package.parent in {ROOT / path for path in ci.LINT_PATHS}
+    assert package.parent in {ROOT / path for path in tools["pytest"]["ini_options"]["pythonpath"]}
+    assert set(package.rglob("*.py")) <= set(i18n_check.python_files())
+
+
+@pytest.mark.parametrize("name", ["protobench_core", "protobench_frames"])
+def test_mutation_targets_the_library_implementations(name: str) -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]["mutmut"]
+    paths = {ROOT / source for source in config["source_paths"]}
+    package = ROOT / PACKAGES[name]
+    assert package in paths or package.parent in paths
+    sources = list(package.rglob("*.py"))
+    assert sources
+    for source in sources:
+        path = source.relative_to(ROOT).as_posix()
+        assert any(fnmatch.fnmatchcase(path, pattern) for pattern in config["only_mutate"]), path
+
+
 # ----- R5: a report without branch data fails ---------------------------------------------
 def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
     """Report with (statements, covered lines, branches, covered branches) per file."""
@@ -139,6 +174,66 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
             for path, (n, hit, branches, branches_hit) in files.items()
         }
     }
+
+
+@pytest.mark.parametrize("omit", ["", "core", "frames", "one_file", "installed", "branches"])
+def test_coverage_cli_requires_the_checkout_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omit: str
+) -> None:
+    monkeypatch.setattr(coverage_gate, "ROOT", tmp_path)
+    paths = [
+        *(p / "__init__.py" for p in PACKAGES.values()),
+        PACKAGES["protobench"] / "app.py",
+        PACKAGES["protobench_core"] / "validation.py",
+        PACKAGES["protobench_frames"] / "receive/response.py",
+    ]
+    files: dict[str, tuple[int, int, int, int]] = {}
+    for path in paths:
+        source = tmp_path / path
+        source.parent.mkdir(exist_ok=True, parents=True)
+        source.write_text("x = 1\n", "utf-8")
+        if omit in {"core", "frames"} and omit in path.parts:
+            continue
+        if path.name == "response.py":
+            if omit == "one_file":
+                continue
+            if omit == "installed":
+                path = Path("elsewhere/site-packages/protobench_frames/receive/response.py")
+        files[str(path).replace("/", "\\")] = (10, 10, 4, 4)
+    report = tmp_path / "coverage.json"
+    data = json.dumps(report_of(files))
+    if omit == "branches":
+        data = data.replace('"num_branches"', '"no_branches"', 1)
+    report.write_text(data, "utf-8")
+    assert coverage_gate.main([str(report)]) == (1 if omit else 0)
+
+
+def test_uncovered_library_branches_count_against_core() -> None:
+    report = report_of(
+        {
+            "src/protobench/domain/x.py": (100, 100, 10, 10),
+            "src/protobench/app.py": (100, 100, 10, 10),
+            "packages/core/src/protobench_core/validation.py": (10, 10, 5, 5),
+            "packages/frames/src/protobench_frames/frame_engine.py": (10, 10, 5, 0),
+        }
+    )
+    assert coverage_gate.tally(report)["core"].percent() == (100.0, 75.0)
+    assert any(line.startswith("FAIL core") for line in coverage_gate.check(report))
+
+
+def test_test_children_use_the_same_packages_outside_the_checkout(tmp_path: Path) -> None:
+    import subprocess
+
+    for name, path in PACKAGES.items():
+        child = subprocess.run(
+            [sys.executable, "-c", f"import {name}; print({name}.__file__)"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        assert Path(child.stdout.strip()).resolve() == ROOT / path / "__init__.py"
 
 
 def layer_verdicts(lines: list[str]) -> list[str]:
@@ -204,6 +299,7 @@ def test_test_stage_deletes_an_old_coverage_report_before_running(
     ) -> bool:
         seen.append(report.exists())
         assert f"--cov-report=json:{report}" in cmd
+        assert {f"--cov={name}" for name in PACKAGES} <= set(cmd)
         return True
 
     monkeypatch.setattr(ci, "run", fake_run)

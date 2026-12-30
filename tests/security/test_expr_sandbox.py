@@ -86,9 +86,11 @@ def test_no_python_evaluation_in_the_package() -> None:
     """The package never hands user text to Python's compiler (architecture A22)."""
     from pathlib import Path
 
-    import protobench.domain.expr as package
+    import protobench.domain.expr as facade
+    import protobench_frames.expr as implementation
 
-    for path in Path(package.__file__).parent.glob("*.py"):
+    sources = [Path(facade.__file__).parent, Path(implementation.__file__).parent]
+    for path in (path for root in sources for path in root.rglob("*.py")):
         text = path.read_text("utf-8")
         for banned in ("eval(", "exec(", "compile(", "import ast", "__import__", "getattr("):
             assert banned not in text, f"{path.name}: {banned}"

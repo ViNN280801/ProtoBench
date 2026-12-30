@@ -221,9 +221,11 @@ def test_100k_rows_streaming_bounded_python_memory(tmp_path: Path) -> None:
 
 
 def test_ast_no_openpyxl_or_et_xmlfile_in_src_and_writer_stdlib_only() -> None:
-    root = Path(__file__).resolve().parents[2] / "src"
+    from buildtools.workspace import source_roots
+
+    sources = source_roots(Path(__file__).resolve().parents[2])
     offenders: list[str] = []
-    for path in root.rglob("*.py"):
+    for path in (path for source in sources for path in source.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             names: list[str] = []

@@ -14,14 +14,23 @@ import pytest
 
 from protobench.lazy import LAZY_MODULES
 
-SRC = Path(__file__).resolve().parents[2] / "src" / "protobench"
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src" / "protobench"
+LIBRARY_IMPORTS = {
+    "protobench_core": ("protobench_core",),
+    "protobench_frames": ("protobench_core", "protobench_frames"),
+}
+LIBRARIES = {
+    name: ROOT / "packages" / name.removeprefix("protobench_") / "src" / name
+    for name in LIBRARY_IMPORTS
+}
 STDLIB = sys.stdlib_module_names
 
 # mutmut rewrites the sources in mutants/ with imports of its trampoline.
 pytestmark = pytest.mark.skipif("mutants" in SRC.parts, reason="mutated copy of the sources")
 
 
-def imports_of(path: Path) -> list[str]:
+def imports_of(path: Path, *, dynamic: bool = False) -> list[str]:
     """Absolute module names imported by ``path`` (relative imports are not used)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names: list[str] = []
@@ -33,11 +42,33 @@ def imports_of(path: Path) -> list[str]:
             assert node.module is not None
             names.append(node.module)
             names.extend(f"{node.module}.{alias.name}" for alias in node.names)
+        elif dynamic and isinstance(node, ast.Call):
+            name = _dynamic_import(node)
+            if name is not None:
+                names.append(name)
     return names
 
 
+def _dynamic_import(node: ast.Call) -> str | None:
+    """Libraries must not hide a dependency behind a runtime module lookup."""
+    call = node.func
+    if (isinstance(call, ast.Name) and call.id in ("__import__", "import_module")) or (
+        isinstance(call, ast.Attribute) and call.attr == "import_module"
+    ):
+        assert node.args
+        name = node.args[0]
+        assert isinstance(name, ast.Constant) and isinstance(name.value, str)
+        return name.value
+    return None
+
+
 def modules(layer: str) -> list[Path]:
-    return sorted((SRC / layer).rglob("*.py"))
+    root = LIBRARIES.get(layer, SRC / layer)
+    return sorted(root.rglob("*.py"))
+
+
+def all_modules() -> list[Path]:
+    return [path for layer in ("", *LIBRARIES) for path in modules(layer)]
 
 
 def outside(names: list[str], allowed: tuple[str, ...]) -> list[str]:
@@ -51,8 +82,9 @@ def outside(names: list[str], allowed: tuple[str, ...]) -> list[str]:
 @pytest.mark.parametrize(
     ("layer", "allowed"),
     [
-        ("domain", ("protobench.domain",)),
-        ("application", ("protobench.domain", "protobench.application")),
+        *LIBRARY_IMPORTS.items(),
+        ("domain", ("protobench.domain", *LIBRARIES)),
+        ("application", ("protobench.domain", "protobench.application", *LIBRARIES)),
         ("presentation/viewmodels", ("protobench.domain", "protobench.application")),
     ],
 )
@@ -61,8 +93,35 @@ def test_core_layers_import_only_the_stdlib_and_inner_layers(
 ) -> None:
     files = modules(layer)
     assert files
+    if layer in LIBRARIES:
+        assert LIBRARIES[layer] / "__init__.py" in files
+        assert any(path.name != "__init__.py" for path in files)
     for path in files:
-        assert outside(imports_of(path), allowed) == [], path
+        assert outside(imports_of(path, dynamic=layer in LIBRARIES), allowed) == [], path
+
+
+@pytest.mark.parametrize(
+    ("package", "forbidden"),
+    [
+        ("protobench_core", "protobench_frames"),
+        ("protobench_frames", "protobench.domain"),
+        ("protobench_frames", "PySide6.QtCore"),
+        ("protobench_core", "serial"),
+    ],
+)
+def test_library_rule_catches_lazy_back_edges(tmp_path: Path, package: str, forbidden: str) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(f"def load():\n    import {forbidden}\n", encoding="utf-8")
+    assert outside(imports_of(sample), LIBRARY_IMPORTS[package]) == [forbidden]
+
+
+@pytest.mark.parametrize(
+    "call", ["__import__('protobench.app')", "importlib.import_module('serial')"]
+)
+def test_library_rule_checks_dynamic_module_names(tmp_path: Path, call: str) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(f"def load():\n    return {call}\n", encoding="utf-8")
+    assert outside(imports_of(sample, dynamic=True), LIBRARY_IMPORTS["protobench_frames"])
 
 
 def test_infrastructure_imports_only_qtcore_of_qt() -> None:
@@ -80,8 +139,8 @@ def test_presentation_never_imports_infrastructure() -> None:
 
 
 def test_only_lazy_module_imports_heavy_libraries() -> None:
-    for path in SRC.rglob("*.py"):
-        if path.name == "lazy.py":
+    for path in all_modules():
+        if path == SRC / "lazy.py":
             continue
         roots = {n.split(".", 1)[0] for n in imports_of(path)}
         assert not roots & set(LAZY_MODULES), path
@@ -159,8 +218,8 @@ def private_calls(source: str, name: str) -> list[int]:
 
 def test_no_code_writes_a_private_attribute_of_another_object() -> None:
     offenders = {
-        str(path.relative_to(SRC)): found
-        for layer in ("domain", "application", "presentation")
+        str(path.relative_to(ROOT)): found
+        for layer in ("domain", "application", "presentation", *LIBRARIES)
         for path in modules(layer)
         if (found := foreign_private_writes(path.read_text(encoding="utf-8")))
     }
@@ -170,8 +229,9 @@ def test_no_code_writes_a_private_attribute_of_another_object() -> None:
 def test_only_edits_replaces_a_document_snapshot() -> None:
     offenders = [
         path
-        for path in SRC.rglob("*.py")
-        if path.name != "edits.py" and private_calls(path.read_text(encoding="utf-8"), "_replace")
+        for path in all_modules()
+        if not (SRC in path.parents and path.name == "edits.py")
+        and private_calls(path.read_text(encoding="utf-8"), "_replace")
     ]
     assert offenders == []
 

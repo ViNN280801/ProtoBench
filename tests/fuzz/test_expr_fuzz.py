@@ -207,7 +207,6 @@ def _full_distance(a: str, b: str) -> int:
 @example("ab", "ba", 1)
 @example("", "abcd", 3)
 def test_banded_distance_agrees_with_the_full_table(a: str, b: str, limit: int) -> None:
-    from protobench.domain.expr import evaluator
+    from protobench_frames.expr.evaluator import _distance
 
-    distance = evaluator._distance  # pyright: ignore[reportPrivateUsage]
-    assert distance(a, b, limit) == min(_full_distance(a, b), limit + 1)
+    assert _distance(a, b, limit) == min(_full_distance(a, b), limit + 1)

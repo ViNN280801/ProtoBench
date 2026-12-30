@@ -16,7 +16,11 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
+from buildtools.workspace import source_roots
+
+ROOT = Path(__file__).resolve().parents[1]
 THRESHOLDS = {"core": (95.0, 90.0), "presentation": (85.0, 75.0)}
 _PRESENTATION = ("presentation/", "app.py", "__main__.py")
 #: ``sys.platform`` prefix -> modules (paths below ``protobench/``) used on that OS only.
@@ -109,11 +113,34 @@ def check(report: dict[str, object], platform: str = sys.platform) -> list[str]:
     return lines
 
 
+def check_inventory(report: dict[str, object]) -> list[str]:
+    """Refuse partial coverage or measurements of installed copies of the packages."""
+    expected: set[Path] = set()
+    for source in source_roots(ROOT):
+        files = set(source.rglob("*.py"))
+        if not files:
+            return [f"FAIL coverage: no sources under {source}"]
+        expected.update(files)
+    files_by_name = report.get("files")
+    if not isinstance(files_by_name, dict):
+        return ["FAIL coverage: missing file data"]
+    rows = cast(dict[str, dict[str, dict[str, int]]], files_by_name)
+    for name, data in rows.items():
+        if not {"num_branches", "covered_branches"} <= data["summary"].keys():
+            return [f"FAIL coverage: missing branch data for {name}"]
+    measured = {ROOT / path.replace("\\", "/") for path in rows}
+    issues = [f"FAIL coverage: missing {p}" for p in sorted(expected - measured)]
+    issues.extend(f"FAIL coverage: unexpected {p}" for p in sorted(measured - expected))
+    if len(measured) != len(rows):
+        issues.append("FAIL coverage: duplicate paths")
+    return issues
+
+
 def main(argv: list[str] | None = None) -> int:
     """``python -m buildtools.coverage_gate REPORT.json``."""
     args = sys.argv[1:] if argv is None else argv
     report: dict[str, object] = json.loads(Path(args[0]).read_text("utf-8"))
-    lines = check(report)
+    lines = check_inventory(report) or check(report)
     for line in lines:
         print(line)
     return 1 if any(line.startswith("FAIL") for line in lines) else 0
