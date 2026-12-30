@@ -253,6 +253,40 @@ def test_module_purpose_is_localised_without_altering_notice_text(
     assert window.values["used"].text() == next(c.used for c in ctx.licences if c.id == "pyside6")
 
 
+@pytest.mark.parametrize("standalone", [True, False])
+def test_compact_tree_distinguishes_modules_and_keeps_a_resized_column(
+    qtbot: QtBot, ctx: UiContext, standalone: bool
+) -> None:
+    from protobench.application.licence_modules import licence_modules
+
+    modules = licence_modules(ctx.licences)
+    names = [m.component.name for m in modules if m.id != "desktop"]
+    if standalone:
+        ctx.licences = next(m.components for m in modules if m.id == "ui")
+    window = LicencesWindow(ctx)
+    qtbot.addWidget(window)
+    window.module.setCurrentIndex(window.module.findData("ui"))
+    window.resize(777, 433)
+    window.show()
+    QApplication.processEvents()
+    tree = window.tree
+    metrics = tree.fontMetrics()
+    width = tree.columnWidth(0) - 2 * tree.indentation() - 2 * metrics.averageCharWidth()
+    labels = {metrics.elidedText(name, tree.textElideMode(), width) for name in names}
+    assert len(labels) == len(names)
+    assert tree.columnWidth(1) > metrics.horizontalAdvance("MIT")
+    compact = tree.columnWidth(1)
+    window.resize(1300, 700)
+    QApplication.processEvents()
+    # Compact layouts can already accommodate the maximum on a small system font.
+    assert tree.columnWidth(1) >= compact
+    assert tree.columnWidth(1) > metrics.horizontalAdvance("LGPL-3.0-only")
+    tree.setColumnWidth(1, compact + 3)
+    window.resize(1100, 600)
+    QApplication.processEvents()
+    assert tree.columnWidth(1) == compact + 3
+
+
 def test_licence_groups_and_component_rows_are_distinct(
     window: LicencesWindow,
 ) -> None:

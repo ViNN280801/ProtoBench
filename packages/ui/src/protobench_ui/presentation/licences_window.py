@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QModelIndex, QSignalBlocker, QSize, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QResizeEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -47,6 +47,31 @@ _COMPONENT_ROLE = Qt.ItemDataRole.UserRole
 _OWNERS = {"protobench": "desktop", **{f"protobench-{name}": name for name in MODULE_IDS[1:]}}
 
 
+class _ComponentTree(QTreeWidget):
+    """Reserve room for module names while keeping short licence identifiers readable."""
+
+    def __init__(self, parent: QWidget, names: tuple[str, ...]) -> None:
+        super().__init__(parent)
+        self._names = names
+        self.setColumnCount(2)
+        self.setHeaderHidden(True)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.header().setSectionResizeMode(0, self.header().ResizeMode.Stretch)
+        self.header().setStretchLastSection(False)
+        self._automatic_width = self.columnWidth(1)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self.columnWidth(1) != self._automatic_width:
+            return
+        metrics = self.fontMetrics()
+        char = metrics.averageCharWidth()
+        longest = max((metrics.horizontalAdvance(name) for name in self._names), default=0)
+        remaining = self.viewport().width() - 2 * self.indentation() - longest - 2 * char
+        self.setColumnWidth(1, min(19 * char, max(12 * char, remaining)))
+        self._automatic_width = self.columnWidth(1)
+
+
 class LicencesWindow(QDialog):
     """Help, Licences: search, grouped components, the card of the selected one."""
 
@@ -72,9 +97,9 @@ class LicencesWindow(QDialog):
         self.close_button.setAutoDefault(False)
         self.close_button.clicked.connect(self.accept)
         body = QHBoxLayout()
-        body.addWidget(self.tree, 2)
-        body.addWidget(self.details, 3)
-        body.addWidget(self.empty, 3)
+        body.addWidget(self.tree, 3)
+        body.addWidget(self.details, 4)
+        body.addWidget(self.empty, 4)
         buttons = QHBoxLayout()
         buttons.addWidget(self.status, 1)
         buttons.addWidget(self.copied_label)
@@ -123,15 +148,10 @@ class LicencesWindow(QDialog):
         return filters
 
     def _build_tree(self) -> None:
-        self.tree = QTreeWidget(self)
+        names = tuple(c.name for c in self._ctx.licences if c.id in _OWNERS)
+        self.tree = _ComponentTree(self, names)
         self.tree.setObjectName("licences_tree")
-        self.tree.setColumnCount(2)
-        self.tree.setHeaderHidden(True)
-        self.tree.setRootIsDecorated(True)
         self._groups: dict[str, QTreeWidgetItem] = {}
-        self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.header().resizeSection(1, 19 * self.tree.fontMetrics().averageCharWidth())
 
     def _build_details(self) -> None:
         self.empty = QLabel(self)
