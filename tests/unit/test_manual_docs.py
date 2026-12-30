@@ -486,6 +486,40 @@ def test_curated_exact_locale_labels_present_in_backticks() -> None:
             assert f"`{shortcut}`" in text, (lang, shortcut)
 
 
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_module_licence_instructions_use_the_dialog_labels(lang: str) -> None:
+    text = _read(MANUAL_DIR / f"{lang}.md")
+    section = text.split('<a id="sec-licences"></a>')[1].split('<a id="sec-troubleshooting"></a>')[
+        0
+    ]
+    labels = _flat_leaves(tomllib.loads(_read(LOCALES_DIR / f"{lang}.toml")))
+    for key in (
+        "module",
+        "all",
+        "desktop",
+        "search",
+        "reset",
+        "status",
+        "field.modules",
+        "own",
+        "direct",
+        "transitive",
+        "optional",
+        "conditional",
+        "bundled",
+        "full_text",
+        "extra_text",
+        "copy",
+        "copied",
+        "incomplete",
+        "unavailable",
+        "qt_note",
+    ):
+        # The Frames source search and the USB and PySide6 examples in section 9.8.
+        value = labels[f"licences.{key}"].format(shown=1, total=3, extra="usb", name="GPL-3.0.txt")
+        assert f"`{value}`" in section, (lang, key, value)
+
+
 def test_referenced_locale_key_names_resolve() -> None:
     pattern = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*$")
     for lang, path in (("ru", RU_PATH), ("en", EN_PATH)):

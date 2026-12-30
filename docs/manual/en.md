@@ -2767,30 +2767,46 @@ Active capture never auto-restarts on launch, channel ports never auto-open from
 ### 9.8 Licences, about window, and source offer
 
 <a id="sec-licences"></a>
-Open `Help` -> `Licences` (`action.help_licences` = `Licences` - British spelling `Licence`/`Licences` throughout this area of EN dictionary) or `Help` -> `About ProtoBench` (`help_about`).
+Open the `Help` menu and choose `Licences` to find a module's licence, check which components it uses and copy a licence with its notices. If you need the application version for a support request, choose `About ProtoBench` in the same menu. This window also identifies the application's `MIT` licence.
 
-About window (`about.title` = `About ProtoBench`) shows application name, version (`ProtoBench {version}`), short tagline that it is a workbench for talking to devices over any channel by any protocol, and MIT licence notice directing to `Help` -> `Licences` for components and their licences.
+**Find a component**
 
-Licences window title is `Licences` (`licences.title`). Its controls use exact EN strings:
+1. In `Module`, choose `All modules` to browse the combined catalogue. Each component appears once. To narrow the list, choose `Desktop app` or one of the six libraries (`ProtoBench Core`, `ProtoBench Frames`, `ProtoBench Transports`, `ProtoBench Observation`, `ProtoBench Storage`, `ProtoBench Engine`). With an empty search, the window selects the module's own record first.
+2. In `Name, source or licence`, enter part of a component name or ID, a source location or a licence identifier or label. The search ignores case and checks these fields only. It does not search inside the licence files.
+3. For example, choose `ProtoBench Frames` and type `crcany`. This matches the source URL of `CRC RevEng catalogue (data)`. The counter at the bottom reads `Showing 1 of 3 components`. Press `Enter` to move to the tree and use the arrow keys to select a record.
+4. Switching modules keeps your search. Clear the field to see every component for the selected module. Choose `Reset filters` to clear the search and return to the combined catalogue.
 
-- search field placeholder `Find a component or licence` (`licences.search`);
-- component tree/list `Components` (`licences.tree`) with details card `Component details` (`licences.card`);
-- detail fields (`licences.field.*`): `Licence` (`field.licence`), `Version` (`field.version`), `Copyright holder` (`field.copyright`), `Source code` (`field.source`), and `What is used` (`field.used`);
-- full-text viewer sections `Full licence text` (`licences.full_text`) and `Additional licence text: {name}` (`licences.extra_text`), text view accessible name `Licence text` (`licences.text_view`), `Copy` button (`licences.copy`) and confirmation `Copied` (`licences.copied`);
-- non-standard licence reference labels (`licences.ref.*`): `Facts, no licence`, `ICC License`, `Public domain`, `BSD-3-Clause with PCRE2 Binary-Like Packages Exception AND BSD-2-Clause`, `CC0-1.0 AND SHA1 Public Domain`, and `BSD variant`.
+The window starts with `All modules` on first use. It remembers the module as soon as you select it and saves the window size and position when you close it. The search field opens empty. If the saved module is unavailable, the window opens the combined catalogue. Exporting a settings profile leaves out the module selection.
 
-Six component groups in tree (`licences.group.*`):
+**Read the component details**
 
-| Group label (EN) | What records it groups |
+The `Components` tree shows only groups with matching records. `Program` and `Icons` contain ProtoBench materials. The other groups are `Qt and PySide6`, `Runtime`, `System libraries` and `Build environment`. Hover over a shortened name to read it in full. Select a component row to open `Component details`.
+
+The card includes `Licence`, `Version`, `Copyright holder`, `Source code` and `What is used`. Some records show a label in place of a licence identifier, such as `Facts, no licence` for CRC parameters. The `Modules` field shows the component's role in each module that uses it, even when you filter the tree to one module.
+
+| Label | Meaning |
 | --- | --- |
-| `Program` | ProtoBench's own MIT licence and program materials. |
-| `Qt and PySide6` | Qt 6 components, PySide6 bindings and modules shipped with application. |
-| `Runtime` | Interpreter/runtime environment and Python runtime libraries bundled in build (such as `pyserial`, `pyusb`, `libusb-package`, `pyqtgraph`, `numpy`, `psutil`, `regex`, `PyYAML` and others - exact list follows registry of actually packaged bundle; client bundle reflects packages really bundled). |
-| `System libraries` | OS/stack shared libraries packaged with application (libraries required for AppImage or shipped Linux runtime dependencies). |
-| `Icons` | Application's own icons and design/licence record (icons drawn for this project rather than taken from third-party icon sets of unclear licence). |
-| `Build environment` | Components tied to build/packaging (such as PyInstaller bootloader whose code is linked into executable and therefore licence-accounted in bundle even though build tool itself is not a runtime Python package). |
+| `Module licence` | The record for the module itself. |
+| `Direct dependency` | The module uses the component directly. For example, both Frames and Storage use the CRC data. |
+| `Transitive dependency` | The module needs the component through another module. Engine lists the CRC data once even though both Frames and Storage use it. |
+| `Optional [usb]` | The component supports USB in Transports. The name in brackets identifies the optional feature. Transports also offers `serial` and `hid`, while Storage offers `yaml` and `regex`. |
+| `Platform requirement` | The dependency applies under the stated condition. For example, the desktop app lists `sys_platform != 'linux'` for `hidapi`. |
+| `Depends on the build` | The platform or packaging method determines whether the component ships in a particular build. |
 
-Qt source-offer and replacement note (`licences.qt_note`) states: Qt and PySide6 libraries are dynamically linked and lie in `_internal` folder - you can replace them with your own build of the same version - and that source code is available on written request for 3 years. Alongside licence attribution for third-party components this satisfies component transparency for redistributed bundles.
+The catalogue covers multiple builds. To check a particular release or collect notices for all modules or one library, see the [module and release instructions](../../packages/README.md#licences).
+
+**Read and copy the full text**
+
+Expand `Full licence text`. The `Licence text` area shows the main text followed by any accompanying notices. For example, the PySide6 record includes `Additional licence text: GPL-3.0.txt`. Switching languages translates the labels and headings while preserving the original texts.
+
+Choose `Copy` to copy the selected component's full text and all additional sections to the clipboard, even when the text area is collapsed. The confirmation `Copied` appears next to `Close`.
+
+- If the window reports `Module data is incomplete. Showing all available records.`, the module selector is disabled. You can read the available records, but you cannot establish which components belong to a specific module.
+- If any file for the selected component is missing, empty or unreadable, the window reports `Could not load the full licence and notices. Check the application files.` The copy button is disabled. Check the installation and reopen the record after restoring the files.
+
+**Qt note.** Selecting a component in `Qt and PySide6` displays the following note.
+
+`The desktop app loads Qt and PySide6 dynamically. In a PyInstaller folder build, you can replace the libraries in _internal with your own build of the same version. A Nuitka single-file build extracts them at startup. The source code is available on written request for 3 years.`
 
 <a id="sec-troubleshooting"></a>
 ## 10. Troubleshooting
