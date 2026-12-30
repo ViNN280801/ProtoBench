@@ -9,6 +9,7 @@ from support import needs_symlinks
 
 from protobench import resource_files
 from protobench.application.licences import LicencesError
+from protobench_ui import resource_files as ui_resources
 
 _HOSTILE_TEXT_NAMES = [
     "../outside.txt",
@@ -26,7 +27,8 @@ def licence_resources(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     root = tmp_path / "resources"
     (root / "licences").mkdir(parents=True)
     (root / "outside.txt").write_text("outside", encoding="utf-8")
-    monkeypatch.setattr(resource_files, "resources_dir", lambda: root)
+    assert resource_files.read_licence_resource is ui_resources.read_licence_resource
+    monkeypatch.setattr(ui_resources, "resources_dir", lambda: root)
     return root
 
 
