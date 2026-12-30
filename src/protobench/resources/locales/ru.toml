@@ -288,6 +288,7 @@ copy = "Копировать"
 copied = "Скопировано"
 
 [licences.ref]
+microsoft_distributable_code = "Распространяемый код Microsoft"
 # Подписи лицензий LicenseRef-, у которых нет идентификатора SPDX.
 facts = "Факты, без лицензии"
 icc_license = "Лицензия ICC"

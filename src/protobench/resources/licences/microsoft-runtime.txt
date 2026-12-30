@@ -1,0 +1,27 @@
+Microsoft Visual C++ runtime for Windows
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+Some Windows builds include Microsoft runtime DLLs. The application licence
+does not grant rights to these components. Microsoft licence terms apply.
+
+Runtime versions and distribution sources
+  14.34.31938.0   CPython for Windows, VCRUNTIME140 and VCRUNTIME140_1
+  14.40.33810.0   NumPy for Windows, private copy of MSVCP140
+  14.44.35211.0   Shiboken, MSVCP140 and companion DLLs
+  14.51.36247.0   Visual C++ Redistributable, MSVCP140 and companion DLLs
+
+Microsoft runtime licence terms
+  https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/
+  https://visualstudio.microsoft.com/license-terms/vs2026-ga-visualcpp-v14-redist-runtime/
+
+Redistribution requires a separate review of your applicable Visual Studio
+licence and the distributable code list. This notice records the sources of
+bundled files and does not confer permission to redistribute them.
+
+  https://visualstudio.microsoft.com/license-terms/
+  https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+  https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution
+  https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
+
+The Additional Conditions included with CPython for Windows can be found
+in python-windows.txt.

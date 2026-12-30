@@ -680,9 +680,9 @@ WINDOWS_FILE_RECORDS = {
     "ProtoBench.exe": "pyinstaller-bootloader",
     "_internal/numpy/random/mtrand.cp312-win_amd64.pyd": "numpy",
     "_internal/base_library.zip": "python",
-    "_internal/python312.dll": "python",
-    "_internal/_ssl.pyd": "python",
-    "_internal/select.pyd": "python",
+    "_internal/python312.dll": "python-windows",
+    "_internal/_ssl.pyd": "python-windows",
+    "_internal/select.pyd": "python-windows",
     "_internal/libcrypto-3.dll": "system-openssl",
     "_internal/libusb_package/libusb-1.0.dll": "libusb",
     "_internal/hid.cp312-win_amd64.pyd": "hidapi",
@@ -777,7 +777,7 @@ def test_windows_build_reports_every_unknown_file_and_package(
         "_internal/PySide6/Qt6Unknown.dll",
         "_internal/PySide6/plugins/platforms/qforeign.dll",
         "_internal/numpy.libs/foreign.dll",
-        "_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+        "_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86009.dll",
         "_internal/numpy.libs/libscipy_openblas64_-unverified.dll",
         "_internal/numpy.libs/extra/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
         "_internal/shiboken6/vcruntime140.dll",
@@ -860,3 +860,21 @@ def test_ubuntu_pyinstaller_files_map_to_their_records(tmp_path: Path) -> None:
     python = next(component for component in components if component.id == "python")
     legacy = "_internal/lib-dynload/_ssl.cpython-312-x86_64-linux-gnu.so"
     assert any(fnmatchcase(legacy, pattern) for pattern in python.files)
+
+
+def test_windows_interpreter_records_keep_their_own_notices() -> None:
+    records = {component.id: component for component in shipped()}
+    python = records["python-windows"]
+    assert python.version == "3.12.0"
+    assert python.text == "PSF-2.0.txt"
+    assert "python-windows.txt" in python.extra_texts
+    assert "Additional Conditions" in (_RESOURCES / "licences" / "python-windows.txt").read_text(
+        encoding="utf-8"
+    )
+    ffi = records["libffi-windows"]
+    assert "1996-2022" in (_RESOURCES / "licences" / ffi.text).read_text(encoding="utf-8")
+    runtime = records["msvc-windows"]
+    assert runtime.licence == "LicenseRef-Microsoft-Distributable-Code"
+    assert "https://learn.microsoft.com/" in (_RESOURCES / "licences" / runtime.text).read_text(
+        encoding="utf-8"
+    )

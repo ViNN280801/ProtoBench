@@ -34,6 +34,7 @@ _LICENCE_REF_KEYS = {
     ): "pcre2_bsd",
     "CC0-1.0 AND LicenseRef-SHA1-Public-Domain": "cc0_sha1_public_domain",
     "LicenseRef-BSD-variant": "bsd_variant",
+    "LicenseRef-Microsoft-Distributable-Code": "microsoft_distributable_code",
 }
 _COMPONENT_ROLE = Qt.ItemDataRole.UserRole
 

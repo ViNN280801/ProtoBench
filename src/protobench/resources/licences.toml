@@ -14,7 +14,10 @@ source = "https://github.com/ViNN280801/ProtoBench"
 used = "the program"
 text = "MIT.txt"
 packages = ["protobench"]
-files = ["_internal/protobench/*", "_internal/protobench-*.dist-info/*", "_internal/protobench.egg-info/*"]
+files = [
+    "_internal/protobench/*", "_internal/protobench-*.dist-info/*",
+    "_internal/protobench.egg-info/*", "_internal/protobench_entry.dll",
+]
 
 [[component]]
 id = "protobench-core"
@@ -550,14 +553,62 @@ text = "PSF-2.0.txt"
 packages = []
 files = [
     "_internal/libpython3*", "_internal/base_library.zip", "_internal/lib-dynload/*",
-    "_internal/python3.12/lib-dynload/*", "_internal/python3.dll", "_internal/python312.dll",
-    "_internal/python313.dll", "_internal/_asyncio.pyd", "_internal/_bz2.pyd",
+    "_internal/python3.12/lib-dynload/*",
+]
+
+[[component]]
+id = "python-windows"
+name = "CPython for Windows"
+group = "runtime"
+version = "3.12.0"
+licence = "PSF-2.0"
+copyright = "Copyright (c) 2001-2023 Python Software Foundation. All rights reserved."
+source = "https://www.python.org/downloads/release/python-3120/"
+used = "the Windows interpreter and standard library extensions"
+text = "PSF-2.0.txt"
+extra_texts = ["python-windows.txt"]
+packages = []
+files = [
+    "_internal/python3.dll", "_internal/python312.dll",
+    "_internal/_asyncio.pyd", "_internal/_bz2.pyd",
     "_internal/_ctypes.pyd", "_internal/_decimal.pyd", "_internal/_elementtree.pyd",
     "_internal/_hashlib.pyd", "_internal/_lzma.pyd", "_internal/_multiprocessing.pyd",
     "_internal/_overlapped.pyd", "_internal/_queue.pyd", "_internal/_socket.pyd",
     "_internal/_sqlite3.pyd", "_internal/_ssl.pyd", "_internal/_uuid.pyd", "_internal/_wmi.pyd",
     "_internal/_zoneinfo.pyd", "_internal/pyexpat.pyd", "_internal/select.pyd",
     "_internal/unicodedata.pyd", "_internal/winsound.pyd",
+]
+
+[[component]]
+id = "libffi-windows"
+name = "libffi for Windows"
+group = "runtime"
+version = "3.4.4"
+licence = "MIT"
+copyright = "Copyright (c) 1996-2022 Anthony Green, Red Hat, Inc and others."
+source = "https://github.com/python/cpython/blob/v3.12.0/PCbuild/get_externals.bat"
+used = "foreign function calls through ctypes in CPython for Windows"
+text = "libffi-windows.txt"
+packages = []
+files = ["_internal/libffi-8.dll"]
+
+[[component]]
+id = "msvc-windows"
+name = "Microsoft Visual C++ runtime"
+group = "runtime"
+version = "14.34.31938.0, 14.40.33810.0, 14.44.35211.0, 14.51.36247.0"
+licence = "LicenseRef-Microsoft-Distributable-Code"
+copyright = "Copyright (c) Microsoft Corporation. All rights reserved."
+source = "https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files"
+used = "Windows runtime libraries for CPython, NumPy and Qt bindings"
+text = "microsoft-runtime.txt"
+packages = []
+files = [
+    "_internal/msvcp140.dll", "_internal/msvcp140_1.dll", "_internal/msvcp140_2.dll",
+    "_internal/vcruntime140.dll", "_internal/vcruntime140_1.dll",
+    "_internal/shiboken6/msvcp140.dll", "_internal/shiboken6/msvcp140_1.dll",
+    "_internal/shiboken6/msvcp140_2.dll", "_internal/shiboken6/msvcp140_codecvt_ids.dll",
+    "_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
 ]
 
 [[component]]

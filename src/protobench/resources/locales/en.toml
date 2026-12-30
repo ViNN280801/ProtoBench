@@ -281,6 +281,7 @@ copy = "Copy"
 copied = "Copied"
 
 [licences.ref]
+microsoft_distributable_code = "Microsoft Distributable Code"
 # Labels of LicenseRef- licences that are not SPDX identifiers.
 facts = "Facts, no licence"
 icc_license = "ICC License"

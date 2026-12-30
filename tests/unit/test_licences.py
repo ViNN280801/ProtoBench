@@ -36,6 +36,7 @@ _LICENCE_REF_KEYS = {
     ): "licences.ref.pcre2_bsd",
     "CC0-1.0 AND LicenseRef-SHA1-Public-Domain": "licences.ref.cc0_sha1_public_domain",
     "LicenseRef-BSD-variant": "licences.ref.bsd_variant",
+    "LicenseRef-Microsoft-Distributable-Code": "licences.ref.microsoft_distributable_code",
 }
 _PRIMARY_RECHECK = (
     "https://reveng.sourceforge.io/crc-catalogue/all.htm",
