@@ -41,7 +41,10 @@ def main() -> None:
     if result.outcome is not RunOutcome.COMPLETED:
         raise RuntimeError(result.outcome.value)
     for record in driver.records:
-        print(f"{record.at_ns / 1_000_000:g} ms  {record.values['temperature']} C")
+        temperature = record.values["temperature"]
+        if not isinstance(temperature, float):
+            raise ValueError("Expected a temperature reading in degrees Celsius")
+        print(f"{record.at_ns / 1_000_000:g} ms  {temperature} C")
 
 
 if __name__ == "__main__":
