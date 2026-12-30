@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from protobench import lazy
+from protobench.application import frame_engine as preview_engine
 from protobench_frames import frame_engine
 from protobench.application.protocol_editor import Draft
 from protobench.application.transport.delivery import SessionDelivery
@@ -169,6 +170,8 @@ def test_s3_preview_equals_real_session_sent_bytes_and_one_send(
         calls.append(1)
         return orig_build(*args, **kwargs)
 
+    assert preview_engine.build_frame is orig_build
+    monkeypatch.setattr(preview_engine, "build_frame", spy)
     monkeypatch.setattr(frame_engine, "build_frame", spy)
     try:
         open_session(session, backend)
