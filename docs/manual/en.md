@@ -742,7 +742,7 @@ File operations are in the `File` menu and mirror the toolbar buttons:
 | `Save as...` (`Ctrl+Shift+S`) | Saves the draft to a chosen file and binds the draft to that new file (new `Baseline`, dirty flag cleared). If the target file already exists, confirmation is asked with template `Replace the protocol at {path}? A backup will be kept.` |
 | `Export protocol...` (in `File` menu) | Writes the current draft to a chosen file and format (`JSON (*.json)`, `YAML (*.yaml *.yml)`, or `INI (*.ini)` - filters `editor.filter_json`, `editor.filter_yaml`, `editor.filter_ini`) WITHOUT changing the draft's bound file when exporting elsewhere (`export=True` keeps the previous `Baseline` when the target is not the same file). Exporting onto the same bound file updates binding and baseline digest like a normal save. Overwrite confirmation with backup notice is shown for existing targets. |
 
-Backups on protocol save: before overwriting an existing file, `_backup` in `infrastructure/formats/files.py` copies previous bytes into a `backups` folder next to the protocol (for example `bench/backups/meter.json.<20 digits>-<32 hex>.bak`) and keeps at most `20` most recent copies per file. On the first save after a format migration, the original on-disk pre-migration version is backed up. Saving is atomic (temporary file in the same folder plus atomic replace after full close) and is not an undoable edit on the undo stack (`Ctrl+Z` undoes document edits, not a disk file write - restore a previous disk version from `backups`).
+Backups on protocol save: before overwriting an existing file, `_backup` in `packages/storage/src/protobench_storage/formats/files.py` copies previous bytes into a `backups` folder next to the protocol (for example `bench/backups/meter.json.<20 digits>-<32 hex>.bak`) and keeps at most `20` most recent copies per file. On the first save after a format migration, the original on-disk pre-migration version is backed up. Saving is atomic (temporary file in the same folder plus atomic replace after full close) and is not an undoable edit on the undo stack (`Ctrl+Z` undoes document edits, not a disk file write - restore a previous disk version from `backups`).
 
 Validation runs in a background task-pool worker so the UI does not freeze on large files (`Checking the protocol...`). Validation results carry a request number and stale results from older text are dropped. `Level.ERROR` findings block saving, protocol-based sending, and running a program with that protocol; `Level.WARNING` findings (such as preserved unknown fields or normalized checksum aliases) do not block editing or saving.
 
@@ -1005,7 +1005,7 @@ Byte provenance and property sources. Every assembled byte carries provenance: w
 ### 4.6 Interactive blocks and frame preview
 
 <a id="sec-frame-blocks"></a>
-The block strip (`BlockCanvas`) is a graphical layout editor synchronized with the JSON block structure and HEX string. Any edit in any view (properties, block drag, JSON dialog) goes through `application/frame_blocks.py` and becomes an ordinary undoable `Edit` command on the session's shared undo stack.
+The block strip (`BlockCanvas`) is a graphical layout editor synchronized with the JSON block structure and HEX string. Any edit in any view (properties, block drag, JSON dialog) goes through `packages/ui/src/protobench_ui/application/frame_blocks.py` and becomes an ordinary undoable `Edit` command on the session's shared undo stack.
 
 Header controls of the `Frame` panel:
 
@@ -1155,7 +1155,7 @@ When a protocol has at least one `channels` entry, the root properties panel sho
 - `link` (`Link` schema): required `timeout_ms` (positive integer ms) and optional `message` (ID of incoming message/command by which link liveness is judged). By W13 specification contract, such a policy should maintain a monotonic deadline refreshed only by valid incoming frames of `message` (or any valid frames if omitted), emitting one link-loss event per outage and one recovery event on valid input, with no automatic command sending and no forced socket close;
 - `keepalive` (`Keepalive` schema - application polling, distinct from OS socket TCP keep-alive): required `period_ms` and `command` (ID of request command), optional `params` (literal values) and `params_expr` (parameter expressions; ID sets of `params` and `params_expr` must be disjoint). By contract polling goes through the common FIFO and normal encoder with at most one outstanding keepalive request and missed ticks skipped without catch-up bursts, and arming must be explicit per user action on the current connection or confirmed on run start (`P3`: opening or previewing a file never turns on a sender).
 
-Practical limitation verified in the current source: the resolver's `Protocol` data model and `ChannelSession` in `application/transport/session.py` currently do not include a running scheduler that executes protocol-file `link`/`keepalive` policies (the format codec accepts and round-trips these keys, and the buttons edit and save their JSON, but there is no periodic sender loop wired in the channel worker). Therefore DO NOT rely on a protocol file's `link` or `keepalive` section as an active heartbeat in this version. For real periodic polling that executes today, use:
+Practical limitation verified in the current source: the resolver's `Protocol` data model and `ChannelSession` in `packages/engine/src/protobench_engine/session.py` currently do not include a running scheduler that executes protocol-file `link`/`keepalive` policies (the format codec accepts and round-trips these keys, and the buttons edit and save their JSON, but there is no periodic sender loop wired in the channel worker). Therefore DO NOT rely on a protocol file's `link` or `keepalive` section as an active heartbeat in this version. For real periodic polling that executes today, use:
 
 - an experiment monitor (`Monitor` with `period_ms` on drift-free `PeriodGrid`, executed by `ProgramRunner` during a run - Section 6.5);
 - terminal repeat sending (`Repeat every` with period and count) while the session stays open;
@@ -1177,7 +1177,7 @@ Shared read limits applied BEFORE building unbounded Python objects:
 
 JSON format. Parsed with strict pre-checks before building dicts: duplicate pair names in one object at any depth (even differing only in `\uXXXX` escape spelling) are rejected as `formats.duplicate`; comments, trailing commas, and single quotes are forbidden; `NaN`/`Infinity` are rejected by constant hooks. Canonical serialization for digest computation is compact UTF-8 JSON with no indentation or inter-token whitespace and no trailing `\n`, where known fields come first in descriptor declaration order (`format`, `format_version`, `app` first), followed by unknown `x-`/extension keys sorted by Unicode code points; map keys and opaque object keys are sorted, while array element order is always preserved. Strings use `ensure_ascii=False`, floats use Python representation with decimal point `.` and keep float type (`1.0` never collapses to integer `1`). On save from the editor, canonical sha256 of the whole tree (including `app.version` header and all `x-` extensions) is recomputed in lowercase hex.
 
-YAML format. Restricted safe parser under AD 5.4: anchors `&anchor`, aliases `*alias`, merge keys `<<`, `!!python/...` tags and all non-standard tags, and duplicate keys are forbidden. Every mapping key must be a string. Ambiguous-looking strings and keys such as `"no"`, `"n"`, `"016"`, or `"0x16"` are quoted on output so a YAML parser on the other side does not turn `"no"` into boolean `false` or `"016"` into integer 16. Floats with exponent notation are printed with a decimal point. Schema `$ref` URLs are never fetched over the network - schemas are local files (`resources/schemas/protocol-v1.json`, `device-v1.json`, etc.). YAML error positions come from real parser line marks.
+YAML format. Restricted safe parser under AD 5.4: anchors `&anchor`, aliases `*alias`, merge keys `<<`, `!!python/...` tags and all non-standard tags, and duplicate keys are forbidden. Every mapping key must be a string. Ambiguous-looking strings and keys such as `"no"`, `"n"`, `"016"`, or `"0x16"` are quoted on output so a YAML parser on the other side does not turn `"no"` into boolean `false` or `"016"` into integer 16. Floats with exponent notation are printed with a decimal point. Schema `$ref` URLs are never fetched over the network - schemas are local files (`packages/ui/src/protobench_ui/resources/schemas/protocol-v1.json`, `device-v1.json`, etc.). YAML error positions come from real parser line marks.
 
 INI format (for protocol exchange files, NOT for `QSettings` settings files). A protocol `.ini` has its own strict rules and never passes through Qt settings parsing (nor vice versa):
 
@@ -1275,7 +1275,7 @@ Scripts below were verified by real execution and can be saved and run inside `v
 ### 5.2 The protobench.device format
 
 <a id="sec-device-format"></a>
-A device document is a separate file with format header and a reference to a protocol identifier (schema `src/protobench/resources/schemas/device-v1.json`). Top-level keys of `Device` (`$defs`): `format`, `format_version`, `app`, `protocol`, `digest` (optional), `initial_state` (optional), `link` (optional), and `rules`.
+A device document is a separate file with format header and a reference to a protocol identifier (schema `packages/ui/src/protobench_ui/resources/schemas/device-v1.json`). Top-level keys of `Device` (`$defs`): `format`, `format_version`, `app`, `protocol`, `digest` (optional), `initial_state` (optional), `link` (optional), and `rules`.
 
 | Top-level key | Value and validation |
 | --- | --- |
@@ -1586,7 +1586,7 @@ How binding behaves:
 ### 6.3 Step kinds and the properties panel
 
 <a id="sec-step-kinds"></a>
-`StepKind` defines exactly 11 step kinds. All 11 appear in the `Add step` menu in the fixed order of `_ADD_KIND_ORDER` (`presentation/areas/programs.py`), identical in Russian and English UI:
+`StepKind` defines exactly 11 step kinds. All 11 appear in the `Add step` menu in the fixed order of `_ADD_KIND_ORDER` (`packages/ui/src/protobench_ui/presentation/areas/programs.py`), identical in Russian and English UI:
 
 | Menu order | `StepKind` (JSON `kind`) | Menu label (EN) | Model class |
 | --- | --- | --- | --- |
@@ -1959,7 +1959,7 @@ If auto-reconnect did not bring session back within `fault_policy.reconnect_wait
 
 Manual sends during `Pause` and `Hold` (D5) - what exists and where available. Core runner and run service have a tested mechanism `send_manual(role_id, command_id, params, timeout_ms=..., expect_response=...)` on `ProgramRunService` / `ProgramRunController` (gated by `can_send_manual(role_id)` returning `True` only in `PAUSED` or `HOLD` with an open bound channel): it sends through the program's existing `Lease` and session FIFO (`handle.send_manual(...)`) so manual frames never interleave bytes with step frames, and logs `program.hold.manual_send`.
 
-Honest UI limitation: **the main-window `ProgramsArea` panel has no button or widget calling `controller.send_manual(...)` in this build** (no call sites in `src/protobench/presentation`; available to Python host scripts and API). And the ordinary bottom `Terminal` cannot send into a session while a program run owns it (including pause and hold): `ChannelSession.manual_allowed` is `False`, terminal shows `Another owner already holds this session's lease.`, and `Send` is disabled so a manual string cannot corrupt an experiment frame. Practical options today:
+The `ProgramsArea` panel has no button for manual commands. A Python host can call `controller.send_manual(...)` through `ProgramRunController` in `packages/ui/src/protobench_ui/application/experiment_editor_run.py`. While the program owns a session, including during pause and hold, `ChannelSession.manual_allowed` is `False`. The `Terminal` shows `Another owner already holds this session's lease.` and disables `Send` to protect the measurement. Choose the appropriate action below.
 
 - use the hold panel decisions (`Retry step`, `Skip step`, `Rebind and retry`, etc.) and parameter edits on pause;
 - for full manual service intervention, stop the program cleanly (`Stop` or `Stop with cleanup`) and wait for cleanup to finish - after leaving active run the session lease is released and terminal `HEX` sending works again;
@@ -2074,7 +2074,7 @@ In `Exchange`, the `Save` button (tooltip `Save the log to a file`) saves the vi
   - overly long line (`line_too_large` with `{line}` and `{limit}`) or total read limit exceeded (`truncated_file` with stop byte `{offset}`) - reading stops safely at boundary keeping what was already read;
   - invalid journal header (`bad_header` - journal lacks valid header record); unreadable/invalid `run.json` manifest gives warning (`manifest_invalid`: could not read run.json, using journal instead) and recovery continues from journal contents itself.
 
-Exporting a run folder from Python (`export_run` in `application/run_journal_recovery.py`):
+Exporting a run folder from Python (`export_run` in `packages/storage/src/protobench_storage/recovery.py`):
 
 ```python
 export_run(
@@ -2102,7 +2102,7 @@ To export interrupted runs from Python, set `data_root` to a folder of inactive 
 
 ```python
 from pathlib import Path
-from protobench.application.run_journal_recovery import RecoveryScanner, export_run
+from protobench_storage.recovery import RecoveryScanner, export_run
 
 data_root = Path("run_data")
 out_root = Path("run_exports")
@@ -2139,7 +2139,7 @@ Top button row of `Plots` area:
 
 When the area has no canvases yet (or no series to show), an empty-state card is shown with heading `No series` (`plots.empty.title`), hint `Add a "Plot point" step to a program, or a series here.`, and button `Add series` (`plots.empty.action`). Note what `_on_empty_action` actually does: it calls `add_default_plot()` - creating a canvas with default series rather than opening a manual series-creation wizard dialog. Configuring series, X/Y sources, and expressions afterwards happens in right-hand `Settings` sections and `PlotsArea` methods.
 
-Structure of right settings panel (`PlotSettingsPanel` in `presentation/plots/panel.py`) - sections created via `_box_into` with `plots.sec_*` titles:
+Structure of right settings panel (`PlotSettingsPanel` in `packages/ui/src/protobench_ui/presentation/plots/panel.py`) - sections created via `_box_into` with `plots.sec_*` titles:
 
 1. `Title` (`sec_title`) - title text and visibility;
 2. `Axes` (`sec_axes`) - axis titles, units, scales, ranges, and second Y axis;
@@ -2190,7 +2190,7 @@ X-axis modes and series sources. In `Alignment and series binding` (and `PlotSet
 
 Expressions and derived series (`expression` / derived series). A series can be defined either by direct response-field reference (`SeriesSource(role, command, field)`) or by a safe `expr` expression in `Series.expression` (and `role_expressions` in document - `Expressions` section `plots.role_expressions`). Classic example: converting transmittance to optical absorbance with `-log10` formula such as `-log10(t)` or `-log10(t / t0)` for transmittance `t`.
 
-When feeding `LivePlotAlignment` or batch series view (`application/plot_series.py`), a derived series is computed on already-aligned input values:
+When feeding `LivePlotAlignment` or batch series view (`packages/ui/src/protobench_ui/application/plot_series.py`), a derived series is computed on already-aligned input values:
 
 - missing or unresolved base series `base` gives `plots.err.derived_base` (`Base series {series} not found for the derived series`);
 - unresolved input series for expression gives `plots.err.derived_input` (`Input series {series} not found for the derived series`);
@@ -2229,12 +2229,12 @@ Second Y axis and UX warning. In `Axes` group row `Second Y axis` (`lbl_second_y
 
 Dialog/warning title is `Second Y axis on one plot` (`secondary_y_warning_title`) and text warns that two Y scales on one plot are easy to misread, that stacked separate plots sharing an X axis are clearer, and to enable a second Y axis only if really needed. Follow that advice: first consider separate stacked plots with shared X (`Plot` button stacks canvases with common X), and enable second Y only when a physical correlation on one frame is genuinely clearer. After enabling, set desired curves' `Curve Y axis` to `Right` and fill `Right Y axis title` and `Right Y axis unit` (e.g. dimensionless absorbance `A` on left, temperature in `C` on right) so readers know which curve belongs to which scale.
 
-Configured plot appearance (title, axes, scales, ranges, colours, styles, alignment, and curves) is saved in settings facade as last look (`plots/default_look` and `plots/last_template`): on next start plot area schedules deferred restore after first window paint (`restore_last_look`, `_schedule_restore_timer`) so restoring canvases never delays initial window paint speed. Panel settings edits support undoing the last change (`presentation/plots/undo.py`, label `Edit plot settings`, `Ctrl+Z` when plot settings context has undo focus).
+Configured plot appearance (title, axes, scales, ranges, colours, styles, alignment, and curves) is saved in settings facade as last look (`plots/default_look` and `plots/last_template`): on next start plot area schedules deferred restore after first window paint (`restore_last_look`, `_schedule_restore_timer`) so restoring canvases never delays initial window paint speed. Panel settings edits support undoing the last change (`packages/ui/src/protobench_ui/presentation/plots/undo.py`, label `Edit plot settings`, `Ctrl+Z` when plot settings context has undo focus).
 
 ### 7.4 Series alignment, hold-back, and run overlays
 
 <a id="sec-alignment"></a>
-When X and Y series are sampled at different times, arrive from different roles (different channels/sessions), or are written by different program steps, simply connecting their points in arrival order draws false loops and phase lags. Series alignment to base-series time points solves this (`domain/alignment.py` and incremental `application/plot_series.py`).
+When X and Y series are sampled at different times, arrive from different roles (different channels/sessions), or are written by different program steps, simply connecting their points in arrival order draws false loops and phase lags. Series alignment to base-series time points solves this (`domain/alignment.py` and incremental `packages/ui/src/protobench_ui/application/plot_series.py`).
 
 `Alignment and series binding` section (`sec_alignment`) contains:
 
@@ -2298,7 +2298,7 @@ In right settings panel `Template` section (`sec_template`) there are:
   - `Save to file...` (`plots.template_save_file`) - saves template to chosen `.json` file via dialog `Save plot template to file` (`plots.template_save_file_title`, filter `Plot template (*.json)`);
   - `Load from file...` (`plots.template_load_file`) - reads template from saved `.json` file via dialog `Load plot template from file` with same filter, validating whole template before applying.
 
-Name rules and library limits (`application/plot_templates.py` and `plots.err.*`):
+Name rules and library limits (`packages/ui/src/protobench_ui/application/plot_templates.py` and `plots.err.*`):
 
 - template name is non-empty string of at most `64` characters (`MAX_TEMPLATE_NAME = 64`), with no leading/trailing whitespace (`name == name.strip()`) and no path separators `/` or `\`; violation gives `Enter a short template name without path separators` (`plots.err.bad_name`);
 - at most `64` templates stored in settings library (`max_templates` default `64`, bounded by 1..64 `PLOT_TEMPLATE_SLOTS`); saving a 65th NEW template gives `The limit of saved plot templates has been reached` (`plots.err.too_many_templates`). Save to `.json` file with `Save to file...` to archive templates externally or overwrite an existing template name;
@@ -2442,7 +2442,7 @@ The `meta` sheet can also list alignment losses by series as `dropped_<series_id
 
 A standalone XLSX workbook stores its summary in `meta`. For a CSV exported from a run, ProtoBench also writes `run.json` beside the table. All three CSV layouts use the same manifest as the full run folder, including recovery details. If an existing `run.json` is invalid or belongs to another run, choose a different destination folder. A CSV exported from the plot buffer alone has no manifest.
 
-Self-contained XLSX writer on Python standard library - nothing extra to install. `.xlsx` files are written by ProtoBench's own `src/protobench/infrastructure/xlsx_writer.py` using only Python standard library (`zipfile`, streaming XML to temporary spool files, streaming packaging via `ZipFile.open` into temporary zip). `openpyxl` is used ONLY in developer test environment (`dev` extra in `pyproject.toml`) to independently verify generated workbooks - there is no `import openpyxl` in `src/protobench` and `openpyxl` is NOT shipped inside built application. You do NOT need Excel add-ins, Python packages, or Office installed to export `.xlsx`: the built `ProtoBench` binary writes workbooks itself.
+ProtoBench exports `.xlsx` files with the Python standard library. The writer in `packages/storage/src/protobench_storage/xlsx_writer.py` streams XML into temporary files and packages them with `ZipFile.open`. You can export a workbook without installing Office or extra Python packages. The development tests use `openpyxl` to read the generated workbooks independently.
 
 Workbook properties and numeric precision:
 
@@ -2469,7 +2469,7 @@ For programmatic bundle export without dialog, use `application.export_xlsx.expo
 Protection against formula injection and control characters in Excel / LibreOffice (AD 6.7, A65). String values arriving in exports (series names, units, role IDs, text response fields, `header_json` metadata) could theoretically start with `=` and be interpreted by a spreadsheet as a formula (classic CSV Formula Injection via malicious device/channel name or response text). ProtoBench protects on TWO levels - both XLSX and CSV:
 
 1. XLSX protection is structural by construction. First, writer sets string cells to explicit `t="inlineStr"` type which Excel never evaluates as formula and generates zero `<f>` elements anywhere in workbook. Second, even text content of those cells passes a safety predicate: after stripping leading Unicode BOM `U+FEFF`, if string begins with `=`, `+`, `-`, or `@` (after leading whitespace) OR begins with tab, carriage return (`\r`), or newline (`\n`), a leading apostrophe `'` is prepended. Strings like `=HYPERLINK(...)`, `+cmd`, `=1+1`, or `@SUM(A1:A2)` stay harmless visible text in cell. Numeric `int`/`float` values never go through this string check - negative number `-5` is written as numeric `<v>-5</v>`, NOT string `'-5`, so SUM formulas and charts over numeric columns work in Excel (verified with `openpyxl` reading numeric vs string cell types).
-2. CSV applies equivalent BOM/NUL-resistant text guard. `safe_csv_text` (`domain/program/journal.py`, documented identical to BOM/NUL-safe guard `_safe` in `infrastructure/capture.py`) processes each text cell:
+2. CSV applies equivalent BOM/NUL-resistant text guard. `safe_csv_text` (`packages/storage/src/protobench_storage/journal.py`, documented identical to BOM/NUL-safe guard `_safe` in `packages/observation/src/protobench_observation/capture.py`) processes each text cell:
    - strips leading BOM characters (`\ufeff` - multiple consecutive via `lstrip`);
    - checks whether cleaned text starts with tab, `\r`, or `\n`, or after stripping leading Python whitespace (`lstrip()`) starts with one of four dangerous characters `=`, `+`, `-`, `@` - if so prepends apostrophe `'` before whole string (`=1+1` becomes `'=1+1`, and ` -2` becomes `'-2`);
    - if first pass did not trigger (e.g. hidden NUL byte `\x00` before formula `=...`), runs a SECOND check on string stripped of leading `\x00` and `\ufeff`: if a formula prefix is revealed after removing invisible characters, apostrophe is prepended to cleaned string too. This blocks bypass attempts via NUL byte or double BOM where Excel drops NULs on open and sees bare formula;
@@ -2482,7 +2482,7 @@ Protection against formula injection and control characters in Excel / LibreOffi
 ### 9.1 Colour themes and screenshot gallery
 
 <a id="sec-themes"></a>
-The program offers 11 theme choices in settings: `System` (follows OS light/dark mode) and **10 colour themes** from token files `resources/themes/<id>.toml`. Theme lists (`View` -> `Theme` submenu, `Theme:` combo on start card, and theme list on `Appearance` settings page) follow strict order `THEME_ORDER` in `application/themes.py`:
+The program offers 11 theme choices in settings: `System` (follows OS light/dark mode) and **10 colour themes** from token files `packages/ui/src/protobench_ui/resources/themes/<id>.toml`. Theme lists (`View` -> `Theme` submenu, `Theme:` combo on start card, and theme list on `Appearance` settings page) follow strict order `THEME_ORDER` in `packages/ui/src/protobench_ui/application/themes.py`:
 
 `system`, `light`, `dark`, `ocean`, `forest`, `graphite`, `nord`, `sepia`, `dusk`, `sunrise`, `lagoon`.
 
@@ -2579,7 +2579,7 @@ All values on these pages write through the settings facade immediately on chang
 ### 9.4 Panel layouts
 
 <a id="sec-panel-layouts"></a>
-Besides manual drag of docks and splitters, named panel-layout presets save main-window dock arrangement for a task (`presentation/panel_layouts.py`, class `PanelLayouts`).
+Besides manual drag of docks and splitters, named panel-layout presets save main-window dock arrangement for a task (`packages/ui/src/protobench_ui/presentation/panel_layouts.py`, class `PanelLayouts`).
 
 Open layout submenu via `View` -> `Panel layouts` (`monitor.layouts` = `Panel layouts` in EN, nested menu inside `View` created by `PanelLayouts`).
 
@@ -2611,7 +2611,7 @@ Example for a bench: arrange wide connection panel on left, protocol open above 
 ### 9.5 Keyboard shortcut editor and conflicts
 
 <a id="sec-keys-editor"></a>
-`Keys` page (`settings.page.keys`) of Settings window or menu `Settings` -> `Keyboard shortcuts...` opens `ShortcutEditor` (`presentation/shortcut_editor.py`). It edits global main-window action shortcuts defined in `src/protobench/resources/actions.toml` (`ActionSpec`).
+`Keys` page (`settings.page.keys`) of Settings window or menu `Settings` -> `Keyboard shortcuts...` opens `ShortcutEditor` (`packages/ui/src/protobench_ui/presentation/shortcut_editor.py`). It edits global main-window action shortcuts defined in `packages/ui/src/protobench_ui/resources/actions.toml` (`ActionSpec`).
 
 Page elements with exact `[keys]` labels:
 
@@ -2771,7 +2771,7 @@ Open the `Help` menu and choose `Licences` to find a module's licence, check whi
 
 **Find a component**
 
-1. In `Module`, choose `All modules` to browse the combined catalogue. Each component appears once. To narrow the list, choose `Desktop app` or one of the six libraries (`ProtoBench Core`, `ProtoBench Frames`, `ProtoBench Transports`, `ProtoBench Observation`, `ProtoBench Storage`, `ProtoBench Engine`). With an empty search, the window selects the module's own record first.
+1. In `Module`, choose `All modules` to browse the combined catalogue. Each component appears once. To narrow the list, choose `Desktop app` or one of the seven libraries (`ProtoBench Core`, `ProtoBench Frames`, `ProtoBench Transports`, `ProtoBench Observation`, `ProtoBench Storage`, `ProtoBench Engine`, `ProtoBench UI`). With an empty search, the window selects the module's own record first.
 2. In `Name, source or licence`, enter part of a component name or ID, a source location or a licence identifier or label. The search ignores case and checks these fields only. It does not search inside the licence files.
 3. For example, choose `ProtoBench Frames` and type `crcany`. This matches the source URL of `CRC RevEng catalogue (data)`. The counter at the bottom reads `Showing 1 of 3 components`. Press `Enter` to move to the tree and use the arrow keys to select a record.
 4. Switching modules keeps your search. Clear the field to see every component for the selected module. Choose `Reset filters` to clear the search and return to the combined catalogue.
@@ -2993,7 +2993,7 @@ Where backup files physically live (verified in sources). Program copies previou
 | File type | Main file location | `.bak` backup location | Count and file-name format |
 | --- | --- | --- | --- |
 | Connection profile `.json` | `<settings folder>/profiles/<file name>.json` (managed profiles named `<32 hex>.json`; user profiles get safe generated file names). | Sibling `backups` subfolder right beside it: `<profiles folder>/backups/`. | At most `20` copies per file (`MAX_COPIES = 20` in `connection_files.py`). Name `<original name>.<20-digit ns time>-<32 hex uuid>.bak`. Copies older than newest 20 deleted on next save. |
-| Protocol file (`protobench.protocol`) in `.json`, `.yaml`, or `.ini` | Folder where you saved it in bench project. | Subfolder `backups` beside protocol file (`path.parent / "backups"` in `_backup` of `infrastructure/formats/files.py`). | Also at most `20` copies per file (trim `previous[MAX_COPIES - 1:]`, `MAX_COPIES = 20`, same `.<20 digits>-<32 hex>.bak` pattern). Previous bytes copied before overwrite (on format migration original pre-migration version backed up on first save). |
+| Protocol file (`protobench.protocol`) in `.json`, `.yaml`, or `.ini` | Folder where you saved it in bench project. | Subfolder `backups` beside protocol file (`path.parent / "backups"` in `_backup` of `packages/storage/src/protobench_storage/formats/files.py`). | Also at most `20` copies per file (trim `previous[MAX_COPIES - 1:]`, `MAX_COPIES = 20`, same `.<20 digits>-<32 hex>.bak` pattern). Previous bytes copied before overwrite (on format migration original pre-migration version backed up on first save). |
 | Program/experiment file via shared `Files` port | Your project folder with experiment `*.json`/`*.yaml`/`*.ini`. | Folder `backups` next to experiment file (`formats/files.py`). | Up to `20` versions in `backups`, atomic write of `.bak` copy itself. |
 
 Backup safety rules:

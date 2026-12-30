@@ -27,7 +27,7 @@ the same release and it increments `MINOR`. A fix that breaks a public contract 
   Existing scripts must still be able to select a settings file with `--settings-file`,
   read the version with `--version` and verify startup with `--check-start`. Check the
   exit code and the `CHECK-START OK` line that build scripts rely on.
-- **Settings and profiles.** Open saved settings and [import a profile](src/protobench/application/settings/profile.py)
+- **Settings and profiles.** Open saved settings and [import a profile](packages/ui/src/protobench_ui/application/settings/profile.py)
   from the previous version. Check that values survive and that importing a profile leaves
   sessions and window layout alone. If older versions must read new files, test that
   direction too.
@@ -36,7 +36,7 @@ the same release and it increments `MINOR`. A fix that breaks a public contract 
 
 Before `1.0.0.0`, public interfaces may change. On the `0.x` line a settings format change
 requires at least a `MINOR` increment and a migration in
-[Settings.migrate()](src/protobench/application/settings/facade.py) that preserves existing
+[Settings.migrate()](packages/ui/src/protobench_ui/application/settings/facade.py) that preserves existing
 values. The `meta/format` key stores the settings format number (`CURRENT_FORMAT`), which
 is independent of the application version.
 

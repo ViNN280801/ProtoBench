@@ -77,7 +77,7 @@ finally:
 ## Device format v1
 
 JSON, YAML and INI follow the protocol interchange conventions. Use the
-[device schema](src/protobench/resources/schemas/device-v1.json) for structure.
+[device schema](packages/ui/src/protobench_ui/resources/schemas/device-v1.json) for structure.
 The codec checks file budgets, duplicate IDs and assignments. Only known fields
 affect behavior. Inspect `document.issues` for preserved extensions. Binding
 requires a matching protocol ID, a supported response layout and one applicable

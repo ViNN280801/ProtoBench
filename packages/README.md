@@ -10,8 +10,10 @@ reads and writes offline traces. It needs core and frames.
 [protobench-storage](storage/README.md) saves documents and recovers
 run journals. It needs core, frames and transports.
 [protobench-engine](engine/README.md) manages sessions and runs programs.
-It needs core, frames, transports and storage. All six libraries run
-without Qt.
+It needs core, frames, transports and storage. These six libraries run
+without Qt. [protobench-ui](ui/README.md) uses all six to provide a
+PySide6 window and an embeddable workspace. All seven libraries work
+independently of the desktop application.
 
 ## Build and install
 
@@ -25,13 +27,15 @@ uv build --package protobench-transports --out-dir dist
 uv build --package protobench-observation --out-dir dist
 uv build --package protobench-storage --out-dir dist
 uv build --package protobench-engine --out-dir dist
+uv build --package protobench-ui --out-dir dist
 ```
 
 Each build produces a source archive and a wheel. For another project, copy
 the core wheel and the wheels you need to its `dist` directory. Copy
 [packages/examples](examples) and [packages/tests](tests) under `packages`
 to run the examples and checks below. Use a fresh virtual environment
-with pip. The commands need no package index.
+with pip. The first six libraries can run their examples offline using
+only the relevant ProtoBench wheels.
 
 ### Simulate a device
 
@@ -115,6 +119,24 @@ python -I packages/tests/test_engine_session.py -v
 python -I packages/tests/test_engine_programs.py -v
 ```
 
+### Embed the Qt workspace
+
+Use all seven wheels. Install the [UI dependencies](ui/pyproject.toml)
+for the target platform and Python version. The commands below use the
+configured package index for third-party packages. For offline use,
+add their wheels to `dist` and pass `--no-index` to pip.
+
+```sh
+python -m pip install --find-links dist protobench-ui==0.1.0.0.dev0 pytest pytest-qt
+python -I packages/ui/examples/embed.py --check
+python -I -m pytest -c packages/ui/pyproject.toml packages/ui/tests
+```
+
+The [Qt example](ui/examples/embed.py) embeds the workbench in an existing
+window, opens the protocol editor and exits. Omit `--check` to keep the
+window open. See [UI](ui/README.md) for settings and service injection,
+shortcuts and shutdown.
+
 ### Install the desktop application
 
 To install the desktop application from wheels, also run
@@ -128,11 +150,11 @@ with `python -m pip uninstall protobench` leaves the libraries installed.
 ## Develop from the checkout
 
 `uv run --locked -m protobench` resolves the libraries locally. For an
-editable install with pip, name all seven projects in one command so pip
+editable install with pip, name all eight projects in one command so pip
 can resolve the local versions.
 
 ```sh
-python -m pip install -e packages/core -e packages/frames -e packages/transports -e packages/observation -e packages/storage -e packages/engine -e ".[dev]"
+python -m pip install -e packages/core -e packages/frames -e packages/transports -e packages/observation -e packages/storage -e packages/engine -e packages/ui -e ".[dev]"
 ```
 
 To run the frame example without installing anything, set the two source paths
@@ -159,16 +181,17 @@ paths and run `transport_loopback.py`. For either observation example,
 keep core and frames and add `packages/observation/src`. For the storage
 examples, include core, frames, transports and `packages/storage/src`.
 For the session and program examples, add `packages/engine/src` to those paths.
-For the application, include `src` and all six library source directories
-from the same checkout.
-The application also needs its third-party dependencies.
+For the UI example, include all seven library source directories and install
+the Qt dependencies. For the desktop application, also include `src` and
+install the remaining runtime dependencies from the same checkout.
 
 ## Licences
 
 The code is distributed under the MIT licence. See the
 [core licence](core/LICENSE), [frames licence](frames/LICENSE),
 [transport licence](transports/LICENSE), [observation licence](observation/LICENSE),
-[storage licence](storage/LICENSE) and [engine licence](engine/LICENSE).
+[storage licence](storage/LICENSE), [engine licence](engine/LICENSE)
+and [UI licence](ui/LICENSE).
 Both frames and storage include
 the [CRC RevEng data notice](frames/reveng-crc-catalogue.txt).
 
@@ -182,11 +205,13 @@ directory for each run.
 ```sh
 python -S -m buildtools.licence_collection --collect build/notices
 python -S -m buildtools.licence_collection --module engine --collect build/engine-notices
+python -S -m buildtools.licence_collection --module ui --collect build/ui-notices
 ```
 
 The first command creates `all`, `desktop`, `core`, `frames`, `transports`,
-`observation`, `storage` and `engine` under `build/notices`. The second
-creates only `build/engine-notices/engine`. Omit `--collect` to print the
+`observation`, `storage`, `engine` and `ui` under `build/notices`. The next two
+commands collect notices for Engine in `build/engine-notices/engine` and
+for the embeddable UI in `build/ui-notices/ui`. Omit `--collect` to print the
 JSON manifest to standard output. Omit `--module` to select all modules.
 
 Build the SDK wheels and generate the notices from the same revision.
@@ -221,10 +246,10 @@ build as well, point `--release-root` to its output directory.
 
 ```sh
 python -m buildtools.licences_check --release-root build/release-nuitka --collect build/release-notices
-python -m buildtools.licences_check --release-root build/release-nuitka --module engine
+python -m buildtools.licences_check --release-root build/release-nuitka --module ui
 ```
 
-The second command prints the Engine manifest as JSON to standard output
+The second command prints the UI manifest as JSON to standard output
 and sends audit messages to standard error. Both commands require a
 checked build. The audit checks the complete release before exporting
 any selected notices. Running `python -m buildtools.licences_check`

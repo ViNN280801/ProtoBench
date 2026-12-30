@@ -323,8 +323,8 @@ from the file. You can also decline a device name offered by a profile.
 Changes to device names and saved profiles share one window undo history.
 
 Portable files use the version 1 JSON schemas for
-[`protobench.profile`](src/protobench/resources/schemas/profile-v1.json) and
-[`protobench.aliases`](src/protobench/resources/schemas/aliases-v1.json).
+[`protobench.profile`](packages/ui/src/protobench_ui/resources/schemas/profile-v1.json) and
+[`protobench.aliases`](packages/ui/src/protobench_ui/resources/schemas/aliases-v1.json).
 Import converts version 0 in memory, adding default retry delays to profiles
 and identifiers to alias records. It leaves the source file unchanged.
 The device list keeps imported IDs. Entries without IDs use UUIDv5 derived
@@ -353,7 +353,7 @@ uv run --locked -m protobench --check-start
 The first command opens a separate settings file. The last paints the main
 window, prints `CHECK-START OK first_paint_ms=...` and exits.
 
-Settings are text, with lists stored as JSON. A strict [INI parser](src/protobench/infrastructure/profile_ini.py)
+Settings are text, with lists stored as JSON. A strict [INI parser](packages/ui/src/protobench_ui/infrastructure/profile_ini.py)
 checks the file before Qt reads it. On startup ProtoBench preserves a rejected
 file as `<name>.rejected-<UTC time>` and reports removed entries in the status bar.
 Settings profile imports reject the entire file if any entry is unsafe.
@@ -388,6 +388,10 @@ Use [Engine](packages/engine/README.md) to run a program without opening
 the desktop application. Try [sending a command](packages/examples/engine_session.py)
 to a simulated device or [polling a virtual thermometer](packages/examples/run_program.py)
 at 100 ms intervals.
+
+Use [UI](packages/ui/README.md) to embed the workspace in a PySide6
+application or open a separate window. The [example](packages/ui/examples/embed.py)
+starts with an offline editor and keeps the host in charge of the event loop.
 
 ## Build
 
@@ -532,8 +536,8 @@ have separate suites.
   layer requires 85% and 75% respectively.
 - Hypothesis uses 200 examples with a fixed seed in the quick profile and 2,000
   in the full profile, including stateful tests and INI parser comparisons with Qt.
-- On Linux and macOS, mutation testing covers all six Python libraries,
-  protocol and connection formats, receive patterns, translations and settings.
+- On Linux and macOS, mutation testing covers the six Qt-free libraries
+  and selected UI code for translations, settings and file formats.
   The tests must kill at least 60% of generated mutants. Timeouts are capped
   at 5%. Missing or inconsistent outcomes fail the stage.
 - The executable stage runs `--check-start` on the built application and any
@@ -624,14 +628,15 @@ never follows symbolic links.
 | [Storage](packages/storage) | Document formats, atomic saves, run journals and recovery |
 | [Engine](packages/engine) | Channel sessions, command execution and experiment programs |
 | [Domain](src/protobench/domain) | Application data types and compatibility imports for the libraries |
-| [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
+| [UI](packages/ui) | Reusable Qt window and workspace with [settings, translations and undo](packages/ui/src/protobench_ui/application) |
+| [Application](src/protobench/application) | Desktop services and compatibility imports |
 | [Infrastructure](src/protobench/infrastructure) | Files, transport integration and QtCore settings |
-| [Presentation](src/protobench/presentation) | PySide6 windows and controls |
+| [Presentation](packages/ui/src/protobench_ui/presentation) | PySide6 windows and controls |
 
 [app.py](src/protobench/app.py) assembles the application. Qt streams, item
 data, clipboard and drag-and-drop payloads use plain values such as `str`,
-`int` and `bytes`. Interface text lives in the [translation files](src/protobench/resources/locales)
-and colours in the [themes](src/protobench/resources/themes).
+`int` and `bytes`. Interface text lives in the [translation files](packages/ui/src/protobench_ui/resources/locales)
+and colours in the [themes](packages/ui/src/protobench_ui/resources/themes).
 
 </details>
 
@@ -643,7 +648,7 @@ and colours in the [themes](src/protobench/resources/themes).
 ProtoBench uses the [MIT licence](LICENSE). Open **Help > Licences** and
 choose a **Module** to see its own licence, dependencies and optional
 components. Choose **All modules** to browse the combined
-[component catalogue](src/protobench/resources/licences.toml).
+[component catalogue](packages/ui/src/protobench_ui/resources/licences.toml).
 
 From the repository root, collect notices for the desktop application,
 each library and the complete workspace with Python 3.12 or 3.13.
@@ -651,8 +656,10 @@ Source collection works offline and does not require a build.
 
 ```sh
 python -S -m buildtools.licence_collection --collect build/notices
+python -S -m buildtools.licence_collection --module ui --collect build/ui-notices
 ```
 
-Open `build/notices/all/NOTICES.txt` for the combined index. See
+Open `build/notices/all/NOTICES.txt` for the combined index and
+`build/ui-notices/ui/NOTICES.txt` for the Qt library. See
 [Module licences](packages/README.md#licences) to collect one module,
 read the manifests and check the contents of a release.
