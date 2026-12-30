@@ -100,6 +100,9 @@ class FileRecords:
             (pattern.lower() if windows else pattern, component)
             for component in entries
             for pattern in component.files
+            # Both interpreter builds use this path for their standard library.
+            if pattern != "_internal/base_library.zip"
+            or component.id == ("python-windows" if windows else "python")
         ]
         self._native = [(p, c) for p, c in self._patterns if p.endswith((".dll", ".pyd", ".exe"))]
 
@@ -191,6 +194,42 @@ def _onefile_problems(release_root: Path | None, components: tuple[Component, ..
     return problems
 
 
+def _folder_problems(folder: Path, components: tuple[Component, ...]) -> list[str]:
+    issues = [f"no record for {path}" for path in uncovered_files(folder, components)]
+    if "-windows-" in folder.name.lower():
+        from buildtools import windows_inventory
+
+        issues.extend(windows_inventory.check_pyinstaller(folder, components))
+    return issues
+
+
+def verify_windows_folder(folder: Path) -> None:
+    """Gate a new Windows folder before launching it or creating the ZIP."""
+    components = load_licences((RESOURCES / "licences.toml").read_bytes())
+    problems = check(components, runtime_closure() | built_distributions(folder / "_internal"))
+    problems.extend(_folder_problems(folder, components))
+    if problems:
+        raise RuntimeError("\n".join(problems))
+
+
+def _pyinstaller_archives(root: Path) -> list[str]:
+    """Check ZIPs independently so removing a folder cannot hide an old archive."""
+    from buildtools import windows_inventory
+
+    if not root.is_dir():
+        return []
+    problems: list[str] = []
+    for path in sorted(root.iterdir()):
+        if not fnmatchcase(path.name.lower(), "protobench-*-pyinstaller-*-windows-*"):
+            continue
+        if path.suffix.lower() == ".zip":
+            issues = windows_inventory.pyinstaller_zip_problems(path.with_suffix(""), path)
+            problems.extend(f"{path.name}: {issue}" for issue in issues)
+        elif path.is_dir() and not (path / "_internal").is_dir():
+            problems.append(f"{path.name}: missing Windows PyInstaller payload")
+    return problems
+
+
 def main(release_root: Path | None = None) -> int:
     """``python -m buildtools.licences_check``."""
     components = load_licences((RESOURCES / "licences.toml").read_bytes())
@@ -203,12 +242,13 @@ def main(release_root: Path | None = None) -> int:
     problems = check(components, needed)
     for folder, _internal in builds:
         if "-linux-" in folder.name or "-windows-" in folder.name.lower():
-            missing = uncovered_files(folder, components)
-            problems.extend(f"{folder.name}: no record for {m}" for m in missing)
-            if not missing:
+            issues = _folder_problems(folder, components)
+            problems.extend(f"{folder.name}: {issue}" for issue in issues)
+            if not issues:
                 print(f"build {folder.name}: every file has a record")
         else:
             print(f"build {folder.name}: per-file records skipped (checked by distribution)")
+    problems.extend(_pyinstaller_archives(RELEASE_DIR))
     problems.extend(_onefile_problems(release_root, components))
     for line in problems:
         print(line)

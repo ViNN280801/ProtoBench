@@ -582,7 +582,7 @@ text = "PSF-2.0.txt"
 extra_texts = ["python-windows.txt"]
 packages = []
 files = [
-    "_internal/python3.dll", "_internal/python312.dll",
+    "_internal/base_library.zip", "_internal/python3.dll", "_internal/python312.dll",
     "_internal/_asyncio.pyd", "_internal/_bz2.pyd",
     "_internal/_ctypes.pyd", "_internal/_decimal.pyd", "_internal/_elementtree.pyd",
     "_internal/_hashlib.pyd", "_internal/_lzma.pyd", "_internal/_multiprocessing.pyd",
@@ -619,6 +619,10 @@ packages = []
 files = [
     "_internal/msvcp140.dll", "_internal/msvcp140_1.dll", "_internal/msvcp140_2.dll",
     "_internal/vcruntime140.dll", "_internal/vcruntime140_1.dll",
+    "_internal/PySide6/msvcp140.dll", "_internal/PySide6/msvcp140_1.dll",
+    "_internal/PySide6/msvcp140_2.dll", "_internal/PySide6/vcruntime140.dll",
+    "_internal/PySide6/vcruntime140_1.dll",
+    "_internal/shiboken6/vcruntime140.dll", "_internal/shiboken6/vcruntime140_1.dll",
     "_internal/shiboken6/msvcp140.dll", "_internal/shiboken6/msvcp140_1.dll",
     "_internal/shiboken6/msvcp140_2.dll", "_internal/shiboken6/msvcp140_codecvt_ids.dll",
     "_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",

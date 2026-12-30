@@ -1,4 +1,4 @@
-"""Evidence for Windows Nuitka builds, collected while the bootstrap owns its payload.
+"""Evidence for Windows PyInstaller folders and live Nuitka onefile extractions.
 
 Each report belongs next to its release folder, outside the ZIP. The licence stage reads
 evidence without executing a discovered binary. A digest detects accidental report damage.
@@ -22,7 +22,7 @@ import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from importlib import metadata
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import cast
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
@@ -35,11 +35,14 @@ NATIVE = (".exe", ".dll", ".pyd")
 CATALOGUE = "protobench/resources/licences.toml"
 REPORT_SUFFIX = ".windows-files.json"
 ENTRY_DLL = "protobench_entry.dll"
+_USB_SOURCE = "libusb_package/libusb-1.0.dll"
+_USB_PATHS = {_USB_SOURCE, "libusb-1.0.dll"}
 REDIST_FILES = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll"}
 # Check each copy separately. The wheel and interpreter releases ship different MSVC builds.
 MSVC_VERSIONS = {
     "python": "14.34.31938.0",
     "numpy": "14.40.33810.0",
+    "pyside6-essentials": "14.44.35211.0",
     "shiboken6": "14.44.35211.0",
     "msvc-redist": "14.51.36247.0",
 }
@@ -184,6 +187,24 @@ def _source_path(source: Source) -> str:
     return source.path
 
 
+def _matches_destination(path: str, relative: str) -> bool:
+    """Allow only the layout changes made by the Windows builders."""
+    target = path.lower()
+    source = relative.lower()
+    if target == source or (source == _USB_SOURCE and target in _USB_PATHS):
+        return True
+    if source.startswith("pyside6/plugins/"):
+        return target == source.replace("/plugins/", "/qt-plugins/", 1)
+    if (
+        source.startswith("pyside6/qt6")
+        and source.endswith(".dll")
+        or source in {"pyside6/pyside6.abi3.dll", "shiboken6/shiboken6.abi3.dll"}
+    ):
+        return target == source.split("/", 1)[1]
+    suffix = ".cp312-win_amd64.pyd"
+    return source.endswith(suffix) and target == source.removesuffix(suffix) + ".pyd"
+
+
 def _matches_runtime(
     component: Component, source: Source, path: str, version: str | None, records: FileRecords
 ) -> bool:
@@ -195,15 +216,38 @@ def _matches_runtime(
             and source == Source("protobench", metadata.version("protobench"), ENTRY_DLL)
             and source.version == version
         )
-    if component.id in {"python-windows", "libffi-windows"}:
-        relative = ("DLLs/" if name.endswith(".pyd") or name == "libffi-8.dll" else "") + name
+    if component.id in {"python-windows", "libffi-windows", "system-openssl"}:
+        extension = name.endswith(".pyd") or component.id != "python-windows"
+        relative = ("DLLs/" if extension else "") + name
         return (
             source.provider == "python"
             and source.version == records.version("python-windows")
             and source.path.lower() == relative.lower()
         )
+    if component.id == "qt6":
+        return (
+            source.provider == "pyside6-essentials"
+            and source.version == component.version == records.version("pyside6")
+        )
+    if component.id == "numpy-openblas-windows":
+        return source.provider == "numpy" and source.version == records.version("numpy")
+    if component.id == "libusb":
+        return (
+            source.provider == "libusb-package"
+            and source.version == records.version("libusb-package")
+            and source.path.lower() == _USB_SOURCE
+        )
     if component.id != "msvc-windows":
-        return True
+        return (
+            source.provider in {normalise(p) for p in component.packages}
+            and source.version == component.version
+        )
+    return _matches_msvc(component, source, name, version, records)
+
+
+def _matches_msvc(
+    component: Component, source: Source, name: str, version: str | None, records: FileRecords
+) -> bool:
     if version != MSVC_VERSIONS.get(source.provider) or version not in component.version.split(
         ", "
     ):
@@ -215,7 +259,9 @@ def _matches_runtime(
             and re.fullmatch(r"Microsoft\.VC14[0-9]\.CRT/" + re.escape(name), source.path)
             is not None
         )
-    if name.startswith("shiboken6/"):
+    if name.startswith("pyside6/"):
+        provider, owner = "pyside6-essentials", "pyside6"
+    elif name.startswith("shiboken6/"):
         provider, owner = "shiboken6", "shiboken6"
     elif name.startswith("numpy.libs/"):
         provider, owner = "numpy", "numpy"
@@ -249,16 +295,11 @@ def _native_row(
         owners.update(recorded)
         if not recorded:
             problems.append("source has no record")
+        if not _matches_destination(path, relative):
+            problems.append("source path differs from destination")
         for component in recorded:
-            providers = {normalise(p) for p in component.packages}
             if not _matches_runtime(component, source, path, version, records):
                 problems.append(f"{component.id} source or version differs from catalogue")
-            elif (
-                component.id != "protobench"
-                and source.provider in providers
-                and source.version != component.version
-            ):
-                problems.append(f"{component.id} version differs from catalogue")
     if not owners:
         problems.append("no record")
     if len(owners) > 1:
@@ -271,6 +312,76 @@ def _native_row(
         "records": sorted(c.id for c in owners),
         "problems": sorted(set(problems)),
     }
+
+
+def _source_notices() -> dict[str, str]:
+    return {
+        path.relative_to(package.RESOURCES.parent.parent).as_posix(): sha256(path)
+        for path in (package.RESOURCES / "licences").rglob("*.txt")
+    }
+
+
+def _folder_notices(files: dict[str, Path]) -> list[str]:
+    problems: list[str] = []
+    catalogue = files.get(CATALOGUE)
+    if catalogue is None or sha256(catalogue) != sha256(package.RESOURCES / "licences.toml"):
+        problems.append("missing or changed PyInstaller licence catalogue")
+    expected = _source_notices()
+    bundled = {
+        name: sha256(file)
+        for name, file in files.items()
+        if name.startswith("protobench/resources/licences/") and name.endswith(".txt")
+    }
+    for name in sorted(expected.keys() | bundled.keys()):
+        if expected.get(name) != bundled.get(name):
+            problems.append(f"missing, changed or unexpected PyInstaller notice: {name}")
+    return problems
+
+
+def _required_folder_files(folder: Path, files: dict[str, Path]) -> list[str]:
+    required = {
+        "base_library.zip",
+        "python312.dll",
+        "_ssl.pyd",
+        "libcrypto-3.dll",
+        "libssl-3.dll",
+        "pyside6/plugins/platforms/qwindows.dll",
+    }
+    names = {name.lower() for name in files}
+    missing = required - names
+    if not _USB_PATHS.intersection(names):
+        missing.add(_USB_SOURCE)
+    exe = folder / "ProtoBench.exe"
+    if not os.path.lexists(exe) or not stat.S_ISREG(_mode(exe)) or not exe.stat().st_size:
+        missing.add(exe.name)
+    return [f"missing Windows PyInstaller file: {name}" for name in sorted(missing)]
+
+
+def check_pyinstaller(folder: Path, components: Iterable[Component]) -> list[str]:
+    """Compare actual folder contents to installed sources, without running the program."""
+    records = FileRecords(components, windows=True)
+    internal = folder / "_internal"
+    try:
+        files = {p.relative_to(internal).as_posix(): p for p in _files(internal)}
+        problems = _folder_notices(files)
+        native = {n: p for n, p in files.items() if n.lower().endswith(NATIVE)}
+        problems.extend(_required_folder_files(folder, files))
+        builder = records.version("pyinstaller-bootloader")
+        if not builder or f"-pyinstaller-{builder}-" not in folder.name.lower():
+            problems.append("missing or mismatched PyInstaller bootloader record")
+        sources = source_index({p.stat().st_size for p in native.values()}, native)
+        for name, path in sorted(native.items()):
+            digest = sha256(path)
+            expected = _USB_SOURCE if name.lower() in _USB_PATHS else name.lower()
+            matches = [s for s in sources.get(digest, ()) if _source_path(s).lower() == expected]
+            version = file_version(path) if matches else None
+            row = _native_row(name, digest, version, matches, records)
+            issues = cast(list[str], row["problems"])
+            if issues:
+                problems.append(f"{name}: {', '.join(issues)}")
+        return problems
+    except (OSError, RuntimeError) as exc:
+        return [f"invalid Windows PyInstaller payload: {exc}"]
 
 
 class Snapshot:
@@ -409,10 +520,7 @@ def _problems(body: dict[str, object], components: Iterable[Component]) -> list[
     runtime = catalogue.get("nuitka-runtime")
     if runtime is None or runtime.version != body["builder_version"]:
         problems.append("missing or mismatched Nuitka runtime record")
-    notices = {
-        path.relative_to(package.RESOURCES.parent.parent).as_posix(): sha256(path)
-        for path in (package.RESOURCES / "licences").rglob("*.txt")
-    }
+    notices = _source_notices()
     if not notices or body["notices"] != notices:
         problems.append("onefile notices differ from the checked source texts")
     records = FileRecords(catalogue.values(), windows=True)
@@ -461,6 +569,51 @@ def _zip_entry(entry: ZipInfo, name: str, kind: int) -> bool:
     )
 
 
+def _member_digest(archive: ZipFile, entry: ZipInfo) -> str:
+    with archive.open(entry) as member:
+        actual = hashlib.sha256()
+        while chunk := member.read(1024 * 1024):
+            actual.update(chunk)
+        return actual.hexdigest()
+
+
+def _check_folder_member(entry: ZipInfo, file: Path, archive: ZipFile) -> bool:
+    if not _zip_entry(entry, entry.filename, stat.S_IFREG):
+        return False
+    if entry.file_size != file.stat().st_size:
+        return False
+    return _member_digest(archive, entry) == sha256(file)
+
+
+def pyinstaller_zip_problems(folder: Path, path: Path) -> list[str]:
+    """Match the complete ZIP to the folder. Never extract or trust member paths."""
+    try:
+        if not stat.S_ISREG(_mode(path)) or path.stat().st_nlink != 1:
+            return ["expected a regular Windows PyInstaller ZIP"]
+        files = {p.relative_to(folder.parent).as_posix(): p for p in _files(folder)}
+        directories = {
+            parent.as_posix() + "/"
+            for name in files
+            for parent in PurePosixPath(name).parents
+            if parent.parts
+        }
+        total = sum(p.stat().st_size for p in files.values())
+        if not files or path.stat().st_size > total + max(1024 * 1024, total // 20):
+            return ["invalid Windows PyInstaller ZIP size"]
+        with ZipFile(path) as archive:
+            for entry in archive.infolist():
+                name = entry.filename
+                if name in directories and _zip_entry(entry, name, stat.S_IFDIR):
+                    if entry.file_size:
+                        return ["nonempty Windows ZIP directory"]
+                    directories.remove(name)
+                elif name not in files or not _check_folder_member(entry, files.pop(name), archive):
+                    return ["unexpected or changed Windows PyInstaller ZIP member"]
+        return ["incomplete Windows PyInstaller ZIP"] if files else []
+    except (BadZipFile, OSError, ValueError, RuntimeError, EOFError, zlib.error):
+        return ["invalid Windows PyInstaller ZIP or missing release folder"]
+
+
 def _zip_problems(path: Path, exe: Path, digest: str) -> list[str]:
     """Check an existing sibling ZIP, including one left behind by --no-package."""
     prefix = exe.parent.name + "/"
@@ -481,12 +634,8 @@ def _zip_problems(path: Path, exe: Path, digest: str) -> list[str]:
                 return ["expected one packaged executable in Windows ZIP"]
             if files[0].file_size != exe.stat().st_size:
                 return ["Windows ZIP executable size differs from the release"]
-            with archive.open(files[0]) as member:
-                actual = hashlib.sha256()
-                while chunk := member.read(1024 * 1024):
-                    actual.update(chunk)
-                if actual.hexdigest() != digest:
-                    return ["Windows ZIP executable differs from the checked release"]
+            if _member_digest(archive, files[0]) != digest:
+                return ["Windows ZIP executable differs from the checked release"]
     except (BadZipFile, OSError, ValueError, RuntimeError, EOFError, zlib.error):
         return ["invalid Windows ZIP"]
     return []

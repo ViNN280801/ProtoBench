@@ -481,6 +481,39 @@ def _pyinstaller_cmd(
     return cmd
 
 
+# Windows 10 and later provide the UCRT. PyInstaller may collect additional
+# forwarders from unrelated programs on PATH. Never copy them to the release.
+# https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment
+_WINDOWS_OMISSIONS = {
+    "ucrtbase.dll",
+    # The app uses local Qt sockets and raster plots. Skip the Qt hook's host
+    # OpenSSL pair and Mesa fallback, keeping CPython SSL and Qt's Schannel plugin.
+    "libcrypto-3-x64.dll",
+    "libssl-3-x64.dll",
+    "pyside6/opengl32sw.dll",
+    "pyside6/plugins/imageformats/qpdf.dll",
+    *(
+        f"api-ms-win-core-{name}.dll"
+        for name in (
+            "console-l1-1-0", "datetime-l1-1-0", "debug-l1-1-0", "errorhandling-l1-1-0",
+            "file-l1-1-0", "file-l1-2-0", "file-l2-1-0", "handle-l1-1-0", "heap-l1-1-0",
+            "interlocked-l1-1-0", "libraryloader-l1-1-0", "localization-l1-2-0",
+            "memory-l1-1-0", "namedpipe-l1-1-0", "processenvironment-l1-1-0",
+            "processthreads-l1-1-0", "processthreads-l1-1-1", "profile-l1-1-0",
+            "rtlsupport-l1-1-0", "string-l1-1-0", "synch-l1-1-0", "synch-l1-2-0",
+            "sysinfo-l1-1-0", "timezone-l1-1-0", "util-l1-1-0",
+        )
+    ),
+    *(
+        f"api-ms-win-crt-{name}-l1-1-0.dll"
+        for name in (
+            "conio", "convert", "environment", "filesystem", "heap", "locale", "math",
+            "process", "runtime", "stdio", "string", "time", "utility",
+        )
+    ),
+}  # fmt: skip
+
+
 def pyinstaller(
     target: Target,
     *,
@@ -508,8 +541,17 @@ def pyinstaller(
         shutil.rmtree(folder)
     out_root.mkdir(parents=True, exist_ok=True)
     built = work / "dist" / (f"{NAME}.app" if sys.platform == "darwin" else NAME)
+
+    def skip_windows_files(directory: str, names: list[str]) -> set[str]:
+        relative = Path(directory).relative_to(built)
+        return {name for name in names if (relative / name).as_posix().lower() in omissions}
+
+    omissions = {"_internal/" + name for name in _WINDOWS_OMISSIONS}
     shutil.copytree(
-        built, folder / built.name if sys.platform == "darwin" else folder, symlinks=True
+        built,
+        folder / built.name if sys.platform == "darwin" else folder,
+        symlinks=True,
+        ignore=skip_windows_files if sys.platform == "win32" else None,
     )
     if sys.platform.startswith("linux"):
         dropped = prune_linux(folder)
@@ -1073,7 +1115,10 @@ def check_build(folder: Path) -> list[str]:
         return ["build checks skipped on macOS"]
     notes = check_lazy_modules(folder)
     if sys.platform == "win32":
+        from buildtools.licences_check import verify_windows_folder
+
         check_windows_version(folder / exe_name())
+        verify_windows_folder(folder)
     if sys.platform.startswith("linux"):
         check_platform_plugin(folder)
         notes.append("libqxcb.so: every library found")

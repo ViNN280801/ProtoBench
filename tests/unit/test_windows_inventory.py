@@ -454,6 +454,44 @@ def test_entry_plugin_writes_digest_once_from_compiler_output(
         plugin.onStandaloneBinary(str(entry))
 
 
+@pytest.mark.parametrize(
+    ("path", "provider", "version", "source"),
+    [
+        (PLUGIN, "pyside6-essentials", "6.9.3", "PySide6/plugins/platforms/qwindows.dll"),
+        ("qt6core.dll", "pyside6-essentials", "6.9.3", "PySide6/Qt6Core.dll"),
+        ("pyside6.abi3.dll", "pyside6-essentials", "6.9.3", "PySide6/pyside6.abi3.dll"),
+        ("PySide6/QtCore.pyd", "pyside6-essentials", "6.9.3", "PySide6/QtCore.pyd"),
+        ("shiboken6.abi3.dll", "shiboken6", "6.9.3", "shiboken6/shiboken6.abi3.dll"),
+        ("hid.pyd", "hidapi", "0.16.0", "hid.cp312-win_amd64.pyd"),
+        ("numpy/random/mtrand.pyd", "numpy", "2.5.5", "numpy/random/mtrand.cp312-win_amd64.pyd"),
+        (
+            "numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+            "numpy",
+            "2.5.5",
+            "numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+        ),
+    ],
+)
+def test_native_aliases_retain_the_original_path_provider_and_version(
+    path: str, provider: str, version: str, source: str
+) -> None:
+    catalogue = load_licences((package.RESOURCES / "licences.toml").read_bytes())
+    files = licences_check.FileRecords(catalogue, windows=True)
+
+    def issues(destination: str, origin: inventory.Source) -> object:
+        return inventory._native_row(destination, "c" * 64, None, [origin], files)["problems"]
+
+    installed = inventory.Source(provider, version, source)
+    assert not issues(path, installed)
+    assert issues(path, inventory.Source("other", version, source))
+    assert issues(path, inventory.Source(provider, "different", source))
+    assert issues("unexpected/" + path, installed)
+    if path == PLUGIN:
+        assert issues(
+            path, inventory.Source(provider, version, source.replace("qwindows", "qminimal"))
+        )
+
+
 def test_missing_redist_points_to_the_developer_shell() -> None:
     components = load_licences((package.RESOURCES / "licences.toml").read_bytes())
     records = licences_check.FileRecords(components, windows=True)

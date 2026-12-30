@@ -80,6 +80,14 @@ def _check_and_pack(
             packages.append(image)
         else:
             packages.append(package.zip_folder(folder))
+    if sys.platform == "win32":
+        from buildtools.windows_inventory import pyinstaller_zip_problems
+
+        archive = folder.with_name(folder.name + ".zip")
+        if not no_package or archive.exists() or archive.is_symlink():
+            problems = pyinstaller_zip_problems(folder, archive)
+            if problems:
+                raise RuntimeError("\n".join(problems))
     package.report(folder, packages)
     return 0
 

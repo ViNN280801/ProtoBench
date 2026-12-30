@@ -675,9 +675,7 @@ class DeployStubs:
         return src
 
     def zip_folder(self, folder: Path) -> Path:
-        z = folder.parent / f"{folder.name}.zip"
-        z.write_bytes(b"zip")
-        return z
+        return Path(shutil.make_archive(str(folder), "zip", folder.parent, folder.name))
 
     def report(self, folder: Path, packages: list[Path]) -> None:
         self.reports.append(list(packages))

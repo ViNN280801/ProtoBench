@@ -23,7 +23,7 @@ from support import needs_symlinks
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from buildtools import licences_check, package  # noqa: E402
+from buildtools import licences_check, package, windows_inventory  # noqa: E402
 from protobench.application.licences import Component, load_licences  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -679,10 +679,15 @@ def test_every_licence_text_is_used_by_a_record() -> None:
 WINDOWS_FILE_RECORDS = {
     "ProtoBench.exe": "pyinstaller-bootloader",
     "_internal/numpy/random/mtrand.cp312-win_amd64.pyd": "numpy",
-    "_internal/base_library.zip": "python",
+    "_internal/base_library.zip": "python-windows",
     "_internal/python312.dll": "python-windows",
     "_internal/_ssl.pyd": "python-windows",
     "_internal/select.pyd": "python-windows",
+    "_internal/PySide6/msvcp140.dll": "msvc-windows",
+    "_internal/PySide6/msvcp140_1.dll": "msvc-windows",
+    "_internal/PySide6/msvcp140_2.dll": "msvc-windows",
+    "_internal/PySide6/vcruntime140.dll": "msvc-windows",
+    "_internal/PySide6/vcruntime140_1.dll": "msvc-windows",
     "_internal/libcrypto-3.dll": "system-openssl",
     "_internal/libusb_package/libusb-1.0.dll": "libusb",
     "_internal/hid.cp312-win_amd64.pyd": "hidapi",
@@ -735,14 +740,9 @@ def test_numpy_windows_extensions_and_openblas_require_their_own_records(tmp_pat
 
 
 def test_windows_file_patterns_identify_the_component() -> None:
-    components = shipped()
+    records = licences_check.FileRecords(shipped(), windows=True)
     for relative, expected in WINDOWS_FILE_RECORDS.items():
-        matching = [
-            component.id
-            for component in components
-            if any(fnmatchcase(relative, pattern) for pattern in component.files)
-        ]
-        assert matching == [expected], relative
+        assert {component.id for component in records.match(relative)} == {expected}, relative
 
 
 def test_windows_build_checks_file_records_and_distributions(
@@ -751,6 +751,8 @@ def test_windows_build_checks_file_records_and_distributions(
     """Check a Windows folder on any host, including case variations in DLL names."""
     name = "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-windows-x86_64"
     folder = tmp_path / name
+    # This fixture checks paths only. Real DLL contents have a separate inventory test.
+    monkeypatch.setattr(windows_inventory, "check_pyinstaller", lambda *_: [])
     for relative in (*WINDOWS_FILE_RECORDS, "_internal/LIBSSL-3.DLL"):
         file = folder / relative
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -780,8 +782,8 @@ def test_windows_build_reports_every_unknown_file_and_package(
         "_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86009.dll",
         "_internal/numpy.libs/libscipy_openblas64_-unverified.dll",
         "_internal/numpy.libs/extra/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
-        "_internal/shiboken6/vcruntime140.dll",
-        "_internal/PySide6/msvcp140.dll",
+        "_internal/shiboken6/vcruntime140_2.dll",
+        "_internal/PySide6/msvcp140_3.dll",
         "_internal/PySide6/opengl32sw.dll",
         "_internal/numpy/random/mtrand.cp312-win_amm64.pyd",
         "_internal/numpy/random/subdir/mtrand.cp312-win_amd64.pyd",

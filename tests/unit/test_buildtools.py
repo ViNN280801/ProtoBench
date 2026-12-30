@@ -978,6 +978,9 @@ def test_check_build_runs_the_lazy_modules_and_on_linux_the_platform_plugin(
         calls.append("lazy")
         return ["numpy: in the program"]
 
+    from buildtools import licences_check
+
+    monkeypatch.setattr(licences_check, "verify_windows_folder", lambda _: calls.append("licences"))
     monkeypatch.setattr(package, "check_lazy_modules", lazy)
     monkeypatch.setattr(
         package, "check_windows_version", lambda program: calls.append(program.name)
@@ -990,7 +993,7 @@ def test_check_build_runs_the_lazy_modules_and_on_linux_the_platform_plugin(
     calls.clear()
     monkeypatch.setattr(sys, "platform", "win32")
     assert package.check_build(tmp_path) == ["numpy: in the program"]
-    assert calls == ["lazy", "ProtoBench.exe"]
+    assert calls == ["lazy", "ProtoBench.exe", "licences"]
     calls.clear()
     monkeypatch.setattr(sys, "platform", "darwin")
     assert "skipped" in package.check_build(tmp_path)[0]
@@ -1108,6 +1111,9 @@ class DeployCalls:
         monkeypatch.setattr(frozen_serial_smoke, "run", self.serial_smoke)
         monkeypatch.setattr(package, "appimage", self.appimage)
         monkeypatch.setattr(package, "runtime_sources", self.runtime_sources)
+        from buildtools import windows_inventory
+
+        monkeypatch.setattr(windows_inventory, "pyinstaller_zip_problems", lambda *_: [])
         monkeypatch.setattr(package, "zip_folder", lambda folder: Path("x.zip"))
         monkeypatch.setattr(
             package, "report", lambda folder, packages: self.reported.append(packages)

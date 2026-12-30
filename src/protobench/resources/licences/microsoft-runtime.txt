@@ -7,7 +7,7 @@ does not grant rights to these components. Microsoft licence terms apply.
 Runtime versions and distribution sources
   14.34.31938.0   CPython for Windows, VCRUNTIME140 and VCRUNTIME140_1
   14.40.33810.0   NumPy for Windows, private copy of MSVCP140
-  14.44.35211.0   Shiboken, MSVCP140 and companion DLLs
+  14.44.35211.0   PySide6 and Shiboken, MSVCP140, VCRUNTIME140 and companions
   14.51.36247.0   Visual C++ Redistributable, MSVCP140 and companion DLLs
 
 Microsoft runtime licence terms
