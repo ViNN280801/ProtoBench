@@ -72,9 +72,7 @@ def test_unsupported_system_never_loads_winmm(
     winmm.timeBeginPeriod.assert_not_called()
 
 
-def test_missing_api_does_not_block_the_wait(
-    winmm: Mock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_missing_api_does_not_block_the_wait(winmm: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
     from protobench.infrastructure.transports import timing
 
     loader = Mock(side_effect=OSError("unavailable"))
@@ -85,9 +83,7 @@ def test_missing_api_does_not_block_the_wait(
 
 
 @pytest.mark.parametrize("failure", [97, OSError("unavailable")])
-def test_failed_begin_never_releases_a_foreign_request(
-    winmm: Mock, failure: int | OSError
-) -> None:
+def test_failed_begin_never_releases_a_foreign_request(winmm: Mock, failure: int | OSError) -> None:
     from protobench.infrastructure.transports import timing
 
     winmm.timeBeginPeriod.side_effect = [failure]
