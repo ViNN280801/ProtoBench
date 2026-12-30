@@ -928,13 +928,12 @@ def test_message_wording(
 
 def test_every_code_is_in_both_dictionaries() -> None:
     import tomllib
-    from pathlib import Path
 
-    import protobench
+    from protobench_ui.resource_files import read_resource
 
-    locales = Path(protobench.__file__).parent / "resources" / "locales"
     for language in ("en", "ru"):
-        table = tomllib.loads((locales / f"{language}.toml").read_text("utf-8"))["expr"]["error"]
+        data = read_resource("locales", f"{language}.toml")
+        table = tomllib.loads(data.decode("utf-8"))["expr"]["error"]
         assert {f"expr.error.{key}" for key in table} == {code.value for code in Code}
 
 

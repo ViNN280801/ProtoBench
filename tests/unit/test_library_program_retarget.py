@@ -27,17 +27,9 @@ from protobench.domain.model.experiment_preflight import BoundProtocol, prefligh
 from protobench.domain.validation import Level
 from protobench.infrastructure.formats import ExperimentCodec, experiment_tree
 from protobench.infrastructure.protocol_editor import EditorFiles
+from protobench_ui.resource_files import read_resource
 
 pytestmark = pytest.mark.unit
-
-SCHEMA_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "src"
-    / "protobench"
-    / "resources"
-    / "schemas"
-    / "experiment-v1.json"
-)
 
 
 def _protocol_draft(protocol_id: str, version: str, name: str) -> Draft:
@@ -248,7 +240,7 @@ def test_retarget_schema_and_preflight_with_cloned_protocol(tmp_path: Path) -> N
     files = EditorFiles(lazy.load, "0.1.0.0", bundle)
     original_draft = _protocol_draft("proto_orig", "2024-01-15", "Synthetic proto_orig")
     doc = files.codec.validate(original_draft.tree())
-    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    schema = json.loads(read_resource("schemas", "experiment-v1.json"))
     validator = Draft202012Validator(schema)
 
     prog_model = _program_model("proto_orig", "2024-01-15", "proto_orig.json")
