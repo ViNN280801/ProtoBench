@@ -16,12 +16,19 @@ from typing import Any
 
 from buildtools.workspace import MEMBERS, MODULES, source_roots
 
-# The transport split changes only local packages. Pin both full manifest sets
-# for this comparison so no later dependency or tooling change can use it.
-TRANSPORT_TRANSITION = (
-    "0f3a00b74485576840655392d108edfd7fae114b9a0af426d8ea7c14ef7d490b",
-    "6425f0eb59842454b115774923efd8c9960620af5903b95d95d6e5f41756b2d7",
-)
+# Each pair pins both full manifest sets. Later dependency or tooling changes
+# cannot reuse an exception for a local package split.
+_WITH_TRANSPORTS = "6425f0eb59842454b115774923efd8c9960620af5903b95d95d6e5f41756b2d7"
+TRANSITIONS = {
+    (2, 3): (
+        "0f3a00b74485576840655392d108edfd7fae114b9a0af426d8ea7c14ef7d490b",
+        _WITH_TRANSPORTS,
+    ),
+    (3, 4): (
+        _WITH_TRANSPORTS,
+        "640055955d6c61861ea35eddef378b32071945e55eead249fcd37e5e6a8ddd5c",
+    ),
+}
 _LIBRARIES = [f"{member}/pyproject.toml" for member in MEMBERS]
 
 # The original transition predates transports.
@@ -174,11 +181,11 @@ def manifest_digest(root: Path, members: int) -> str:
 
 def revision_sources(root: Path) -> tuple[Path, ...]:
     """A complete monolith or workspace, never a mix with installed packages."""
-    sources = source_roots(root)
-    if not (root / "packages/transports").exists():
-        sources = (
-            sources[:3] if any((root / p).exists() for p in _ORIGINAL_MEMBERS) else sources[:1]
-        )
+    # Each split appended a library. Core and frames arrived together.
+    count = sum((root / member).exists() for member in MEMBERS)
+    if count == 1:
+        return ()
+    sources = source_roots(root)[: count + 1]
     for path, name in zip(sources, ("protobench", *MODULES), strict=False):
         init = path / name / "__init__.py"
         if not init.is_file() or not init.resolve().is_relative_to(root.resolve()):
@@ -192,8 +199,9 @@ def compatible(base: Path, root: Path) -> bool:
     if not archived or not current:
         return False
     counts = len(archived) - 1, len(current) - 1
-    if counts == (2, 3):
-        return (manifest_digest(base, 2), manifest_digest(root, 3)) == TRANSPORT_TRANSITION
+    if counts in TRANSITIONS:
+        pair = manifest_digest(base, counts[0]), manifest_digest(root, counts[1])
+        return pair == TRANSITIONS[counts]
     if counts == (0, 2):
         try:
             return _transition(base, root)

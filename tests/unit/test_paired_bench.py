@@ -199,13 +199,16 @@ def test_archive_materializes_offline_and_isolates_imports(
     )
 
 
-@pytest.mark.parametrize("count", [0, 2, 3])
+LIBRARIES = ("core", "frames", "transports", "observation")
+
+
+@pytest.mark.parametrize("count", [0, 2, 3, 4])
 def test_each_revision_uses_only_its_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
     root = tmp_path / "revision"
     installed = tmp_path / "installed"
-    for index, name in enumerate(("core", "frames", "transports")):
+    for index, name in enumerate(LIBRARIES):
         sibling = installed / f"protobench_{name}"
         sibling.mkdir(parents=True)
         (sibling / "__init__.py").write_text("origin = 'installed'", "utf-8")
@@ -221,14 +224,14 @@ def test_each_revision_uses_only_its_packages(
     probe = f"""
 import sys
 sys.path.append({str(installed)!r})
-for package in ("protobench_core", "protobench_frames", "protobench_transports"):
+for package in {tuple("protobench_" + name for name in LIBRARIES)!r}:
     try:
         print(__import__(package).origin)
     except ModuleNotFoundError:
         print("absent")
 """
     _, output = bench._timed([sys.executable, "-c", probe], root)
-    assert output.splitlines() == ["revision"] * count + ["absent"] * (3 - count)
+    assert output.splitlines() == ["revision"] * count + ["absent"] * (len(LIBRARIES) - count)
 
 
 def revision_files(*, split: bool, marker: str = "current") -> dict[str, bytes]:
@@ -418,46 +421,46 @@ def test_archives_reject_unrelated_changes_and_incomplete_packages(
             pass
 
 
-def transport_revision_files() -> dict[str, bytes]:
+def workspace_revision_files(count: int) -> dict[str, bytes]:
     files = revision_files(split=True)
-    files["packages/transports/src/protobench_transports/__init__.py"] = b""
-    files["packages/transports/pyproject.toml"] = b'[project]\nname = "protobench-transports"\n'
-    files["uv.lock"] += b'\n[[package]]\nname = "protobench-transports"\n'
+    for name in LIBRARIES[2:count]:
+        files[f"packages/{name}/src/protobench_{name}/__init__.py"] = b""
+        dist = f'name = "protobench-{name}"\n'.encode()
+        files[f"packages/{name}/pyproject.toml"] = b"[project]\n" + dist
+        files["uv.lock"] += b"\n[[package]]\n" + dist
     return files
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "pyproject.toml",
-        "uv.lock",
-        "packages/core/pyproject.toml",
-        "packages/frames/pyproject.toml",
-        "packages/transports/pyproject.toml",
-    ],
-)
-def test_transport_layout_checks_every_manifest(tmp_path: Path, path: str) -> None:
+@pytest.mark.parametrize("count", [3, 4])
+def test_workspace_layout_checks_every_manifest(tmp_path: Path, count: int) -> None:
     base, current = tmp_path / "base", tmp_path / "current"
-    for name, data in transport_revision_files().items():
+    for name, data in workspace_revision_files(count).items():
         for tree in (base, current):
             (tree / name).parent.mkdir(parents=True, exist_ok=True)
             (tree / name).write_bytes(data if tree == base else data.replace(b"\n", b"\r\n"))
     assert bench_workspace.compatible(base, current)
-    (current / path).write_bytes((current / path).read_bytes() + b"# changed")
-    assert not bench_workspace.compatible(base, current)
+    for path in (current / "uv.lock", *current.rglob("pyproject.toml")):
+        data = path.read_bytes()
+        path.write_bytes(data + b"# changed")
+        assert not bench_workspace.compatible(base, current), path
+        path.write_bytes(data)
 
 
-def test_transport_transition_checks_both_trees(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("counts", [(2, 3), (3, 4)])
+def test_workspace_transition_checks_both_trees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counts: tuple[int, int]
 ) -> None:
     base, current = tmp_path / "base", tmp_path / "current"
-    for tree, files in ((base, revision_files(split=True)), (current, transport_revision_files())):
-        for name, data in files.items():
+    for tree, count in zip((base, current), counts, strict=True):
+        for name, data in workspace_revision_files(count).items():
             (tree / name).parent.mkdir(parents=True, exist_ok=True)
             (tree / name).write_bytes(data)
     assert not bench_workspace.compatible(base, current)
-    pair = bench_workspace.manifest_digest(base, 2), bench_workspace.manifest_digest(current, 3)
-    monkeypatch.setattr(bench_workspace, "TRANSPORT_TRANSITION", pair)
+    pair = (
+        bench_workspace.manifest_digest(base, counts[0]),
+        bench_workspace.manifest_digest(current, counts[1]),
+    )
+    monkeypatch.setitem(bench_workspace.TRANSITIONS, counts, pair)
     assert bench_workspace.compatible(base, current)
     assert not bench_workspace.compatible(current, base)
     for tree in (base, current):
@@ -472,7 +475,8 @@ def test_transport_transition_checks_both_trees(
                 path.write_bytes(data + b"\n# changed")
             assert not bench_workspace.compatible(base, current)
             path.write_bytes(data)
-    (current / "packages/transports/src/protobench_transports/__init__.py").unlink()
+    name = LIBRARIES[counts[1] - 1]
+    (current / f"packages/{name}/src/protobench_{name}/__init__.py").unlink()
     assert not bench_workspace.compatible(base, current)
 
 
