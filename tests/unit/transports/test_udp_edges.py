@@ -12,7 +12,7 @@ from support import private_attribute
 
 from protobench.domain.network import NetworkError, UdpSettings
 from protobench.domain.transport import ControlKind, ControlOp
-from protobench.infrastructure.transports.udp import backend as udp_module
+from protobench_transports.backends.udp import backend as udp_module
 from protobench.infrastructure.transports.udp.backend import UdpBackend
 
 

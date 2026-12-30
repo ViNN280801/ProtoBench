@@ -12,7 +12,7 @@ from support import private_attribute
 
 from protobench.domain.network import NetworkError, TlsSettings
 from protobench.infrastructure.transports.clock import PerfCounterClock
-from protobench.infrastructure.transports.tcp import tls as tls_module
+from protobench_transports.backends.tcp import tls as tls_module
 
 FIXTURES = Path(__file__).resolve().parents[2] / "data" / "tls"
 

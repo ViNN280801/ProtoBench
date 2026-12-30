@@ -17,7 +17,7 @@ from support import private_attribute
 
 from protobench.domain.network import NetworkError, TcpSettings, TlsSettings
 from protobench.domain.transport import Chunk, ControlKind, ControlOp
-from protobench.infrastructure.transports.tcp import backend as tcp_module
+from protobench_transports.backends.tcp import backend as tcp_module
 from protobench.infrastructure.transports.tcp.backend import (
     TcpClientBackend,
     TcpServerBackend,

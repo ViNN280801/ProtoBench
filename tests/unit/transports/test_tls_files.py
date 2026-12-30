@@ -12,7 +12,7 @@ import pytest
 from support import needs_symlinks
 
 from protobench.domain.network import NetworkError
-from protobench.infrastructure.transports.tcp import tls_files
+from protobench_transports.backends.tcp import tls_files
 from protobench.infrastructure.transports.tcp.tls_files import (
     MAX_PEM_BYTES,
     private_snapshot,

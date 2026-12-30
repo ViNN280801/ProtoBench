@@ -718,7 +718,7 @@ def test_panel_recovers_only_bad_multicast_groups(
 def test_tls_file_errors_are_local_and_checked_off_gui(
     qtbot: QtBot, ctx: UiContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from protobench.infrastructure.transports.tcp import tls
+    from protobench_transports.backends.tcp import tls
     from protobench.infrastructure.transports.tcp.tls_files import read_pem_bytes
 
     reads: list[int] = []

@@ -462,7 +462,7 @@ def test_targeted_matcher_keeps_other_peers_separate(*, cancel: bool) -> None:
 
 
 def test_plain_option_failure_never_reports_a_tls_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.infrastructure.transports.tcp import backend as tcp
+    from protobench_transports.backends.tcp import backend as tcp
 
     calls = 0
 

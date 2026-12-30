@@ -12,10 +12,9 @@ from __future__ import annotations
 import socket
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol
+from typing import Any
 
 from protobench.domain.devices import (
     ChannelKind,
@@ -27,49 +26,17 @@ from protobench.domain.devices import (
 )
 from protobench.infrastructure.discovery.common import PropList, timed_scan
 from protobench.infrastructure.discovery.sysfs import Sysfs, parse_hex, parse_int
+from protobench_transports.backends.network_snapshot import (
+    AddrInfo as AddrInfo,
+    NetSnapshot as NetSnapshot,
+    StatsInfo as StatsInfo,
+)
 
 SOURCE = "psutil"
 WARNING_NO_RAW = "devices.warning.no_raw_privilege"
 CAP_NET_RAW = 13
 ARPHRD = {1: "ethernet", 772: "loopback", 65534: "tunnel", 768: "tunnel", 776: "tunnel", 512: "ppp"}
 ASSIGN = {0: "permanent", 1: "random", 2: "stolen", 3: "set"}
-
-
-class AddrInfo(Protocol):
-    """psutil ``snicaddr`` (a named tuple: read-only fields)."""
-
-    @property
-    def family(self) -> int: ...
-    @property
-    def address(self) -> str: ...
-    @property
-    def netmask(self) -> str | None: ...
-    @property
-    def broadcast(self) -> str | None: ...
-
-
-class StatsInfo(Protocol):
-    """psutil ``snicstats`` (7.x has ``flags``)."""
-
-    @property
-    def isup(self) -> bool: ...
-    @property
-    def duplex(self) -> int: ...
-    @property
-    def speed(self) -> int: ...
-    @property
-    def mtu(self) -> int: ...
-
-
-@dataclass(frozen=True, slots=True)
-class NetSnapshot:
-    """One read of the interface tables."""
-
-    addrs: Mapping[str, Sequence[AddrInfo]]
-    stats: Mapping[str, StatsInfo]
-    link_family: int | None = None
-    guids: Mapping[str, str] | None = None
-    npcap: bool | None = None
 
 
 def psutil_snapshot(
