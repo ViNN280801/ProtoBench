@@ -58,6 +58,7 @@ from protobench.application.protocol_editor import ProtocolFiles
 from protobench.domain.devices import ChannelKind
 from protobench.domain.usb import UsbSettings, HidSettings
 from protobench.infrastructure.transports.usb import UsbBackend, HidBackend, UsbError
+from protobench_transports.backends.usb import bundled_libusb
 from protobench.domain.validation import Issue, issue
 from protobench.infrastructure.discovery.factory import build_discoveries
 from protobench.infrastructure.discovery.poller import DiscoveryPoller
@@ -525,13 +526,7 @@ def open_store(path: Path, check: StartupCheck) -> SettingsStore:
 
 def _libusb_backend() -> object | None:
     """The libusb backend of libusb-package for pyusb."""
-    module: Any = lazy.libusb_package()
-    if module.get_library_path() is None:
-        raise ImportError("libusb")
-    backend: object | None = module.get_libusb1_backend()
-    if backend is None:
-        raise ImportError("libusb")
-    return backend
+    return bundled_libusb(lazy.libusb_package)
 
 
 def splash_choices(path: Path) -> tuple[str | None, str | None]:

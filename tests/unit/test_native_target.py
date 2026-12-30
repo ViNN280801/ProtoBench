@@ -19,7 +19,7 @@ from protobench.domain.devices import (
     network_keys,
     usb_keys,
 )
-from protobench.infrastructure.transports import native
+from protobench_transports.backends import native
 from unit.test_usb_transports import HID, INFO, SETTINGS, generic
 from unit.test_usb_worker import feature
 

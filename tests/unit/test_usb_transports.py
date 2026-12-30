@@ -78,7 +78,7 @@ SETTINGS = UsbSettings(
 
 
 def test_bulk_transfer_releases_owned_driver(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.infrastructure.transports.usb import generic as usb_module
+    from protobench_transports.backends.usb import generic as usb_module
 
     # Two calls can fall on the same clock tick. Adding 0.01 to this uptime
     # then subtracting the uptime rounds the 10 ms driver timeout up to 11.
@@ -264,7 +264,7 @@ def test_reused_address_is_not_claimed(field: str, value: object) -> None:
 def test_linux_hidraw(monkeypatch: pytest.MonkeyPatch) -> None:
     import struct
     import sys
-    from protobench.infrastructure.transports.usb import hidraw
+    from protobench_transports.backends.usb import hidraw
 
     info = replace(HID, open_target="/dev/hidraw42")
     io = MagicMock(O_RDWR=2, O_NONBLOCK=4, O_NOFOLLOW=8)
@@ -323,7 +323,7 @@ def test_linux_hidraw(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_non_linux_never_opens_hidraw(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
-    from protobench.infrastructure.transports.usb import hidraw
+    from protobench_transports.backends.usb import hidraw
 
     monkeypatch.setattr(hidraw, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(hidraw, "os", None)
@@ -481,7 +481,7 @@ def test_driver_stuck_during_read_never_blocks_close() -> None:
 
 
 def test_hidraw_rechecks_identity_after_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.infrastructure.transports.usb import hid
+    from protobench_transports.backends.usb import hid
 
     opened = MagicMock()
     monkeypatch.setattr(hid, "Hidraw", opened)

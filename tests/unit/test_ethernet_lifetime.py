@@ -32,9 +32,9 @@ from protobench.domain.transport import (
     TxStatus,
 )
 from protobench.infrastructure.pcapng import packet
-from protobench.infrastructure.transports import ethernet, native
+from protobench_transports.backends import ethernet, native
 from protobench.infrastructure.transports.clock import PerfCounterClock
-from protobench.infrastructure.transports.ethernet import (
+from protobench_transports.backends.ethernet import (
     EthernetBackend,
     EthernetError,
     linux,

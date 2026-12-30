@@ -1,7 +1,5 @@
-"""Worker adapters for USB transfers and HID reports."""
+"""Compatibility imports for :mod:`protobench_transports.backends.usb`."""
 
-from protobench.infrastructure.transports.usb.base import UsbError
-from protobench.infrastructure.transports.usb.generic import UsbBackend
-from protobench.infrastructure.transports.usb.hid import HidBackend
+from protobench_transports.backends.usb import UsbBackend, HidBackend, UsbError
 
 __all__ = ["UsbBackend", "HidBackend", "UsbError"]

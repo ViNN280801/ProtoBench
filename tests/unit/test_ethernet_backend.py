@@ -14,7 +14,7 @@ import pytest
 from protobench.domain.devices import DeviceInfo, ChannelKind, Prop, ScanResult, network_keys
 from protobench.domain.ethernet import EthernetSettings, MAX_FRAME
 from protobench.infrastructure.transports.ethernet import EthernetBackend, EthernetError
-from protobench.infrastructure.transports.ethernet import linux, pcap
+from protobench_transports.backends.ethernet import linux, pcap
 
 LOCAL = "00:10:20:30:40:50"
 PEER = "02:00:00:00:00:01"
@@ -297,8 +297,8 @@ def test_pcap_abi_and_failures(platform: str) -> None:
 
 
 def test_os_and_library_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.infrastructure.transports import ethernet
-    from protobench.infrastructure.discovery import windows_network as windows
+    from protobench_transports.backends import ethernet
+    from protobench_transports.backends import windows_network as windows
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -411,7 +411,7 @@ def test_adapter_guid_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_windows_system_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
-    from protobench.infrastructure.discovery import windows_network as windows
+    from protobench_transports.backends import windows_network as windows
 
     api = Mock()
 

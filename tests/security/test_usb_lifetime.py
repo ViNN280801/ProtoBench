@@ -673,7 +673,7 @@ def test_late_usb_serial_preflight_preserves_control_budget(
     from unittest.mock import PropertyMock
     from protobench.application.transport.channel_state import UsbLocation
     from protobench.application.transport.ports import WriteNotStarted
-    from protobench.infrastructure.transports.usb import generic as adapter
+    from protobench_transports.backends.usb import generic as adapter
     from unit.test_usb_transports import cached_usb_scan
 
     many, one = cached_usb_scan(4, 5), cached_usb_scan(4)
