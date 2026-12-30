@@ -6,10 +6,14 @@ import codecs
 from collections.abc import Callable
 from dataclasses import dataclass
 from string import hexdigits
+from typing import TYPE_CHECKING
 
 from protobench_observation.exchange import Record, display_bytes
 from protobench_observation.observation import Source
 from protobench_core import ChannelKind
+
+if TYPE_CHECKING:
+    from protobench_frames import BlockValue
 
 MAX_QUERY = 4096
 MAX_MASK_BYTES = 256
@@ -139,17 +143,32 @@ def _contains_details(query: str, row: Record) -> bool:
     for key, value in row.args:
         if query in f"{key} {value}".casefold():
             return True
-    if not row.frames and not row.decoded:
-        return False
+    if not row.frames:
+        return bool(row.decoded) and _contains_decoded(query, row.decoded)
     for frame in row.frames:
         if query in (frame.command_id or "").casefold():
             return True
-    groups = (frame.decoded for frame in row.frames) if row.frames else iter((row.decoded,))
-    return any(
-        query in f"{v.id} {v.path} {str(v.value)} {v.unit or ''}".casefold()
-        for values in groups
-        for v in values
-    )
+    for frame in row.frames:
+        if _contains_decoded(query, frame.decoded):
+            return True
+    return False
+
+
+def _contains_decoded(query: str, values: tuple[BlockValue, ...]) -> bool:
+    # The displayed parts are separated by ASCII spaces. Only a query containing
+    # a space can cross one of those boundaries or match an empty trailing unit.
+    for v in values:
+        if " " in query:
+            if query in f"{v.id} {v.path} {str(v.value)} {v.unit or ''}".casefold():
+                return True
+        elif (
+            query in v.id.casefold()
+            or query in v.path.casefold()
+            or query in (v.unit or "").casefold()
+            or query in str(v.value).casefold()
+        ):
+            return True
+    return False
 
 
 def _text_search(query: str) -> _Search:

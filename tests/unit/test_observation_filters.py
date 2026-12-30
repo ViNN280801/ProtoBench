@@ -92,6 +92,19 @@ def test_fields_skip_numeric_conversions_when_looking_for_letters() -> None:
     )
 
 
+def test_fields_do_not_format_a_value_when_its_name_matches() -> None:
+    from protobench.domain.receive import BlockValue
+
+    class Unformatted(bytes):
+        def __str__(self) -> Never:
+            raise AssertionError("The field name already matched")
+
+    block = BlockValue("signal", "reply.path", "bytes", 0, 1, Unformatted(b"x"), b"x", "mV")
+    row = replace(RECORD, frames=(FrameDecode(None, False, (block,)),))
+    for query in ("SIGNAL", "reply.PATH", "MV"):
+        assert Filters(mode="fields", query=query).compile()(SOURCE, row)
+
+
 def test_fields_preserve_cell_boundaries_and_compound_values() -> None:
     from protobench.domain.receive import BlockValue
 

@@ -52,6 +52,31 @@ def test_fields_search_agrees_with_canonical_cells(
         assert Filters(query=term, mode="fields").compile()(source, row) == expected
 
 
+@given(
+    st.text(max_size=12),
+    st.text(max_size=12),
+    st.one_of(st.text(max_size=32), st.binary(max_size=32), st.floats(), st.booleans()),
+    st.text(max_size=12),
+    st.text(max_size=24),
+)
+@example("v", "x.y", "A B", "mV", "y A B m")
+@example("v", "", b"\0", "", " ")
+@example("v", "x.y", "x\ty", "V", "x\ty")
+def test_fields_match_the_formatted_decode(
+    name: str, path: str, value: str | bytes | float | bool, unit: str, query: str
+) -> None:
+    from protobench.domain.receive import BlockValue
+
+    block = BlockValue(name, path, "field", 0, 1, value, b"x", unit or None)
+    row = Record("s", 1, 2, 3, ChannelKind.USB, "rx", b"x", decoded=(block,))
+    cells = [field_value(key, SOURCE, row) for key in FIELDS if key != "data"]
+    cells.append(f"{name} {path} {str(value)} {unit}")
+    text = str(value)
+    for term in (query, name, path, text, unit, f"{path} {text}", f"{text} {unit}"):
+        expected = any(term.casefold() in cell.casefold() for cell in cells)
+        assert Filters(mode="fields", query=term).compile()(SOURCE, row) == expected
+
+
 def check(spec: Filters, raw: bytes) -> bool:
     return spec.compile()(SOURCE, Record("s", 1, 2, 3, ChannelKind.USB, "rx", raw))
 
