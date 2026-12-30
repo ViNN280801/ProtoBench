@@ -208,7 +208,11 @@ forbidden_modules = ["PySide6", "shiboken6"]
 # mutated: so far that is the i18n engine, the INI and connection file serializers, the checksums, the frame
 # builder and the expression language. The rest of the package is copied into mutants/
 # unchanged, so the tests import it from there.
-source_paths = ["src/protobench/", "packages/core/src/protobench_core/", "packages/frames/src/protobench_frames/"]
+source_paths = [
+    "src/protobench/",
+    "packages/core/src/protobench_core/",
+    "packages/frames/src/protobench_frames/",
+]
 only_mutate = [
     "packages/core/src/protobench_core/*",
     "packages/frames/src/protobench_frames/*",
@@ -222,6 +226,12 @@ only_mutate = [
     "src/protobench/domain/formats/*",
     "src/protobench/infrastructure/formats/*",
 ]
-also_copy = ["packages/core/pyproject.toml", "packages/frames/pyproject.toml", "packages/tests/", "packages/examples/", "buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
+also_copy = [
+    "packages/core/pyproject.toml", "packages/core/LICENSE", "packages/core/README.md",
+    "packages/frames/pyproject.toml", "packages/frames/LICENSE", "packages/frames/README.md",
+    "packages/frames/reveng-crc-catalogue.txt", "packages/tests/", "packages/examples/",
+    "buildtools/", "ci.py", "ci-presets.json", "deploy.py",
+    "LICENSE", "README.md", "CHANGELOG.md", "VERSIONING.md",
+]
 pytest_add_cli_args = ["-p", "no:cacheprovider", "-p", "no:xdist"]
 pytest_add_cli_args_test_selection = ["tests/unit/"]
