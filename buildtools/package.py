@@ -508,7 +508,7 @@ _WINDOWS_OMISSIONS = {
         f"api-ms-win-crt-{name}-l1-1-0.dll"
         for name in (
             "conio", "convert", "environment", "filesystem", "heap", "locale", "math",
-            "process", "runtime", "stdio", "string", "time", "utility",
+            "private", "process", "runtime", "stdio", "string", "time", "utility",
         )
     ),
 }  # fmt: skip

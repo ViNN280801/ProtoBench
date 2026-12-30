@@ -31,6 +31,7 @@ def test_windows_copy_leaves_host_files_out_of_the_release(
     omit = {
         "api-ms-win-core-file-l2-1-0.dll",
         "API-MS-Win-CRT-Time-L1-1-0.DLL",
+        "api-ms-win-crt-private-l1-1-0.dll",
         "ucrtbase.dll",
         "PySide6/opengl32sw.dll",
         "PySide6/plugins/imageformats/qpdf.dll",
@@ -40,6 +41,8 @@ def test_windows_copy_leaves_host_files_out_of_the_release(
     keep = {
         "vendor/ucrtbase.dll",
         "api-ms-win-unknown-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-2-0.dll",
+        "vendor/api-ms-win-crt-private-l1-1-0.dll",
         "PySide6/Qt6OpenGL.dll",
         "PySide6/plugins/platforms/qwindows.dll",
         "PySide6/plugins/tls/qschannelbackend.dll",
