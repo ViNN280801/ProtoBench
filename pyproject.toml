@@ -21,6 +21,7 @@ classifiers = [
 dependencies = [
     "protobench-core==0.1.0.0.dev0",
     "protobench-frames==0.1.0.0.dev0",
+    "protobench-transports==0.1.0.0.dev0",
     "PySide6-Essentials>=6.9.3,<6.10",
     # Device discovery (architecture 6.8): serial ports on every OS, network interfaces (A85).
     # Generic transfers use the bundled libusb everywhere. Linux HID uses hidraw.
@@ -79,11 +80,12 @@ environments = [
 ]
 
 [tool.uv.workspace]
-members = ["packages/core", "packages/frames"]
+members = ["packages/core", "packages/frames", "packages/transports"]
 
 [tool.uv.sources]
 protobench-core = { workspace = true }
 protobench-frames = { workspace = true }
+protobench-transports = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -106,10 +108,11 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 show_error_codes = true
-mypy_path = ["src", "tests", "packages/core/src", "packages/frames/src"]
+mypy_path = ["src", "tests", "packages/core/src", "packages/frames/src", "packages/transports/src"]
 files = [
     "src/protobench", "tests", "ci.py", "deploy.py", "buildtools",
-    "packages/core/src", "packages/frames/src", "packages/examples", "packages/tests",
+    "packages/core/src", "packages/frames/src", "packages/transports/src",
+    "packages/examples", "packages/tests",
 ]
 explicit_package_bases = true
 
@@ -121,17 +124,18 @@ disallow_incomplete_defs = false
 [tool.pyright]
 include = [
     "src/protobench", "tests", "ci.py", "deploy.py", "buildtools",
-    "packages/core/src", "packages/frames/src", "packages/examples", "packages/tests",
+    "packages/core/src", "packages/frames/src", "packages/transports/src",
+    "packages/examples", "packages/tests",
 ]
 exclude = ["**/__pycache__", "build", "mutants", "venv312"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false
-extraPaths = ["src", "packages/core/src", "packages/frames/src"]
+extraPaths = ["src", "packages/core/src", "packages/frames/src", "packages/transports/src"]
 
 [[tool.pyright.executionEnvironments]]
 root = "tests"
-extraPaths = ["src", "tests", ".", "packages/core/src", "packages/frames/src"]
+extraPaths = ["src", "tests", ".", "packages/core/src", "packages/frames/src", "packages/transports/src"]
 reportPrivateUsage = false
 reportUnknownMemberType = false
 reportUnknownArgumentType = false
@@ -142,11 +146,11 @@ reportUnknownLambdaType = false
 
 [[tool.pyright.executionEnvironments]]
 root = "src"
-extraPaths = ["packages/core/src", "packages/frames/src"]
+extraPaths = ["packages/core/src", "packages/frames/src", "packages/transports/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests", "src", "packages/core/src", "packages/frames/src", "."]
+pythonpath = ["tests", "src", "packages/core/src", "packages/frames/src", "packages/transports/src", "."]
 qt_api = "pyside6"
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
@@ -161,7 +165,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["protobench", "protobench_core", "protobench_frames"]
+source = ["protobench", "protobench_core", "protobench_frames", "protobench_transports"]
 branch = true
 parallel = true
 data_file = "build/coverage/.coverage"
@@ -176,7 +180,7 @@ exclude_also = [
 ]
 
 [tool.importlinter]
-root_packages = ["protobench", "protobench_core", "protobench_frames"]
+root_packages = ["protobench", "protobench_core", "protobench_frames", "protobench_transports"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -187,7 +191,7 @@ layers = [
     "protobench.presentation | protobench.infrastructure",
     "protobench.application",
     "protobench.domain",
-    "protobench_frames",
+    "protobench_frames | protobench_transports",
     "protobench_core",
 ]
 
@@ -196,7 +200,7 @@ name = "Core layers import no Qt and no third-party packages"
 type = "forbidden"
 source_modules = [
     "protobench.domain", "protobench.application", "protobench.presentation.viewmodels",
-    "protobench_frames", "protobench_core",
+    "protobench_frames", "protobench_transports", "protobench_core",
 ]
 forbidden_modules = ["PySide6", "shiboken6"]
 
@@ -204,18 +208,18 @@ forbidden_modules = ["PySide6", "shiboken6"]
 # "infrastructure imports only QtCore" is checked by the AST test tests/unit/test_layers.py.
 
 [tool.mutmut]
-# Quality gates section 1: the frame engine, checksums, overrides, serializers and i18n are
-# mutated: so far that is the i18n engine, the INI and connection file serializers, the checksums, the frame
-# builder and the expression language. The rest of the package is copied into mutants/
-# unchanged, so the tests import it from there.
+# Mutate the standalone libraries, i18n, serializers, overrides and receive patterns.
+# Copy the rest of the code into mutants/ so tests import the same checkout.
 source_paths = [
     "src/protobench/",
     "packages/core/src/protobench_core/",
     "packages/frames/src/protobench_frames/",
+    "packages/transports/src/protobench_transports/",
 ]
 only_mutate = [
     "packages/core/src/protobench_core/*",
     "packages/frames/src/protobench_frames/*",
+    "packages/transports/src/protobench_transports/*",
     "src/protobench/application/i18n/*",
     "src/protobench/infrastructure/profile_ini.py",
     "src/protobench/infrastructure/connection_tree.py",
@@ -229,6 +233,8 @@ only_mutate = [
 also_copy = [
     "packages/core/pyproject.toml", "packages/core/LICENSE", "packages/core/README.md",
     "packages/frames/pyproject.toml", "packages/frames/LICENSE", "packages/frames/README.md",
+    "packages/transports/pyproject.toml", "packages/transports/LICENSE",
+    "packages/transports/README.md", "uv.lock",
     "packages/frames/reveng-crc-catalogue.txt", "packages/tests/", "packages/examples/",
     "buildtools/", "ci.py", "ci-presets.json", "deploy.py",
     "LICENSE", "README.md", "CHANGELOG.md", "VERSIONING.md",

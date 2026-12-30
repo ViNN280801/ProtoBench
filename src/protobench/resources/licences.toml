@@ -43,6 +43,19 @@ packages = ["protobench-frames"]
 files = ["_internal/protobench_frames/*", "_internal/protobench_frames-*.dist-info/*"]
 
 [[component]]
+id = "protobench-transports"
+name = "ProtoBench Transports"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/transports"
+used = "Channel settings, device adapters and loopback simulation"
+text = "MIT.txt"
+packages = ["protobench-transports"]
+files = ["_internal/protobench_transports/*", "_internal/protobench_transports-*.dist-info/*"]
+
+[[component]]
 id = "protobench-icons"
 name = "ProtoBench icons"
 group = "icons"
