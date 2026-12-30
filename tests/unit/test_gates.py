@@ -131,6 +131,7 @@ PACKAGES = {
     "protobench_frames": Path("packages/frames/src/protobench_frames"),
     "protobench_transports": Path("packages/transports/src/protobench_transports"),
     "protobench_observation": Path("packages/observation/src/protobench_observation"),
+    "protobench_storage": Path("packages/storage/src/protobench_storage"),
 }
 
 
@@ -186,7 +187,17 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
 
 @pytest.mark.parametrize(
     "omit",
-    ["", "core", "frames", "transports", "observation", "one_file", "installed", "branches"],
+    [
+        "",
+        "core",
+        "frames",
+        "transports",
+        "observation",
+        "storage",
+        "one_file",
+        "installed",
+        "branches",
+    ],
 )
 def test_coverage_cli_requires_the_checkout_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omit: str
@@ -198,13 +209,14 @@ def test_coverage_cli_requires_the_checkout_sources(
         PACKAGES["protobench_core"] / "validation.py",
         PACKAGES["protobench_frames"] / "receive/response.py",
         PACKAGES["protobench_observation"] / "events.py",
+        PACKAGES["protobench_storage"] / "formats/document.py",
     ]
     files: dict[str, tuple[int, int, int, int]] = {}
     for path in paths:
         source = tmp_path / path
         source.parent.mkdir(exist_ok=True, parents=True)
         source.write_text("x = 1\n", "utf-8")
-        if omit in {"core", "frames", "transports", "observation"} and omit in path.parts:
+        if f"protobench_{omit}" in PACKAGES and omit in path.parts:
             continue
         if path.name == "response.py":
             if omit == "one_file":
