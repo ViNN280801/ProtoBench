@@ -19,6 +19,8 @@ classifiers = [
 # Astra Linux with glibc 2.28 is supported (6.10+ wheels need a newer glibc), and the
 # pickle guard of infrastructure/qt_guard.py is proven on that line only.
 dependencies = [
+    "protobench-core==0.1.0.0.dev0",
+    "protobench-frames==0.1.0.0.dev0",
     "PySide6-Essentials>=6.9.3,<6.10",
     # Device discovery (architecture 6.8): serial ports on every OS, network interfaces (A85).
     # Generic transfers use the bundled libusb everywhere. Linux HID uses hidraw.
@@ -76,6 +78,13 @@ environments = [
     "sys_platform == 'darwin'",
 ]
 
+[tool.uv.workspace]
+members = ["packages/core", "packages/frames"]
+
+[tool.uv.sources]
+protobench-core = { workspace = true }
+protobench-frames = { workspace = true }
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
@@ -97,8 +106,11 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 show_error_codes = true
-mypy_path = "src:tests"
-files = ["src/protobench", "tests", "ci.py", "deploy.py", "buildtools"]
+mypy_path = ["src", "tests", "packages/core/src", "packages/frames/src"]
+files = [
+    "src/protobench", "tests", "ci.py", "deploy.py", "buildtools",
+    "packages/core/src", "packages/frames/src", "packages/examples", "packages/tests",
+]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
@@ -107,15 +119,19 @@ disallow_untyped_defs = false
 disallow_incomplete_defs = false
 
 [tool.pyright]
-include = ["src/protobench", "tests", "ci.py", "deploy.py", "buildtools"]
+include = [
+    "src/protobench", "tests", "ci.py", "deploy.py", "buildtools",
+    "packages/core/src", "packages/frames/src", "packages/examples", "packages/tests",
+]
 exclude = ["**/__pycache__", "build", "mutants", "venv312"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false
+extraPaths = ["src", "packages/core/src", "packages/frames/src"]
 
 [[tool.pyright.executionEnvironments]]
 root = "tests"
-extraPaths = ["src", "tests", "."]
+extraPaths = ["src", "tests", ".", "packages/core/src", "packages/frames/src"]
 reportPrivateUsage = false
 reportUnknownMemberType = false
 reportUnknownArgumentType = false
@@ -126,10 +142,11 @@ reportUnknownLambdaType = false
 
 [[tool.pyright.executionEnvironments]]
 root = "src"
+extraPaths = ["packages/core/src", "packages/frames/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "src", "packages/core/src", "packages/frames/src", "."]
 qt_api = "pyside6"
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
@@ -144,7 +161,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["protobench"]
+source = ["protobench", "protobench_core", "protobench_frames"]
 branch = true
 parallel = true
 data_file = "build/coverage/.coverage"
@@ -159,7 +176,7 @@ exclude_also = [
 ]
 
 [tool.importlinter]
-root_packages = ["protobench"]
+root_packages = ["protobench", "protobench_core", "protobench_frames"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -170,12 +187,17 @@ layers = [
     "protobench.presentation | protobench.infrastructure",
     "protobench.application",
     "protobench.domain",
+    "protobench_frames",
+    "protobench_core",
 ]
 
 [[tool.importlinter.contracts]]
 name = "Core layers import no Qt and no third-party packages"
 type = "forbidden"
-source_modules = ["protobench.domain", "protobench.application", "protobench.presentation.viewmodels"]
+source_modules = [
+    "protobench.domain", "protobench.application", "protobench.presentation.viewmodels",
+    "protobench_frames", "protobench_core",
+]
 forbidden_modules = ["PySide6", "shiboken6"]
 
 # import-linter refuses subpackages of external packages as forbidden modules, so the rule
@@ -186,22 +208,20 @@ forbidden_modules = ["PySide6", "shiboken6"]
 # mutated: so far that is the i18n engine, the INI and connection file serializers, the checksums, the frame
 # builder and the expression language. The rest of the package is copied into mutants/
 # unchanged, so the tests import it from there.
-source_paths = ["src/protobench/"]
+source_paths = ["src/protobench/", "packages/core/src/protobench_core/", "packages/frames/src/protobench_frames/"]
 only_mutate = [
+    "packages/core/src/protobench_core/*",
+    "packages/frames/src/protobench_frames/*",
     "src/protobench/application/i18n/*",
     "src/protobench/infrastructure/profile_ini.py",
     "src/protobench/infrastructure/connection_tree.py",
     "src/protobench/infrastructure/connection_json.py",
-    "src/protobench/domain/checksums/*",
-    "src/protobench/domain/frame/*",
     "src/protobench/domain/model/*",
     "src/protobench/domain/resolve/*",
-    "src/protobench/domain/receive/*",
     "src/protobench/infrastructure/receive_regex.py",
-    "src/protobench/domain/expr/*",
     "src/protobench/domain/formats/*",
     "src/protobench/infrastructure/formats/*",
 ]
-also_copy = ["buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
+also_copy = ["packages/core/pyproject.toml", "packages/frames/pyproject.toml", "packages/tests/", "packages/examples/", "buildtools/", "ci.py", "ci-presets.json", "deploy.py", "README.md", "CHANGELOG.md", "VERSIONING.md"]
 pytest_add_cli_args = ["-p", "no:cacheprovider", "-p", "no:xdist"]
 pytest_add_cli_args_test_selection = ["tests/unit/"]

@@ -17,6 +17,32 @@ packages = ["protobench"]
 files = ["_internal/protobench/*", "_internal/protobench-*.dist-info/*", "_internal/protobench.egg-info/*"]
 
 [[component]]
+id = "protobench-core"
+name = "ProtoBench Core"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/core"
+used = "Channel kinds and structured validation issues"
+text = "MIT.txt"
+packages = ["protobench-core"]
+files = ["_internal/protobench_core/*", "_internal/protobench_core-*.dist-info/*"]
+
+[[component]]
+id = "protobench-frames"
+name = "ProtoBench Frames"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/frames"
+used = "Protocol definitions, frame construction, checksums and decoding"
+text = "MIT.txt"
+packages = ["protobench-frames"]
+files = ["_internal/protobench_frames/*", "_internal/protobench_frames-*.dist-info/*"]
+
+[[component]]
 id = "protobench-icons"
 name = "ProtoBench icons"
 group = "icons"

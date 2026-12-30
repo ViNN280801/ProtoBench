@@ -14,6 +14,13 @@ supported-markers = [
     "sys_platform == 'darwin'",
 ]
 
+[manifest]
+members = [
+    "protobench",
+    "protobench-core",
+    "protobench-frames",
+]
+
 [[package]]
 name = "altgraph"
 version = "0.17.5"
@@ -641,6 +648,8 @@ dependencies = [
     { name = "hidapi", marker = "sys_platform != 'linux'" },
     { name = "libusb-package" },
     { name = "numpy" },
+    { name = "protobench-core" },
+    { name = "protobench-frames" },
     { name = "psutil" },
     { name = "pyqtgraph" },
     { name = "pyserial" },
@@ -682,6 +691,8 @@ requires-dist = [
     { name = "nuitka", marker = "extra == 'standalone'", specifier = "==4.3.5" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "openpyxl", marker = "extra == 'dev'", specifier = "==3.1.5" },
+    { name = "protobench-core", editable = "packages/core" },
+    { name = "protobench-frames", editable = "packages/frames" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pyinstaller", marker = "extra == 'standalone'", specifier = "==6.22.3" },
     { name = "pyqtgraph", specifier = ">=0.14.0,<0.15" },
@@ -699,6 +710,21 @@ requires-dist = [
 ]
 provides-extras = ["dev", "standalone"]
 
+[[package]]
+name = "protobench-core"
+version = "0.1.0.0.dev0"
+source = { editable = "packages/core" }
+
+[[package]]
+name = "protobench-frames"
+version = "0.1.0.0.dev0"
+source = { editable = "packages/frames" }
+dependencies = [
+    { name = "protobench-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "protobench-core", editable = "packages/core" }]
 [[package]]
 name = "psutil"
 version = "7.2.2"
