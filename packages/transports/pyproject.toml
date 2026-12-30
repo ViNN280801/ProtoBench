@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-transports"
+version = "0.1.0.0.dev0"
+description = "Byte transports, device adapters and deterministic loopback simulation"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = ["protobench-core==0.1.0.0.dev0"]
+
+[project.optional-dependencies]
+serial = ["pyserial>=3.5"]
+usb = ["pyusb>=1.3.1", "libusb-package>=1.0.30.1"]
+hid = ["hidapi>=0.16.0; sys_platform != 'linux'"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_transports", "protobench_transports.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_transports = ["py.typed"]
