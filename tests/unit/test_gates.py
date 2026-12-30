@@ -133,6 +133,7 @@ PACKAGES = {
     "protobench_observation": Path("packages/observation/src/protobench_observation"),
     "protobench_engine": Path("packages/engine/src/protobench_engine"),
     "protobench_storage": Path("packages/storage/src/protobench_storage"),
+    "protobench_ui": Path("packages/ui/src/protobench_ui"),
 }
 
 
@@ -161,7 +162,17 @@ def test_mutation_targets_the_library_implementations(name: str) -> None:
     paths = {ROOT / source for source in config["source_paths"]}
     package = ROOT / PACKAGES[name]
     assert package in paths or package.parent in paths
-    sources = list(package.rglob("*.py"))
+    if name == "protobench_ui":
+        # The mutation selection runs unit tests. Exercise the Qt-free implementations.
+        sources = [
+            *(package / "application/i18n").glob("*.py"),
+            package / "infrastructure/profile_ini.py",
+            package / "infrastructure/connection_json.py",
+            *(package / "infrastructure/formats").glob("*.py"),
+        ]
+        assert all(path.is_file() for path in sources)
+    else:
+        sources = list(package.rglob("*.py"))
     assert sources
     for source in sources:
         path = source.relative_to(ROOT).as_posix()
@@ -169,6 +180,21 @@ def test_mutation_targets_the_library_implementations(name: str) -> None:
 
 
 # ----- R5: a report without branch data fails ---------------------------------------------
+def test_mutation_targets_resolve_to_source_definitions() -> None:
+    import inspect
+
+    from protobench.application.i18n.catalogue import load_catalogue
+    from protobench.infrastructure.connection_json import decode_profile
+    from protobench.infrastructure.formats.files import Files
+    from protobench.infrastructure.profile_ini import parse_ini
+
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["tool"]["mutmut"]
+    for obj in (load_catalogue, decode_profile, Files, parse_ini):
+        path = Path(inspect.getfile(obj)).resolve().relative_to(ROOT)
+        assert path.is_relative_to(PACKAGES["protobench_ui"])
+        assert any(fnmatch.fnmatchcase(path.as_posix(), p) for p in config["only_mutate"])
+
+
 def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
     """Report with (statements, covered lines, branches, covered branches) per file."""
     return {
@@ -196,6 +222,7 @@ def report_of(files: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
         "observation",
         "storage",
         "engine",
+        "ui",
         "one_file",
         "installed",
         "branches",
@@ -213,6 +240,7 @@ def test_coverage_cli_requires_the_checkout_sources(
         PACKAGES["protobench_observation"] / "events.py",
         PACKAGES["protobench_storage"] / "formats/document.py",
         PACKAGES["protobench_engine"] / "session.py",
+        PACKAGES["protobench_ui"] / "presentation/main_window.py",
     ]
     files: dict[str, tuple[int, int, int, int]] = {}
     for path in paths:
@@ -233,6 +261,14 @@ def test_coverage_cli_requires_the_checkout_sources(
         data = data.replace('"num_branches"', '"no_branches"', 1)
     report.write_text(data, "utf-8")
     assert coverage_gate.main([str(report)]) == (1 if omit else 0)
+
+
+def test_ui_coverage_keeps_qt_and_controller_thresholds_separate() -> None:
+    assert coverage_gate.layer_of("packages/ui/src/protobench_ui/presentation/log.py") == (
+        "presentation"
+    )
+    assert coverage_gate.layer_of(r"packages\ui\src\protobench_ui\application\i18n.py") == "core"
+    assert coverage_gate.layer_of("protobench_ui/domain/log.py") == "core"
 
 
 def test_uncovered_library_branches_count_against_core() -> None:

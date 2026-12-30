@@ -199,10 +199,10 @@ def test_archive_materializes_offline_and_isolates_imports(
     )
 
 
-LIBRARIES = ("core", "frames", "transports", "observation", "storage", "engine")
+LIBRARIES = ("core", "frames", "transports", "observation", "storage", "engine", "ui")
 
 
-@pytest.mark.parametrize("count", [0, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("count", [0, 2, 3, 4, 5, 6, 7])
 def test_each_revision_uses_only_its_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
@@ -431,7 +431,7 @@ def workspace_revision_files(count: int) -> dict[str, bytes]:
     return files
 
 
-@pytest.mark.parametrize("count", [3, 4, 5, 6])
+@pytest.mark.parametrize("count", [3, 4, 5, 6, 7])
 def test_workspace_layout_checks_every_manifest(tmp_path: Path, count: int) -> None:
     base, current = tmp_path / "base", tmp_path / "current"
     for name, data in workspace_revision_files(count).items():
@@ -446,7 +446,7 @@ def test_workspace_layout_checks_every_manifest(tmp_path: Path, count: int) -> N
         path.write_bytes(data)
 
 
-@pytest.mark.parametrize("counts", [(2, 3), (3, 4)])
+@pytest.mark.parametrize("counts", [(2, 3), (3, 4), (6, 7)])
 def test_workspace_transition_checks_both_trees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counts: tuple[int, int]
 ) -> None:

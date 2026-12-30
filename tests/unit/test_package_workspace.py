@@ -26,6 +26,15 @@ LIBRARIES: dict[str, tuple[str, ...]] = {
     "observation": ("core", "frames"),
     "storage": ("core", "frames", "transports"),
     "engine": ("core", "frames", "storage", "transports"),
+    "ui": ("core", "engine", "frames", "observation", "storage", "transports"),
+}
+UI_RUNTIME = {
+    "numpy": "numpy>=2.0",
+    "psutil": "psutil>=7.2.2",
+    "pyside6-essentials": "PySide6-Essentials>=6.9.3,<6.10",
+    "pyqtgraph": "pyqtgraph>=0.14.0,<0.15",
+    "pyyaml": "PyYAML>=6.0.4",
+    "regex": "regex>=2026.12.19",
 }
 SOURCES = [ROOT / "src", *(ROOT / "packages" / name / "src" for name in LIBRARIES)]
 
@@ -34,7 +43,7 @@ def test_local_package_graph_and_notices() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
     uv = config["tool"]["uv"]
     assert uv["workspace"]["members"] == [f"packages/{name}" for name in LIBRARIES]
-    resources = ROOT / "src" / "protobench" / "resources"
+    resources = ROOT / "packages/ui/src/protobench_ui/resources"
     records = tomllib.loads((resources / "licences.toml").read_text("utf-8"))["component"]
     lock = tomllib.loads((ROOT / "uv.lock").read_text("utf-8"))
     records_by_name = {record["name"]: record for record in lock["package"]}
@@ -45,9 +54,14 @@ def test_local_package_graph_and_notices() -> None:
         dist = f"protobench-{name}"
         assert project["name"] == dist
         assert project["requires-python"] == config["project"]["requires-python"]
-        assert project["dependencies"] == [expected[dep] for dep in LIBRARIES[name]]
+        runtime = UI_RUNTIME if name == "ui" else {}
+        local = [f"protobench-{dep}" for dep in LIBRARIES[name]]
+        assert project["dependencies"] == [
+            *(expected[dep] for dep in LIBRARIES[name]),
+            *runtime.values(),
+        ]
         assert records_by_name[dist].get("dependencies", []) == [
-            {"name": f"protobench-{dep}"} for dep in LIBRARIES[name]
+            {"name": dep} for dep in sorted([*local, *runtime])
         ]
         assert uv["sources"][dist] == {"workspace": True}
         assert records_by_name[dist]["source"] == {"editable": f"packages/{name}"}
@@ -68,6 +82,20 @@ def test_local_package_graph_and_notices() -> None:
         assert (path / notice).read_text("utf-8") == (resources / "licences" / notice).read_text(
             "utf-8"
         )
+
+
+def test_ui_owns_public_resources_without_desktop_payloads() -> None:
+    project = tomllib.loads((ROOT / "packages/ui/pyproject.toml").read_text("utf-8"))
+    desktop = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
+    assert set(UI_RUNTIME.values()) <= set(desktop["project"]["dependencies"])
+    assert all(not dep.startswith("protobench==") for dep in project["project"]["dependencies"])
+    assert desktop["tool"]["setuptools"]["package-data"]["protobench"] == ["py.typed"]
+    resources = ROOT / "packages/ui/src/protobench_ui/resources"
+    assert not (ROOT / "src/protobench/resources").is_dir()
+    assert not (resources / "library").exists()
+    for file in ("actions.toml", "locales/en.toml", "themes/dark.toml", "licences/MIT.txt"):
+        assert (resources / file).is_file()
+    assert package.RESOURCES == resources
 
 
 def test_storage_extras_reuse_desktop_requirements() -> None:

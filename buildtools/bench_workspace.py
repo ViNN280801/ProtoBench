@@ -21,6 +21,10 @@ from buildtools.workspace import MEMBERS, MODULES, source_roots
 # cannot reuse an exception for a local package split.
 _WITH_TRANSPORTS = "6425f0eb59842454b115774923efd8c9960620af5903b95d95d6e5f41756b2d7"
 TRANSITIONS = {
+    (6, 7): (
+        "eccf6739bd77f960d2e3687c1265fe97486b621db948564c86498212327c8d31",
+        "08ccb2ce4b064c559156937527397a78c2766815b5d9941ade64b750f0016479",
+    ),
     (2, 3): (
         "0f3a00b74485576840655392d108edfd7fae114b9a0af426d8ea7c14ef7d490b",
         _WITH_TRANSPORTS,

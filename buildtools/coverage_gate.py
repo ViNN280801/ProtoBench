@@ -52,6 +52,8 @@ class Tally:
 def package_path(path: str) -> str:
     """A file path of the report relative to the ``protobench`` package, with ``/``."""
     norm = path.replace("\\", "/")
+    if "protobench_ui/" in norm:
+        return norm.rpartition("protobench_ui/")[2]
     return (
         norm.rpartition("src/protobench/")[2]
         if "src/protobench/" in norm
