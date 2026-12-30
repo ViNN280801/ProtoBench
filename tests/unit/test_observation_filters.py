@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Never
 
 import pytest
 
@@ -84,6 +85,16 @@ def test_fields_search_includes_command_endpoint_and_decoded_values() -> None:
 def test_hex_search_is_byte_aligned(query: str, expected: bool) -> None:
     check = Filters(query=query, mode="hex").compile()
     assert check(SOURCE, RECORD) is expected
+
+
+def test_mask_missing_a_required_byte_sequence_skips_per_byte_iteration() -> None:
+    class NoIteration(bytes):
+        def __iter__(self) -> Never:
+            raise AssertionError("A missing literal can be ruled out without iterating")
+
+    check = Filters(query="54 4? 4d 50", mode="hex").compile()
+    raw = NoIteration(b"TEM_P" * 1024)
+    assert not check(SOURCE, replace(RECORD, raw=raw))
 
 
 def test_masked_search_preserves_partial_overlaps_and_has_bounded_width() -> None:

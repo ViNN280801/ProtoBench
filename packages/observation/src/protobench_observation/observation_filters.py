@@ -137,6 +137,17 @@ def _text_search(query: str) -> _Search:
     return matches
 
 
+def _longest_literal(pattern: str) -> tuple[bytes, int]:
+    """Return the longest run of whole known bytes and the offset of its last byte."""
+    start = stop = length = 0
+    for end in range(2, len(pattern) + 1, 2):
+        if "?" in pattern[end - 2 : end]:
+            start = end
+        elif end - start > length:
+            stop, length = end, end - start
+    return bytes.fromhex(pattern[stop - length : stop]), stop // 2 - 1
+
+
 def _masked_search(pattern: str) -> _Search:
     """Shift-And with one bit per byte and a fixed maximum state width."""
     size = len(pattern) // 2
@@ -148,9 +159,15 @@ def _masked_search(pattern: str) -> _Search:
         masks[16 if c == "?" else int(c, 16)] |= 1 << (i // 2)
     masks_by_byte = tuple((high[b >> 4] | high[16]) & (low[b & 15] | low[16]) for b in range(256))
     complete = 1 << (size - 1)
+    literal, last = _longest_literal(pattern)
+    expected = literal[-1] if literal else None
 
     def matches(raw: bytes) -> bool:
         if len(raw) < size:
+            return False
+        # Skip the extra search for likely matches at offset zero. Otherwise a
+        # missing literal rules out every offset without iterating in Python.
+        if expected is not None and raw[last] != expected and raw.find(literal) < 0:
             return False
         state = 0
         for byte in raw:

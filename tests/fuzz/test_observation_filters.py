@@ -49,6 +49,11 @@ def test_query_errors_are_local_and_text_matches_folded_unicode(query: str, raw:
     st.binary(max_size=120),
 )
 @example(["a?", "??", "Ab"], b"\xab\xaa\xcd\xab")
+@example(["54", "4?", "4d", "50"], b"TxMPTEMP")
+@example(["54", "4?", "4d", "50"], b"TxMP")
+@example(["54", "4?", "4d", "50"], b"TEXP")
+@example(["?1", "ff", "ff", "3?"], b"\x01\xff\xff\xff\x31\xff\xff\x30")
+@example(["ff", "ff", "?1"], b"\xff\xff\xff\x01")
 @example(["bc"], b"\xab\xcd")
 def test_hex_search_agrees_with_a_byte_aligned_reference(pairs: list[str], raw: bytes) -> None:
     pattern = "".join(pairs).lower()
