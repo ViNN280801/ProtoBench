@@ -250,7 +250,7 @@ def test_hicolor_png_matches_the_qtsvg_approval_render(
     svg = read_resource("icons", "app", f"{master}.svg").decode("utf-8")
     actual = render(svg, size)
     reference_path = (
-        resources_dir().parents[2]
+        Path(__file__).resolve().parents[2]
         / "packaging"
         / "icons"
         / "linux"

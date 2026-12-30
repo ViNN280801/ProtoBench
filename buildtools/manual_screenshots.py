@@ -30,6 +30,8 @@ from typing import Any, cast
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QImage, QImageWriter
 
+from buildtools.workspace import UI_RESOURCES
+
 ROOT = Path(__file__).resolve().parents[1]
 
 THEME_IDS: tuple[str, ...] = (
@@ -621,7 +623,7 @@ def demo_protocol_tree() -> dict[str, Any]:
 
 
 def load_locale(lang: str) -> dict[str, Any]:
-    path = ROOT / "src" / "protobench" / "resources" / "locales" / f"{lang}.toml"
+    path = ROOT / UI_RESOURCES / "locales" / f"{lang}.toml"
     data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
     return data
 
@@ -639,7 +641,7 @@ def seed_settings(
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     actions_data = tomllib.loads(
-        (ROOT / "src" / "protobench" / "resources" / "actions.toml").read_text(encoding="utf-8")
+        (ROOT / UI_RESOURCES / "actions.toml").read_text(encoding="utf-8")
     )
     action_ids = [k for k, v in actions_data.items() if isinstance(v, dict) and "label" in v]
     reg = ak.build_registry(lang, action_ids)

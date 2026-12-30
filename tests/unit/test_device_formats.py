@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
+from protobench_ui.resource_files import resources_dir
 from protobench import lazy
 from protobench.domain.formats.descriptors import Tree
 from protobench.infrastructure.formats import Codec, FormatError, schema_text
@@ -32,7 +33,7 @@ def test_device_schema_and_canonical_json() -> None:
     doc = codec.validate(scenario())
     assert doc.issues[0].path == "rules[first].x-data"
     assert codec.encode(doc) == json.dumps(scenario(), separators=(",", ":")).encode()
-    path = Path(__file__).parents[2] / "src/protobench/resources/schemas/device-v1.json"
+    path = resources_dir() / "schemas/device-v1.json"
     assert schema_text("Device") == path.read_text(encoding="utf-8")
     schema = json.loads(schema_text("Device"))
     Draft202012Validator.check_schema(schema)

@@ -30,7 +30,7 @@ INDEX_PATH = MANUAL_DIR / "README.md"
 ROOT_README = ROOT / "README.md"
 SHOTS_DIR = MANUAL_DIR / "screenshots"
 MANIFEST_PATH = SHOTS_DIR / "manifest.json"
-LOCALES_DIR = ROOT / "src" / "protobench" / "resources" / "locales"
+LOCALES_DIR = ROOT / "packages/ui/src/protobench_ui/resources" / "locales"
 
 # The reference images and digest are pinned to the build that produced them.
 CAPTURED_THEMES = (
@@ -581,7 +581,7 @@ def test_appendix_json_examples_identical_and_executable() -> None:
 
 
 def test_default_shortcut_table_matches_actions_toml() -> None:
-    actions = tomllib.loads(_read(ROOT / "src" / "protobench" / "resources" / "actions.toml"))
+    actions = tomllib.loads(_read(LOCALES_DIR.parent / "actions.toml"))
     assert isinstance(actions, dict) and len(actions) >= 40
     for path in (RU_PATH, EN_PATH):
         text = _read(path)
@@ -621,7 +621,7 @@ def _flat_locale_strings(d: dict[str, object], pre: str = "") -> dict[str, str]:
 def test_fixed_literal_templates_and_button_names_exact() -> None:
     import tomllib
 
-    loc = ROOT / "src" / "protobench" / "resources" / "locales"
+    loc = LOCALES_DIR
     en_t = _flat_locale_strings(tomllib.loads((loc / "en.toml").read_text(encoding="utf-8")))
     ru_t = _flat_locale_strings(tomllib.loads((loc / "ru.toml").read_text(encoding="utf-8")))
     en_text = (ROOT / "docs" / "manual" / "en.md").read_text(encoding="utf-8")

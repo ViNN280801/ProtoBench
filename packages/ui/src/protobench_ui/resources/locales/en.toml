@@ -303,6 +303,7 @@ transports = "Channel settings, device adapters and loopback simulation"
 observation = "Exchange logs, observation filters and offline traces"
 storage = "Protocol, device and experiment files, run recording and journal recovery"
 engine = "Channel sessions, program execution and measurement recording"
+ui = "Embeddable workbench, protocol and program editors, plots and themes"
 
 [licences.ref]
 microsoft_distributable_code = "Microsoft Distributable Code"

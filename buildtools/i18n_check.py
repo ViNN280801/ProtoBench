@@ -17,12 +17,11 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from buildtools.workspace import source_roots
+from buildtools.workspace import UI_RESOURCES, source_roots
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = source_roots(ROOT)
-PACKAGE = ROOT / "src" / "protobench"
-RESOURCES = PACKAGE / "resources"
+RESOURCES = ROOT / UI_RESOURCES
 LOCALES = RESOURCES / "locales"
 CODE_ROOTS = (*SOURCES, ROOT / "tests", ROOT / "buildtools", ROOT / "ci.py", ROOT / "deploy.py")
 

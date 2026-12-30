@@ -50,7 +50,7 @@ WORK = BUILD / "pyinstaller"
 RELEASE = BUILD / "release"
 TOOLS = BUILD / "tools"
 NAME = "ProtoBench"
-RESOURCES = ROOT / "src" / "protobench" / "resources"
+RESOURCES = ROOT / workspace.UI_RESOURCES
 LIBRARY_DEST = "protobench/resources/library"
 LIBRARY_MANIFESTS = ("manifest.json", "programs_manifest.json")
 ICONS = ROOT / "packaging" / "icons"
@@ -116,6 +116,7 @@ HIDDEN_IMPORTS = (
     "usb.backend.libusb1",
     "libusb_package",
     "pyqtgraph",
+    "pyqtgraph.exporters",
     "numpy",
 )
 HIDDEN_IMPORTS_NOT_LINUX = ("hid",)
@@ -1096,10 +1097,12 @@ def check_lazy_modules(folder: Path) -> list[str]:
     """Check the program carries every lazy module it needs; return one note per module."""
     sys.path[:0] = [str(path) for path in workspace.source_roots(ROOT)]
     from protobench.lazy import LAZY_MODULES
+    from protobench_ui.lazy import LAZY_MODULES as UI_LAZY_MODULES
 
     hidden = hidden_imports(sys.platform)
     everywhere = (*HIDDEN_IMPORTS, *HIDDEN_IMPORTS_NOT_LINUX)
-    problems, notes = lazy_problems(LAZY_MODULES, hidden, everywhere, bundled_modules(folder))
+    required = tuple(dict.fromkeys((*LAZY_MODULES, *UI_LAZY_MODULES)))
+    problems, notes = lazy_problems(required, hidden, everywhere, bundled_modules(folder))
     if problems:
         raise RuntimeError(
             f"lazy modules: {'; '.join(problems)} (the PyInstaller hidden imports must name"

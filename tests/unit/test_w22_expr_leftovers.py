@@ -3,10 +3,10 @@ from __future__ import annotations
 import enum
 from typing import cast
 import tomllib
-from pathlib import Path
 
 import pytest
 
+from protobench_ui.resource_files import resources_dir
 from protobench.domain.expr import (
     Budget,
     Value,
@@ -98,7 +98,7 @@ def test_arg_count_plurals_for_zero_to_one() -> None:
         evaluate(parse("opt(1, 2)"), {}, env)
     args = info.value.arguments()
     assert info.value.code is Code.ARG_COUNT and args["count"] == "1"
-    root = Path("src/protobench/resources/locales")
+    root = resources_dir() / "locales"
     ru = tomllib.loads((root / "ru.toml").read_text(encoding="utf-8"))["expr"]["error"]["arg_count"]
     en = tomllib.loads((root / "en.toml").read_text(encoding="utf-8"))["expr"]["error"]["arg_count"]
     assert isinstance(ru, dict) and isinstance(en, dict)

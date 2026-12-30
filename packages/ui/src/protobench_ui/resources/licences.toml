@@ -98,13 +98,26 @@ packages = ["protobench-engine"]
 files = ["_internal/protobench_engine/*", "_internal/protobench_engine-*.dist-info/*"]
 
 [[component]]
+id = "protobench-ui"
+name = "ProtoBench UI"
+group = "program"
+version = "0.1.0.0.dev0"
+licence = "MIT"
+copyright = "Copyright (c) 2026 Vladislav Semykin"
+source = "packages/ui"
+used = "Embeddable workbench, protocol and program editors, plots and themes"
+text = "MIT.txt"
+packages = ["protobench-ui"]
+files = ["_internal/protobench_ui/*", "_internal/protobench_ui-*.dist-info/*"]
+
+[[component]]
 id = "protobench-icons"
 name = "ProtoBench icons"
 group = "icons"
 version = "1.0 (2026-12-09)"
 licence = "MIT"
 copyright = "ProtoBench authors"
-source = "src/protobench/resources/icons (SVG masters); packaging/icons (ico, icns, PNG sets)"
+source = "packages/ui/src/protobench_ui/resources/icons (SVG masters); packaging/icons (ico, icns, PNG sets)"
 used = "85 action icons (24 px and 16 px drawings), 15 status marks, 9 instrument class symbols, main icon, macOS icon and splash; own work drawn for ProtoBench, no third-party icon set, icon font or traced artwork"
 text = "MIT.txt"
 packages = []

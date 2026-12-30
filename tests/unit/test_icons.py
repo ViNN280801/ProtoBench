@@ -20,7 +20,7 @@ from protobench.application.themes import THEME_ORDER, Theme, contrast, load_the
 from protobench.resource_files import read_resource
 
 REPO = Path(__file__).resolve().parents[2]
-RES = REPO / "src" / "protobench" / "resources"
+RES = package.RESOURCES
 ICONS = RES / "icons"
 ACTIONS_TOML = RES / "actions.toml"
 PACKAGING = REPO / "packaging" / "icons"
@@ -163,7 +163,7 @@ def test_every_action_has_an_icon_and_the_approved_set_is_complete() -> None:
 def test_presentation_icon_literals_resolve_to_approved_actions() -> None:
     available = {path.stem for path in (ICONS / "actions" / "24").glob("*.svg")}
     used = set()
-    for source in (REPO / "src" / "protobench" / "presentation").rglob("*.py"):
+    for source in (REPO / "packages/ui/src/protobench_ui/presentation").rglob("*.py"):
         used.update(re.findall(r'icons\.icon\("([a-z0-9-]+)"\)', source.read_text("utf-8")))
     assert used
     assert used - available == set()

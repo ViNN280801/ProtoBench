@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from protobench_ui.resource_files import resources_dir
 from protobench.application.connection_profiles import ConnectionProfile, Retry, ChannelDraft
 from protobench.application.devices.aliases import AliasRecord, AliasRegistry, Fingerprint
 from protobench.domain.devices import ChannelKind, DeviceKey
@@ -75,7 +76,7 @@ def test_schema_examples(tmp_path: Path) -> None:
         else:
             files.export_aliases(samples, AliasRegistry([RECORD]))
         text = schema_text(kind)
-        root = Path(__file__).parents[2] / "src/protobench/resources/schemas"
+        root = resources_dir() / "schemas"
         assert (root / f"{kind}-v1.json").read_text() == text
         schema = json.loads(text)
         Draft202012Validator.check_schema(schema)

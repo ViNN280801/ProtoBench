@@ -7,13 +7,13 @@ import importlib
 import json
 import tomllib
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given, strategies as st
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
+from protobench_ui.resource_files import resources_dir
 from protobench.domain.formats.document import FormatError
 from protobench.domain.model import protocol as pm
 from protobench.domain.model.experiment import (
@@ -576,7 +576,7 @@ def codes(items: list[Issue] | tuple[Issue, ...]) -> set[str]:
 
 def flat_catalogue(name: str) -> dict[str, str]:
     raw = tomllib.loads(
-        Path(f"src/protobench/resources/locales/{name}.toml").read_text(encoding="utf-8")
+        (resources_dir() / f"locales/{name}.toml").read_text(encoding="utf-8")
     )
     out: dict[str, str] = {}
 
@@ -592,7 +592,7 @@ def flat_catalogue(name: str) -> dict[str, str]:
 
 
 def test_schema_and_worked_examples() -> None:
-    path = Path("src/protobench/resources/schemas/experiment-v1.json")
+    path = resources_dir() / "schemas/experiment-v1.json"
     assert schema_text("Experiment") == path.read_text(encoding="utf-8")
     schema = json.loads(schema_text("Experiment"))
     Draft202012Validator.check_schema(schema)

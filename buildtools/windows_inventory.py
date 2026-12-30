@@ -316,7 +316,7 @@ def _native_row(
 
 def _source_notices() -> dict[str, str]:
     return {
-        path.relative_to(package.RESOURCES.parent.parent).as_posix(): sha256(path)
+        f"protobench/resources/{path.relative_to(package.RESOURCES).as_posix()}": sha256(path)
         for path in (package.RESOURCES / "licences").rglob("*.txt")
     }
 

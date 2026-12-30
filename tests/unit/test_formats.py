@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
+from protobench_ui.resource_files import resources_dir
 from protobench import lazy
 from protobench.infrastructure.formats import Codec, schema_text
 
@@ -14,7 +15,7 @@ codec = Codec(lazy.load)
 decode, encode = codec.decode, codec.encode
 
 pytestmark = pytest.mark.unit
-SCHEMA = Path(__file__).parents[2] / "src/protobench/resources/schemas/protocol-v1.json"
+SCHEMA = resources_dir() / "schemas/protocol-v1.json"
 
 
 def sample() -> dict[str, Any]:

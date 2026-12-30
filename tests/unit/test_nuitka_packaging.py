@@ -14,7 +14,7 @@ from types import ModuleType
 
 import pytest
 
-from protobench import resource_files
+from protobench_ui import resource_files
 from protobench.application.i18n.catalogue import load_catalogue
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -373,7 +373,7 @@ def test_resources_dir_nuitka_frozen_modes(tmp_path: Path, monkeypatch: pytest.M
     unpack = tmp_path / "onefile_123_456"
     dest_res = unpack / "protobench" / "resources"
     shutil.copytree(package.RESOURCES, dest_res)
-    fake_module_file = unpack / "protobench" / "resource_files.py"
+    fake_module_file = unpack / "protobench_ui" / "resource_files.py"
     monkeypatch.delattr(sys, "_MEIPASS", raising=False)
     monkeypatch.setattr(resource_files, "__file__", str(fake_module_file))
     assert resource_files.resources_dir() == dest_res
@@ -388,6 +388,9 @@ def test_resources_dir_pyinstaller_meipass_kept(
 ) -> None:
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert resource_files.resources_dir() == tmp_path / "protobench" / "resources"
+    local = tmp_path / "protobench_ui/resources"
+    local.mkdir(parents=True)
+    assert resource_files.resources_dir() == local
 
 
 def test_nuitka_entry_adds_qt_action_keepalive_and_leaves_pyinstaller_entry_unchanged() -> None:
