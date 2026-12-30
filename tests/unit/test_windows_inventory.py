@@ -196,6 +196,27 @@ def test_checks_custom_root_and_refuses_missing_directory(isolated: Path, tmp_pa
     assert licences_check.main(custom) == 1
 
 
+def test_checked_release_exports_clean_module_json_and_rejects_stale_evidence(
+    isolated: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    custom = tmp_path / "custom"
+    folder = custom / FOLDER
+    _build(folder, _payload(tmp_path / "unpacked"), tmp_path / "capture")
+    assert licences_check.main(custom, module="engine") == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert [module["id"] for module in data["modules"]] == ["engine"]
+    assert "Windows inventory" in captured.err
+    assert "records cover" in captured.err
+    (folder / "ProtoBench.exe").write_bytes(b"other")
+    assert licences_check.main(custom, module="core") == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "stale inventory" in captured.err
+    output = tmp_path / "reports"
+    assert licences_check.main(custom, collect=output, module="core") == 1
+    assert not output.exists()
+
+
 def test_unexpected_contents_protected_before_rebuild(tmp_path: Path) -> None:
     folder = tmp_path / FOLDER
     folder.mkdir()

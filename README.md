@@ -431,10 +431,11 @@ On Windows, Nuitka builds also produce a `*.windows-files.json` report beside
 the release folder. It records files seen during extraction, SHA-256 and PE file
 versions for native modules, matching installation files and unresolved entries.
 Keep it for review. The ZIP contains only the application. A local build can
-finish with unresolved entries. Before release, run
-`python -m buildtools.licences_check` in the build environment. Add
-`--release-root DIR` for a custom Nuitka output directory. Missing or outdated
-reports and unresolved entries fail the check.
+finish with unresolved entries. Before a Windows Nuitka release, run
+`python -m buildtools.licences_check --release-root build/release-nuitka`
+in the build environment. Replace `build/release-nuitka` with the output
+directory for a custom build. Missing builds, outdated reports and
+unresolved entries fail the check.
 
 The Windows inventory checks the compiled entry DLL against the digest
 recorded by Nuitka before packing. It compares runtime files with the
@@ -646,6 +647,7 @@ components. Choose **All modules** to browse the combined
 
 From the repository root, collect notices for the desktop application,
 each library and the complete workspace with Python 3.12 or 3.13.
+Source collection works offline and does not require a build.
 
 ```sh
 python -S -m buildtools.licence_collection --collect build/notices

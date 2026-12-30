@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Iterable
+from contextlib import redirect_stdout
 from fnmatch import fnmatchcase
 from importlib import metadata
 from pathlib import Path
@@ -20,7 +21,7 @@ from pathlib import Path
 from packaging.requirements import Requirement
 
 from buildtools import licence_collection
-from buildtools.licence_sources import notice_book
+from buildtools.licence_sources import NoticeBook, notice_book
 from buildtools.workspace import source_roots
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -163,14 +164,17 @@ def check(components: Iterable[Component], needed: set[str]) -> list[str]:
     return problems
 
 
-def _onefile_problems(release_root: Path | None, components: tuple[Component, ...]) -> list[str]:
+def _audit_onefiles(
+    release_root: Path | None, components: tuple[Component, ...]
+) -> tuple[int, list[str]]:
+    """Count verified payloads, including builds found under the default directory."""
     from buildtools import windows_inventory
 
     root = release_root if release_root is not None else RELEASE_DIR.with_name("release-nuitka")
     if not root.exists() and release_root is None:
-        return []
+        return 0, []
     if not root.is_dir() or root.is_symlink() or root.is_junction():
-        return ["invalid Windows Nuitka release directory"]
+        return 0, ["invalid Windows Nuitka release directory"]
     folders: set[Path] = set()
     archives: dict[Path, Path] = {}
     for path in root.iterdir():
@@ -181,19 +185,19 @@ def _onefile_problems(release_root: Path | None, components: tuple[Component, ..
         elif path.suffix.lower() == ".zip":
             folder = path.with_suffix("")
             if folder in archives:
-                return ["multiple Windows ZIP archives for one build"]
+                return 0, ["multiple Windows ZIP archives for one build"]
             folders.add(folder)
             archives[folder] = path
         elif path.is_dir() or path.is_symlink() or path.is_junction():
             folders.add(path)
     if release_root is not None and not folders:
-        return ["no Windows Nuitka builds found in the specified release directory"]
+        return 0, ["no Windows Nuitka builds found in the specified release directory"]
     problems: list[str] = []
     for folder in sorted(folders):
         issues = windows_inventory.check(folder, components, archive=archives.get(folder))
         print(f"build {folder.name}: Windows inventory, {len(issues)} problems")
         problems.extend(f"{folder.name}: {issue}" for issue in issues)
-    return problems
+    return len(folders) if not problems else 0, problems
 
 
 def _folder_problems(folder: Path, components: tuple[Component, ...]) -> list[str]:
@@ -232,15 +236,28 @@ def _pyinstaller_archives(root: Path) -> list[str]:
     return problems
 
 
-def main(
-    release_root: Path | None = None, *, collect: Path | None = None, module: str | None = None
-) -> int:
-    """Audit the entire release before exporting any requested subset."""
-    try:
-        book = notice_book(ROOT)
-    except LicencesError as exc:
-        print(f"licences: {exc}")
-        return 1
+def _release_payload(folder: Path) -> bool:
+    """Exclude placeholder folders and distribution-only scans from release exports."""
+    if "-windows-" in folder.name.lower():
+        # The Windows inventory already requires the executable and runtime files.
+        return True
+    if not fnmatchcase(folder.name.lower(), "protobench-*-pyinstaller-*-linux-*"):
+        return False
+    internal = folder / "_internal"
+    if (
+        folder.is_symlink()
+        or internal.is_symlink()
+        or folder.is_junction()
+        or internal.is_junction()
+    ):
+        return False
+    return all(
+        path.is_file() and not path.is_symlink() and path.stat().st_size
+        for path in (folder / "ProtoBench", internal / "base_library.zip")
+    )
+
+
+def _audit(book: NoticeBook, release_root: Path | None, *, require_build: bool) -> bool:
     components = book.components
     needed = runtime_closure()
     builds = find_builds(RELEASE_DIR)
@@ -249,22 +266,45 @@ def main(
         print(f"build {folder.name}: {len(found)} distributions")
         needed |= found
     problems = check(components, needed)
+    checked = 0
     for folder, _internal in builds:
         if "-linux-" in folder.name or "-windows-" in folder.name.lower():
             issues = _folder_problems(folder, components)
             problems.extend(f"{folder.name}: {issue}" for issue in issues)
             if not issues:
                 print(f"build {folder.name}: every file has a record")
+                if require_build and _release_payload(folder):
+                    checked += 1
         else:
             print(f"build {folder.name}: per-file records skipped (checked by distribution)")
     problems.extend(_pyinstaller_archives(RELEASE_DIR))
-    problems.extend(_onefile_problems(release_root, components))
+    onefiles, issues = _audit_onefiles(release_root, components)
+    problems.extend(issues)
+    if require_build and not (checked or onefiles):
+        problems.append("no checked release available for export")
     for line in problems:
         print(line)
     if problems:
-        return 1
+        return False
     print(f"licences: {len(components)} records cover {len(needed)} packages")
-    if collect is not None or module is not None:
+    return True
+
+
+def main(
+    release_root: Path | None = None, *, collect: Path | None = None, module: str | None = None
+) -> int:
+    """Audit the entire release before exporting any requested subset."""
+    exporting = collect is not None or module is not None
+    diagnostics = sys.stderr if module is not None and collect is None else sys.stdout
+    with redirect_stdout(diagnostics):
+        try:
+            book = notice_book(ROOT)
+            if not _audit(book, release_root, require_build=exporting):
+                return 1
+        except (LicencesError, OSError) as exc:
+            print(f"licences: {exc}")
+            return 1
+    if exporting:
         try:
             licence_collection.report(book, collect, module)
         except (OSError, LicencesError) as exc:
@@ -274,7 +314,11 @@ def main(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Check distribution and file licence records.")
+    parser = argparse.ArgumentParser(
+        description="Check distribution and file licence records.",
+        epilog="Export requires a checked release. For source notices without a build, "
+        "run python -S -m buildtools.licence_collection.",
+    )
     parser.add_argument(
         "--release-root", type=Path, help="Windows Nuitka output directory from deploy.py"
     )

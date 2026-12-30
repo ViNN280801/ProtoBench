@@ -175,8 +175,9 @@ the [CRC RevEng data notice](frames/reveng-crc-catalogue.txt).
 ### Collect notices for an SDK or a library
 
 Run these commands from the repository root with Python 3.12 or 3.13.
-The collector uses the standard library and reads the source checkout
-offline. Use a new output directory for each run.
+The source collector uses only the standard library. It works offline
+without an installed application or a packaged build. Use a new output
+directory for each run.
 
 ```sh
 python -S -m buildtools.licence_collection --collect build/notices
@@ -213,11 +214,17 @@ The source catalogue covers several platforms and builders. An entry
 marked `from the build system` needs the corresponding build information.
 In the configured build environment, run the release audit to check
 the installed dependencies and packaged files before exporting notices.
+For a Windows Nuitka build, point `--release-root` to its output directory.
 
 ```sh
-python -m buildtools.licences_check --collect build/release-notices
+python -m buildtools.licences_check --release-root build/release-nuitka --collect build/release-notices
+python -m buildtools.licences_check --release-root build/release-nuitka --module engine
 ```
 
-The audit also accepts `--module`. It always checks the complete release
-before writing any selected notices. Source collection alone cannot
-establish which files are present in a particular binary.
+The second command prints the Engine manifest as JSON to standard output
+and sends audit messages to standard error. Both commands require a
+checked build. The audit checks the complete release before exporting
+any selected notices. Running `python -m buildtools.licences_check`
+without arguments still checks the catalogue and installed dependencies
+when no builds exist. Source collection alone cannot establish which
+files are present in a particular binary.

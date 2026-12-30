@@ -171,7 +171,13 @@ def test_release_audit_still_gates_a_single_module(
     from buildtools import licences_check
 
     target = tmp_path / "out"
-    monkeypatch.setattr(licences_check, "RELEASE_DIR", tmp_path / "empty" / "release")
+    release = tmp_path / "release"
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", release)
+    folder = release / "ProtoBench-0.1.0.0-pyinstaller-6.22.3-python3.12-linux-x86_64"
+    internal = folder / "_internal"
+    internal.mkdir(parents=True)
+    (folder / "ProtoBench").write_bytes(b"program")
+    (internal / "base_library.zip").write_bytes(b"library")
     assert licences_check.main(collect=target, module="core") == 0
     assert (target / "core/texts/MIT.txt").is_file()
     monkeypatch.setattr(licences_check, "runtime_closure", lambda: {"missing-distribution"})
@@ -199,3 +205,27 @@ def test_a_matching_manifest_and_metadata_cannot_hide_a_missing_dependency(
     )
     with pytest.raises(LicencesError):
         collection.collect(source, tmp_path / "result")
+
+
+def test_audit_without_builds_checks_sources_but_cannot_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from buildtools import licences_check
+
+    release = tmp_path / "release"
+    monkeypatch.setattr(licences_check, "RELEASE_DIR", release)
+    assert licences_check.main() == 0
+    output = tmp_path / "reports"
+    assert licences_check.main(collect=output) == 1
+    assert not output.exists()
+    capsys.readouterr()
+    assert licences_check.main(module="core") == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "no checked release" in captured.err
+    # Empty and unknown folders cannot serve as evidence of a checked package.
+    (release / "unrecognised" / "_internal").mkdir(parents=True)
+    (release / "ProtoBench-test-pyinstaller-6.22.3-python3.12-linux-x86_64" / "_internal").mkdir(
+        parents=True
+    )
+    assert licences_check.main(collect=output, module="core") == 1
+    assert not output.exists()
