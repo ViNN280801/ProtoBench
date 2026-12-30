@@ -16,6 +16,8 @@ def test_hosted_palette_reaches_title_and_fields(qapp: QApplication, embedded: b
     layout = QVBoxLayout(host)
     sibling = QLineEdit(host)
     layout.addWidget(sibling)
+    # Qt applies the host stylesheet to child widgets on their first polish.
+    host.ensurePolished()
     original = (qapp.palette(), host.palette(), sibling.palette())
     context = create_context(theme="light")
     if embedded:
