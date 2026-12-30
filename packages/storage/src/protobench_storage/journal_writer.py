@@ -6,8 +6,9 @@ records consume no sequence number. The background writer flushes each batch
 and syncs periodically or on a state change, fault or failed transaction.
 
 Call finish() to sync the final record and publish the finished manifest.
-Recovery requires both to classify the run as clean. Calling close() alone
-flushes the queue but leaves the run available for recovery.
+Recovery accepts a complete journal when the manifest is absent. A running
+manifest still marks the run as interrupted. Calling close() alone flushes
+the queue but leaves the run available for recovery.
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ from pathlib import Path
 from secrets import token_hex
 from typing import BinaryIO, Protocol, Self
 
-from protobench_storage.atomic import atomic_write_bytes, fsync_directory
+from protobench_storage.atomic import atomic_write_bytes as atomic_write_bytes
+from protobench_storage.atomic import fsync_directory
 from protobench_storage.journal import (
     DEFAULT_FLUSH_INTERVAL_S,
     IMMEDIATE_FLUSH_TYPES,

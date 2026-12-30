@@ -44,12 +44,15 @@ from protobench.application.settings.profile import ProfileFormatError, ProfileI
 from protobench.domain.validation import Issue, issue
 
 from protobench_storage.atomic import (
-    DEFAULT_READ_LIMIT as MAX_BYTES,
+    DEFAULT_READ_LIMIT,
     FileSnapshot as FileSnapshot,
-    atomic_write_bytes as atomic_write,
+    atomic_write_bytes,
     read_limited as read_limited,
     read_snapshot as read_snapshot,
 )
+
+MAX_BYTES = DEFAULT_READ_LIMIT
+atomic_write = atomic_write_bytes
 
 _LINE_SPLIT = re.compile(r"\r\n|\r|\n")
 _SECTION_RE = re.compile(r"^\[([a-z][a-z0-9_]*)\]$")

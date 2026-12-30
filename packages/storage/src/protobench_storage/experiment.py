@@ -9,8 +9,10 @@ from enum import StrEnum
 from collections.abc import Callable
 from typing import Any, ClassVar
 
-from protobench_storage.document_header import EXPERIMENT_KIND as FORMAT_KIND
-from protobench_storage.document_header import VERSION as FORMAT_VERSION
+from protobench_storage import document_header
+
+FORMAT_KIND = document_header.EXPERIMENT_KIND
+FORMAT_VERSION = document_header.VERSION
 
 type ParamValue = str | int | float | bool
 
