@@ -78,7 +78,7 @@ def test_failed_part_is_not_silently_accepted(
                 raise OSError
 
     monkeypatch.setattr(
-        "protobench.infrastructure.capture.open", lambda *a, **k: Disk(), raising=False
+        "protobench_observation.capture.open", lambda *a, **k: Disk(), raising=False
     )
     w = Writer(Capture(str(tmp_path), "s1", "bin"))
     w.offer(Record("s1", 1, 0, 0, ChannelKind.SERIAL, "tx", b"x"))

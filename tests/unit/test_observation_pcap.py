@@ -11,9 +11,10 @@ from support import needs_symlinks
 
 from protobench.application.exchange import Record
 from protobench.domain.devices import ChannelKind
-from protobench.infrastructure import observation_pcap, pcapng
+from protobench.infrastructure import pcapng
 from protobench.infrastructure.observation import export_trace, read_trace
 from protobench.infrastructure.observation_pcap import read_pcap
+from protobench_observation import observation_pcap
 
 BASE = Record(
     "s1",

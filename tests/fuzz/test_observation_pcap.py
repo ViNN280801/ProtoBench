@@ -8,7 +8,7 @@ from hypothesis import example, given, strategies as st
 
 from protobench.application.exchange import Record
 from protobench.domain.devices import ChannelKind
-from protobench.infrastructure import observation_pcap, pcapng
+from protobench_observation import observation_pcap, pcapng
 
 
 def _packet(kind: ChannelKind, raw: bytes, direction: str) -> bytes:

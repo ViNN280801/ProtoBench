@@ -14,8 +14,8 @@ from protobench.application.exchange import FrameDecode, Record
 from protobench.application.observation import Source, Trace
 from protobench.domain.devices import ChannelKind
 from protobench.domain.receive import BlockValue
-from protobench.infrastructure import observation as io
 from protobench.infrastructure.capture import serialize
+from protobench_observation import traces as io
 
 SOURCE = Source("s1", "Thermomètre", "Meter Co.", "X", "0403", "6001", "s", "COM4", "Lab", "usb")
 ROW = Record("s1", 35, 20, 1_800_000_000_123_456_789, ChannelKind.USB, "rx", b"\xff\x00")
