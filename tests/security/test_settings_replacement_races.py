@@ -37,13 +37,12 @@ def test_import_replacement_after_validation_is_rejected(tmp_path: Path) -> None
         import stat
         import sys
         from pathlib import Path
-        from protobench.infrastructure import profile_ini
         from protobench.infrastructure.profile_ini import IniProfileFile
 
         path = Path(sys.argv[1])
         path.write_text("[ui]\\ntheme=dark\\n", encoding="utf-8")
         original_is_file = Path.is_file
-        original_fstat = profile_ini.os.fstat
+        original_fstat = os.fstat
 
         def replace() -> None:
             if not stat.S_ISFIFO(path.stat().st_mode):
@@ -62,7 +61,7 @@ def test_import_replacement_after_validation_is_rejected(tmp_path: Path) -> None
             return found
 
         Path.is_file = replace_after_path_check
-        profile_ini.os.fstat = replace_after_fstat
+        os.fstat = replace_after_fstat
         try:
             IniProfileFile().load(path)
         except OSError as exc:

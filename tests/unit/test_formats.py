@@ -322,7 +322,7 @@ def test_save_conflict_and_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     def refuse(target: Path, data: bytes) -> None:
         raise OSError
 
-    monkeypatch.setattr(files, "atomic_write", refuse)
+    monkeypatch.setattr("protobench_storage.formats.files.atomic_write_bytes", refuse)
     with pytest.raises(FormatError):
         storage.save(updated, path)
     assert path.read_bytes() == original
@@ -1025,7 +1025,7 @@ def test_failed_replacement_preserves_original_and_backup(
             raise OSError
         original_write(target, data)
 
-    monkeypatch.setattr(files, "atomic_write", refuse)
+    monkeypatch.setattr("protobench_storage.formats.files.atomic_write_bytes", refuse)
     with pytest.raises(FormatError) as err:
         store.save(doc, path)
     assert err.value.problem.source == str(path)

@@ -6,10 +6,14 @@ import json
 import re
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from PySide6.QtCore import QLockFile
 import time
 from pathlib import Path
 from uuid import uuid4
+
+from PySide6.QtCore import QLockFile
+
+from protobench_storage.formats.files import MAX_COPIES as MAX_COPIES
+from protobench_storage.locks import LockConflict, writer_guard
 
 from protobench.application.connection_profiles import (
     MAX_PHOTO_FILE_BYTES,
@@ -24,7 +28,6 @@ from protobench.infrastructure.connection_tree import MAX_BYTES, parse, render
 from protobench.infrastructure.profile_ini import atomic_write, read_limited
 
 _MANAGED = re.compile(r"[a-f0-9]{32}\.json")
-MAX_COPIES = 20
 
 
 def _regular(path: Path, limit: int = MAX_BYTES) -> bytes:
@@ -40,23 +43,29 @@ def _no_link(path: Path) -> None:
 
 
 @contextmanager
+def qt_directory_writer(folder: Path) -> Generator[None]:
+    """Share exclusion with standalone storage and keep Qt stale-lock detection."""
+    with writer_guard(folder) as lock_path:
+        lock = QLockFile(str(lock_path))
+        lock.setStaleLockTime(0)  # A live writer never expires during a long save.
+        if not lock.tryLock(0):
+            if lock.error() == QLockFile.LockError.LockFailedError:
+                raise LockConflict("conflict")
+            raise OSError("write lock")
+        try:
+            yield
+        finally:
+            lock.unlock()
+
+
+@contextmanager
 def directory_writer(folder: Path) -> Generator[None]:
     """Serialize the entire directory because names must be unique across files."""
-    backups = folder / "backups"
-    _no_link(backups)
-    backups.mkdir(parents=True, exist_ok=True)
-    lock_path = backups / ".protobench-writer.lock"
-    _no_link(lock_path)
-    lock = QLockFile(str(lock_path))
-    lock.setStaleLockTime(0)  # A live writer never expires during a long save.
-    if not lock.tryLock(0):
-        if lock.error() == QLockFile.LockError.LockFailedError:
-            raise ProfileConflict("conflict")
-        raise OSError("write lock")
     try:
-        yield
-    finally:
-        lock.unlock()
+        with qt_directory_writer(folder):
+            yield
+    except LockConflict as exc:
+        raise ProfileConflict("conflict") from exc
 
 
 def _next(text: str, pos: int) -> int:

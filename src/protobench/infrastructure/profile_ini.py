@@ -32,12 +32,8 @@ unescaping, as ``QSettings`` decodes such an item like a value), the exact value
 
 from __future__ import annotations
 
-import errno
 import glob
-import os
 import re
-import stat
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -47,7 +43,14 @@ from protobench.application.settings.keys import NAME_RE, QT_GENERAL_GROUP
 from protobench.application.settings.profile import ProfileFormatError, ProfileImportError
 from protobench.domain.validation import Issue, issue
 
-MAX_BYTES = 1024 * 1024
+from protobench_storage.atomic import (
+    DEFAULT_READ_LIMIT as MAX_BYTES,
+    FileSnapshot as FileSnapshot,
+    atomic_write_bytes as atomic_write,
+    read_limited as read_limited,
+    read_snapshot as read_snapshot,
+)
+
 _LINE_SPLIT = re.compile(r"\r\n|\r|\n")
 _SECTION_RE = re.compile(r"^\[([a-z][a-z0-9_]*)\]$")
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:[\\/][a-z][a-z0-9_]*)*$")
@@ -303,67 +306,6 @@ def render_ini(entries: Mapping[str, str], *, qt_names: bool = False) -> str:
     return "".join(parts)
 
 
-@dataclass(frozen=True, slots=True)
-class FileSnapshot:
-    """Validated bytes and the identity of the regular file they came from."""
-
-    data: bytes
-    device: int
-    inode: int
-    target: Path
-
-
-def read_snapshot(path: Path, limit: int = MAX_BYTES) -> FileSnapshot:
-    """Open without blocking, validate ``fstat`` before reading, and keep the file identity."""
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-    except PermissionError:
-        if path.is_dir():
-            raise _not_a_file(path, stat.S_IFDIR) from None
-        raise
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise _not_a_file(path, info.st_mode)
-        target = path.resolve()
-        resolved = target.stat()
-        if (resolved.st_dev, resolved.st_ino) != (info.st_dev, info.st_ino):
-            raise OSError(errno.EBUSY, "file replaced during validation", str(path))
-        handle = os.fdopen(fd, "rb")
-        fd = -1
-        with handle:
-            data = handle.read(limit + 1)
-        return FileSnapshot(data, info.st_dev, info.st_ino, target)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
-def read_limited(path: Path, limit: int = MAX_BYTES) -> bytes:
-    """Read at most ``limit + 1`` bytes of a regular file (one more tells it is too large)."""
-    try:
-        return read_snapshot(path, limit).data
-    except FileNotFoundError:
-        raise _not_a_file(path) from None
-
-
-def atomic_write(path: Path, data: bytes) -> None:
-    """Write ``data`` to a temporary file next to ``path`` and replace ``path`` with it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 class IniProfileFile:
     """:class:`~protobench.application.ports.ProfileFile` over :func:`parse_ini`."""
 
@@ -428,12 +370,6 @@ def check_settings_file(
 
 
 FORMAT_NAME = "meta/format"
-
-
-def _not_a_file(path: Path, mode: int | None = None) -> OSError:
-    if stat.S_ISDIR(mode) if mode is not None else path.is_dir():
-        return IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
-    return OSError(errno.EINVAL, "not a regular file", str(path))
 
 
 def _is_newer(text: str | None, current_format: int | None) -> bool:
