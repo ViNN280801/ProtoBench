@@ -12,7 +12,7 @@ import errno
 import os
 import stat
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Protocol
@@ -57,7 +57,7 @@ def _acquire(fd: int) -> None:
 
 
 @contextmanager
-def writer_guard(folder: Path) -> Iterator[Path]:
+def writer_guard(folder: Path) -> Generator[Path]:
     """Lock the shared guard and yield the separate desktop lock path."""
     backups = backup_directory(folder)
     lock_path = backups / ".protobench-writer.lock"
@@ -79,7 +79,7 @@ def writer_guard(folder: Path) -> Iterator[Path]:
 
 
 @contextmanager
-def directory_writer(folder: Path) -> Iterator[None]:
+def directory_writer(folder: Path) -> Generator[None]:
     """Also respect pre-existing desktop locks, leaving stale detection to the desktop.
 
     Older clients that only use the desktop lock cannot observe a new standalone

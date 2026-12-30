@@ -7,7 +7,7 @@ import os
 import stat
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,7 +89,7 @@ def fsync_directory(path: Path, platform: str = sys.platform) -> None:
 @contextmanager
 def atomic_output(
     path: Path, *, platform: str = sys.platform, reject_symlink: bool = False
-) -> Iterator[BinaryIO]:
+) -> Generator[BinaryIO]:
     """Publish only on success. Close the synced file before replacing it on Windows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)

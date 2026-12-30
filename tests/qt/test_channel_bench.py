@@ -117,14 +117,14 @@ def test_no_vacuous_gui_measurements() -> None:
 def test_default_latency_and_streams_stay_outside_the_scheduled_wait(
     monkeypatch: pytest.MonkeyPatch, qapp: QApplication, tmp_path: Path
 ) -> None:
-    from collections.abc import Iterator
+    from collections.abc import Generator
     from contextlib import contextmanager
 
     calls: list[tuple[bool, bool]] = []
     active = False
 
     @contextmanager
-    def wait() -> Iterator[None]:
+    def wait() -> Generator[None]:
         nonlocal active
         active = True
         try:

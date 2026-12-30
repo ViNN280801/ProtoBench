@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import cache
 
@@ -35,7 +35,7 @@ def _period_api() -> tuple[_PeriodCall, _PeriodCall] | None:
 
 
 @contextmanager
-def scheduled_wait() -> Iterator[None]:
+def scheduled_wait() -> Generator[None]:
     """Balance each successful request, including overlapping waits on other channels."""
     api = _period_api()
     acquired = False
