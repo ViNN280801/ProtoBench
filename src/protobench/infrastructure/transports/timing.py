@@ -10,6 +10,7 @@ from functools import cache
 
 _LOG = logging.getLogger(__name__)
 _PERIOD_MS = 1
+_END_PERIOD_FAILED = "timeEndPeriod failed"
 type _PeriodCall = Callable[[int], int]
 
 
@@ -50,6 +51,6 @@ def scheduled_wait() -> Generator[None]:
         if acquired and api is not None:
             try:
                 if api[1](_PERIOD_MS) != 0:
-                    _LOG.warning("timeEndPeriod failed")
+                    _LOG.warning(_END_PERIOD_FAILED)
             except OSError:
-                _LOG.warning("timeEndPeriod failed", exc_info=True)
+                _LOG.warning(_END_PERIOD_FAILED, exc_info=True)
