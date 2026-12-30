@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from protobench.application.export_image import DPI_PRESETS, MAX_WIDTH_MM, PDF_DPI, SCREEN_DPI
+from protobench.application.licence_modules import MODULE_IDS
 from protobench.application.protocol_editor import valid_recovery_token
 from protobench.application.settings.keys import (
     BoolCodec,
@@ -40,6 +41,9 @@ HISTORY_SPLIT = SettingKey("window/main/history", 67, IntCodec(20, 80), in_profi
 SETTINGS_GEOMETRY = SettingKey("window/settings/geometry", b"", BytesCodec(), in_profile=False)
 SETTINGS_PAGE = SettingKey(
     "window/settings/page", "view", ChoiceCodec(SETTINGS_PAGES), in_profile=False
+)
+LICENCES_MODULE = SettingKey(
+    "window/licences/module", "all", ChoiceCodec(("all", *MODULE_IDS)), in_profile=False
 )
 LICENCES_GEOMETRY = SettingKey("window/licences/geometry", b"", BytesCodec(), in_profile=False)
 SESSION_NAMES = SettingKey(
@@ -196,6 +200,7 @@ def build_registry(default_language: str, action_ids: Iterable[str]) -> Settings
             SETTINGS_GEOMETRY,
             SETTINGS_PAGE,
             LICENCES_GEOMETRY,
+            LICENCES_MODULE,
             SESSION_NAMES,
             SESSION_AUTO_NUMBERS,
             SESSION_PROFILES,

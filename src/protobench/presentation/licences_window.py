@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, Qt
+from PySide6.QtCore import QModelIndex, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
+    QFrame,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -19,11 +23,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from protobench.application.licences import GROUPS, Component
+from protobench.application.licence_modules import ModuleLicences, licence_modules
+from protobench.application.licences import GROUPS, Component, LicencesError
 from protobench.application.settings import app_keys as keys
+from protobench.presentation.areas.workspace_cards import WorkspaceCard
+from protobench.presentation.connection.device_text import literal_tooltip
 from protobench.presentation.context import UiContext
 
-_FIELDS = ("licence", "version", "copyright", "source", "used")
+_FIELDS = ("licence", "version", "modules", "copyright", "source", "used")
 _LICENSE_REF = "LicenseRef-"
 _LICENCE_REF_KEYS = {
     "LicenseRef-Facts": "facts",
@@ -46,27 +53,107 @@ class LicencesWindow(QDialog):
         super().__init__(parent)
         self._ctx = ctx
         self.setObjectName("licences_window")
+        try:
+            self._modules = {m.id: m for m in licence_modules(ctx.licences)}
+        except LicencesError:
+            # Keep all available notices accessible, without guessing their scope.
+            self._modules = {}
+        filters = self._build_filters()
+        self._build_tree()
+        self._build_details()
+        self.status = QLabel(self)
+        self.status.setObjectName("licences_status")
+        self.status.setProperty("role", "muted" if self._modules else "danger")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.close_button = QPushButton(self)
+        self.close_button.setObjectName("licences_close")
+        self.close_button.setAutoDefault(False)
+        self.close_button.clicked.connect(self.accept)
+        body = QHBoxLayout()
+        body.addWidget(self.tree, 2)
+        body.addWidget(self.details, 3)
+        body.addWidget(self.empty, 3)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.status, 1)
+        buttons.addWidget(self.copied_label)
+        buttons.addWidget(self.close_button)
+        layout = QVBoxLayout(self)
+        layout.addLayout(filters)
+        layout.addLayout(body, 1)
+        layout.addLayout(buttons)
+        self._unsubscribe = ctx.translator.subscribe(lambda _: self.retranslate())
+        self.finished.connect(self._save_and_detach)
+        geometry = ctx.settings.get(keys.LICENCES_GEOMETRY)
+        if not geometry or not self.restoreGeometry(geometry):
+            self.resize(900, 560)
+        self.retranslate()
+        self.module.currentIndexChanged.connect(self._change_module)
+        self.search.textChanged.connect(self._apply_filter)
+        self.search.returnPressed.connect(self.tree.setFocus)
+        self.reset.clicked.connect(self._reset_filters)
+        self.tree.currentItemChanged.connect(self._show_current)
+        self.copy_button.clicked.connect(self._copy)
+        self.search.setFocus()
+
+    def _build_filters(self) -> QHBoxLayout:
+        self.module_label = QLabel(self)
+        self.module = QComboBox(self)
+        self.module.setObjectName("licences_module")
+        self.module_label.setBuddy(self.module)
+        self.module.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.module.addItem("", keys.LICENCES_MODULE.default)
+        for module in self._modules.values():
+            self.module.addItem(module.component.name, module.id)
+        self.module.setEnabled(bool(self._modules))
+        saved = self._ctx.settings.get(keys.LICENCES_MODULE)
+        self.module.setCurrentIndex(max(0, self.module.findData(saved)))
         self.search = QLineEdit(self)
         self.search.setObjectName("licences_search")
         self.search.setClearButtonEnabled(True)
+        self.reset = QPushButton(self)
+        self.reset.setObjectName("licences_reset")
+        self.reset.setAutoDefault(False)
+        filters = QHBoxLayout()
+        filters.addWidget(self.module_label)
+        filters.addWidget(self.module)
+        filters.addWidget(self.search, 1)
+        filters.addWidget(self.reset)
+        return filters
+
+    def _build_tree(self) -> None:
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("licences_tree")
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(True)
         self._groups: dict[str, QTreeWidgetItem] = {}
-        for group in GROUPS:
-            if any(c.group == group for c in ctx.licences):
-                self._groups[group] = self._add_group(group)
-        self.card = QWidget(self)
+        self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().resizeSection(1, 19 * self.tree.fontMetrics().averageCharWidth())
+
+    def _build_details(self) -> None:
+        self.empty = QLabel(self)
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setProperty("role", "muted")
+        self.details = QScrollArea(self)
+        self.details.setWidgetResizable(True)
+        self.details.setFrameShape(QFrame.Shape.NoFrame)
+        self.card = WorkspaceCard(self.details)
+        self.card.expand()
         self.card.setObjectName("licences_card")
         self.name_label = self._value_label("licences_name")
-        self.name_label.setProperty("role", "title")
+        self.name_label.setProperty("role", "eyebrow")
         self.values: dict[str, QLabel] = {f: self._value_label(f"licences_{f}") for f in _FIELDS}
         self.field_labels: dict[str, QLabel] = {}
         form = QFormLayout()
+        form.setVerticalSpacing(self.fontMetrics().height() * 2 // 3)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         for field in _FIELDS:
             caption = QLabel(self.card)
+            caption.setProperty("role", "muted")
             caption.setTextFormat(Qt.TextFormat.PlainText)
             self.field_labels[field] = caption
             form.addRow(caption, self.values[field])
@@ -77,94 +164,107 @@ class LicencesWindow(QDialog):
         self.full_text_button = QToolButton(self.card)
         self.full_text_button.setObjectName("licences_full_text_toggle")
         self.full_text_button.setCheckable(True)
+        self.full_text_button.toggled.connect(self._on_toggle_text)
         self.full_text_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.full_text_button.setArrowType(Qt.ArrowType.RightArrow)
         self.copy_button = QPushButton(self.card)
         self.copy_button.setObjectName("licences_copy")
-        self.copied_label = QLabel(self.card)
+        self.copy_button.setAutoDefault(False)
+        self.copied_label = QLabel(self)
         self.copied_label.setObjectName("licences_copied")
         self.copied_label.setTextFormat(Qt.TextFormat.PlainText)
         self.text_view = QPlainTextEdit(self.card)
         self.text_view.setObjectName("licences_text")
         self.text_view.setReadOnly(True)
+        self.text_view.setMinimumHeight(5 * self.text_view.fontMetrics().lineSpacing())
         self.text_view.setVisible(False)
         text_row = QHBoxLayout()
         text_row.addWidget(self.full_text_button)
         text_row.addStretch(1)
-        text_row.addWidget(self.copied_label)
         text_row.addWidget(self.copy_button)
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout = self.card.body
+        card_layout.setSpacing(self.fontMetrics().height())
         card_layout.addWidget(self.name_label)
         card_layout.addLayout(form)
         card_layout.addWidget(self.qt_note)
         card_layout.addLayout(text_row)
         card_layout.addWidget(self.text_view, 1)
         card_layout.addStretch(0)
-        self.close_button = QPushButton(self)
-        self.close_button.setObjectName("licences_close")
-        self.close_button.clicked.connect(self.accept)
-        left = QVBoxLayout()
-        left.addWidget(self.search)
-        left.addWidget(self.tree, 1)
-        body = QHBoxLayout()
-        body.addLayout(left, 2)
-        body.addWidget(self.card, 3)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(self.close_button)
-        layout = QVBoxLayout(self)
-        layout.addLayout(body, 1)
-        layout.addLayout(buttons)
-        self._fill_tree()
-        self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.expandAll()
-        self.search.textChanged.connect(self._apply_filter)
-        self.tree.currentItemChanged.connect(self._on_current)
-        self.full_text_button.toggled.connect(self._on_toggle_text)
-        self.copy_button.clicked.connect(self._copy)
-        self._unsubscribe = ctx.translator.subscribe(lambda _: self.retranslate())
-        self.finished.connect(self._save_and_detach)
-        geometry = ctx.settings.get(keys.LICENCES_GEOMETRY)
-        if not geometry or not self.restoreGeometry(geometry):
-            self.resize(900, 560)
-        self.retranslate()
-        first = self._first_visible()
-        if first is not None:
-            self.tree.setCurrentItem(first)
-        self._show_current()
+        self.details.setWidget(self.card)
 
-    # ----- building -------------------------------------------------------------------------
     def _value_label(self, name: str) -> QLabel:
         label = QLabel(self.card)
         label.setObjectName(name)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         label.setWordWrap(True)
         label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
         return label
 
-    def _add_group(self, group: str) -> QTreeWidgetItem:
-        item = QTreeWidgetItem(self.tree)
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setData(0, _COMPONENT_ROLE, group)
-        return item
-
     def _fill_tree(self) -> None:
-        for component in self._ctx.licences:
-            item = QTreeWidgetItem(self._groups[component.group])
-            item.setText(0, component.name)
-            item.setText(1, self._licence_label(component.licence))
-            item.setData(0, _COMPONENT_ROLE, component)
+        scope = self._modules.get(self.module.currentData())
+        components = self._ctx.licences if scope is None else scope.components
+        if scope is not None:
+            components = (scope.component, *(c for c in components if c != scope.component))
+        line = self.tree.fontMetrics().height()
+        heading = self.tree.font()
+        heading.setBold(True)
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
+            self._groups.clear()
+            for group in GROUPS:
+                members = [c for c in components if c.group == group]
+                if not members:
+                    continue
+                parent = QTreeWidgetItem(self.tree)
+                parent.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                parent.setFirstColumnSpanned(True)
+                parent.setFont(0, heading)
+                parent.setSizeHint(0, QSize(0, 2 * line))
+                parent.setText(0, self._ctx.t(f"licences.group.{group}"))
+                self._groups[group] = parent
+                for component in members:
+                    item = QTreeWidgetItem(parent)
+                    item.setSizeHint(0, QSize(0, 3 * line // 2))
+                    item.setText(0, component.name)
+                    item.setText(1, self._licence_label(component.licence))
+                    item.setToolTip(0, literal_tooltip(component.name))
+                    item.setToolTip(1, literal_tooltip(item.text(1)))
+                    item.setData(0, _COMPONENT_ROLE, component)
+            self.tree.expandAll()
+        self._apply_filter()
+
+    def _change_module(self) -> None:
+        self._ctx.settings.set(keys.LICENCES_MODULE, self.module.currentData())
+        self._fill_tree()
+
+    def _reset_filters(self) -> None:
+        with QSignalBlocker(self.search), QSignalBlocker(self.module):
+            self.search.clear()
+            self.module.setCurrentIndex(0)
+        self._ctx.settings.reset(keys.LICENCES_MODULE)
+        self._fill_tree()
+        self.search.setFocus()
 
     # ----- behaviour ------------------------------------------------------------------------
     def retranslate(self) -> None:
         """Every text in the current language."""
         t = self._ctx.t
         self.setWindowTitle(t("licences.title"))
+        self.module_label.setText(t("licences.module"))
+        self.module.setAccessibleName(t("licences.module"))
+        self.module.setItemText(0, t("licences.all"))
+        if self._modules:
+            self.module.setItemText(self.module.findData("desktop"), t("licences.desktop"))
+        self.reset.setText(t("licences.reset"))
+        self.reset.setAccessibleName(t("licences.reset"))
         self.search.setPlaceholderText(t("licences.search"))
         self.search.setAccessibleName(t("licences.search"))
         self.tree.setAccessibleName(t("licences.tree"))
+        self.details.setAccessibleName(t("licences.card"))
         self.card.setAccessibleName(t("licences.card"))
         for group, item in self._groups.items():
             item.setText(0, t(f"licences.group.{group}"))
@@ -178,17 +278,18 @@ class LicencesWindow(QDialog):
         self.copy_button.setText(t("licences.copy"))
         self.copy_button.setAccessibleName(t("licences.copy"))
         self.close_button.setText(t("common.close"))
-        component = self.selected()
-        if component is not None:
-            self.text_view.setPlainText(self._full_text(component))
-        if self.copied_label.text():
-            self.copied_label.setText(t("licences.copied"))
+        if not self._groups:
+            self._fill_tree()
+            return
         for item in self._components():
             data = item.data(0, _COMPONENT_ROLE)
             if isinstance(data, Component):
                 item.setText(1, self._licence_label(data.licence))
-        if (component := self.selected()) is not None:
-            self.values["licence"].setText(self._licence_label(component.licence))
+                item.setToolTip(1, literal_tooltip(item.text(1)))
+        copied = bool(self.copied_label.text())
+        self._apply_filter()
+        if copied and self.copy_button.isEnabled():
+            self.copied_label.setText(t("licences.copied"))
 
     def _licence_label(self, licence: str) -> str:
         """An SPDX expression as it is; a ``LicenseRef-`` licence by its translated label."""
@@ -210,64 +311,144 @@ class LicencesWindow(QDialog):
         for item in self._components():
             data = item.data(0, _COMPONENT_ROLE)
             if isinstance(data, Component) and data.id == component_id and not item.isHidden():
+                item.parent().setExpanded(True)
                 self.tree.setCurrentItem(item)
 
     def _components(self) -> list[QTreeWidgetItem]:
         return [g.child(i) for g in self._groups.values() for i in range(g.childCount())]
 
-    def _first_visible(self) -> QTreeWidgetItem | None:
-        return next((c for c in self._components() if not c.isHidden()), None)
-
-    def _apply_filter(self, text: str) -> None:
-        needle = text.strip().casefold()
-        for item in self._components():
-            component = item.data(0, _COMPONENT_ROLE)
-            hit = isinstance(component, Component) and (
-                needle in component.name.casefold() or needle in component.licence.casefold()
-            )
-            item.setHidden(not hit)
-        for group in self._groups.values():
-            group.setHidden(all(group.child(i).isHidden() for i in range(group.childCount())))
-        current = self.tree.currentItem()
-        if not isinstance(current, QTreeWidgetItem) or current.isHidden():  # pyright: ignore[reportUnnecessaryIsInstance]
-            first = self._first_visible()
-            if first is not None:
-                self.tree.setCurrentItem(first)
-            else:
+    def _apply_filter(self) -> None:
+        needle = self.search.text().strip().casefold()
+        items = self._components()
+        visible: list[QTreeWidgetItem] = []
+        with QSignalBlocker(self.tree):
+            for item in items:
+                component = item.data(0, _COMPONENT_ROLE)
+                hit = isinstance(component, Component) and any(
+                    needle in field.casefold()
+                    for field in (
+                        component.id,
+                        component.name,
+                        component.source,
+                        component.licence,
+                        item.text(1),
+                    )
+                )
+                item.setHidden(not hit)
+                if hit:
+                    visible.append(item)
+            for group in self._groups.values():
+                group.setHidden(all(group.child(i).isHidden() for i in range(group.childCount())))
+                if needle:
+                    group.setExpanded(True)
+            if not visible:
                 self.tree.setCurrentIndex(QModelIndex())
+            elif self.tree.currentItem() not in visible:
+                self.tree.setCurrentItem(visible[0])
+        self.tree.setVisible(bool(visible))
+        self.status.setText(
+            self._ctx.t("licences.status", shown=len(visible), total=len(items))
+            if self._modules
+            else self._ctx.t("licences.incomplete")
+        )
+        self.reset.setEnabled(bool(self.search.text()) or self.module.currentIndex() > 0)
         self._show_current()
 
-    def _on_current(
-        self, _current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None
-    ) -> None:
-        self._show_current()
+    def _roles(self, module: ModuleLicences, component: Component) -> list[str]:
+        t = self._ctx.t
+        roles: list[str] = []
+        if component == module.component:
+            roles.append(t("licences.own"))
+        elif component in module.direct:
+            roles.append(t("licences.direct"))
+        elif component in module.transitive:
+            roles.append(t("licences.transitive"))
+        elif component in module.bundled:
+            roles.append(t("licences.bundled"))
+        for feature in (*module.extras, *module.conditional):
+            if component not in feature.components:
+                continue
+            scope = (
+                t("licences.optional", extra=feature.name)
+                if feature in module.extras
+                else t("licences.conditional")
+            )
+            relation = (
+                t("licences.direct") if component in feature.direct else t("licences.transitive")
+            )
+            role = f"{scope} · {relation}"
+            if feature.marker:
+                role = f"{role} ({feature.marker})"
+            roles.append(role)
+        return roles
+
+    def _membership(self, component: Component) -> str:
+        """Group shared roles, leading with the selected module or the owner."""
+        selected = self.module.currentData()
+        modules = sorted(
+            self._modules.values(),
+            key=lambda m: (m.id != selected, m.component != component),
+        )
+        by_role: dict[str, list[str]] = {}
+        for module in modules:
+            name = self.module.itemText(self.module.findData(module.id))
+            for role in self._roles(module, component):
+                by_role.setdefault(role, []).append(name)
+        return "\n".join(f"{role} · {', '.join(names)}" for role, names in by_role.items())
 
     def _full_text(self, component: Component) -> str:
-        parts = [self._ctx.licence_text(component.text)]
+        def notice(name: str) -> str:
+            source = self._ctx.licence_text(name)
+            if not source.strip():
+                raise LicencesError(name)
+            return source
+
+        parts = [notice(component.text)]
         parts.extend(
-            f"{self._ctx.t('licences.extra_text', name=name)}\n\n{self._ctx.licence_text(name)}"
+            f"{self._ctx.t('licences.extra_text', name=name)}\n\n{notice(name)}"
             for name in component.extra_texts
         )
         return "\n\n".join(parts)
 
     def _show_current(self) -> None:
         component = self.selected()
-        self.card.setVisible(component is not None)
+        self.details.setVisible(component is not None)
+        self.empty.setVisible(component is None)
         self.copied_label.clear()
         if component is None:
+            self.empty.setText(
+                self._ctx.t("licences.no_matches")
+                if self.search.text().strip()
+                else self._ctx.t("licences.select")
+            )
+            self.text_view.clear()
+            self.copy_button.setEnabled(False)
             return
+        self.details.verticalScrollBar().setValue(0)
         self.name_label.setText(component.name)
+        owner = next((m for m in self._modules.values() if m.component == component), None)
         shown = {
             "licence": self._licence_label(component.licence),
             "version": self._ctx.version if component.version == "build" else component.version,
+            "modules": self._membership(component),
             "copyright": component.copyright,
             "source": component.source,
-            "used": component.used,
+            "used": self._ctx.t(f"licences.purpose.{owner.id}") if owner else component.used,
         }
         for field, value in shown.items():
             self.values[field].setText(value)
+            self.values[field].setVisible(bool(value))
+            self.field_labels[field].setVisible(bool(value))
         self.qt_note.setVisible(component.group == "qt")
-        self.text_view.setPlainText(self._full_text(component))
+        try:
+            text = self._full_text(component)
+        except (LicencesError, OSError, UnicodeError):
+            self.text_view.setPlainText(self._ctx.t("licences.unavailable"))
+            self.copy_button.setEnabled(False)
+            self.full_text_button.setChecked(True)
+        else:
+            self.text_view.setPlainText(text)
+            self.copy_button.setEnabled(True)
 
     def _on_toggle_text(self, shown: bool) -> None:
         self.text_view.setVisible(shown)

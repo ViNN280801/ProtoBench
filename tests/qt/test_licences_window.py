@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from random import Random
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
@@ -88,6 +90,27 @@ def test_qt_note_only_for_qt(window: LicencesWindow, ctx: UiContext) -> None:
         window.select_component(target.id)
         assert window.qt_note.isVisible() is shown
     assert window.qt_note.text() == ctx.t("licences.qt_note")
+
+
+def test_qt_note_is_scoped_to_desktop_packaging(window: LicencesWindow, ctx: UiContext) -> None:
+    window.module.setCurrentIndex(window.module.findData("desktop"))
+    window.select_component("pyside6")
+    for language in ("ru", "en"):
+        ctx.translator.set_language(language)
+        assert window.qt_note.isVisible()
+        note = window.qt_note.text()
+        assert note == ctx.t("licences.qt_note")
+        assert "PyInstaller" in note and "_internal" in note and "Nuitka" in note
+    window.module.setCurrentIndex(window.module.findData("core"))
+    assert not window.qt_note.isVisible()
+    assert "pyside6" not in _visible_ids(window)
+
+
+def test_search_enter_keeps_the_filtered_dialog_open(window: LicencesWindow) -> None:
+    QTest.keyClicks(window.search, "Frames")
+    QTest.keyClick(window.search, Qt.Key.Key_Return)
+    assert window.isVisible()
+    assert window.name_label.text() == "ProtoBench Frames"
 
 
 def test_full_text_toggle_and_copy(window: LicencesWindow, ctx: UiContext, qtbot: QtBot) -> None:
@@ -201,3 +224,244 @@ def test_a_compound_licence_ref_is_shown_by_its_translated_label(
     assert "LicenseRef" not in row().text(1)
     assert "LicenseRef" not in window.values["licence"].text()
     ctx.translator.set_language("en")
+
+
+def _visible_ids(window: LicencesWindow) -> list[str]:
+    return [
+        item.data(0, Qt.ItemDataRole.UserRole).id
+        for group in groups(window)
+        if not group.isHidden()
+        for i in range(group.childCount())
+        if not (item := group.child(i)).isHidden()
+    ]
+
+
+def test_module_purpose_is_localised_without_altering_notice_text(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    from protobench.application.licence_modules import licence_modules
+
+    for module in licence_modules(ctx.licences):
+        window.module.setCurrentIndex(window.module.findData(module.id))
+        for language in ("ru", "en"):
+            ctx.translator.set_language(language)
+            assert window.values["used"].text() == ctx.t(f"licences.purpose.{module.id}")
+            assert window.text_view.toPlainText() == resource_text(ctx, module.component.text)
+    window.module.setCurrentIndex(0)
+    window.select_component("pyside6")
+    ctx.translator.set_language("ru")
+    assert window.values["used"].text() == next(c.used for c in ctx.licences if c.id == "pyside6")
+
+
+def test_licence_groups_and_component_rows_are_distinct(
+    window: LicencesWindow,
+) -> None:
+    group = groups(window)[0]
+    child = group.child(0)
+    assert group.font(0).bold()
+    assert window.tree.visualItemRect(child).height() > window.tree.fontMetrics().height()
+    assert child.toolTip(0) == child.text(0)
+    assert child.toolTip(1) == child.text(1)
+
+
+def test_module_filter_shows_exact_catalogue_and_selects_own_first(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    from protobench.application.licence_modules import licence_modules
+
+    scopes = licence_modules(ctx.licences)
+    assert window.module.currentData() == "all"
+    assert window.module.count() == 1 + len(scopes)
+    assert sorted(_visible_ids(window)) == sorted(c.id for c in ctx.licences)
+    for scope in scopes:
+        window.module.setCurrentIndex(window.module.findData(scope.id))
+        shown = _visible_ids(window)
+        assert sorted(shown) == sorted(c.id for c in scope.components)
+        assert shown[0] == scope.component.id
+        assert window.selected() == scope.component
+        assert ctx.t("licences.own") in window.values["modules"].text()
+        assert window.status.text() == ctx.t("licences.status", shown=len(shown), total=len(shown))
+        assert window.text_view.toPlainText() == resource_text(ctx, scope.component.text)
+
+
+def test_module_search_by_source_empty_and_reset(window: LicencesWindow, ctx: UiContext) -> None:
+    window.module.setCurrentIndex(window.module.findData("frames"))
+    window.search.setText("  MADLER/CRCANY  ")
+    assert _visible_ids(window) == ["reveng-crc-catalogue"]
+    assert "madler/crcany" in window.values["source"].text()
+    window.module.setCurrentIndex(window.module.findData("core"))
+    assert not _visible_ids(window)
+    assert window.selected() is None
+    assert window.empty.isVisible() and not window.card.isVisible()
+    assert not window.text_view.toPlainText()
+    ctx.translator.set_language("ru")
+    assert window.empty.text() == ctx.t("licences.no_matches")
+    assert window.status.text() == ctx.t("licences.status", shown=0, total=1)
+    QTest.mouseClick(window.reset, Qt.MouseButton.LeftButton)
+    assert window.module.currentData() == "all"
+    assert not window.search.text()
+    assert not window.empty.isVisible() and window.card.isVisible()
+    assert window.selected() == ctx.licences[0]
+
+
+def test_shared_licence_roles_survive_live_translation_and_filter(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    window.module.setCurrentIndex(window.module.findData("transports"))
+    window.select_component("hidapi")
+    QTest.mouseClick(window.full_text_button, Qt.MouseButton.LeftButton)
+    text = window.text_view.toPlainText()
+    for lang in ("ru", "en"):
+        ctx.translator.set_language(lang)
+        detail = window.values["modules"].text()
+        assert window.module.itemText(0) == ctx.t("licences.all")
+        assert window.module.accessibleName() == ctx.t("licences.module")
+        assert window.module.currentData() == "transports"
+        assert ctx.t("licences.optional", extra="hid") in detail
+        assert "ProtoBench Transports" in detail
+        assert ctx.t("licences.desktop") in detail
+        assert ctx.t("licences.conditional") in detail
+        assert "sys_platform" in detail
+        assert window.text_view.isVisible() and window.text_view.toPlainText() == text
+    window.module.setCurrentIndex(window.module.findData("engine"))
+    window.select_component("protobench-core")
+    detail = window.values["modules"].text()
+    assert ctx.t("licences.own") in detail
+    assert ctx.t("licences.direct") in detail
+    window.select_component("reveng-crc-catalogue")
+    assert ctx.t("licences.transitive") in window.values["modules"].text()
+
+
+def test_module_keyboard_selection_saved_immediately_and_restored_by_id(
+    qtbot: QtBot, ctx: UiContext, window: LicencesWindow
+) -> None:
+    from protobench.application.settings.app_keys import LICENCES_MODULE
+
+    QTest.keyClick(window.module, Qt.Key.Key_End)
+    assert window.module.currentData() == "engine"
+    assert ctx.settings.get(LICENCES_MODULE) == "engine"
+    assert ctx.settings.registry.get(LICENCES_MODULE.name) is LICENCES_MODULE
+    assert LICENCES_MODULE.name not in ctx.settings.profile_texts()
+    window.search.setText("Nothing here")
+    window.accept()
+    ctx.translator.set_language("ru")
+    reopened = LicencesWindow(ctx)
+    qtbot.addWidget(reopened)
+    assert reopened.module.currentData() == "engine"
+    assert not reopened.search.text()
+    assert reopened.name_label.text() == "ProtoBench Engine"
+    reopened.reset.click()
+    assert ctx.settings.get(LICENCES_MODULE) == "all"
+
+
+def test_obsolete_module_id_falls_back_to_all(qtbot: QtBot, ctx: UiContext) -> None:
+    from support import MemoryStore
+
+    from protobench.application.settings.facade import Settings
+
+    ctx.settings = Settings(MemoryStore({"window/licences/module": "old"}), ctx.settings.registry)
+    win = LicencesWindow(ctx)
+    qtbot.addWidget(win)
+    assert win.module.currentData() == "all"
+    assert win.selected() == ctx.licences[0]
+
+
+@pytest.mark.parametrize("theme", ["light", "dark", "lagoon"])
+def test_licence_card_remains_navigable_when_compact(
+    window: LicencesWindow, ctx: UiContext, theme: str
+) -> None:
+    ctx.themes.apply(theme)
+    window.full_text_button.click()
+    for lang in ("ru", "en"):
+        ctx.translator.set_language(lang)
+        for width, height in ((777, 433), (1130, 630), (1800, 920)):
+            window.resize(width, height)
+            for component in ("reveng-crc-catalogue", "protobench-core", "pyside6"):
+                window.select_component(component)
+                QApplication.processEvents()
+                assert window.width() == width and window.height() == height
+                assert window.module.width() >= window.module.minimumSizeHint().width()
+                assert window.full_text_button.width() >= window.full_text_button.sizeHint().width()
+                assert window.details.horizontalScrollBar().maximum() == 0
+                assert window.text_view.isVisible()
+                assert window.tree.viewport().width() > 0
+                assert window.details.viewport().width() > 0
+
+
+def test_module_roles_for_bundled_and_optional_transitive_notices(
+    window: LicencesWindow, ctx: UiContext
+) -> None:
+    window.select_component("python")
+    assert ctx.t("licences.bundled") in window.values["modules"].text()
+    window.module.setCurrentIndex(window.module.findData("transports"))
+    window.select_component("libusb")
+    detail = window.values["modules"].text()
+    assert ctx.t("licences.optional", extra="usb") in detail
+    assert ctx.t("licences.transitive") in detail
+
+
+@pytest.mark.parametrize("seed", [318, 401, 571])
+def test_module_navigation_never_leaves_a_stale_notice(
+    window: LicencesWindow, ctx: UiContext, seed: int
+) -> None:
+    rng = Random(seed)
+    searches = ("", "  ", "MiT", "py", "qt", "crcany", "Z" * 2000, "\u202e", "<b>")
+    for _ in range(36):
+        command = rng.randrange(5)
+        if command == 0:
+            window.search.setText(rng.choice(searches))
+        elif command == 1:
+            window.module.setCurrentIndex(rng.randrange(window.module.count()))
+        elif command == 2:
+            ctx.translator.set_language(rng.choice(("ru", "en")))
+        elif command == 3:
+            window.reset.click()
+        else:
+            window.full_text_button.click()
+        visible = _visible_ids(window)
+        current = window.selected()
+        assert window.card.isVisible() == bool(visible)
+        assert window.copy_button.isEnabled() == bool(visible)
+        if current is None:
+            assert not visible and not window.text_view.toPlainText()
+        else:
+            assert current.id in visible
+            assert window.text_view.toPlainText().startswith(resource_text(ctx, current.text))
+
+
+def test_broken_module_map_keeps_catalogue_with_visible_warning(
+    qtbot: QtBot, ctx: UiContext
+) -> None:
+    ctx.licences = ctx.licences[:-1]
+    win = LicencesWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    assert not win.module.isEnabled()
+    assert win.module.currentData() == "all"
+    assert len(_visible_ids(win)) == len(ctx.licences)
+    assert ctx.t("licences.incomplete") in win.status.text()
+    assert win.selected() == ctx.licences[0]
+
+
+@pytest.mark.parametrize("missing", ["GPL-3.0.txt", "LGPL-3.0.txt"])
+@pytest.mark.parametrize("replacement", [None, "", "  \t\n"])
+def test_unavailable_notice_never_copies_a_partial_record(
+    window: LicencesWindow, ctx: UiContext, missing: str, replacement: str | None
+) -> None:
+    read = ctx.licence_text
+
+    def missing_notice(name: str) -> str:
+        if name != missing:
+            return read(name)
+        if replacement is None:
+            raise FileNotFoundError(name)
+        return replacement
+
+    ctx.licence_text = missing_notice
+    window.select_component("pyside6")
+    assert not window.copy_button.isEnabled()
+    assert window.text_view.isVisible()
+    assert window.text_view.toPlainText() == ctx.t("licences.unavailable")
+    window.select_component("protobench")
+    assert window.copy_button.isEnabled()
+    assert window.text_view.toPlainText() == resource_text(ctx, "MIT.txt")
