@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-observation"
+version = "0.1.0.0.dev0"
+description = "Filter exchange logs and read or write offline protocol traces"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = ["protobench-core==0.1.0.0.dev0", "protobench-frames==0.1.0.0.dev0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_observation", "protobench_observation.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_observation = ["py.typed"]
