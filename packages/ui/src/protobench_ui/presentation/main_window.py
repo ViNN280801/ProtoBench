@@ -1293,7 +1293,9 @@ class MainWindow(QMainWindow):
         widget = QApplication.focusWidget()
         while widget is not None:
             if isinstance(widget, ProgramsArea):
-                return widget
+                # A host can put multiple workbenches in the same top-level window.
+                tab = self.tabs.currentWidget()
+                return widget if isinstance(tab, SessionTab) and widget is tab.programs else None
             widget = widget.parentWidget()
         return None
 
