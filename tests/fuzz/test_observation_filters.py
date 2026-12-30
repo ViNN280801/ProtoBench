@@ -6,7 +6,7 @@ from hypothesis import example, given, strategies as st
 
 from protobench.application.exchange import Record
 from protobench.application.observation import Source
-from protobench.application.observation_filters import FilterError, Filters, field_value
+from protobench.application.observation_filters import FIELDS, FilterError, Filters, field_value
 from protobench.domain.devices import ChannelKind
 
 SOURCE = Source("s", "probe")
@@ -26,6 +26,30 @@ def test_usb_report_length_cannot_supply_searchable_bytes(value: str) -> None:
         assert Filters(min_bytes=n, max_bytes=n).compile()(source, row)
     else:
         assert not Filters(min_bytes=0).compile()(source, row)
+
+
+@given(
+    st.text(max_size=32),
+    st.text(max_size=32),
+    st.text(max_size=16),
+    st.integers(-(2**63), 2**63 - 1),
+)
+@example("Stra\u00dfe", "abc", "strasse", -1_250_000)
+@example("a\0b", "c", "b\0c", 0)
+@example("x", "y", "-1.250", -1_250_000)
+def test_fields_search_agrees_with_canonical_cells(
+    name: str, peer: str, query: str, delta: int
+) -> None:
+    source = Source("s", name, manufacturer="Acme", protocol="TCP", origin="pcapng")
+    row = Record(
+        "s", 1, 2, 3, ChannelKind.TCP_CLIENT, "rx", b"abc", peer, "local", 1234, delta=delta
+    )
+    for term in (query, name, peer, query + peer, str(delta), "tcp_client"):
+        needle = term.casefold()
+        expected = any(
+            needle in field_value(key, source, row).casefold() for key in FIELDS if key != "data"
+        )
+        assert Filters(query=term, mode="fields").compile()(source, row) == expected
 
 
 def check(spec: Filters, raw: bytes) -> bool:

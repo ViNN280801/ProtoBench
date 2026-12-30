@@ -40,7 +40,8 @@ def transfer_size(source: Source, row: Record) -> int | None:
 
 type Predicate = Callable[[Source, Record], bool]
 type _Search = Callable[[bytes], bool]
-_FIELDS: dict[str, Callable[[Source, Record], str]] = {
+type _Cell = Callable[[Source, Record], str]
+_SOURCE_FIELDS: dict[str, _Cell] = {
     "name": lambda s, r: s.name,
     "manufacturer": lambda s, r: s.manufacturer,
     "model": lambda s, r: s.model,
@@ -49,6 +50,9 @@ _FIELDS: dict[str, Callable[[Source, Record], str]] = {
     "serial": lambda s, r: s.serial,
     "address": lambda s, r: s.address,
     "protocol": lambda s, r: s.protocol,
+}
+_FIELDS: dict[str, _Cell] = {
+    **_SOURCE_FIELDS,
     "command": lambda s, r: r.command_id or "",
     "delta": lambda s, r: f"{r.delta / 1_000_000:.3f}",
     "length": lambda s, r: str(n) if (n := transfer_size(s, r)) is not None else "",
@@ -100,11 +104,43 @@ def _compile_rules(rules: tuple[Rule, ...]) -> Predicate:
     return matches
 
 
-def _contains_field(query: str, source: Source, row: Record) -> bool:
-    if any(query in field_value(key, source, row).casefold() for key in FIELDS if key != "data"):
-        return True
-    if any(query in f"{key} {value}".casefold() for key, value in row.args):
-        return True
+def _field_search(query: str) -> Predicate:
+    needle = query.casefold()
+    # Delta is fixed-point. Length and transaction references are decimal integers.
+    numeric = all(char in "-.0123456789" for char in needle)
+    cells = tuple(
+        read
+        for key, read in _FIELDS.items()
+        if key not in _SOURCE_FIELDS
+        and key != "data"
+        and (numeric or key not in ("delta", "length", "tx_ref"))
+    )
+    previous: tuple[Source, bool] | None = None
+
+    def matches(source: Source, row: Record) -> bool:
+        nonlocal previous
+        # A trace reuses one immutable source. Keep the source and its result together
+        # so another caller can reuse this predicate with a different source.
+        cached = previous
+        if cached is None or cached[0] is not source:
+            hit = any(needle in read(source, row).casefold() for read in _SOURCE_FIELDS.values())
+            cached = previous = (source, hit)
+        if cached[1]:
+            return True
+        for read in cells:
+            if needle in read(source, row).casefold():
+                return True
+        return _contains_details(needle, row)
+
+    return matches
+
+
+def _contains_details(query: str, row: Record) -> bool:
+    for key, value in row.args:
+        if query in f"{key} {value}".casefold():
+            return True
+    if not row.frames and not row.decoded:
+        return False
     for frame in row.frames:
         if query in (frame.command_id or "").casefold():
             return True
@@ -257,11 +293,13 @@ class Filters:
     def compile(self) -> Predicate:
         """Validate all input before the caller replaces its last valid predicate."""
         self._validate()
+        fields = _field_search(self.query) if self.mode == "fields" and self.query else None
+        if fields is not None and self == Filters(mode="fields", query=self.query):
+            return fields
         groups = _compile_rules(self.rules)
         manufacturer = self.manufacturer.strip().casefold()
         search: _Search | None = None
-        field_query = self.query.casefold() if self.mode == "fields" else ""
-        if self.query and not field_query:
+        if self.query and fields is None:
             search = _hex_search(self.query) if self.mode == "hex" else _text_search(self.query)
 
         def matches(source: Source, record: Record) -> bool:
@@ -274,7 +312,7 @@ class Filters:
                 self._matches_record(source, record)
                 and (not self.channel or self.channel == field_value("channel", source, record))
                 and (not self.rules or groups(source, record))
-                and (not field_query or _contains_field(field_query, source, record))
+                and (fields is None or fields(source, record))
                 and (search is None or search(record.raw))
             )
 

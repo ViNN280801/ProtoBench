@@ -64,6 +64,83 @@ def test_fields_search_includes_command_endpoint_and_decoded_values() -> None:
     assert field_value("delta", SOURCE, row) == "1.250"
 
 
+def test_fields_fold_the_same_source_once_and_follow_source_changes() -> None:
+    folds: list[str] = []
+
+    class Counted(str):
+        def casefold(self) -> str:
+            folds.append(self)
+            return super().casefold()
+
+    source = replace(SOURCE, name=Counted("Meter"))
+    other = replace(source, name="Stra\u00dfe")
+    check = Filters(mode="fields", query="STRASSE").compile()
+    for seq in range(64):
+        assert not check(source, replace(RECORD, seq=seq))
+    assert folds == ["Meter"]
+    assert check(other, RECORD)
+    assert not check(source, RECORD)
+
+
+def test_fields_skip_numeric_conversions_when_looking_for_letters() -> None:
+    class Unmeasured(bytes):
+        def __len__(self) -> Never:
+            raise AssertionError("A decimal length cannot contain this query")
+
+    assert not Filters(mode="fields", query="signal").compile()(
+        SOURCE, replace(RECORD, raw=Unmeasured(b"signal"))
+    )
+
+
+def test_fields_preserve_cell_boundaries_and_compound_values() -> None:
+    from protobench.domain.receive import BlockValue
+
+    value = BlockValue("v", "sample.v", "u8", 0, 1, 18, b"\x12", "V", True)
+    hidden = replace(value, path="not-visible")
+    row = replace(
+        RECORD,
+        peer="left",
+        local="right",
+        args=(("label", "ok\0ok"), ("detail", "Stra\u00dfe")),
+        decoded=(hidden,),
+        frames=(FrameDecode("first", False, ()), FrameDecode("second", True, (value,))),
+    )
+    for term in ("label ok\0ok", "detail STRASSE", "second", "V sample.v 18 v", " "):
+        assert Filters(mode="fields", query=term).compile()(SOURCE, row)
+    for term in (
+        "ProbePower",
+        "left right",
+        "left\0right",
+        "leftright",
+        "okdetail",
+        "firstsecond",
+        "secondsample",
+        "not-visible",
+        " read ",
+        "ab 00 7e",
+    ):
+        assert not Filters(mode="fields", query=term).compile()(SOURCE, row)
+
+
+def test_fields_keep_source_matches_subject_to_all_other_constraints() -> None:
+    check = Filters(
+        mode="fields", query="probe", errors_only=True, rules=(Rule("direction", "rx"),)
+    ).compile()
+    assert not check(SOURCE, RECORD)
+    assert check(SOURCE, replace(RECORD, problem="crc"))
+    assert not check(SOURCE, replace(RECORD, direction="tx", problem="crc"))
+
+
+def test_fields_preserve_canonical_numeric_values_and_issue_position() -> None:
+    source = Source("s", "Meter", origin="USBPcap", coverage="metadata")
+    row = replace(RECORD, delta=-1_250_000, tx_ref=789, args=(("length", "00042"),))
+    for term in ("-1.250", "789", "42"):
+        assert Filters(mode="fields", query=term).compile()(source, row)
+    with pytest.raises(FilterError) as error:
+        Filters(mode="fields", query="\u00df" * (MAX_QUERY + 1)).compile()
+    assert error.value.position == MAX_QUERY + 1
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
