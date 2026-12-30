@@ -347,6 +347,8 @@ def encode_record(record: JournalRecord, max_line_bytes: int = MAX_LINE_BYTES) -
     payload = _payload_dict(
         record.seq, record.type, record.run_ns, record.wall_ns, json_safe(record.data)
     )
+    # A line must be admissible to recovery before the writer assigns its sequence.
+    _record_fields(payload)
     raw = _dumps_bytes(payload)
     envelope = dict(payload)
     envelope["crc"] = f"{zlib.crc32(raw) & 0xFFFFFFFF:08x}"
@@ -386,6 +388,10 @@ def _unpack_envelope(parsed: Mapping[str, object]) -> tuple[int, str, int, int, 
         raise JournalLineError("version")
     if not REQUIRED_RECORD_KEYS.issubset(parsed.keys()):
         raise JournalLineError("shape")
+    return _record_fields(parsed)
+
+
+def _record_fields(parsed: Mapping[str, object]) -> tuple[int, str, int, int, dict[str, object]]:
     seq, run_ns, wall_ns = parsed["seq"], parsed["run_ns"], parsed["wall_ns"]
     max_i = (1 << 62) - 1
     if not (_strict_int(seq) and 0 <= seq <= max_i):

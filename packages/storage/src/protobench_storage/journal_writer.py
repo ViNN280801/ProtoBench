@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from secrets import token_hex
-from typing import BinaryIO, Protocol, Self
+from typing import BinaryIO, Protocol, Self, cast
 
 from protobench_storage.atomic import atomic_write_bytes as atomic_write_bytes
 from protobench_storage.atomic import fsync_directory
@@ -34,9 +34,11 @@ from protobench_storage.journal import (
     IMMEDIATE_FLUSH_TYPES,
     JOURNAL_FORMAT,
     JOURNAL_VERSION,
+    MAX_DATA_FIELDS,
     MAX_FLUSH_INTERVAL_S,
     MAX_LINE_BYTES,
     JournalHeader,
+    JournalLineError,
     JournalRecord,
     KnownType,
     RowRecord,
@@ -147,6 +149,9 @@ class RunJournalWriter:
         if max_pending_records < 16 or max_pending_sample_records < 1 or max_line_bytes < 1024:
             raise ValueError("journal limits out of range")
         validate_run_id(header.run_id)
+        header_data = header.to_data()
+        if JournalHeader.from_data(header_data) is None:
+            raise ValueError("journal.recovery.bad_header")
         root = Path(data_root).resolve()
         root.mkdir(parents=True, exist_ok=True)
         run_dir = resolve_run_dir(root, header.run_id)
@@ -199,9 +204,7 @@ class RunJournalWriter:
         try:
             stream = open(self.layout.journal, "xb")
             line = encode_record(
-                JournalRecord(
-                    0, KnownType.HEADER.value, 0, header.started_wall_ns, header.to_data()
-                ),
+                JournalRecord(0, KnownType.HEADER.value, 0, header.started_wall_ns, header_data),
                 max_line_bytes,
             )
             stream.write(line)
@@ -339,6 +342,31 @@ class RunJournalWriter:
             self._dropped_events += 1
         return -1
 
+    def _prepare_item(
+        self,
+        rtype: str,
+        data: object,
+        run_ns: int | None,
+        t_mono_ns: int | None,
+        droppable: bool,
+    ) -> _Item:
+        # Recovery accepts exactly one header, created before the writer thread starts.
+        if rtype == KnownType.HEADER.value or not isinstance(data, Mapping):
+            raise JournalLineError("shape")
+        fields = cast("Mapping[str, object]", data)
+        if len(fields) > MAX_DATA_FIELDS:
+            raise JournalLineError("shape")
+        mono = self._clock.monotonic_ns() if t_mono_ns is None else t_mono_ns
+        if isinstance(mono, bool):
+            raise JournalLineError("shape")
+        elapsed = mono - self.header.t0_mono_ns if run_ns is None else run_ns
+        wall = self._wall_clock_ns()
+        values = dict(fields)
+        json.dumps(values, allow_nan=False)
+        record = JournalRecord(self._next_seq, rtype, elapsed, wall, values)
+        line = encode_record(record, self._max_line_bytes)
+        return _Item(record.seq, rtype, elapsed, wall, values, droppable, line)
+
     def _enqueue_locked(
         self,
         rtype: str,
@@ -356,22 +384,16 @@ class RunJournalWriter:
             or (not bypass_closing and (self._closing or self._finished))
         ):
             return -1
-        if rtype == KnownType.FAULT.value and self._rate_limited_locked(data):
-            return -1
         is_sample = rtype == KnownType.SAMPLE.value
-        seq = self._next_seq
-        mono = self._clock.monotonic_ns() if t_mono_ns is None else t_mono_ns
-        r_ns = mono - self.header.t0_mono_ns if run_ns is None else run_ns
-        wall = self._wall_clock_ns()
-        data_dict = dict(data)
         try:
-            json.dumps(data_dict, allow_nan=False)
-            line = encode_record(
-                JournalRecord(seq, rtype, r_ns, wall, data_dict), self._max_line_bytes
-            )
+            item = self._prepare_item(rtype, data, run_ns, t_mono_ns, droppable)
+        except JournalLineError:
+            return self._note_drop_locked(is_sample)
         except (TypeError, ValueError, OverflowError, RecursionError):
             return self._note_drop_locked(is_sample, oversize=True)
-        cost = len(line)
+        if rtype == KnownType.FAULT.value and self._rate_limited_locked(item.data):
+            return -1
+        cost = len(item.line)
         over_bounds = (
             len(self._queue) >= self._max_pending_records
             or self._queue_bytes + cost > self._max_queue_bytes
@@ -379,8 +401,7 @@ class RunJournalWriter:
         )
         if over_bounds and (droppable or len(self._queue) >= self._hard_pending_cap):
             return self._note_drop_locked(is_sample)
-        self._next_seq = seq + 1
-        item = _Item(seq, rtype, r_ns, wall, data_dict, droppable, line)
+        self._next_seq += 1
         self._queue.append(item)
         self._queue_bytes += cost
         if is_sample and droppable:
@@ -389,7 +410,7 @@ class RunJournalWriter:
         if force or rtype in IMMEDIATE_FLUSH_TYPES:
             self._force_flush = True
         self._cond.notify_all()
-        return seq
+        return item.seq
 
     def record_event(
         self,
@@ -401,10 +422,19 @@ class RunJournalWriter:
         flush: bool = False,
         critical: bool = True,
     ) -> int:
-        """Non-blocking thread-safe event append; returns journal seq or -1 if refused."""
+        """Return the sequence or -1 for a refused event without consuming a sequence.
+
+        Use a lowercase ASCII letter followed by at most 31 lowercase letters,
+        digits or underscores. The header is reserved for run creation.
+        """
         with self._cond:
             return self._enqueue_locked(
-                kind, dict(data or {}), run_ns, t_mono_ns, droppable=not critical, force=flush
+                kind,
+                {} if data is None else data,
+                run_ns,
+                t_mono_ns,
+                droppable=not critical,
+                force=flush,
             )
 
     def mark_state(self, state: str, *, t_mono_ns: int | None = None) -> int:

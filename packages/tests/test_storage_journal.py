@@ -6,12 +6,20 @@ import os
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from protobench_storage.atomic import atomic_write_bytes
-from protobench_storage.journal import JournalHeader, RunStatusClass, experiment_digest
+from protobench_storage.journal import (
+    MAX_DATA_FIELDS,
+    JournalHeader,
+    JournalRecord,
+    RunStatusClass,
+    encode_record,
+    experiment_digest,
+)
 from protobench_storage.journal_writer import RunJournalWriter
 from protobench_storage.locks import LockConflict, directory_writer
 from protobench_storage.recording import RunRecording
@@ -44,6 +52,66 @@ class StorageTests(unittest.TestCase):
         self.assertIs(run.status, RunStatusClass.CLEAN)
         self.assertEqual(run.header, self.header)
         self.assertEqual(read_journal(run.journal_path).rows()[0].values, {"temp": 21.25})
+
+    def test_refused_events_leave_the_next_sequence_available(self) -> None:
+        writer = RunJournalWriter.create(self.root, header=self.header, clock=Clock())
+        self.addCleanup(writer.close)
+        fields = {f"v{i}": i for i in range(MAX_DATA_FIELDS)}
+        for kind in ("reading.raw", "header", "A", "2nd", "x" * 33, "name\n", ""):
+            with self.subTest(kind=kind):
+                self.assertEqual(writer.record_event(kind), -1)
+        self.assertEqual(writer.record_event("sensor", {**fields, "overflow": 1}), -1)
+        self.assertEqual(writer.record_event("sensor", fields), 1)
+        self.assertEqual(writer.record_event("a" + "_1" * 15 + "z", flush=True), 2)
+        self.assertTrue(writer.wait_for_durable(2))
+        self.assertTrue(writer.finish("done"))
+        result = read_journal(writer.layout.journal)
+        self.assertEqual(result.issues, ())
+        self.assertEqual([r.seq for r in result.records], [1, 2, 3])
+        self.assertEqual(result.records[0].data, fields)
+        self.assertEqual(writer.stats.dropped_events, 8)
+
+    def test_timestamp_limits_and_fault_budget_are_checked_before_acceptance(self) -> None:
+        wall = 1 << 63
+        writer = RunJournalWriter.create(
+            self.root,
+            header=self.header,
+            clock=Clock(),
+            wall_clock_ns=lambda: wall,
+            fault_limit_per_window=1,
+        )
+        self.addCleanup(writer.close)
+        for run_ns in (True, False, 1 << 62, -(1 << 62)):
+            with self.subTest(run_ns=run_ns):
+                self.assertEqual(writer.record_event("event", run_ns=run_ns), -1)
+        self.assertEqual(writer.record_event("sensor", t_mono_ns=True), -1)
+        wall += 1
+        self.assertEqual(writer.record_event("fault", {"code": "retry"}), -1)
+        wall -= 1
+        self.assertEqual(writer.record_event("fault", {"code": "retry"}), 1)
+        self.assertEqual(writer.stats.rate_limited_faults, 0)
+        self.assertEqual(writer.record_event("sensor", run_ns=(1 << 62) - 1), 2)
+        wall = -(1 << 63)
+        self.assertEqual(writer.record_event("sensor", run_ns=1 - (1 << 62)), 3)
+        wall -= 1
+        self.assertEqual(writer.record_event("sensor"), -1)
+        self.assertTrue(writer.close())
+        result = read_journal(writer.layout.journal)
+        self.assertEqual(result.issues, ())
+        self.assertEqual([r.seq for r in result.records], [1, 2, 3])
+
+    def test_encoder_checks_sequence_bounds_before_emitting_bytes(self) -> None:
+        for seq in (-1, True, 1 << 62):
+            with self.subTest(seq=seq), self.assertRaises(ValueError):
+                encode_record(JournalRecord(seq, "event", 0, 0))
+
+    def test_invalid_clock_anchor_cannot_start_an_unreadable_run(self) -> None:
+        with self.assertRaises(ValueError):
+            writer = RunJournalWriter.create(
+                self.root, header=replace(self.header, t0_mono_ns=1 << 62), clock=Clock()
+            )
+            writer.close()
+        self.assertFalse((self.root / self.header.run_id).exists())
 
     def test_interrupted_run_exports_only_complete_records(self) -> None:
         writer = RunJournalWriter.create(self.root, header=self.header, clock=Clock())
