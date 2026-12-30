@@ -1,8 +1,7 @@
 """CSV and XLSX export orchestration for run journals and live plot buffers (W34).
 
 Pure Python (stdlib + domain + application only; Qt-free and openpyxl-free). The
-stdlib-only writer in ``infrastructure/xlsx_writer.py`` is resolved lazily at call
-time through a typed protocol so core layers keep zero static infrastructure edges.
+spreadsheet writer is loaded only when a workbook is requested.
 All functions perform blocking file I/O on the CALLER thread: UI callers run them
 inside a background worker thread (``file_task``/``QThread``).
 
@@ -30,14 +29,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
-import importlib
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from protobench.application.export_common import (
     CancelCheck,
@@ -109,36 +107,6 @@ META_FIXED_KEYS: tuple[str, ...] = (
 type MappingMeta = Callable[[], dict[str, CellValue]]
 
 
-class _SheetFactory(Protocol):
-    def __call__(
-        self,
-        name: str,
-        rows: Iterable[Sequence[CellValue]],
-        header: Sequence[str] = (),
-        expected_rows: int = 0,
-    ) -> object: ...
-
-
-class _WriteOutcome(Protocol):
-    @property
-    def path(self) -> Path: ...
-
-    @property
-    def sanitized_chars(self) -> int: ...
-
-
-class _WriteXlsxFn(Protocol):
-    def __call__(
-        self,
-        target: Path | str,
-        sheets: Sequence[object],
-        *,
-        progress: ProgressCallback | None = None,
-        cancel_check: CancelCheck | None = None,
-        protected: Iterable[Path | str] = (),
-    ) -> _WriteOutcome: ...
-
-
 class _LazyRows:
     """Iterable evaluated after the data sheet has been streamed to spool."""
 
@@ -147,13 +115,6 @@ class _LazyRows:
 
     def __iter__(self) -> Iterator[Sequence[CellValue]]:
         return iter(self._factory())
-
-
-def _writer_api() -> tuple[_SheetFactory, _WriteXlsxFn]:
-    mod = importlib.import_module("protobench.infrastructure.xlsx_writer")
-    sheet_cls = cast("_SheetFactory", mod.SheetSpec)
-    write_fn = cast("_WriteXlsxFn", mod.write_xlsx)
-    return sheet_cls, write_fn
 
 
 def _cancel_bridge(cancel_check: CancelCheck | None) -> CancelCheck | None:
@@ -246,7 +207,8 @@ def _write_workbook_export(
     progress: ProgressCallback | None,
     cancel_check: CancelCheck | None,
 ) -> ExportSummary:
-    sheet_cls, write_fn = _writer_api()
+    from protobench_storage.xlsx_writer import SheetSpec, write_xlsx
+
     counter = [0]
 
     def counted() -> Iterator[Sequence[CellValue]]:
@@ -263,8 +225,8 @@ def _write_workbook_export(
         return [(k, values.get(k)) for k in ordered_keys]
 
     sheets = [
-        sheet_cls(layout, counted(), tuple(header), expected_rows),
-        sheet_cls("meta", _LazyRows(meta_rows), ("key", "value")),
+        SheetSpec(layout, counted(), tuple(header), expected_rows),
+        SheetSpec("meta", _LazyRows(meta_rows), ("key", "value")),
     ]
 
     def writer_progress(done: int, _writer_total: int) -> None:
@@ -275,7 +237,7 @@ def _write_workbook_export(
                 total = done_data + 1
             report_progress(progress, done_data, total)
 
-    outcome = write_fn(
+    outcome = write_xlsx(
         target,
         sheets,
         progress=writer_progress if progress is not None else None,

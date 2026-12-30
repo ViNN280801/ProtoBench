@@ -253,13 +253,12 @@ def test_ast_no_openpyxl_or_et_xmlfile_in_src_and_writer_stdlib_only() -> None:
                     offenders.append(f"{path}:{line_no}:{n}")
     assert offenders == []
 
-    writer_path = (
-        Path(__file__).resolve().parents[2]
-        / "src"
-        / "protobench"
-        / "infrastructure"
-        / "xlsx_writer.py"
-    )
+    from protobench_storage import xlsx_writer
+    from protobench.infrastructure import xlsx_writer as desktop
+
+    assert desktop.SheetSpec is xlsx_writer.SheetSpec
+    assert desktop.write_xlsx is xlsx_writer.write_xlsx
+    writer_path = Path(xlsx_writer.__file__)
     tree = ast.parse(writer_path.read_text(encoding="utf-8"))
     roots: set[str] = set()
     for node in ast.walk(tree):
