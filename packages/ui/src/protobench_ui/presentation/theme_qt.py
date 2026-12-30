@@ -714,6 +714,23 @@ def os_prefers_dark() -> bool:
     return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
 
 
+def _workspace_defaults(colors: Mapping[str, str]) -> str:
+    # Styled descendants can fall back to the host palette. Supply defaults
+    # below the specificity of the workbench's semantic colour rules.
+    return f"""
+* {{
+    color: {colors["window_text"]};
+    selection-background-color: {colors["highlight"]};
+    selection-color: {colors["highlighted_text"]};
+}}
+QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QAbstractSpinBox, QAbstractItemView {{
+    color: {colors["text"]};
+    placeholder-text-color: {colors["placeholder_text"]};
+}}
+*:disabled {{ color: {colors["disabled_text"]}; }}
+"""
+
+
 class ThemeManager(QObject):
     """Holds the themes, applies the chosen one and follows the OS for ``system``."""
 
@@ -760,8 +777,11 @@ class ThemeManager(QObject):
             style = _ControlStyle(self._theme)
             style.setParent(QApplication.instance())
             root.destroyed.connect(style.deleteLater)
-        root.setPalette(build_palette(self._theme.colors))
-        sheet = build_stylesheet(self._theme.colors, self._base, theme_id=self._theme.id)
+        colors = self._theme.colors
+        root.setPalette(build_palette(colors))
+        sheet = _workspace_defaults(colors) + build_stylesheet(
+            colors, self._base, theme_id=self._theme.id
+        )
         if root.styleSheet() != sheet:
             root.setStyleSheet(sheet)
         return style
