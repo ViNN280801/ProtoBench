@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protobench-core"
+version = "0.1.0.0.dev0"
+description = "Channel kinds and validation issues shared by ProtoBench libraries"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladislav Semykin" }]
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["protobench_core", "protobench_core.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+protobench_core = ["py.typed"]
