@@ -250,6 +250,9 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Fixed
 
+- Scheduled sends on Windows use a more precise timer during short waits
+  to reduce delays when the interface is busy.
+
 - Connect, Disconnect and the program shortcuts now operate the active
   session and follow the availability of the corresponding panel buttons.
   F5 starts or resumes, F6 pauses, F10 steps while paused, Shift+F5

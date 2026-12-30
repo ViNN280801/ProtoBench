@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -56,11 +57,15 @@ from protobench.domain.transport import (
     TxStatus,
 )
 
+from protobench.infrastructure.transports.timing import scheduled_wait
+
 if TYPE_CHECKING:
     from protobench.domain.receive import Received, ResponsePlan
     from protobench.domain.receive.stream import Framer
 
 READ_MAX_BYTES = 65536
+# Limit timer requests to the last 50 ms of a scheduled send.
+_PRECISE_WAIT_NS = 50_000_000
 _CANCEL_DRAIN_NS = 20_000_000
 # Group UDP has no connection limit. At most 8 MiB of pending frame bytes
 # across senders (64 times 64 KiB each for wire and logical data).
@@ -302,7 +307,7 @@ class ChannelWorker:
         self._schedule_margin_ns = schedule_margin_ns
         self._reconnect = reconnect
         self._sleep = sleep
-        self._commands: queue.Queue[_Command] = queue.Queue()
+        self._commands: queue.SimpleQueue[_Command] = queue.SimpleQueue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._backend: Backend | None = None
@@ -1102,24 +1107,30 @@ class ChannelWorker:
 
     def _wait_at(self, request: SendRequest) -> bool:
         assert request.at_ns is not None
-        while not self._is_closing() and not self._manual_reconnect:
-            if not self._pending or self._pending[0] is not request:
-                return False
-            remaining_ns = request.at_ns - self._clock.monotonic_ns()
-            if remaining_ns <= 0:
-                return True
-            if remaining_ns <= self._schedule_margin_ns:
-                self._sleep(remaining_ns / 1_000_000_000)
-                return True
-            wait_s = min(
-                self._read_quantum_s,
-                (remaining_ns - self._schedule_margin_ns) / 1_000_000_000,
-            )
-            try:
-                command = self._commands.get(timeout=wait_s)
-            except queue.Empty:
-                continue
-            self._handle(command, None)
+        with ExitStack() as waits:
+            precise = False
+            while not self._is_closing() and not self._manual_reconnect:
+                if not self._pending or self._pending[0] is not request:
+                    return False
+                remaining_ns = request.at_ns - self._clock.monotonic_ns()
+                if remaining_ns <= 0:
+                    return True
+                if not precise and remaining_ns <= _PRECISE_WAIT_NS:
+                    waits.enter_context(scheduled_wait())
+                    precise = True
+                    continue  # Recheck the deadline after loading the timer API.
+                if remaining_ns <= self._schedule_margin_ns:
+                    self._sleep(remaining_ns / 1_000_000_000)
+                    return True
+                wait_s = min(
+                    self._read_quantum_s,
+                    (remaining_ns - self._schedule_margin_ns) / 1_000_000_000,
+                )
+                try:
+                    command = self._commands.get(timeout=wait_s)
+                except queue.Empty:
+                    continue
+                self._handle(command, None)
         return False
 
     def _wait_reconnect(self) -> bool:
