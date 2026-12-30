@@ -8,6 +8,7 @@ action) after first paint. Persistence goes exclusively through ``ctx.settings``
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
+from contextlib import ExitStack
 from dataclasses import replace as dc_replace
 from pathlib import Path
 import time
@@ -234,10 +235,12 @@ class PlotsArea(QWidget):
         self._timer.setInterval(REFRESH_INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
         self._dirty = False
-        self._unsub: Callable[[], None] | None = ctx.translator.subscribe(
-            _weak_retranslate_listener(self)
-        )
-        self.destroyed.connect(self._on_qt_destroyed)
+        # Qt can delete the parent without sending the area a close event.
+        # Keep the destroyed receiver independent of the dying QWidget.
+        self._subscriptions = ExitStack()
+        self._subscriptions.callback(self._on_qt_destroyed)
+        self._subscriptions.callback(ctx.translator.subscribe(_weak_retranslate_listener(self)))
+        self.destroyed.connect(self._subscriptions.close)
 
         self._body = body = QHBoxLayout()
         body.addWidget(self._center_stack, 1)
@@ -1158,14 +1161,10 @@ class PlotsArea(QWidget):
         self._join_export_workers_bounded(3.5)
         self._cancel_deferred_restore()
         self._timer.stop()
-        unsub = self._unsub
-        self._unsub = None
-        if callable(unsub):
-            unsub()
-        try:
-            self.templates.save_last_look(self.settings)
-        except Exception:
-            pass
+        self._subscriptions.close()
+        # An unopened tab must not overwrite the shared preference with its defaults.
+        if self._canvases:
+            self._save_last_look_safe()
         self.undo_stack.clear()
         for canvas in self._canvases:
             canvas.close_plot()
@@ -1201,23 +1200,16 @@ class PlotsArea(QWidget):
                 w.wait(remaining_ms)
 
     def _on_qt_destroyed(self) -> None:
-        """C++ object is being destroyed (incl. SessionTab close): pure-Python cleanup only."""
+        """Release external callbacks when Qt deletes the parent without a close event."""
+        if self._shutdown_done:
+            return
         self._shutdown_done = True
-        unsub, self._unsub = self._unsub, None
-        if callable(unsub):
-            try:
-                unsub()
-            except Exception:
-                pass
-        try:
-            self._timer.stop()
-        except Exception:
-            pass
+        for dialog in tuple(self._export_dialogs):
+            if shiboken6.isValid(dialog):
+                dialog.cleanup()
+        self._join_export_workers_bounded(3.5)
         for canvas in self._canvases:
-            try:
-                canvas.mouse_proxy.disconnect()
-            except Exception:
-                pass
+            canvas.detach_observers()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.shutdown()

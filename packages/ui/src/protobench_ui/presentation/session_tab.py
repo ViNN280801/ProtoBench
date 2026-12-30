@@ -299,7 +299,7 @@ class SessionTab(QWidget):
     def shutdown(self) -> None:
         self._example_closed = True
         self.programs.shutdown()
-        self.plots.close_live_plot()
+        self.plots.shutdown()
         self._close_example_server()
         self.protocol.shutdown()
         self.terminal.shutdown()

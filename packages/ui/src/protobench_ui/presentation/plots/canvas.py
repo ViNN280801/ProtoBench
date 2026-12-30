@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import types
 from collections.abc import Callable, Hashable, Iterable, Mapping
+from contextlib import ExitStack
 from typing import Any
 
 from PySide6.QtCore import Qt, QObject
@@ -190,9 +191,11 @@ class PlotCanvas(QObject):
         self.dropped_label.setObjectName("plots_dropped_count")
         self.dropped_label.setTextFormat(Qt.TextFormat.PlainText)
         self.dropped_label.setVisible(False)
-        self._unsub_translator: Callable[[], None] | None = ctx.translator.subscribe(
-            self._on_translator_changed
-        )
+        # The canvas and its widget are siblings. Either may disappear first.
+        self._subscriptions = ExitStack()
+        self._subscriptions.callback(ctx.translator.subscribe(self._on_translator_changed))
+        self.destroyed.connect(self._subscriptions.close)
+        self.widget.destroyed.connect(self._subscriptions.close)
         self.mouse_proxy: Any = pg.SignalProxy(
             self.widget.scene().sigMouseMoved, rateLimit=60, slot=self._on_proxy_position
         )
@@ -612,21 +615,20 @@ class PlotCanvas(QObject):
         item = self.curves.get(series_id)
         return item.getViewBox() if item is not None else None
 
+    def detach_observers(self) -> None:
+        """Stop external callbacks without touching a potentially deleted scene."""
+        self._subscriptions.close()
+        try:
+            self.mouse_proxy.disconnect()
+        except (TypeError, RuntimeError):
+            pass
+
     def close_plot(self) -> None:
         """Disconnect signals and proxies before the canvas is destroyed."""
-        unsub, self._unsub_translator = self._unsub_translator, None
-        if unsub is not None:
-            try:
-                unsub()
-            except Exception:
-                pass
+        self.detach_observers()
         self.skew_markers.setVisible(False)
         self.dropped_label.setVisible(False)
         self._remove_graphics_item(self.skew_markers)
-        try:
-            self.mouse_proxy.disconnect()
-        except Exception:
-            pass
         for sig in (self.vb.sigRangeChanged, self.vb.sigRangeChangedManually):
             try:
                 sig.disconnect()
