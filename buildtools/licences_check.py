@@ -19,6 +19,8 @@ from pathlib import Path
 
 from packaging.requirements import Requirement
 
+from buildtools import licence_collection
+from buildtools.licence_sources import notice_book
 from buildtools.workspace import source_roots
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -230,9 +232,16 @@ def _pyinstaller_archives(root: Path) -> list[str]:
     return problems
 
 
-def main(release_root: Path | None = None) -> int:
-    """``python -m buildtools.licences_check``."""
-    components = load_licences((RESOURCES / "licences.toml").read_bytes())
+def main(
+    release_root: Path | None = None, *, collect: Path | None = None, module: str | None = None
+) -> int:
+    """Audit the entire release before exporting any requested subset."""
+    try:
+        book = notice_book(ROOT)
+    except LicencesError as exc:
+        print(f"licences: {exc}")
+        return 1
+    components = book.components
     needed = runtime_closure()
     builds = find_builds(RELEASE_DIR)
     for folder, internal in builds:
@@ -255,6 +264,12 @@ def main(release_root: Path | None = None) -> int:
     if problems:
         return 1
     print(f"licences: {len(components)} records cover {len(needed)} packages")
+    if collect is not None or module is not None:
+        try:
+            licence_collection.report(book, collect, module)
+        except (OSError, LicencesError) as exc:
+            print(f"Cannot collect licence notices: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -263,4 +278,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--release-root", type=Path, help="Windows Nuitka output directory from deploy.py"
     )
-    sys.exit(main(parser.parse_args().release_root))
+    licence_collection.add_arguments(parser)
+    args = parser.parse_args()
+    sys.exit(main(args.release_root, collect=args.collect, module=args.module))
