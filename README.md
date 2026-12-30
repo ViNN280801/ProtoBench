@@ -380,6 +380,10 @@ Use [Observation](packages/observation/README.md) to save an exchange and
 filter the recorded replies offline. The [log example](packages/examples/observation_log.py)
 shows how to update a row when its decoded fields arrive later.
 
+Use [Storage](packages/storage/README.md) to read and write protocol, device
+and experiment files. Try [converting an experiment](packages/examples/documents.py)
+or [recovering data from an interrupted run](packages/examples/run_journal.py).
+
 ## Build
 
 **Nuitka is the default** for both editions in `deploy.py` and the `ci.py`
@@ -580,6 +584,7 @@ never follows symbolic links.
 | [Frames](packages/frames) | Protocol definitions, command resolution, checksums and decoding |
 | [Transports](packages/transports) | Channel settings, device adapters and loopback simulation |
 | [Observation](packages/observation) | Exchange history, filters and offline trace files |
+| [Storage](packages/storage) | Document formats, atomic saves, run journals and recovery |
 | [Domain](src/protobench/domain) | Application data types and compatibility imports for the libraries |
 | [Application](src/protobench/application) | Use cases, settings, translations and undo using the standard library |
 | [Infrastructure](src/protobench/infrastructure) | Files, transport integration and QtCore settings |

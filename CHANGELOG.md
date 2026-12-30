@@ -18,6 +18,9 @@ experiment programs, live plots and image, CSV and XLSX export.
 
 ### Added
 
+- The `protobench-storage` Python library reads and writes protocol,
+  device and experiment files, records measurements and recovers data
+  from interrupted runs without Qt or device drivers.
 - The `protobench-observation` Python library logs exchanges, filters
   replies and reads and writes offline traces without Qt or device drivers.
 - The `protobench-transports` Python library provides channel adapters

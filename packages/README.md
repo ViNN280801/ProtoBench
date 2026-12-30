@@ -6,8 +6,10 @@ builds and decodes protocol frames. [protobench-transports](transports/README.md
 exchanges bytes with a simulated device or a [channel adapter](transports/BACKENDS.md).
 Frames and transports each need core and work independently of one another.
 [protobench-observation](observation/README.md) filters exchanges and
-reads and writes offline traces. It needs core and frames. All four
-libraries run without Qt.
+reads and writes offline traces. It needs core and frames.
+[protobench-storage](storage/README.md) saves documents and recovers
+run journals. It needs core, frames and transports. All five libraries
+run without Qt.
 
 ## Build and install
 
@@ -19,6 +21,7 @@ uv build --package protobench-core --out-dir dist
 uv build --package protobench-frames --out-dir dist
 uv build --package protobench-transports --out-dir dist
 uv build --package protobench-observation --out-dir dist
+uv build --package protobench-storage --out-dir dist
 ```
 
 Each build produces a source archive and a wheel. For another project, copy
@@ -74,6 +77,25 @@ python -I packages/tests/test_observation.py -v
 python -I packages/tests/test_traces.py -v
 ```
 
+### Save documents and recover a measurement
+
+Use the core, frames, transports and storage wheels. The
+[document example](examples/documents.py) converts an experiment to INI
+and back to JSON. It prints `Warmup thermometer start`. The
+[journal example](examples/run_journal.py) recovers a temperature sample
+of 21.25 C after a simulated interruption and prints the exported CSV.
+
+```sh
+python -m pip install --no-index --find-links dist --only-binary=:all: protobench-storage==0.1.0.0.dev0
+python -I packages/examples/documents.py
+python -I packages/examples/run_journal.py
+python -I packages/tests/test_documents.py -v
+python -I packages/tests/test_storage_journal.py -v
+```
+
+See [Storage](storage/README.md) for the optional YAML and regex wheels
+and how to coordinate file updates with the desktop application.
+
 ### Install the desktop application
 
 To install the desktop application from wheels, also run
@@ -87,11 +109,11 @@ with `python -m pip uninstall protobench` leaves the libraries installed.
 ## Develop from the checkout
 
 `uv run --locked -m protobench` resolves the libraries locally. For an
-editable install with pip, name all five projects in one command so pip
+editable install with pip, name all six projects in one command so pip
 can resolve the local versions.
 
 ```sh
-python -m pip install -e packages/core -e packages/frames -e packages/transports -e packages/observation -e ".[dev]"
+python -m pip install -e packages/core -e packages/frames -e packages/transports -e packages/observation -e packages/storage -e ".[dev]"
 ```
 
 To run the frame example without installing anything, set the two source paths
@@ -115,8 +137,10 @@ try {
 
 For the loopback example, replace `frames` with `transports` in the source
 paths and run `transport_loopback.py`. For either observation example,
-keep core and frames and add `packages/observation/src`. For the application, include
-`src` and all four library source directories from the same checkout.
+keep core and frames and add `packages/observation/src`. For the storage
+examples, include core, frames, transports and `packages/storage/src`.
+For the application, include `src` and all five library source directories
+from the same checkout.
 The application also needs its third-party dependencies.
 
 ## Licences
@@ -124,5 +148,5 @@ The application also needs its third-party dependencies.
 The code is distributed under the MIT licence. See the
 [core licence](core/LICENSE), [frames licence](frames/LICENSE),
 [transport licence](transports/LICENSE), [observation licence](observation/LICENSE)
-and the
-[CRC RevEng data notice](frames/reveng-crc-catalogue.txt).
+and [storage licence](storage/LICENSE). Both frames and storage include
+the [CRC RevEng data notice](frames/reveng-crc-catalogue.txt).
