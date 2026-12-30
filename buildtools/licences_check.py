@@ -247,7 +247,7 @@ def _linux_export_problems(folder: Path) -> list[str]:
     internal = folder / "_internal"
     if any(path.is_symlink() or path.is_junction() for path in (folder, internal)):
         return ["unexpected link in Linux PyInstaller release"]
-    problems = []
+    problems: list[str] = []
     for path in (folder / "ProtoBench", internal / "base_library.zip"):
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             problems.append(f"missing or empty Linux PyInstaller file: {path.name}")
