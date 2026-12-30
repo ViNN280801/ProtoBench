@@ -31,7 +31,7 @@ from protobench.infrastructure.formats.readers import Json, Budget
 from protobench.infrastructure.connection_tree import MAX_BYTES
 from protobench.infrastructure.profile_ini import read_limited, atomic_write
 from protobench.application.protocol_editor import Checked, Draft, Row, Stored
-from protobench.application import frame_engine
+from protobench_frames import frame_engine
 from protobench.domain.model.protocol import Overrides
 from protobench.domain.formats.document import FormatError
 from protobench.domain.formats.project import literal, literal_count, Projection

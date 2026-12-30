@@ -374,7 +374,7 @@ def test_group_udp_cannot_match_a_tail_after_dropping_a_partial() -> None:
 
 
 def test_group_udp_retry_starts_with_fresh_admission(monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.infrastructure.transports import worker as transport
+    from protobench_engine import worker as transport
 
     monkeypatch.setattr(transport, "MAX_GROUP_INPUTS", 1)
     backend = _GroupBackend()

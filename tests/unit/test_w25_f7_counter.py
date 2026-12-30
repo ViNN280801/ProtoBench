@@ -6,11 +6,11 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
-from protobench.application import frame_engine
+from protobench_frames import frame_engine
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.session import ChannelSession
 from protobench.domain.expr import StepCounter
-from protobench.domain.resolve import resolver
+from protobench_frames.resolve import resolver
 from protobench.domain.transport import ChannelState, SendRequest, StateChanged
 
 

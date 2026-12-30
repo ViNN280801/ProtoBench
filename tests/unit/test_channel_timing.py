@@ -19,7 +19,7 @@ from unit.test_channel_worker import FakeBackend
 
 @pytest.fixture
 def winmm(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Mock:
-    from protobench.infrastructure.transports import timing
+    from protobench_engine import timing
 
     dll = Mock()
     dll.timeBeginPeriod.return_value = dll.timeEndPeriod.return_value = 0
@@ -35,7 +35,7 @@ def winmm(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Mo
 
 
 def test_nested_periods_are_balanced_on_exception(winmm: Mock) -> None:
-    from protobench.infrastructure.transports import timing
+    from protobench_engine import timing
 
     with pytest.raises(ValueError, match="cancel"):
         with timing.scheduled_wait():
@@ -56,7 +56,7 @@ def test_nested_periods_are_balanced_on_exception(winmm: Mock) -> None:
 def test_unsupported_system_never_loads_winmm(
     winmm: Mock, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
-    from protobench.infrastructure.transports import timing
+    from protobench_engine import timing
 
     version = Mock(return_value=SimpleNamespace(major=10, minor=0, build=18363))
     loader = Mock()
@@ -73,7 +73,7 @@ def test_unsupported_system_never_loads_winmm(
 
 
 def test_missing_api_does_not_block_the_wait(winmm: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
-    from protobench.infrastructure.transports import timing
+    from protobench_engine import timing
 
     loader = Mock(side_effect=OSError("unavailable"))
     monkeypatch.setattr(ctypes, "WinDLL", loader)
@@ -84,7 +84,7 @@ def test_missing_api_does_not_block_the_wait(winmm: Mock, monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("failure", [97, OSError("unavailable")])
 def test_failed_begin_never_releases_a_foreign_request(winmm: Mock, failure: int | OSError) -> None:
-    from protobench.infrastructure.transports import timing
+    from protobench_engine import timing
 
     winmm.timeBeginPeriod.side_effect = [failure]
     with timing.scheduled_wait():
@@ -96,7 +96,7 @@ def test_failed_begin_never_releases_a_foreign_request(winmm: Mock, failure: int
 def test_release_failure_preserves_original_exception(
     winmm: Mock, failure: int | OSError, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from protobench.infrastructure.transports import timing
+    from protobench_engine import timing
 
     winmm.timeEndPeriod.side_effect = [failure]
     with pytest.raises(ValueError, match="cancel"):

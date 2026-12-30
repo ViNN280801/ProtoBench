@@ -368,7 +368,7 @@ def test_idle_empty_frames_keep_capture_order(suffix: bool) -> None:
 def test_idle_header_flood_fails_closed_without_dropping_received_packets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from protobench.infrastructure.transports import worker as channel
+    from protobench_engine import worker as channel
     from protobench.domain.network import NetworkError
     from protobench.domain.transport import Chunk
 

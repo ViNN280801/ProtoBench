@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from protobench import lazy
-from protobench.application import frame_engine
+from protobench_frames import frame_engine
 from protobench.application.protocol_editor import Draft
 from protobench.application.transport.delivery import SessionDelivery
 from protobench.application.transport.ports import Backend
